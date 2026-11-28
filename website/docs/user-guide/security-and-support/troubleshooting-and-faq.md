@@ -120,10 +120,14 @@ You can also jump directly to your cache folder via **Settings → About → Thi
 
 ### How do I migrate Syrius to a new computer?
 
-1. **Before switching**, verify you have your **12- or 24-word seed phrase** (and optionally export a **Seed Vault** under **Settings → Security → Backup**).
+1. **Before switching**, verify you have your backup ready:
+   - **Software wallets**: Confirm you have your **12- or 24-word seed phrase** (and optionally export a **Seed Vault** under **Settings → Security → Backup**).
+   - **Ledger hardware wallets**: Make sure you have your physical Ledger device and PIN (never enter a Ledger recovery phrase on any computer).
 2. Make sure you have **no active in-progress P2P swaps** (active swaps must finish on the machine where they were started).
 3. Install and checksum-verify Syrius on your new computer ([Installation Guide](../getting-started/installation.md)).
-4. Choose **Import wallet** (or **Hardware wallet** for Ledger) on the new machine and enter your seed phrase or Seed Vault file.
+4. Restore access on the new machine:
+   - **Software wallets**: Choose **Import wallet** and enter your seed phrase or Seed Vault file.
+   - **Ledger hardware wallets**: Choose **Hardware wallet**, connect and unlock your Ledger with the **Zenon** app open, and set a local Syrius password—**never** enter your Ledger recovery phrase into Syrius or any computer.
 5. Re-derive any additional addresses you used under **Settings → Addresses → Add address**.
 6. Once you confirm all balances and addresses appear properly on the new machine, you can safely remove Syrius from the old machine via **Settings → Security → Remove wallet**.
 

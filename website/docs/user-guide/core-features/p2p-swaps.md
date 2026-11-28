@@ -73,16 +73,16 @@ Understanding these exact timers keeps your funds safe:
 | **Time to join** (Joining Party) | **~1 hour** | The Joining Party should join promptly within ~1 hour of swap start. |
 | **Counter deposit lock** (Joining Party) | **1 hour** | If the Starting Party never completes the swap, the Joining Party can reclaim their deposit after 1 hour. |
 | **Time to complete** (Starting Party) | **~50 minutes** | Completion must start at least **10 minutes** before the 1-hour counter deposit expires so the unlock confirms safely on-chain. |
-| **Time to detect & unlock** (Joining Party) | **At least 6 hours** | Keep Syrius open after joining! If Syrius closes, you must reopen it within 6 hours so it can unlock your funds before the 8-hour initial deposit expires. |
+| **Time to detect & unlock** (Joining Party) | **Until initial deposit expires** *(≥6 h after counter lock expires)* | Keep Syrius open and online after joining! The 6-hour safety margin is the gap between the counter deposit's expiration and the initial deposit's expiration—**not** 6 hours from when Syrius closes. If Syrius closes or loses connectivity, restore it immediately so it can unlock your funds **before the initial deposit expires**. |
 
 ### Built-In Protections in Syrius
 
 - **Wakelock**: While you are waiting as the Joining Party, Syrius requests an OS display wakelock while monitoring the chain. Because a display wakelock does not guarantee that your computer stays awake under all OS power policies, disable system sleep in your OS power settings and keep Syrius running and connected until the swap completes.
 - **No Auto-Lock During Active Swaps**: Syrius temporarily pauses automatic wallet locking while an incoming swap is active so automatic unlocking is never blocked.
-- **HTLC Watchtowers**: Community members can run open-source [HTLC Watchtowers](https://github.com/hypercore-one/htlc-watchtower) that watch the chain for revealed secrets and automatically submit unlock transactions on your behalf as an extra safety net.
+- **HTLC Watchtowers**: Community members can run open-source [HTLC Watchtowers](https://github.com/hypercore-one/htlc-watchtower) that watch the chain for revealed secrets and automatically submit unlock transactions on your behalf as an extra safety net. Note that a watchtower only protects your receiving address if **proxy unlock** is enabled for that address and the watchtower is synced with sufficient Plasma.
 
 :::danger What Happens If the Joining Party Never Unlocks Before Expiration?
-If you are the **Joining Party**, Alice completes the swap (taking your deposit), and your Syrius remains closed for more than 6 hours until Alice's 8-hour initial deposit expires, **Alice can reclaim her deposit too and your funds will be lost**. Always stay online with Syrius open until the swap status shows **Completed**!
+If you are the **Joining Party**, Alice completes the swap (taking your deposit), and your Syrius fails to unlock before Alice's 8-hour initial deposit expires, **Alice can reclaim her deposit too and your funds will be lost**. Always stay online with Syrius open until the swap status shows **Completed**!
 :::
 
 ---

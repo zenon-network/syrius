@@ -62,7 +62,7 @@ Whenever a connected dApp asks Syrius to sign a message or send a transaction:
 1. **Check the dApp identity**: Confirm the site name and domain match the dApp you actually have open.
 2. **Verify the request type**:
    - For **`znn_sign`**: Read the message text carefully to ensure you intend to sign it.
-   - For **`znn_send`**: Double-check the recipient address, token standard (`zts1...`), amount, and any decoded contract action. If the dialog cannot decode the contract call (or the call is unrecognized), the action will not be shown in human-readable form—only a raw hex preview that may be truncated—so decline unless you fully trust the dApp and the request.
+   - For **`znn_send`**: Double-check the recipient address, token symbol, amount, and any decoded contract action. Note that the approval dialog shows `token.symbol` rather than the `zts1...` token standard—because custom ZTS tokens can share a symbol, verify the exact `zts1...` token standard in the dApp or on a block explorer before approving non-ZNN/QSR transfers. If the dialog cannot decode the contract call (or the call is unrecognized), the action will not be shown in human-readable form—only a raw hex preview that may be truncated—so decline unless you fully trust the dApp and the request.
 3. **Approve or Decline**: Click **Approve** only if everything matches your intent; otherwise click **Decline**.
    - **Ledger users**: After approving in Syrius, confirm the action physically on your Ledger device screen.
 

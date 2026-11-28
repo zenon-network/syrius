@@ -63,7 +63,7 @@ const int kMaxP2pSwapsToStore = 500;
 ### Why These Windows Matter
 
 - **1-hour join window**: Because the initial HTLC lasts `8 hours`, the counter HTLC lasts `1 hour`, and Syrius requires at least `kMinSafeTimeToFindPreimage + kCounterHtlcDuration` (`7 hours`) remaining on the initial HTLC before allowing a user to join, the joining party has **1 hour** after initial creation to deposit the counter HTLC.
-- **50-minute completion window**: Although the counter HTLC lasts `1 hour`, the starting party must submit `Unlock` at least `10 minutes` (`kMinSafeTimeToCompleteSwap`) before it expires. This prevents a race where the unlock transaction publishes the secret preimage on-chain, yet gets processed after the counter HTLC expires—which would let the joining party learn the preimage and claim the initial HTLC while reclaiming the counter HTLC.
+- **50-minute completion window**: Although the counter HTLC lasts `1 hour`, Syrius checks that at least `10 minutes` (`kMinSafeTimeToCompleteSwap`) remain before starting `Unlock`. This **reduces** (but cannot strictly eliminate) the race where an unlock transaction publishes the secret preimage on-chain yet settles after the counter HTLC expires—because the expiry check runs before account-block creation, which can still be delayed waiting for Plasma/PoW, an address lock, or Ledger hardware approval. If those delays exceed the remaining time, the preimage can still be published after expiry, allowing the joining party to claim the initial HTLC while reclaiming the counter HTLC.
 - **6-hour recovery margin**: Even if the joining party's machine loses power or Syrius closes right after creating the counter HTLC, the joining party still has at least **6 hours** (`kMinSafeTimeToFindPreimage`) to reopen Syrius so `HtlcSwapSyncService` can scan the HTLC chain, recover the preimage, and unlock the initial HTLC.
 
 ## Embedded HTLC Contract Inputs
@@ -152,7 +152,7 @@ If the joining party fails to discover the published preimage and unlock the ini
 To mitigate this risk:
 
 - **Automatic Display Wakelock**: While any incoming swap is in `P2pSwapState.active`, `HtlcSwapSyncService._enableWakelockIfNeeded()` calls `WakelockPlus.enable()` (`wakelock_plus`) to request a display wakelock during the 1-hour counter-HTLC window. Because `wakelock_plus` does not hold a CPU wake lock or guarantee blocking OS system sleep across all platforms, users should still disable OS idle sleep while a swap is pending.
-- **HTLC Watchtowers**: Community members can deploy [HTLC Watchtowers (`hypercore-one/htlc-watchtower`)](https://github.com/hypercore-one/htlc-watchtower) to monitor the HTLC contract and relay unlocks even if a user's wallet is offline.
+- **HTLC Watchtowers**: Community members can deploy [HTLC Watchtowers (`hypercore-one/htlc-watchtower`)](https://github.com/hypercore-one/htlc-watchtower) to monitor the HTLC contract and relay proxy unlocks even if a user's wallet is offline. A watchtower does **not** automatically protect every offline recipient: **proxy unlock** must be enabled for the receiving address (otherwise the watchtower skips the HTLC), and the watchtower itself must be synced and funded with sufficient Plasma.
 
 ## Extensibility & Future Direction
 

@@ -112,7 +112,7 @@ dart format integration_test
 ```
 
 :::warning Do not manually edit generated `*_test.dart` files
-`.github/workflows/blockchain-integration-tests.yml` intentionally does **not** run `build_runner`—it executes the committed generated tests directly, while `.github/workflows/pr-validation.yml` fails if `dart run build_runner build && dart format integration_test` produces any diff.
+`.github/workflows/blockchain-integration-tests.yml` intentionally does **not** run `build_runner`—it executes the committed generated tests directly. While `.github/workflows/pr-validation.yml` catches stale modifications to already-tracked generated files via `git diff --exit-code`, `git diff` does **not** detect brand-new untracked `*_test.dart` files generated from a newly added `.feature` file—always run `git status` and commit any newly generated `*_test.dart` suite or `blockchain-integration-tests.yml` will omit it.
 :::
 
 ## Docker Devnet & Environment Variables
@@ -167,13 +167,13 @@ The mnemonic and password above are **publicly committed devnet test values** fr
    export ZNN_TEST_SENDER_INDEX=3
    export ZNN_TEST_RECIPIENT_INDEX=8
 
-   # Run a single feature suite
-   flutter test integration_test/features/send_transaction_test.dart -d <macos|windows|linux> --tags chain
+   # Run a single feature suite (replace linux with macos or windows on those platforms)
+   flutter test integration_test/features/send_transaction_test.dart -d linux --tags chain
 
    # Or run all feature suites sequentially (preserving any failure status)
    status=0
    for test_file in integration_test/features/*_test.dart; do
-     flutter test "$test_file" -d <macos|windows|linux> --tags chain || status=1
+     flutter test "$test_file" -d linux --tags chain || status=1
    done
    [ "$status" -eq 0 ]
    ```

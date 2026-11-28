@@ -73,8 +73,8 @@ syrius/
 # Install dependencies
 flutter pub get
 
-# Run locally on your desktop OS (macos, windows, or linux)
-flutter run -d <macos|windows|linux>
+# Run locally on your desktop OS (replace macos with windows or linux)
+flutter run -d macos
 
 # Static analysis
 flutter analyze
@@ -88,8 +88,8 @@ flutter test --exclude-tags chain,bend
 # Regenerate JSON, Freezed, Hive, Drift, and BDD outputs
 dart run build_runner build --delete-conflicting-outputs
 
-# Build a release artifact
-flutter build <macos|windows|linux> --release
+# Build a release artifact (replace macos with windows or linux)
+flutter build macos --release
 ```
 
 ## Where to Go Next

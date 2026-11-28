@@ -81,21 +81,21 @@ Verify your toolchain with `flutter doctor` and `flutter --version`.
 
 ## Running Locally
 
-Launch Syrius directly on your host desktop target (`macos`, `windows`, or `linux`):
+Launch Syrius directly on your host desktop target (replace `macos` with `windows` or `linux` on those platforms):
 
 ```bash
-flutter run -d <macos|windows|linux>
+flutter run -d macos
 ```
 
 ### Running with Git Metadata
 
 Inside Syrius, the **About / Info** card displays Git metadata from the commit used to build the binary (branch name, commit hash, commit message, commit date, and origin URL).
 
-Generate `.dart_tool/git_metadata.json` before running and pass it via `--dart-define-from-file`:
+Generate `.dart_tool/git_metadata.json` before running and pass it via `--dart-define-from-file` (replace `macos` with `windows` or `linux` as needed):
 
 ```bash
 dart run tool/generate_git_metadata.dart
-flutter run -d <macos|windows|linux> --dart-define-from-file=.dart_tool/git_metadata.json
+flutter run -d macos --dart-define-from-file=.dart_tool/git_metadata.json
 ```
 
 :::tip Optional during day-to-day dev
