@@ -141,6 +141,32 @@ void main() {
       },
     );
 
+    test(
+      'emits PillarDepositQsrDone before calling refreshBalance',
+      () async {
+        PillarDepositQsrState? stateAtRefresh;
+        when(() => pillarApi.getDepositedQsr(emptyAddress)).thenAnswer(
+          (_) async => BigInt.from(100),
+        );
+
+        final PillarDepositQsrBloc target = buildBloc();
+        addTearDown(target.close);
+        when(() => zenonAddressUtils.refreshBalance()).thenAnswer((_) {
+          stateAtRefresh = target.state;
+        });
+
+        await dispatchAndWaitForCompletion(
+          target,
+          PillarDepositQsrRequested(
+            address: emptyAddress,
+            amount: BigInt.zero,
+          ),
+        );
+
+        expect(stateAtRefresh, PillarDepositQsrDone(accountBlock: template));
+      },
+    );
+
     blocTest<PillarDepositQsrBloc, PillarDepositQsrState>(
       'still emits done and refreshes balance when confirmation polling '
       'times out',

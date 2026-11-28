@@ -67,14 +67,15 @@ class _CreateProjectStepperViewState extends State<CreateProjectStepperView> {
       listener: _onCreateProjectStateChanged,
       child: BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
         builder: (BuildContext context, MultipleBalanceState state) {
+          final AccountInfo? accountInfo = state.data?[_addressController.text];
           return switch (state.status) {
             MultipleBalanceStatus.failure => SyriusErrorWidget(state.error!),
-            MultipleBalanceStatus.initial ||
-            MultipleBalanceStatus.loading => const SyriusLoadingWidget(),
-            MultipleBalanceStatus.success => _buildLoadedBody(
-              context,
-              state.data?[_addressController.text],
-            ),
+            MultipleBalanceStatus.initial => const SyriusLoadingWidget(),
+            MultipleBalanceStatus.loading ||
+            MultipleBalanceStatus.success when accountInfo != null =>
+              _buildLoadedBody(context, accountInfo),
+            MultipleBalanceStatus.loading ||
+            MultipleBalanceStatus.success => const SyriusLoadingWidget(),
           };
         },
       ),

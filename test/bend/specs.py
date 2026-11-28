@@ -3854,8 +3854,8 @@ DART_FAULTS: tuple[DartFault, ...] = (
         name="wl_unlock_auto_erase_gt_dart",
         domain="wallet_lifecycle",
         source_path="lib/rearchitecture/features/lock/bloc/wallet_unlock_bloc.dart",
-        old="if (updatedAttempts >= limit) {",
-        new="if (updatedAttempts > limit) {",
+        old="if (autoEraseEnabled && updatedAttempts >= limit) {",
+        new="if (autoEraseEnabled && updatedAttempts > limit) {",
         test_file="test/bend_conformance/wallet_lifecycle_conformance_test.dart",
     ),
     DartFault(

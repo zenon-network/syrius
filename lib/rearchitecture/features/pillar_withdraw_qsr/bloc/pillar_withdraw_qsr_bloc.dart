@@ -79,9 +79,9 @@ class PillarWithdrawQsrBloc
         return;
       }
 
-      _zenonAddressUtils.refreshBalance();
-
       emit(const PillarWithdrawQsrPopulated());
+
+      _zenonAddressUtils.refreshBalance();
     } on SyriusException catch (e, stackTrace) {
       addError(e, stackTrace);
       if (!isClosed) {

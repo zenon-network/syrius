@@ -16,9 +16,13 @@ class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
       );
 
   int? _lastMomentumHeight;
+  BigInt? _totalFusedQsr;
 
   /// The latest known momentum height, used for cancellation countdowns.
   int? get lastMomentumHeight => _lastMomentumHeight;
+
+  /// The authoritative total fused QSR across all pages from the last fetch.
+  BigInt? get totalFusedQsr => _totalFusedQsr;
 
   @override
   Future<List<FusionEntryWrapper>> paginationFetch({
@@ -33,9 +37,7 @@ class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
           pageSize: pageSize,
         );
     final Momentum lastMomentum = await zenon.ledger.getFrontierMomentum();
-    _lastMomentumHeight = lastMomentum.height;
-
-    return fusionEntryList.list
+    final List<FusionEntryWrapper> items = fusionEntryList.list
         .map(
           (FusionEntry fusionEntry) => FusionEntryWrapper(
             fusionEntry: fusionEntry,
@@ -46,5 +48,11 @@ class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
           ),
         )
         .toList();
+    registerPageCommit(items, () {
+      _lastMomentumHeight = lastMomentum.height;
+      _totalFusedQsr = fusionEntryList.qsrAmount;
+    });
+
+    return items;
   }
 }

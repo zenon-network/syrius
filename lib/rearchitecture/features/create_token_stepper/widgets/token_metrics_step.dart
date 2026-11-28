@@ -77,7 +77,9 @@ class _TokenMetricsStepState extends State<TokenMetricsStep> {
         CustomSlider(
           activeColor: AppColors.ztsColor,
           description: context.l10n.numberOfDecimals(_decimals),
-          startValue: kTokenDecimalsMin.toDouble(),
+          startValue: _decimals
+              .clamp(kTokenDecimalsMin, kTokenDecimalsMax)
+              .toDouble(),
           min: kTokenDecimalsMin.toDouble(),
           maxValue: kTokenDecimalsMax.toDouble(),
           sliderKey: const Key('token_decimals_slider'),
