@@ -6,8 +6,8 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
-/// Full-screen node selection flow shown during onboarding or when no default
-/// node has been selected yet.
+/// Full-screen reskinned node selection fallback shown when a wallet exists
+/// without a configured node (`SplashDestination.nodeManagement`).
 class NodeManagementScreen extends StatelessWidget {
   /// Creates a [NodeManagementScreen].
   const NodeManagementScreen({
@@ -55,134 +55,228 @@ class _View extends StatefulWidget {
 }
 
 class _ViewState extends State<_View> {
-  final GlobalKey<LoadingButtonState> _confirmNodeButtonKey =
-      GlobalKey<LoadingButtonState>();
-  final GlobalKey<LoadingButtonState> _addNodeButtonKey =
-      GlobalKey<LoadingButtonState>();
-
   final TextEditingController _newNodeController = TextEditingController();
   final GlobalKey<FormState> _newNodeKey = GlobalKey<FormState>();
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
     return Scaffold(
-      body: MultiBlocListener(
-        listeners: <BlocListener<NodeManagementBloc, NodeManagementState>>[
-          BlocListener<NodeManagementBloc, NodeManagementState>(
-            listenWhen:
-                (NodeManagementState previous, NodeManagementState current) =>
-                    previous.nodeConfirmedNonce != current.nodeConfirmedNonce,
-            listener: (BuildContext context, _) {
-              final VoidCallback? callback = widget._nodeConfirmationCallback;
-              if (callback != null) {
-                callback();
-              } else {
-                Navigator.of(
-                  context,
-                  rootNavigator: true,
-                ).pushReplacementNamed(MainAppContainer.route);
-              }
-            },
-          ),
-          BlocListener<NodeManagementBloc, NodeManagementState>(
-            listenWhen:
-                (NodeManagementState previous, NodeManagementState current) =>
-                    previous.nodeAddedNonce != current.nodeAddedNonce,
-            listener: (_, _) {
-              _newNodeController.clear();
-              _newNodeKey.currentState?.reset();
-              setState(() {});
-            },
-          ),
-        ],
-        child: BlocConsumer<NodeManagementBloc, NodeManagementState>(
-          listener: _syncLoadingButtons,
-          builder: (BuildContext context, NodeManagementState state) {
-            return Container(
-              padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 50),
-              child: ListView(
-                shrinkWrap: true,
-                children: <Widget>[
-                  const NotificationWidget(),
-                  Text(
-                    context.l10n.nodeManagement,
-                    style: Theme.of(context).textTheme.headlineLarge,
-                    textAlign: TextAlign.center,
-                  ),
-                  kVerticalSpacing,
-                  Text(
-                    context.l10n.embeddedNodeSyncExplanation,
-                    style: Theme.of(context).textTheme.headlineSmall,
-                    textAlign: TextAlign.center,
-                  ),
-                  SizedBox(height: kVerticalSpacing.height! * 2),
-                  Row(
-                    children: <Widget>[
-                      const Expanded(child: SizedBox()),
-                      Expanded(
-                        flex: 2,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              context.l10n.nodeSelection,
-                              style: Theme.of(context).textTheme.bodyLarge,
+      body: SyriusAmbientBackdrop(
+        child: MultiBlocListener(
+          listeners: <BlocListener<NodeManagementBloc, NodeManagementState>>[
+            BlocListener<NodeManagementBloc, NodeManagementState>(
+              listenWhen:
+                  (NodeManagementState previous, NodeManagementState current) =>
+                      previous.nodeConfirmedNonce != current.nodeConfirmedNonce,
+              listener: (BuildContext context, _) {
+                final VoidCallback? callback = widget._nodeConfirmationCallback;
+                if (callback != null) {
+                  callback();
+                } else {
+                  Navigator.of(
+                    context,
+                    rootNavigator: true,
+                  ).pushReplacementNamed(MainAppContainer.route);
+                }
+              },
+            ),
+            BlocListener<NodeManagementBloc, NodeManagementState>(
+              listenWhen:
+                  (NodeManagementState previous, NodeManagementState current) =>
+                      previous.nodeAddedNonce != current.nodeAddedNonce,
+              listener: (_, _) {
+                _newNodeController.clear();
+                _newNodeKey.currentState?.reset();
+                setState(() {});
+              },
+            ),
+          ],
+          child: BlocBuilder<NodeManagementBloc, NodeManagementState>(
+            builder: (BuildContext context, NodeManagementState state) {
+              return Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 660),
+                    child: SyriusCard(
+                      bordered: true,
+                      borderRadius: 12,
+                      padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          const NotificationWidget(),
+                          Text(
+                            context.l10n.nodeManagement,
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textPrimary,
                             ),
-                            _buildNodeTiles(context, state),
-                            kVerticalSpacing,
-                            Text(
-                              context.l10n.walletOptions,
-                              style: Theme.of(context).textTheme.bodyLarge,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            context.l10n.embeddedNodeSyncExplanation,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: tokens.textSecondary,
                             ),
-                            _buildAutoReceiveCheckbox(context, state),
-                            _buildConfirmNodeButton(context, state),
-                            kVerticalSpacing,
-                            Text(
-                              context.l10n.addNode,
-                              style: Theme.of(context).textTheme.bodyLarge,
+                          ),
+                          const SizedBox(height: 18),
+                          Text(
+                            context.l10n.nodeSelection.toUpperCase(),
+                            style: tokens.microLabelStyle(),
+                          ),
+                          const SizedBox(height: 8),
+                          _buildNodeList(context, tokens, state),
+                          const SizedBox(height: 16),
+                          Divider(height: 1, color: tokens.border),
+                          const SizedBox(height: 12),
+                          _buildAutoReceiveRow(context, tokens, state),
+                          const SizedBox(height: 12),
+                          Divider(height: 1, color: tokens.border),
+                          const SizedBox(height: 14),
+                          Text(
+                            context.l10n.addNode.toUpperCase(),
+                            style: tokens.microLabelStyle(),
+                          ),
+                          const SizedBox(height: 8),
+                          _buildAddNodeRow(context, state),
+                          const SizedBox(height: 22),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: SyriusGradientButton(
+                              label: context.l10n.continueText,
+                              isLoading: state.isConfirmingNode,
+                              onPressed: state.isConfirmingNode
+                                  ? null
+                                  : () => _onConfirmNodePressed(context, state),
                             ),
-                            kVerticalSpacing,
-                            _buildAddNodeColumn(context),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      const Expanded(child: SizedBox()),
-                    ],
+                    ),
                   ),
-                ],
-              ),
-            );
-          },
+                ),
+              );
+            },
+          ),
         ),
       ),
     );
   }
 
-  void _syncLoadingButtons(BuildContext context, NodeManagementState state) {
-    if (state.isConfirmingNode) {
-      _confirmNodeButtonKey.currentState?.animateForward();
-    } else {
-      _confirmNodeButtonKey.currentState?.animateReverse();
-    }
-    if (state.isAddingNode) {
-      _addNodeButtonKey.currentState?.animateForward();
-    } else {
-      _addNodeButtonKey.currentState?.animateReverse();
-    }
+  Widget _buildNodeList(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    NodeManagementState state,
+  ) {
+    final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
+
+    return Container(
+      decoration: BoxDecoration(
+        color: tokens.surfaceSubtle,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.border),
+      ),
+      child: Column(
+        children: <Widget>[
+          for (int i = 0; i < state.nodes.length; i++) ...<Widget>[
+            if (i > 0) Divider(height: 1, color: tokens.border),
+            _buildNodeRow(context, tokens, bloc, state, state.nodes[i]),
+          ],
+        ],
+      ),
+    );
   }
 
-  Widget _buildAutoReceiveCheckbox(
+  Widget _buildNodeRow(
     BuildContext context,
+    SyriusThemeTokens tokens,
+    NodeManagementBloc bloc,
+    NodeManagementState state,
+    String node,
+  ) {
+    final bool selected = state.selectedNode == node;
+    final bool isEmbedded = node == kEmbeddedNode;
+    final bool canDelete =
+        !bloc.isDefaultNode(node) && !bloc.isCommunityNode(node);
+
+    return InkWell(
+      onTap: () => bloc.add(NodeManagementNodeSelected(node: node)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: <Widget>[
+            SyriusRadioDot(selected: selected),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    isEmbedded ? context.l10n.embeddedNode : node,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  if (isEmbedded)
+                    Text(
+                      kLocalhostDefaultNodeUrl,
+                      style: tokens.monoStyle(
+                        fontSize: 11.5,
+                        color: tokens.textMuted,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (canDelete)
+              IconButton(
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  size: 16,
+                  color: tokens.textMuted,
+                ),
+                onPressed: () {
+                  bloc.add(
+                    NodeManagementDeleteNodeRequested(
+                      node: node,
+                      errorTitle: context.l10n.errorDeletingNodeFromDatabase(
+                        node,
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAutoReceiveRow(
+    BuildContext context,
+    SyriusThemeTokens tokens,
     NodeManagementState state,
   ) {
     return Row(
       children: <Widget>[
-        Checkbox(
+        Expanded(
+          child: Text(
+            context.l10n.automaticallyReceiveTransactions,
+            style: TextStyle(fontSize: 13.5, color: tokens.textPrimary),
+          ),
+        ),
+        Switch(
           value: state.autoReceive,
-          checkColor: Theme.of(context).colorScheme.primary,
-          activeColor: AppColors.znnColor,
-          onChanged: (bool? value) {
-            final bool enabled = value ?? false;
+          onChanged: (bool enabled) {
             final String status = enabled
                 ? context.l10n.enabled
                 : context.l10n.disabled;
@@ -198,73 +292,41 @@ class _ViewState extends State<_View> {
             );
           },
         ),
-        Text(
-          context.l10n.automaticallyReceiveTransactions,
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
       ],
     );
   }
 
-  Widget _buildConfirmNodeButton(
-    BuildContext context,
-    NodeManagementState state,
-  ) {
+  Widget _buildAddNodeRow(BuildContext context, NodeManagementState state) {
     return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        LoadingButton.settings(
-          text: context.l10n.continueText,
-          onPressed: () {
-            final String selected = state.selectedNode;
-            context.read<NodeManagementBloc>().add(
-              NodeManagementConfirmNodeRequested(
-                successTitle: context.l10n.successfullyConnectedToNode(
-                  selected,
-                ),
-                successDetails: context.l10n.successfullyConnectedToNode(
-                  selected,
-                ),
-                connectionUnavailableMessage: context.l10n
-                    .connectionCouldNotBeEstablished(selected),
-                connectionFailedTitle: context.l10n.connectionFailed,
-              ),
-            );
-          },
-          key: _confirmNodeButtonKey,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildAddNodeColumn(BuildContext context) {
-    return Column(
-      children: <Widget>[
-        Form(
-          key: _newNodeKey,
-          autovalidateMode: AutovalidateMode.onUserInteraction,
-          child: InputField(
-            controller: _newNodeController,
-            hintText: context.l10n.nodeAddressWithPort,
-            onSubmitted: (String value) {
-              if (_isNewNodeValid()) {
-                _onAddNodePressed(context);
-              }
-            },
-            onChanged: (String value) {
-              setState(() {});
-            },
-            validator: (String? value) =>
-                InputValidators.node(value, l10n: context.l10n),
+        Expanded(
+          child: Form(
+            key: _newNodeKey,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
+            child: InputField(
+              controller: _newNodeController,
+              hintText: context.l10n.nodeAddressWithPort,
+              onSubmitted: (_) {
+                if (_isNewNodeValid()) {
+                  _onAddNodePressed(context);
+                }
+              },
+              onChanged: (_) => setState(() {}),
+              validator: (String? value) =>
+                  InputValidators.node(value, l10n: context.l10n),
+            ),
           ),
         ),
-        kVerticalSpacing,
-        LoadingButton.settings(
-          onPressed: _isNewNodeValid()
+        const SizedBox(width: 10),
+        SyriusPillButton(
+          label: context.l10n.addNode,
+          icon: Icons.add_rounded,
+          isLoading: state.isAddingNode,
+          height: 44,
+          onPressed: _isNewNodeValid() && !state.isAddingNode
               ? () => _onAddNodePressed(context)
               : null,
-          text: context.l10n.addNode,
-          key: _addNodeButtonKey,
         ),
       ],
     );
@@ -287,73 +349,16 @@ class _ViewState extends State<_View> {
     );
   }
 
-  Widget _buildNodeTiles(BuildContext context, NodeManagementState state) {
-    final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
-    return RadioGroup<String>(
-      groupValue: state.selectedNode,
-      onChanged: (String? value) {
-        if (value != null) {
-          bloc.add(NodeManagementNodeSelected(node: value));
-        }
-      },
-      child: Column(
-        children: state.nodes
-            .map((String node) => _buildNodeTile(context, state, node))
-            .toList(),
+  void _onConfirmNodePressed(BuildContext context, NodeManagementState state) {
+    final String selected = state.selectedNode;
+    context.read<NodeManagementBloc>().add(
+      NodeManagementConfirmNodeRequested(
+        successTitle: context.l10n.successfullyConnectedToNode(selected),
+        successDetails: context.l10n.successfullyConnectedToNode(selected),
+        connectionUnavailableMessage: context.l10n
+            .connectionCouldNotBeEstablished(selected),
+        connectionFailedTitle: context.l10n.connectionFailed,
       ),
-    );
-  }
-
-  Widget _buildNodeTile(
-    BuildContext context,
-    NodeManagementState state,
-    String node,
-  ) {
-    final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
-    return Row(
-      children: <Widget>[
-        Radio<String>(value: node),
-        Expanded(
-          child: SettingsNodeTile(
-            key: ValueKey<String>(node),
-            node: node,
-            currentNode: state.confirmedNode,
-            clientChainId: state.clientChainId,
-            connectedNodeChainId: state.connectedNodeChainId,
-            isDefaultNode: bloc.isDefaultNode(node),
-            isCommunityNode: bloc.isCommunityNode(node),
-            isSavingEdit: state.editingNode == node,
-            editError: state.editNodeErrorTarget == node
-                ? state.editNodeError
-                : null,
-            onNodePressed: (String value) {
-              bloc.add(NodeManagementNodeSelected(node: value));
-            },
-            onEditSubmitted: (String newNode) {
-              bloc.add(
-                NodeManagementEditNodeRequested(
-                  oldNode: node,
-                  newNode: newNode,
-                  emptyErrorMessage: context.l10n.nodeAddressCannotBeEmpty,
-                  tooLongErrorMessage: context.l10n.nodeHasTooManyCharacters(
-                    kAddressLabelMaxLength,
-                  ),
-                  duplicateErrorMessage: context.l10n.nodeAlreadyExists,
-                  errorTitle: context.l10n.somethingWentWrong,
-                ),
-              );
-            },
-            onDeleteConfirmed: () {
-              bloc.add(
-                NodeManagementDeleteNodeRequested(
-                  node: node,
-                  errorTitle: context.l10n.errorDeletingNodeFromDatabase(node),
-                ),
-              );
-            },
-          ),
-        ),
-      ],
     );
   }
 

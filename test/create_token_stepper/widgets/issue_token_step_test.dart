@@ -64,12 +64,7 @@ void main() {
 
         await tester.tap(find.byKey(const Key('token_utility_checkbox')));
         await tester.pump();
-        await tester.tap(
-          find.descendant(
-            of: find.byKey(const Key('token_create_button')),
-            matching: find.byType(OutlinedButton),
-          ),
-        );
+        await tester.tap(find.byKey(const Key('token_create_button')));
 
         expect(submittedTokenData, isNotNull);
         expect(submittedTokenData!.isUtility, isFalse);

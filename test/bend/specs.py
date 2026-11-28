@@ -2535,7 +2535,10 @@ def _accelerator_cases(depth: int, seed: int) -> list[OracleCase]:
 
     filter_inputs = (
         ("non_pillar_active_visible", False, "active", False, False, False, False, False, False),
-        ("non_pillar_voting_hidden", False, "voting", False, False, False, False, False, False),
+        ("non_pillar_voting_visible", False, "voting", False, False, False, False, False, False),
+        ("non_pillar_paid_visible", False, "paid", False, False, False, False, False, False),
+        ("non_pillar_closed_visible", False, "closed", False, False, False, False, False, False),
+        ("non_pillar_completed_visible", False, "completed", False, False, False, False, False, False),
         ("non_pillar_own_voting_visible", False, "voting", True, False, False, False, False, False),
         ("non_pillar_strips_voting_tags", False, "active", False, False, False, True, True, False),
         ("pillar_needs_voting_match", True, "voting", False, False, False, True, False, False),

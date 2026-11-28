@@ -12,6 +12,11 @@ class SentinelsBloc extends InfiniteListBloc<SentinelInfo> {
         toJsonT: (SentinelInfo sentinelInfo) => sentinelInfo.toJson(),
       );
 
+  int? _totalCount;
+
+  /// The authoritative total active Sentinel count from the last fetch.
+  int? get totalCount => _totalCount;
+
   @override
   Future<List<SentinelInfo>> paginationFetch({
     required int pageIndex,
@@ -23,7 +28,19 @@ class SentinelsBloc extends InfiniteListBloc<SentinelInfo> {
           pageIndex: pageIndex,
           pageSize: pageSize,
         );
+    final List<SentinelInfo> items = List<SentinelInfo>.of(
+      sentinelInfoList.list,
+    );
+    int? count;
+    try {
+      count = sentinelInfoList.count;
+    } on Object {
+      count = null;
+    }
+    registerPageCommit(items, () {
+      _totalCount = count;
+    });
 
-    return sentinelInfoList.list;
+    return items;
   }
 }

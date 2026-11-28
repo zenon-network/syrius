@@ -18,6 +18,7 @@ class TransferTokenBloc extends Bloc<TransferTokenEvent, TransferTokenState> {
     required this._zenon,
   }) : super(const TransferTokenInitial()) {
     on<TransferTokenRequested>(_onTransferTokenRequested);
+    on<UpdateTokenFlagsRequested>(_onUpdateTokenFlagsRequested);
   }
 
   final AccountBlockUtils _accountBlockUtils;
@@ -42,6 +43,38 @@ class TransferTokenBloc extends Bloc<TransferTokenEvent, TransferTokenState> {
           .createAccountBlock(
             transactionParams,
             'transfer token',
+            waitForRequiredPlasma: true,
+          );
+
+      emit(TransferTokenDone(accountBlock: response));
+    } on SyriusException catch (e, stackTrace) {
+      addError(e, stackTrace);
+      emit(TransferTokenFailure(exception: e));
+    } on Exception catch (e, stackTrace) {
+      addError(e, stackTrace);
+      emit(TransferTokenFailure(exception: FailureException()));
+    }
+  }
+
+  FutureOr<void> _onUpdateTokenFlagsRequested(
+    UpdateTokenFlagsRequested event,
+    Emitter<TransferTokenState> emit,
+  ) async {
+    try {
+      emit(const TransferTokenLoading());
+
+      final AccountBlockTemplate transactionParams = _zenon.embedded.token
+          .updateToken(
+            event.token.tokenStandard,
+            event.token.owner,
+            event.isMintable,
+            event.isBurnable,
+          );
+
+      final AccountBlockTemplate response = await _accountBlockUtils
+          .createAccountBlock(
+            transactionParams,
+            'update token flags',
             waitForRequiredPlasma: true,
           );
 

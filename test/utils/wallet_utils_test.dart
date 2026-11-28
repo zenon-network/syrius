@@ -1,11 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
+import 'package:znn_ledger_dart/znn_ledger_dart.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockWalletFile extends Mock implements WalletFile {}
 
@@ -219,6 +224,50 @@ void main() {
       expect(kWalletPath, '/tmp/old-wallet');
       verify(created.close).called(1);
       verifyNever(previous.close);
+    });
+
+    test('discoverWallets returns metadata for keystore & ledger files and '
+        'ignores hidden/invalid files', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'wallet_utils_discover_test_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      await WalletFile.write(
+        p.join(tempDir.path, 'Main'),
+        'Pass123!',
+        utf8.encode('secret-1'),
+        metadata: const <String, dynamic>{
+          baseAddressKey: 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq',
+          walletTypeKey: keyStoreWalletType,
+        },
+      );
+      await WalletFile.write(
+        p.join(tempDir.path, 'Ledger'),
+        'Pass123!',
+        utf8.encode('Ledger Nano X'),
+        metadata: <String, dynamic>{
+          baseAddressKey: 'z1qzmzssx28dc0fmvlca05hyxk2kgkgu7n0cj8pl',
+          walletTypeKey: ledgerWalletType,
+        },
+      );
+      File(p.join(tempDir.path, '.DS_Store')).writeAsStringSync('ignore');
+      File(p.join(tempDir.path, 'not_a_wallet.txt')).writeAsStringSync('{}');
+
+      final List<WalletFileMetadata> wallets =
+          await WalletUtils.discoverWallets(walletDirectory: tempDir);
+
+      expect(wallets, hasLength(2));
+      expect(wallets[0].displayName, 'Ledger');
+      expect(wallets[0].isHardwareWallet, isTrue);
+      expect(wallets[0].shortBaseAddress, 'z1qzmz…j8pl');
+      expect(wallets[1].displayName, 'Main');
+      expect(wallets[1].isHardwareWallet, isFalse);
+      expect(wallets[1].shortBaseAddress, 'z1qq9n…g0mq');
     });
   });
 }

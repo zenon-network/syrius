@@ -7,7 +7,9 @@ import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
@@ -33,10 +35,10 @@ class _FakeWalletDefinition extends Fake implements WalletDefinition {
   final String walletName;
 }
 
-Widget _buildDesktopApp(Widget home) {
+Widget _buildDesktopApp(Widget home, {ThemeData? theme}) {
   return Layout(
     child: MaterialApp(
-      theme: AppTheme.darkTheme,
+      theme: theme ?? AppTheme.darkTheme,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: home,
@@ -58,43 +60,125 @@ void main() {
   });
 
   group('AccessWalletScreen', () {
-    testWidgets('renders localized header and all three wallet options', (
+    testWidgets('renders Screen 43 Welcome header, three options, and footer', (
       WidgetTester tester,
     ) async {
       _configureDesktopViewport(tester);
 
       await tester.pumpWidget(_buildDesktopApp(const AccessWalletScreen()));
+      await tester.pumpAndSettle();
 
       expect(find.text('Welcome'), findsOneWidget);
       expect(
-        find.text('Select an option to access your wallet'),
+        find.text('One wallet, every address you will need.'),
         findsOneWidget,
       );
       expect(find.text('Create wallet'), findsOneWidget);
       expect(find.text('Import wallet'), findsOneWidget);
       expect(find.text('Hardware wallet'), findsOneWidget);
+      expect(
+        find.text('Node and chain can be changed later in Settings.'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('welcome_back_button')), findsNothing);
+    });
+
+    testWidgets('shows Back button when pushed from Lock or Settings', (
+      WidgetTester tester,
+    ) async {
+      _configureDesktopViewport(tester);
+
+      await tester.pumpWidget(
+        _buildDesktopApp(
+          Builder(
+            builder: (BuildContext context) => ElevatedButton(
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    settings: const RouteSettings(
+                      name: AccessWalletScreen.route,
+                    ),
+                    builder: (_) => const AccessWalletScreen(),
+                  ),
+                );
+              },
+              child: const Text('Add a wallet'),
+            ),
+          ),
+          theme: AppTheme.lightTheme,
+        ),
+      );
+
+      await tester.tap(find.text('Add a wallet'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('welcome_back_button')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('welcome_back_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add a wallet'), findsOneWidget);
     });
   });
 
-  group('ImportWalletSeedChoiceScreen & ImportWalletDecryptScreen', () {
+  group('NewWalletSeedChoiceScreen', () {
     testWidgets(
-      'accepts dropped extensionless keystore file and navigates to decrypt',
+      'toggles 12/24 words, renders readable SeedGrid, and enables Continue '
+      'only when both backup checkboxes are checked',
       (WidgetTester tester) async {
         _configureDesktopViewport(tester);
 
         await tester.pumpWidget(
           _buildDesktopApp(
-            ImportWalletSeedChoiceScreen(clearAddressesBox: () async {}),
+            const NewWalletSeedChoiceScreen(),
+            theme: AppTheme.lightTheme,
           ),
+        );
+
+        expect(find.text('This is your 12 words seed'), findsOneWidget);
+        expect(find.byType(SeedGrid), findsOneWidget);
+
+        SyriusGradientButton continueBtn() =>
+            tester.widget<SyriusGradientButton>(
+              find.byKey(const Key('new_wallet_seed_continue_button')),
+            );
+
+        expect(continueBtn().onPressed, isNull);
+
+        await tester.tap(find.text('24 words'));
+        await tester.pump();
+        expect(find.text('This is your 24 words seed'), findsOneWidget);
+
+        final Finder checkboxes = find.byType(Checkbox);
+        await tester.tap(checkboxes.at(0));
+        await tester.pump();
+        expect(continueBtn().onPressed, isNull);
+
+        await tester.tap(checkboxes.at(1));
+        await tester.pump();
+        expect(continueBtn().onPressed, isNotNull);
+      },
+    );
+  });
+
+  group('ImportWalletSeedChoiceScreen & ImportWalletDecryptScreen', () {
+    testWidgets(
+      'accepts dropped extensionless keystore file, supports clearing, and '
+      'navigates to decrypt',
+      (WidgetTester tester) async {
+        _configureDesktopViewport(tester);
+
+        await tester.pumpWidget(
+          _buildDesktopApp(const ImportWalletSeedChoiceScreen()),
         );
 
         expect(find.text('Import your wallet'), findsOneWidget);
 
-        // Continue button starts disabled.
-        final OnboardingButton initialContinue = tester
-            .widgetList<OnboardingButton>(find.byType(OnboardingButton))
-            .last;
-        expect(initialContinue.onPressed, isNull);
+        SyriusGradientButton continueBtn() =>
+            tester.widget<SyriusGradientButton>(
+              find.byKey(const Key('import_wallet_continue_button')),
+            );
+
+        expect(continueBtn().onPressed, isNull);
 
         // Drop an extensionless keystore file (Issue #136 / PR #154).
         final DropTarget dropTarget = tester.widget<DropTarget>(
@@ -110,16 +194,104 @@ void main() {
         await tester.pump();
 
         expect(find.text('/home/user/znn_keystore'), findsOneWidget);
-        final OnboardingButton enabledContinue = tester
-            .widgetList<OnboardingButton>(find.byType(OnboardingButton))
-            .last;
-        expect(enabledContinue.onPressed, isNotNull);
+        expect(continueBtn().onPressed, isNotNull);
 
-        await tester.tap(find.text('Continue'));
+        // Clearing the file returns Continue to disabled.
+        await tester.tap(find.byIcon(Icons.close_rounded));
+        await tester.pump();
+        expect(continueBtn().onPressed, isNull);
+
+        // Re-drop and continue to decrypt.
+        dropTarget.onDragDone!(
+          DropDoneDetails(
+            files: <DropItem>[DropItemFile('/home/user/znn_keystore')],
+            localPosition: Offset.zero,
+            globalPosition: Offset.zero,
+          ),
+        );
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const Key('import_wallet_continue_button')),
+        );
         await tester.pumpAndSettle();
 
         expect(find.byType(ImportWalletDecryptScreen), findsOneWidget);
         expect(find.text('Unlock your Seed Vault'), findsOneWidget);
+        expect(find.text('znn_keystore'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'auto-switches to 24 words when pasting a 24-word mnemonic and validates '
+      'inline before navigating to password step',
+      (WidgetTester tester) async {
+        _configureDesktopViewport(tester);
+
+        final String mnemonic24 = Mnemonic.generateMnemonic(256);
+
+        await tester.pumpWidget(
+          _buildDesktopApp(const ImportWalletSeedChoiceScreen()),
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('import_seed_text_field')),
+          mnemonic24,
+        );
+        await tester.pump();
+
+        expect(find.text('24 of 24'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('import_wallet_continue_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ImportWalletPasswordScreen), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'shows inline mnemonic error and pops cleanly via Back in light theme',
+      (WidgetTester tester) async {
+        _configureDesktopViewport(tester);
+
+        await tester.pumpWidget(
+          _buildDesktopApp(
+            const AccessWalletScreen(),
+            theme: AppTheme.lightTheme,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Import wallet'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ImportWalletSeedChoiceScreen), findsOneWidget);
+        expect(
+          find.text(
+            'Any file name. It is accepted if it decrypts as a Syrius keyfile.',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('import_seed_text_field')),
+          'alpha bravo charlie delta echo foxtrot golf hotel india juliet '
+          'kilo lima',
+        );
+        await tester.pump();
+        expect(find.text('12 of 12'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('import_wallet_continue_button')),
+        );
+        await tester.pump();
+        expect(find.text('Mnemonic is not valid'), findsOneWidget);
+
+        await tester.tap(find.text('Back'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AccessWalletScreen), findsOneWidget);
       },
     );
 
@@ -463,7 +635,7 @@ void main() {
   group('Onboarding password screens', () {
     testWidgets(
       'NewWalletPasswordScreen enables Confirm password only for strong '
-      'matching passwords',
+      'matching passwords and offers optional wallet name',
       (WidgetTester tester) async {
         _configureDesktopViewport(tester);
 
@@ -473,9 +645,15 @@ void main() {
           ),
         );
 
-        OnboardingButton confirmButton() => tester
-            .widgetList<OnboardingButton>(find.byType(OnboardingButton))
-            .last;
+        expect(
+          find.byKey(const Key('onboarding_wallet_name_field')),
+          findsOneWidget,
+        );
+
+        SyriusGradientButton confirmButton() =>
+            tester.widget<SyriusGradientButton>(
+              find.byKey(const Key('onboarding_password_confirm_button')),
+            );
 
         expect(confirmButton().onPressed, isNull);
 
@@ -499,8 +677,8 @@ void main() {
 
   group('NewWalletConfirmSeedScreen', () {
     testWidgets(
-      'resets missing words on failed verify and enables Continue on exact '
-      'match',
+      'validates each position immediately and enables Continue only once all '
+      'words match',
       (WidgetTester tester) async {
         _configureDesktopViewport(tester);
 
@@ -526,31 +704,42 @@ void main() {
         );
 
         expect(find.text('Confirm your seed'), findsOneWidget);
-        expect(find.text('Verify'), findsOneWidget);
+        expect(find.text('0 of 2 done.'), findsOneWidget);
 
-        // Verify with empty missing slots stays on Verify.
-        await tester.tap(find.text('Verify'));
-        await tester.pump();
-        expect(find.text('Verify'), findsOneWidget);
-        expect(find.text('Continue'), findsNothing);
+        SyriusGradientButton continueBtn() =>
+            tester.widget<SyriusGradientButton>(
+              find.byKey(const Key('seed_quiz_continue_button')),
+            );
 
-        // Drop the correct words into slots 0 and 1.
+        expect(continueBtn().onPressed, isNull);
+
+        // Wrong answer keeps Continue disabled and shows error.
         final List<DragTarget<String>> targets = tester
             .widgetList<DragTarget<String>>(find.byType(DragTarget<String>))
             .toList();
         targets[0].onAcceptWithDetails!(
+          DragTargetDetails<String>(data: 'charlie', offset: Offset.zero),
+        );
+        await tester.pump();
+        expect(continueBtn().onPressed, isNull);
+        expect(find.text('Mnemonic is not valid'), findsOneWidget);
+
+        // Correct answers verify immediately and enable Continue.
+        targets[0].onAcceptWithDetails!(
           DragTargetDetails<String>(data: 'alpha', offset: Offset.zero),
         );
+        await tester.pump();
+        expect(find.text('1 of 2 done.'), findsOneWidget);
+        expect(continueBtn().onPressed, isNull);
+
         targets[1].onAcceptWithDetails!(
           DragTargetDetails<String>(data: 'bravo', offset: Offset.zero),
         );
         await tester.pump();
+        expect(find.text('2 of 2 done.'), findsOneWidget);
+        expect(continueBtn().onPressed, isNotNull);
 
-        await tester.tap(find.text('Verify'));
-        await tester.pump();
-
-        expect(find.text('Continue'), findsOneWidget);
-        await tester.tap(find.text('Continue'));
+        await tester.tap(find.byKey(const Key('seed_quiz_continue_button')));
         await tester.pumpAndSettle();
 
         expect(find.byType(NewWalletPasswordScreen), findsOneWidget);
@@ -560,7 +749,7 @@ void main() {
 
   group('CreateKeyStoreScreen & CreateLedgerWalletScreen', () {
     testWidgets(
-      'CreateKeyStoreScreen transitions from loading to node management step '
+      'CreateKeyStoreScreen transitions from loading to injected node builder '
       'to WalletSuccessScreen',
       (WidgetTester tester) async {
         _configureDesktopViewport(tester);
@@ -568,6 +757,7 @@ void main() {
         final _MockKeyStoreWalletFile walletFile = _MockKeyStoreWalletFile();
         final KeyStoreFileBloc bloc = KeyStoreFileBloc(
           createKeyStoreWalletFile: (_, _) async {},
+          clearCachedAddresses: () async {},
           initWalletAfterDecryption: (_) async {},
           getWalletFile: () => walletFile,
         );
@@ -606,8 +796,8 @@ void main() {
           await tester.pump(const Duration(milliseconds: 300));
 
           expect(find.byType(WalletSuccessScreen), findsOneWidget);
-          expect(find.text("You're all set"), findsOneWidget);
-          expect(find.text('Access wallet'), findsOneWidget);
+          expect(find.text('Your wallet is ready'), findsOneWidget);
+          expect(find.text('Open wallet'), findsOneWidget);
         } finally {
           await bloc.close();
         }
@@ -615,13 +805,72 @@ void main() {
     );
 
     testWidgets(
-      'CreateLedgerWalletScreen renders error widget when creation fails',
+      'CreateKeyStoreScreen proceeds directly to WalletSuccessScreen when no '
+      'nodeManagementBuilder is injected',
+      (WidgetTester tester) async {
+        _configureDesktopViewport(tester);
+        final String? prevNode = kCurrentNode;
+        final String? prevSelectedAddress = kSelectedAddress;
+        addTearDown(() {
+          kCurrentNode = prevNode;
+          kSelectedAddress = prevSelectedAddress;
+        });
+        kSelectedAddress = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+
+        final _MockKeyStoreWalletFile walletFile = _MockKeyStoreWalletFile();
+        final KeyStoreFileBloc bloc = KeyStoreFileBloc(
+          createKeyStoreWalletFile: (_, _) async {},
+          clearCachedAddresses: () async {},
+          initWalletAfterDecryption: (_) async {},
+          getWalletFile: () => walletFile,
+        );
+
+        try {
+          await tester.pumpWidget(
+            _buildDesktopApp(
+              CreateKeyStoreScreen(
+                'seed',
+                'StrongPass1!',
+                keyStoreFileBloc: bloc,
+                steps: const <String>['Seed or file', 'Password', 'Ready'],
+              ),
+            ),
+          );
+
+          bloc.add(
+            const KeyStoreFileCreateRequested(
+              mnemonic: 'seed',
+              password: 'StrongPass1!',
+            ),
+          );
+          await tester.pump();
+          await tester.pumpAndSettle();
+
+          expect(find.byType(WalletSuccessScreen), findsOneWidget);
+          expect(find.byType(SyriusGlassCard), findsOneWidget);
+          expect(find.text('Seed or file'), findsOneWidget);
+          expect(find.text('Your wallet is ready'), findsOneWidget);
+          expect(
+            find.text('z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq'),
+            findsOneWidget,
+          );
+          expect(find.text('Open wallet'), findsOneWidget);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'CreateLedgerWalletScreen renders error widget with Retry and Go back '
+      'when creation fails',
       (WidgetTester tester) async {
         _configureDesktopViewport(tester);
 
         final LedgerWalletFileBloc bloc = LedgerWalletFileBloc(
           createLedgerWalletFile: (_, _, {String? walletName}) =>
               Future<void>.error(Exception('ledger init failed')),
+          clearCachedAddresses: () async {},
           initWalletAfterDecryption: (_) async {},
           getWalletFile: () => null,
         );
@@ -649,6 +898,8 @@ void main() {
 
           expect(find.byType(SyriusErrorWidget), findsOneWidget);
           expect(find.textContaining('ledger init failed'), findsOneWidget);
+          expect(find.text('Retry'), findsOneWidget);
+          expect(find.text('Go back'), findsOneWidget);
         } finally {
           await bloc.close();
         }
@@ -687,7 +938,6 @@ void main() {
 
         final HardwareWalletDeviceBloc bloc = HardwareWalletDeviceBloc(
           walletManagers: <WalletManager>[manager],
-          clearAddressesBox: () async {},
           sendNotification: (_) async {},
         );
 
@@ -698,10 +948,18 @@ void main() {
                 deviceBloc: bloc,
                 showNotificationBanner: false,
               ),
+              theme: AppTheme.lightTheme,
             ),
           );
 
           expect(find.text('Choose your device'), findsOneWidget);
+          expect(find.text('Device'), findsOneWidget);
+          expect(
+            find.text(
+              'Connect your device over USB and scan to verify address 1.',
+            ),
+            findsOneWidget,
+          );
 
           await tester.tap(find.text('Scan devices'));
           await tester.pumpAndSettle();
@@ -714,9 +972,10 @@ void main() {
 
           expect(find.text(testAddress.toString()), findsOneWidget);
 
-          final OnboardingButton continueButton = tester
-              .widgetList<OnboardingButton>(find.byType(OnboardingButton))
-              .last;
+          final SyriusGradientButton continueButton = tester
+              .widget<SyriusGradientButton>(
+                find.byKey(const Key('hardware_device_continue_button')),
+              );
           expect(continueButton.onPressed, isNotNull);
         } finally {
           await tester.runAsync(bloc.close);

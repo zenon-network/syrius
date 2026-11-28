@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -9,6 +10,7 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/functions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -230,13 +232,25 @@ class SettingsSecurityBloc
     }
   }
 
+  /// Canonical domain-separated UTF-8 payload matching WalletConnect
+  /// (`NoMService.encodeSignedMessagePayload`):
+  /// `utf8("\x19Zenon Signed Message:\n<byteLength>\n") + utf8(message)`.
+  static Uint8List encodeSignedMessagePayload(String message) {
+    final List<int> messageBytes = utf8.encode(message);
+    final List<int> prefixBytes = utf8.encode(
+      '${NoMService.signedMessagePrefix}${messageBytes.length}\n',
+    );
+    return Uint8List.fromList(<int>[...prefixBytes, ...messageBytes]);
+  }
+
   FutureOr<void> _onSignMessageRequested(
     SettingsSecuritySignMessageRequested event,
     Emitter<SettingsSecurityState> emit,
   ) async {
     emit(state.copyWith(isSigningMessage: true));
     try {
-      final Signature signature = await _signBytes(event.message.codeUnits);
+      final Uint8List payload = encodeSignedMessagePayload(event.message);
+      final Signature signature = await _signBytes(payload);
       emit(
         state.copyWith(
           isSigningMessage: false,
@@ -257,11 +271,28 @@ class SettingsSecurityBloc
   ) async {
     emit(state.copyWith(isVerifyingMessage: true));
     try {
-      final bool verified = await _verifySignature(
-        FormatUtils.decodeHexString(event.signature),
-        Uint8List.fromList(event.message.codeUnits),
-        FormatUtils.decodeHexString(event.publicKey),
+      final List<int> signatureBytes = FormatUtils.decodeHexString(
+        event.signature,
       );
+      final List<int> publicKeyBytes = FormatUtils.decodeHexString(
+        event.publicKey,
+      );
+      final Uint8List canonicalPayload = encodeSignedMessagePayload(
+        event.message,
+      );
+      bool verified = await _verifySignature(
+        signatureBytes,
+        canonicalPayload,
+        publicKeyBytes,
+      );
+      if (!verified) {
+        // Fallback for legacy unprefixed UTF-8 signatures.
+        verified = await _verifySignature(
+          signatureBytes,
+          Uint8List.fromList(utf8.encode(event.message)),
+          publicKeyBytes,
+        );
+      }
       if (!verified) {
         throw SyriusException(event.invalidMessage);
       }

@@ -225,12 +225,11 @@ def proj_all_tags_satisfied(+p: ProjectView) -> Bool:
     case ProjView{st, own, hnv, hav}:
       Bool.and(own, Bool.and(status_is_active(st), Bool.and(hnv, hav)))
 
+# All accounts (both Pillar and non-Pillar) see every Accelerator project
+# status regardless of ownership (read-only visibility; voting itself stays
+# strictly gated by can_submit_vote and non_pillar_never_votes).
 def is_visible_project(+has_pillar: Bool, +status: ProjectStatus, +is_owner: Bool) -> Bool:
-  match has_pillar:
-    case True{}:
-      True{}
-    case False{}:
-      Bool.or(status_is_active(status), is_owner)
+  True{}
 
 def strip_pillar_tags(+has_pillar: Bool, +tags: FilterTags) -> FilterTags:
   match has_pillar:

@@ -98,6 +98,40 @@ void main() {
     );
 
     blocTest<KeyStoreFileBloc, KeyStoreFileState>(
+      'passes optional walletName to createNamedKeyStoreWalletFile and clears '
+      'cached addresses before init',
+      build: () {
+        String? capturedName;
+        int clearCalls = 0;
+        return KeyStoreFileBloc(
+          createNamedKeyStoreWalletFile:
+              (String mnemonic, String password, {String? name}) async {
+                capturedName = name;
+              },
+          clearCachedAddresses: () async {
+            clearCalls += 1;
+          },
+          initWalletAfterDecryption: (_) async {
+            expect(capturedName, 'Main');
+            expect(clearCalls, 1);
+          },
+          getWalletFile: () => walletFile,
+        );
+      },
+      act: (KeyStoreFileBloc bloc) => bloc.add(
+        const KeyStoreFileCreateRequested(
+          mnemonic: 'seed words',
+          password: 'StrongPass1!',
+          walletName: '  Main  ',
+        ),
+      ),
+      expect: () => <KeyStoreFileState>[
+        const KeyStoreFileLoading(),
+        KeyStoreFileSuccess(walletFile: walletFile),
+      ],
+    );
+
+    blocTest<KeyStoreFileBloc, KeyStoreFileState>(
       'emits [loading, failure] when wallet file is not a KeyStoreWalletFile',
       build: () => KeyStoreFileBloc(
         createKeyStoreWalletFile: (_, _) async {},
@@ -188,7 +222,6 @@ void main() {
     late _MockWalletManager walletManager;
     late _MockLedgerWallet ledgerWallet;
     late _MockLedgerWalletAccount ledgerAccount;
-    late int clearBoxCalls;
     late List<WalletNotification> notifications;
     final _FakeWalletDefinition device1 = _FakeWalletDefinition(
       walletId: 'usb-1',
@@ -198,7 +231,6 @@ void main() {
     HardwareWalletDeviceBloc buildBloc() {
       return HardwareWalletDeviceBloc(
         walletManagers: <WalletManager>[walletManager],
-        clearAddressesBox: () async => clearBoxCalls += 1,
         sendNotification: (WalletNotification n) async => notifications.add(n),
       );
     }
@@ -207,7 +239,6 @@ void main() {
       walletManager = _MockWalletManager();
       ledgerWallet = _MockLedgerWallet();
       ledgerAccount = _MockLedgerWalletAccount();
-      clearBoxCalls = 0;
       notifications = <WalletNotification>[];
 
       when(
@@ -228,13 +259,14 @@ void main() {
       when(() => ledgerWallet.disconnect()).thenAnswer((_) async {});
     });
 
-    test('HardwareWalletDeviceInitialized clears addresses box', () async {
+    test('HardwareWalletDeviceInitialized preserves cached addresses and keeps '
+        'initial state untouched', () async {
       final HardwareWalletDeviceBloc bloc = buildBloc()
         ..add(const HardwareWalletDeviceInitialized());
       addTearDown(bloc.close);
 
       await Future<void>.delayed(Duration.zero);
-      expect(clearBoxCalls, 1);
+      expect(bloc.state, const HardwareWalletDeviceState());
     });
 
     blocTest<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(

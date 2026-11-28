@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pillars/utils/pillar_rules_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/create_pillar_stepper/widgets/pillar_reward_sliders.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
 /// Reward distribution step for updating a pillar.
 class PillarUpdateRewardsStep extends StatelessWidget {
@@ -29,83 +27,38 @@ class PillarUpdateRewardsStep extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        ValueListenableBuilder<double>(
-          valueListenable: momentumRewardPercentage,
-          builder: (_, double value, _) => Column(
-            children: <Widget>[
-              CustomSlider(
-                description: context.l10n.percentageOfMomentumRewards,
-                descriptionPosition: SliderDescriptionPosition.top,
-                startValue: value,
-                min: kMinPillarRewardPercentage.toDouble(),
-                maxValue: kMaxPillarRewardPercentage.toDouble(),
-                callback: (double newValue) {
-                  momentumRewardPercentage.value = newValue;
-                },
-              ),
-              _RewardSplitLabels(percentage: value),
-            ],
+        Text(
+          context.l10n.rewardSharing,
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            color: tokens.textPrimary,
           ),
         ),
-        kVerticalSpacing,
-        ValueListenableBuilder<double>(
-          valueListenable: delegateRewardPercentage,
-          builder: (_, double value, _) => Column(
-            children: <Widget>[
-              CustomSlider(
-                description: context.l10n.percentageDelegationRewardsGiven,
-                descriptionPosition: SliderDescriptionPosition.top,
-                startValue: value,
-                min: kMinPillarRewardPercentage.toDouble(),
-                maxValue: kMaxPillarRewardPercentage.toDouble(),
-                callback: (double newValue) {
-                  delegateRewardPercentage.value = newValue;
-                },
-              ),
-              _RewardSplitLabels(percentage: value),
-            ],
-          ),
+        const SizedBox(height: 16),
+        PillarRewardSliders(
+          delegateRewardPercentage: delegateRewardPercentage,
+          momentumRewardPercentage: momentumRewardPercentage,
         ),
-        kVerticalSpacing,
+        const SizedBox(height: 22),
         Row(
           children: <Widget>[
-            OutlinedButton(
+            SyriusPillButton(
+              label: context.l10n.back,
+              height: 38,
               onPressed: onBackPressed,
-              child: Text(context.l10n.goBack),
             ),
-            kHorizontalGap25,
-            OutlinedButton(
+            const SizedBox(width: 10),
+            SyriusGradientButton(
+              label: context.l10n.next,
+              height: 38,
               onPressed: onNextPressed,
-              child: Text(context.l10n.next),
             ),
           ],
-        ),
-      ],
-    );
-  }
-}
-
-class _RewardSplitLabels extends StatelessWidget {
-  const _RewardSplitLabels({required this.percentage});
-
-  final double percentage;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: <Widget>[
-        Text(
-          context.l10n.pillarsWithNumber(
-            computeOwnerRewardPercentage(percentage.toInt()),
-          ),
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
-        Text(
-          context.l10n.delegators(percentage.toInt()),
-          style: Theme.of(context).textTheme.titleSmall,
         ),
       ],
     );

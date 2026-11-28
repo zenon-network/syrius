@@ -11,23 +11,68 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-/// Displays a token-branded QR code with actions to share or save it as PNG.
+/// Displays a token-branded QR code with optional actions to share or save as
+/// PNG.
 class ReceiveQrImage extends StatelessWidget {
   /// Creates a [ReceiveQrImage].
   const ReceiveQrImage({
     required this._data,
     required this._tokenStandard,
     this._size = 200,
+    this._foregroundColor,
+    this._showLegacyActions = true,
     super.key,
   });
+
+  /// Default dark ink color used when rendering QR modules on a white quiet
+  /// zone so codes remain scannable in both dark and light themes.
+  static const Color defaultLightSurfaceInk = Color(0xFF0F1110);
 
   final String _data;
   final double _size;
   final TokenStandard _tokenStandard;
+  final Color? _foregroundColor;
+  final bool _showLegacyActions;
 
-  PrettyQrDecorationImage get _decorationImage => PrettyQrDecorationImage(
+  /// Renders [data] as a high-contrast PNG byte buffer suitable for saving or
+  /// sharing.
+  static Future<Uint8List?> renderPngBytes({
+    required String data,
+    required TokenStandard tokenStandard,
+    int size = 512,
+    Color foregroundColor = defaultLightSurfaceInk,
+    Color backgroundColor = Colors.white,
+  }) async {
+    try {
+      final QrImage qrImage = QrImage(
+        QrCode.fromData(
+          data: data,
+          errorCorrectLevel: QrErrorCorrectLevel.H,
+        ),
+      );
+      final PrettyQrDecoration decoration = PrettyQrDecoration(
+        background: backgroundColor,
+        shape: PrettyQrSmoothSymbol(
+          color: foregroundColor,
+          roundFactor: 0,
+        ),
+        image: _buildDecorationImage(tokenStandard),
+      );
+      final ByteData? bytes = await qrImage.toImageAsBytes(
+        size: size,
+        decoration: decoration,
+      );
+      return bytes?.buffer.asUint8List();
+    } on Object {
+      return null;
+    }
+  }
+
+  static PrettyQrDecorationImage _buildDecorationImage(
+    TokenStandard tokenStandard,
+  ) => PrettyQrDecorationImage(
     colorFilter: ColorFilter.mode(
-      ColorUtils.getTokenColor(_tokenStandard),
+      ColorUtils.getTokenColor(tokenStandard),
       BlendMode.srcIn,
     ),
     image: const AssetImage(
@@ -42,8 +87,11 @@ class ReceiveQrImage extends StatelessWidget {
     PrettyQrDecoration? qrDecoration;
     QrImage? qrImage;
 
-    // onSurface is a color that ensures a strong contrast
-    final Color qrCodeColor = Theme.of(context).colorScheme.onSurface;
+    final Color qrCodeColor =
+        _foregroundColor ??
+        (_showLegacyActions
+            ? Theme.of(context).colorScheme.onSurface
+            : defaultLightSurfaceInk);
 
     try {
       qrImage = QrImage(
@@ -58,7 +106,7 @@ class ReceiveQrImage extends StatelessWidget {
           color: qrCodeColor,
           roundFactor: 0,
         ),
-        image: _decorationImage,
+        image: _buildDecorationImage(_tokenStandard),
       );
 
       qrWidget = PrettyQrView(
@@ -87,15 +135,21 @@ class ReceiveQrImage extends StatelessWidget {
       );
     }
 
+    final Widget qrBox = Tooltip(
+      message: _data,
+      child: SizedBox.square(
+        dimension: _size,
+        child: qrWidget,
+      ),
+    );
+
+    if (!_showLegacyActions) {
+      return qrBox;
+    }
+
     return Column(
       children: <Widget>[
-        Tooltip(
-          message: _data,
-          child: SizedBox.square(
-            dimension: _size,
-            child: qrWidget,
-          ),
-        ),
+        qrBox,
         kVerticalGap16,
         if (qrDecoration != null && qrImage != null)
           Row(

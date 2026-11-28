@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -103,10 +106,12 @@ class _View extends StatefulWidget {
 }
 
 class _ViewState extends State<_View> {
+  static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
+
   SelectedAddressNotifier? _addressNotifier;
   String? _lastSelectedAddress;
   late final TextEditingController _searchController;
-  _AzSegment _segment = _AzSegment.all;
+  _AzSegment _segment = _AzSegment.voting;
   bool _newestFirst = true;
 
   @override
@@ -184,6 +189,28 @@ class _ViewState extends State<_View> {
     _refreshBalance();
   }
 
+  static String _formatAmount(BigInt raw) {
+    final String plain = raw.addDecimals(coinDecimals);
+    final double? parsed = double.tryParse(plain);
+    return parsed != null ? _amountFormat.format(parsed) : plain;
+  }
+
+  static bool _projectNeedsPillarVote(
+    Project project,
+    Set<Hash> votedProjectIds,
+    Set<Hash> votedPhaseIds,
+  ) {
+    if (project.status == AcceleratorProjectStatus.voting &&
+        !votedProjectIds.contains(project.id)) {
+      return true;
+    }
+    return project.phases.any(
+      (Phase phase) =>
+          phase.status == AcceleratorProjectStatus.voting &&
+          !votedPhaseIds.contains(phase.id),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return BlocConsumer<AcceleratorPillarBloc, AcceleratorPillarState>(
@@ -210,18 +237,31 @@ class _ViewState extends State<_View> {
     int? activePillarCount,
   ) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final AppUiPreferencesNotifier? uiPrefs =
+        Provider.of<AppUiPreferencesNotifier?>(context);
+    final bool showPillarMode =
+        pillarInfo != null &&
+        (uiPrefs?.pillarMode ?? FeatureDisplayMode.auto) !=
+            FeatureDisplayMode.off;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _buildTopSummaryBar(context, tokens, pillarInfo),
-        const SizedBox(height: 16),
+        _buildTopSummaryBar(
+          context,
+          tokens,
+          uiPrefs: uiPrefs,
+          showPillarMode: showPillarMode,
+        ),
+        const SizedBox(height: 14),
         Expanded(
           child: _buildProjectsCard(
             context,
             tokens,
-            pillarInfo,
-            activePillarCount,
+            uiPrefs: uiPrefs,
+            pillarInfo: pillarInfo,
+            showPillarMode: showPillarMode,
+            activePillarCount: activePillarCount,
           ),
         ),
       ],
@@ -230,9 +270,12 @@ class _ViewState extends State<_View> {
 
   Widget _buildTopSummaryBar(
     BuildContext context,
-    SyriusThemeTokens tokens,
-    PillarInfo? pillarInfo,
-  ) {
+    SyriusThemeTokens tokens, {
+    required AppUiPreferencesNotifier? uiPrefs,
+    required bool showPillarMode,
+  }) {
+    final bool hideBalances = uiPrefs?.hideBalances ?? false;
+
     return SyriusCard(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
       child: Row(
@@ -242,12 +285,12 @@ class _ViewState extends State<_View> {
               String znnStr = '0';
               String qsrStr = '0';
               if (state is AcceleratorBalancePopulated) {
-                znnStr = state.accountInfo
-                    .getBalance(kZnnCoin.tokenStandard)
-                    .addDecimals(coinDecimals);
-                qsrStr = state.accountInfo
-                    .getBalance(kQsrCoin.tokenStandard)
-                    .addDecimals(coinDecimals);
+                znnStr = _formatAmount(
+                  state.accountInfo.getBalance(kZnnCoin.tokenStandard),
+                );
+                qsrStr = _formatAmount(
+                  state.accountInfo.getBalance(kQsrCoin.tokenStandard),
+                );
               }
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -261,32 +304,31 @@ class _ViewState extends State<_View> {
                   RichText(
                     text: TextSpan(
                       style: tokens.monoStyle(
-                        fontSize: 17,
+                        fontSize: 18,
                         fontWeight: FontWeight.w500,
                         color: tokens.textPrimary,
                       ),
                       children: <InlineSpan>[
-                        TextSpan(text: '$znnStr '),
+                        TextSpan(text: '${hideBalances ? '••••' : znnStr} '),
                         TextSpan(
                           text: kZnnCoin.symbol,
                           style: tokens.monoStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w600,
-                            color: tokens.znnGreen,
+                            color: tokens.znnInk,
                           ),
                         ),
                         TextSpan(
-                          text: ' · $qsrStr ',
+                          text: ' · ',
                           style: tokens.monoStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w500,
-                            color: tokens.textPrimary,
+                            color: tokens.textMuted,
                           ),
                         ),
+                        TextSpan(text: '${hideBalances ? '••••' : qsrStr} '),
                         TextSpan(
                           text: kQsrCoin.symbol,
                           style: tokens.monoStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                             color: tokens.qsrBlue,
                           ),
@@ -301,21 +343,34 @@ class _ViewState extends State<_View> {
           const SizedBox(width: 34),
           BlocBuilder<ProjectListBloc, ProjectListState>(
             builder: (_, ProjectListState projectState) {
-              final int votingCount = projectState.projects
-                  .where(
-                    (Project p) =>
-                        p.status == AcceleratorProjectStatus.voting ||
-                        (p.phases.isNotEmpty &&
-                            p.phases.last.status ==
-                                AcceleratorProjectStatus.voting),
-                  )
-                  .length;
+              final int count = showPillarMode
+                  ? projectState.projects
+                        .where(
+                          (Project p) => _projectNeedsPillarVote(
+                            p,
+                            projectState.votedProjectIds,
+                            projectState.votedPhaseIds,
+                          ),
+                        )
+                        .length
+                  : projectState.projects
+                        .where(
+                          (Project p) =>
+                              p.status == AcceleratorProjectStatus.voting ||
+                              p.phases.any(
+                                (Phase ph) =>
+                                    ph.status ==
+                                    AcceleratorProjectStatus.voting,
+                              ),
+                        )
+                        .length;
               return SyriusMetricBlock(
                 label: context.l10n.votingLabel,
-                value: '$votingCount',
-                valueSuffix: pillarInfo != null
+                value: '$count',
+                valueSuffix: showPillarMode
                     ? context.l10n.needYourPillar
                     : context.l10n.projects.toLowerCase(),
+                suffixColor: tokens.textSecondary,
               );
             },
           ),
@@ -344,7 +399,7 @@ class _ViewState extends State<_View> {
           SyriusGradientButton(
             label: context.l10n.createProject,
             icon: Icons.add,
-            height: 36,
+            height: 38,
             padding: const EdgeInsets.symmetric(horizontal: 18),
             onPressed: () {
               Navigator.push<void>(
@@ -370,17 +425,19 @@ class _ViewState extends State<_View> {
 
   Widget _buildProjectsCard(
     BuildContext context,
-    SyriusThemeTokens tokens,
-    PillarInfo? pillarInfo,
-    int? activePillarCount,
-  ) {
+    SyriusThemeTokens tokens, {
+    required AppUiPreferencesNotifier? uiPrefs,
+    required PillarInfo? pillarInfo,
+    required bool showPillarMode,
+    required int? activePillarCount,
+  }) {
     return SyriusCard(
       padding: EdgeInsets.zero,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 13, 16, 12),
             child: Row(
               children: <Widget>[
                 SyriusSegmentedControl<_AzSegment>(
@@ -407,57 +464,15 @@ class _ViewState extends State<_View> {
                     ),
                   ],
                 ),
-                if (pillarInfo != null) ...<Widget>[
-                  const SizedBox(width: 10),
-                  BlocBuilder<ProjectListBloc, ProjectListState>(
-                    builder: (BuildContext context, ProjectListState state) {
-                      return Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          _buildPillarFilterPill(
-                            context,
-                            tokens,
-                            label: context.l10n.needsVoting,
-                            selected: state.selectedTags.contains(
-                              AcceleratorProjectFilterTag.needsVoting,
-                            ),
-                            onTap: () => context.read<ProjectListBloc>().add(
-                              const ProjectListFilterTagToggled(
-                                tag: AcceleratorProjectFilterTag.needsVoting,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          _buildPillarFilterPill(
-                            context,
-                            tokens,
-                            label: context.l10n.alreadyVoted,
-                            selected: state.selectedTags.contains(
-                              AcceleratorProjectFilterTag.alreadyVoted,
-                            ),
-                            onTap: () => context.read<ProjectListBloc>().add(
-                              const ProjectListFilterTagToggled(
-                                tag: AcceleratorProjectFilterTag.alreadyVoted,
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                ],
                 const Spacer(),
-                SizedBox(
-                  width: 210,
-                  child: SyriusSearchField(
-                    controller: _searchController,
-                    hintText: context.l10n.searchPlaceholder,
-                    onChanged: (String value) {
-                      context.read<ProjectListBloc>().add(
-                        ProjectListSearchChanged(query: value),
-                      );
-                    },
-                  ),
+                SyriusSearchField(
+                  controller: _searchController,
+                  hintText: context.l10n.searchPlaceholder,
+                  onChanged: (String value) {
+                    context.read<ProjectListBloc>().add(
+                      ProjectListSearchChanged(query: value),
+                    );
+                  },
                 ),
                 const SizedBox(width: 8),
                 SyriusPillButton(
@@ -473,19 +488,10 @@ class _ViewState extends State<_View> {
                     );
                   },
                 ),
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: context.l10n.refresh,
-                  splashRadius: 16,
-                  iconSize: 16,
-                  color: tokens.textMuted,
-                  onPressed: _refreshAll,
-                  icon: const Icon(Icons.refresh),
-                ),
               ],
             ),
           ),
-          Divider(height: 1, color: tokens.border),
+          const SyriusDivider(),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
             child: Row(
@@ -493,7 +499,7 @@ class _ViewState extends State<_View> {
                 Expanded(
                   flex: 4,
                   child: Text(
-                    context.l10n.projects.toUpperCase(),
+                    context.l10n.project.toUpperCase(),
                     style: tokens.microLabelStyle(),
                   ),
                 ),
@@ -532,7 +538,7 @@ class _ViewState extends State<_View> {
               ],
             ),
           ),
-          Divider(height: 1, color: tokens.border),
+          const SyriusDivider(),
           Expanded(
             child: BlocBuilder<ProjectListBloc, ProjectListState>(
               builder: (BuildContext context, ProjectListState state) {
@@ -545,50 +551,19 @@ class _ViewState extends State<_View> {
                   ProjectListStatus.populated => _buildProjectsList(
                     context,
                     tokens,
-                    _filterBySegment(state.projects),
-                    pillarInfo,
-                    activePillarCount,
+                    uiPrefs: uiPrefs,
+                    projects: _filterBySegment(state.projects),
+                    votedProjectIds: state.votedProjectIds,
+                    votedPhaseIds: state.votedPhaseIds,
+                    pillarInfo: pillarInfo,
+                    showPillarMode: showPillarMode,
+                    activePillarCount: activePillarCount,
                   ),
                 };
               },
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildPillarFilterPill(
-    BuildContext context,
-    SyriusThemeTokens tokens, {
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(999),
-      child: Container(
-        height: 30,
-        padding: const EdgeInsets.symmetric(horizontal: 11),
-        decoration: BoxDecoration(
-          color: selected ? tokens.successSurface : tokens.surfaceSubtle,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected
-                ? tokens.znnGreen.withValues(alpha: 0.45)
-                : tokens.border,
-          ),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-            color: selected ? tokens.znnGreen : tokens.textSecondary,
-          ),
-        ),
       ),
     );
   }
@@ -600,8 +575,9 @@ class _ViewState extends State<_View> {
             .where(
               (Project p) =>
                   p.status == AcceleratorProjectStatus.voting ||
-                  (p.phases.isNotEmpty &&
-                      p.phases.last.status == AcceleratorProjectStatus.voting),
+                  p.phases.any(
+                    (Phase ph) => ph.status == AcceleratorProjectStatus.voting,
+                  ),
             )
             .toList(),
       _AzSegment.active =>
@@ -626,11 +602,15 @@ class _ViewState extends State<_View> {
 
   Widget _buildProjectsList(
     BuildContext context,
-    SyriusThemeTokens tokens,
-    List<Project> projects,
-    PillarInfo? pillarInfo,
-    int? activePillarCount,
-  ) {
+    SyriusThemeTokens tokens, {
+    required AppUiPreferencesNotifier? uiPrefs,
+    required List<Project> projects,
+    required Set<Hash> votedProjectIds,
+    required Set<Hash> votedPhaseIds,
+    required PillarInfo? pillarInfo,
+    required bool showPillarMode,
+    required int? activePillarCount,
+  }) {
     if (projects.isEmpty) {
       return SyriusEmptyState(message: context.l10n.noProjectsYet);
     }
@@ -642,25 +622,25 @@ class _ViewState extends State<_View> {
 
     return ListView.separated(
       itemCount: projects.length,
-      separatorBuilder: (_, _) => Divider(height: 1, color: tokens.border),
+      separatorBuilder: (_, _) => const SyriusDivider(),
       itemBuilder: (BuildContext context, int index) {
         final Project project = projects[index];
+        final bool needsVote =
+            showPillarMode &&
+            _projectNeedsPillarVote(project, votedProjectIds, votedPhaseIds);
         return _AcceleratorProjectRow(
           key: ValueKey<String>(project.id.toString()),
           project: project,
-          pillarInfo: pillarInfo,
+          uiPrefs: uiPrefs,
+          needsPillarVote: needsVote,
           quorumNeeded: quorumNeeded,
           onTap: () {
-            Navigator.push<void>(
-              context,
-              MaterialPageRoute<void>(
-                builder: (BuildContext context) => ProjectDetailsScreen(
-                  pillarInfo: pillarInfo,
-                  activePillarCount: activePillarCount,
-                  project: project,
-                  onStepperNotificationSeeMorePressed:
-                      widget._onStepperNotificationSeeMorePressed,
-                ),
+            unawaited(
+              _openProjectDetails(
+                context,
+                project: project,
+                pillarInfo: pillarInfo,
+                activePillarCount: activePillarCount,
               ),
             );
           },
@@ -668,45 +648,104 @@ class _ViewState extends State<_View> {
       },
     );
   }
+
+  Future<void> _openProjectDetails(
+    BuildContext context, {
+    required Project project,
+    required PillarInfo? pillarInfo,
+    required int? activePillarCount,
+  }) async {
+    await Navigator.push<void>(
+      context,
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 280),
+        reverseTransitionDuration: const Duration(milliseconds: 220),
+        pageBuilder: (_, _, _) => ProjectDetailsScreen(
+          pillarInfo: pillarInfo,
+          activePillarCount: activePillarCount,
+          project: project,
+          onStepperNotificationSeeMorePressed:
+              widget._onStepperNotificationSeeMorePressed,
+        ),
+        transitionsBuilder:
+            (
+              BuildContext context,
+              Animation<double> animation,
+              Animation<double> secondaryAnimation,
+              Widget child,
+            ) {
+              if (MediaQuery.disableAnimationsOf(context)) {
+                return child;
+              }
+              final CurvedAnimation curved = CurvedAnimation(
+                parent: animation,
+                curve: const Cubic(0.2, 0.8, 0.2, 1),
+              );
+              return FadeTransition(
+                opacity: curved,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.97, end: 1).animate(curved),
+                  child: child,
+                ),
+              );
+            },
+      ),
+    );
+  }
 }
 
 class _AcceleratorProjectRow extends StatelessWidget {
   const _AcceleratorProjectRow({
     required this.project,
-    required this.pillarInfo,
+    required this.uiPrefs,
+    required this.needsPillarVote,
     required this.quorumNeeded,
     required this.onTap,
     super.key,
   });
 
+  static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
+
   final Project project;
-  final PillarInfo? pillarInfo;
+  final AppUiPreferencesNotifier? uiPrefs;
+  final bool needsPillarVote;
   final int quorumNeeded;
   final VoidCallback onTap;
 
-  String _relativeAge(int timestampSeconds) {
+  String _formatAmount(BigInt raw) {
+    final String plain = raw.addDecimals(coinDecimals);
+    final double? parsed = double.tryParse(plain);
+    return parsed != null ? _amountFormat.format(parsed) : plain;
+  }
+
+  String _relativeAge(BuildContext context, int timestampSeconds) {
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final int diff = (nowSec - timestampSeconds).clamp(0, 1 << 30);
     if (diff < 3600) {
-      return '${(diff ~/ 60).clamp(1, 59)} m ago';
+      return context.l10n.minutesAgo((diff ~/ 60).clamp(1, 59));
     }
     if (diff < 86400) {
-      return '${diff ~/ 3600} h ago';
+      return context.l10n.hoursAgo(diff ~/ 3600);
     }
-    return '${diff ~/ 86400} d ago';
+    return context.l10n.daysAgo(diff ~/ 86400);
   }
 
   SyriusStatusBadge _statusBadge(BuildContext context) {
-    final bool needsPillarVote =
-        pillarInfo != null &&
-        (project.status == AcceleratorProjectStatus.voting ||
-            (project.phases.isNotEmpty &&
-                project.phases.last.status == AcceleratorProjectStatus.voting));
     if (needsPillarVote) {
       return SyriusStatusBadge(
         label: context.l10n.yourVote,
         tone: SyriusBadgeTone.warning,
         icon: Icons.how_to_vote_outlined,
+      );
+    }
+    final bool hasVotingPhase = project.phases.any(
+      (Phase p) => p.status == AcceleratorProjectStatus.voting,
+    );
+    if (hasVotingPhase && project.status == AcceleratorProjectStatus.active) {
+      return SyriusStatusBadge(
+        label: context.l10n.votingLabel,
+        tone: SyriusBadgeTone.info,
+        icon: Icons.schedule,
       );
     }
     return switch (project.status) {
@@ -741,9 +780,12 @@ class _AcceleratorProjectRow extends StatelessWidget {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final String ownerStr = project.owner.toString();
     final String ownerLabel =
-        kAddressLabelMap[ownerStr] ?? project.owner.toShortString();
+        uiPrefs?.contactLabelFor(ownerStr) ??
+        kAddressLabelMap[ownerStr] ??
+        project.owner.toShortString();
     final VoteBreakdown votes = project.voteBreakdown;
     final int abstain = (votes.total - votes.yes - votes.no).clamp(0, 1 << 20);
+    final bool reachedQuorum = votes.total >= quorumNeeded;
 
     return InkWell(
       onTap: onTap,
@@ -768,7 +810,7 @@ class _AcceleratorProjectRow extends StatelessWidget {
                   const SizedBox(height: 3),
                   Text(
                     'by $ownerLabel · '
-                    '${_relativeAge(project.creationTimestamp)}',
+                    '${_relativeAge(context, project.creationTimestamp)}',
                     overflow: TextOverflow.ellipsis,
                     style: tokens.monoStyle(
                       fontSize: 11.5,
@@ -784,7 +826,7 @@ class _AcceleratorProjectRow extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
                   Text(
-                    '${project.znnFundsNeeded.addDecimals(coinDecimals)} '
+                    '${_formatAmount(project.znnFundsNeeded)} '
                     '${kZnnCoin.symbol}',
                     style: tokens.monoStyle(
                       fontSize: 12.5,
@@ -794,7 +836,7 @@ class _AcceleratorProjectRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${project.qsrFundsNeeded.addDecimals(coinDecimals)} '
+                    '${_formatAmount(project.qsrFundsNeeded)} '
                     '${kQsrCoin.symbol}',
                     style: tokens.monoStyle(
                       fontSize: 12,
@@ -809,20 +851,21 @@ class _AcceleratorProjectRow extends StatelessWidget {
               flex: 3,
               child: Row(
                 children: <Widget>[
-                  Expanded(
-                    child: _VoteBreakdownBar(
-                      yes: votes.yes,
-                      no: votes.no,
-                      abstain: abstain,
-                      quorumNeeded: quorumNeeded,
-                    ),
+                  SyriusVoteBreakdownBar(
+                    yesCount: votes.yes,
+                    noCount: votes.no,
+                    abstainCount: abstain,
+                    width: 88,
                   ),
                   const SizedBox(width: 10),
-                  Text(
-                    '${votes.yes} · ${votes.no} · $abstain',
-                    style: tokens.monoStyle(
-                      fontSize: 11.5,
-                      color: tokens.textSecondary,
+                  Flexible(
+                    child: Text(
+                      '${votes.yes} · ${votes.no} · $abstain',
+                      overflow: TextOverflow.ellipsis,
+                      style: tokens.monoStyle(
+                        fontSize: 11.5,
+                        color: tokens.textSecondary,
+                      ),
                     ),
                   ),
                 ],
@@ -835,7 +878,9 @@ class _AcceleratorProjectRow extends StatelessWidget {
                 '${votes.total} of $quorumNeeded',
                 style: tokens.monoStyle(
                   fontSize: 12.5,
-                  color: tokens.textPrimary,
+                  color: reachedQuorum
+                      ? tokens.textPrimary
+                      : tokens.textSecondary,
                 ),
               ),
             ),
@@ -854,60 +899,6 @@ class _AcceleratorProjectRow extends StatelessWidget {
                 color: tokens.textMuted,
               ),
             ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _VoteBreakdownBar extends StatelessWidget {
-  const _VoteBreakdownBar({
-    required this.yes,
-    required this.no,
-    required this.abstain,
-    required this.quorumNeeded,
-  });
-
-  final int yes;
-  final int no;
-  final int abstain;
-  final int quorumNeeded;
-
-  @override
-  Widget build(BuildContext context) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
-    final int denom = (yes + no + abstain) > quorumNeeded
-        ? (yes + no + abstain)
-        : (quorumNeeded > 0 ? quorumNeeded : 1);
-    final int remaining = (denom - yes - no - abstain).clamp(0, denom);
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(999),
-      child: SizedBox(
-        height: 5,
-        child: Row(
-          children: <Widget>[
-            if (yes > 0)
-              Expanded(
-                flex: yes,
-                child: Container(color: tokens.znnGreen),
-              ),
-            if (no > 0)
-              Expanded(
-                flex: no,
-                child: Container(color: tokens.error),
-              ),
-            if (abstain > 0)
-              Expanded(
-                flex: abstain,
-                child: Container(color: tokens.textMuted),
-              ),
-            if (remaining > 0)
-              Expanded(
-                flex: remaining,
-                child: Container(color: tokens.border),
-              ),
           ],
         ),
       ),

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_modal.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_surface.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 
@@ -49,7 +50,8 @@ class QuickNavCommand {
   final String? address;
 }
 
-/// Opens the Ctrl+K Quick Navigation command palette matching Screen 05.
+/// Opens the top-aligned frosted Ctrl+K Quick Navigation command palette
+/// matching Screen 05 (`#home-goto`).
 Future<QuickNavCommand?> showSyriusQuickNavDialog({
   required BuildContext context,
   required List<QuickNavCommand> commands,
@@ -57,6 +59,8 @@ Future<QuickNavCommand?> showSyriusQuickNavDialog({
   return showSyriusBlurredDialog<QuickNavCommand>(
     context: context,
     maxWidth: 560,
+    alignment: Alignment.topCenter,
+    padding: const EdgeInsets.only(top: 120, left: 16, right: 16),
     builder: (BuildContext dialogContext) =>
         _QuickNavPalette(commands: commands),
   );
@@ -134,6 +138,7 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final String query = _queryController.text.trim();
     final List<QuickNavCommand> items = _filtered;
     final int safeIndex = items.isEmpty
         ? 0
@@ -170,25 +175,13 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
         }
         return KeyEventResult.ignored;
       },
-      child: Container(
-        decoration: BoxDecoration(
-          color: tokens.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: tokens.border),
-          boxShadow: <BoxShadow>[
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.35),
-              blurRadius: 36,
-              offset: const Offset(0, 18),
-            ),
-          ],
-        ),
+      child: SyriusGlassCard(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 14, 10),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
               child: Row(
                 children: <Widget>[
                   Icon(Icons.search, size: 18, color: tokens.textMuted),
@@ -199,7 +192,7 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
                       focusNode: _inputFocusNode,
                       onChanged: (_) => setState(() => _selectedIndex = 0),
                       style: TextStyle(
-                        fontSize: 14.5,
+                        fontSize: 16,
                         color: tokens.textPrimary,
                       ),
                       decoration: InputDecoration(
@@ -208,14 +201,16 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                         filled: false,
+                        contentPadding: EdgeInsets.zero,
                         hintText: context.l10n.quickNavigationHint,
                         hintStyle: TextStyle(
-                          fontSize: 14,
+                          fontSize: 15,
                           color: tokens.textMuted,
                         ),
                       ),
                     ),
                   ),
+                  const SizedBox(width: 8),
                   _KeyCap(label: 'Esc', tokens: tokens),
                 ],
               ),
@@ -238,15 +233,12 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
                     )
                   : ListView(
                       shrinkWrap: true,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 10,
-                      ),
+                      padding: const EdgeInsets.all(6),
                       children: <Widget>[
                         for (final MapEntry<String, List<QuickNavCommand>> entry
                             in grouped.entries) ...<Widget>[
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+                            padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
                             child: Text(
                               entry.key.toUpperCase(),
                               style: tokens.microLabelStyle(),
@@ -259,6 +251,7 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
                                 final bool selected = itemIndex == safeIndex;
                                 return _CommandRow(
                                   command: cmd,
+                                  query: query,
                                   selected: selected,
                                   onHover: () => setState(
                                     () => _selectedIndex = itemIndex,
@@ -273,17 +266,45 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
             ),
             Divider(height: 1, color: tokens.border),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Row(
                 children: <Widget>[
-                  _FooterHint(keys: '↑↓', label: 'move', tokens: tokens),
-                  _FooterHint(keys: '↵', label: 'open', tokens: tokens),
-                  _FooterHint(keys: 'Ctrl 1–8', label: 'pages', tokens: tokens),
-                  _FooterHint(keys: 'Ctrl L', label: 'lock', tokens: tokens),
-                  _FooterHint(keys: 'Ctrl R', label: 'refresh', tokens: tokens),
+                  _FooterHint(
+                    keys: '↑↓',
+                    label: context.l10n.move,
+                    tokens: tokens,
+                  ),
+                  const SizedBox(width: 14),
+                  _FooterHint(
+                    keys: '↵',
+                    label: context.l10n.open,
+                    tokens: tokens,
+                  ),
+                  const Spacer(),
+                  Flexible(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        _FooterHint(
+                          keys: 'Ctrl 1–8',
+                          label: context.l10n.pagesLowercase,
+                          tokens: tokens,
+                        ),
+                        _FooterHint(
+                          keys: 'Ctrl L',
+                          label: context.l10n.lockLowercase,
+                          tokens: tokens,
+                        ),
+                        _FooterHint(
+                          keys: 'Ctrl R',
+                          label: context.l10n.refreshLowercase,
+                          tokens: tokens,
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -297,12 +318,14 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
 class _CommandRow extends StatelessWidget {
   const _CommandRow({
     required this.command,
+    required this.query,
     required this.selected,
     required this.onHover,
     required this.onTap,
   });
 
   final QuickNavCommand command;
+  final String query;
   final bool selected;
   final VoidCallback onHover;
   final VoidCallback onTap;
@@ -318,24 +341,21 @@ class _CommandRow extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
-            color: selected ? tokens.surfaceElevated : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+            color: selected ? tokens.surfaceLevel3 : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
           ),
           child: Row(
             children: <Widget>[
               Icon(
                 command.icon,
-                size: 16,
+                size: 15,
                 color: selected ? tokens.textPrimary : tokens.textSecondary,
               ),
               const SizedBox(width: 10),
-              Text(
-                command.title,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w500,
-                  color: tokens.textPrimary,
-                ),
+              _HighlightedMatchText(
+                text: command.title,
+                query: query,
+                tokens: tokens,
               ),
               if (command.subtitle != null) ...<Widget>[
                 const SizedBox(width: 8),
@@ -343,10 +363,14 @@ class _CommandRow extends StatelessWidget {
                   child: Text(
                     command.subtitle!,
                     overflow: TextOverflow.ellipsis,
-                    style: tokens.monoStyle(
-                      fontSize: 12,
-                      color: tokens.textMuted,
-                    ),
+                    style: command.address != null
+                        ? tokens.monoStyle(
+                            color: tokens.textSecondary,
+                          )
+                        : TextStyle(
+                            fontSize: 13,
+                            color: tokens.textSecondary,
+                          ),
                   ),
                 ),
               ] else
@@ -356,11 +380,58 @@ class _CommandRow extends StatelessWidget {
               if (command.trailingLabel != null)
                 Text(
                   command.trailingLabel!,
-                  style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: tokens.textSecondary,
+                  ),
                 ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _HighlightedMatchText extends StatelessWidget {
+  const _HighlightedMatchText({
+    required this.text,
+    required this.query,
+    required this.tokens,
+  });
+
+  final String text;
+  final String query;
+  final SyriusThemeTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextStyle baseStyle = TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w400,
+      color: tokens.textPrimary,
+    );
+    if (query.isEmpty) {
+      return Text(text, style: baseStyle);
+    }
+    final String lowerText = text.toLowerCase();
+    final String lowerQuery = query.toLowerCase();
+    final int matchIndex = lowerText.indexOf(lowerQuery);
+    if (matchIndex < 0) {
+      return Text(text, style: baseStyle);
+    }
+    final int matchEnd = matchIndex + query.length;
+    return Text.rich(
+      TextSpan(
+        style: baseStyle,
+        children: <InlineSpan>[
+          if (matchIndex > 0) TextSpan(text: text.substring(0, matchIndex)),
+          TextSpan(
+            text: text.substring(matchIndex, matchEnd),
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          if (matchEnd < text.length) TextSpan(text: text.substring(matchEnd)),
+        ],
       ),
     );
   }
@@ -375,15 +446,14 @@ class _KeyCap extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
       decoration: BoxDecoration(
-        color: tokens.surfaceSubtle,
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: BorderRadius.circular(4),
         border: Border.all(color: tokens.border),
       ),
       child: Text(
         label,
-        style: tokens.monoStyle(fontSize: 10.5, color: tokens.textSecondary),
+        style: tokens.monoStyle(fontSize: 11, color: tokens.textSecondary),
       ),
     );
   }
@@ -407,7 +477,7 @@ class _FooterHint extends StatelessWidget {
       children: <Widget>[
         _KeyCap(label: keys, tokens: tokens),
         const SizedBox(width: 5),
-        Text(label, style: TextStyle(fontSize: 11.5, color: tokens.textMuted)),
+        Text(label, style: TextStyle(fontSize: 12, color: tokens.textMuted)),
       ],
     );
   }
@@ -449,8 +519,8 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
     QuickNavCommand(
       id: 'page_nodes',
       category: context.l10n.pages,
-      title: context.l10n.nodes,
-      subtitle: '${context.l10n.pillars} · ${context.l10n.sentinels}',
+      title: context.l10n.delegation,
+      subtitle: context.l10n.nodes,
       icon: Icons.layers_outlined,
       shortcutHint: 'Ctrl 4',
       tab: Tabs.pillars,
@@ -492,14 +562,23 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.pages,
       title: context.l10n.settings,
       icon: Icons.settings_outlined,
+      shortcutHint: 'Ctrl ,',
       tab: Tabs.settings,
     ),
     QuickNavCommand(
       id: 'action_delegate',
       category: context.l10n.actionsLabel,
-      title: 'Delegate to a pillar',
+      title: context.l10n.delegateToPillar,
       icon: Icons.layers_outlined,
       tab: Tabs.pillars,
+    ),
+    QuickNavCommand(
+      id: 'action_delete_cache',
+      category: context.l10n.actionsLabel,
+      title: context.l10n.deleteCache,
+      subtitle: context.l10n.settings,
+      icon: Icons.delete_outline_rounded,
+      tab: Tabs.settings,
     ),
     QuickNavCommand(
       id: 'action_fuse',
@@ -513,6 +592,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.actionsLabel,
       title: context.l10n.hideBalances,
       icon: Icons.visibility_off_outlined,
+      shortcutHint: 'Ctrl H',
     ),
     QuickNavCommand(
       id: 'action_lock',
@@ -524,11 +604,10 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
     ),
   ];
 
-  // Add contacts & saved addresses for quick Send jump.
   for (final MapEntry<String, String> entry in contacts.entries) {
     final String addr = entry.key;
     final String shortAddr = addr.length > 14
-        ? '${addr.substring(0, 6)}...${addr.substring(addr.length - 4)}'
+        ? '${addr.substring(0, 6)}…${addr.substring(addr.length - 4)}'
         : addr;
     list.add(
       QuickNavCommand(
@@ -536,8 +615,8 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
         category: context.l10n.addresses,
         title: entry.value,
         subtitle: shortAddr,
-        icon: Icons.bookmark_border_rounded,
-        trailingLabel: 'Send to',
+        icon: Icons.menu_book_outlined,
+        trailingLabel: context.l10n.sendTo,
         tab: Tabs.transfer,
         address: addr,
       ),
@@ -549,7 +628,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
     }
     final String label = kAddressLabelMap[raw] ?? raw;
     final String shortAddr = raw.length > 14
-        ? '${raw.substring(0, 6)}...${raw.substring(raw.length - 4)}'
+        ? '${raw.substring(0, 6)}…${raw.substring(raw.length - 4)}'
         : raw;
     list.add(
       QuickNavCommand(
@@ -558,7 +637,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
         title: label,
         subtitle: shortAddr,
         icon: Icons.account_balance_wallet_outlined,
-        trailingLabel: 'Send to',
+        trailingLabel: context.l10n.sendTo,
         tab: Tabs.transfer,
         address: raw,
       ),

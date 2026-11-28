@@ -12,6 +12,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/widget_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -27,6 +28,9 @@ class InitUtils {
     _setAutoLockWalletTimeInterval();
     await WalletUtils.setWalletPath();
     await _setNumUnlockFailedAttempts();
+    if (sl.isRegistered<AppUiPreferencesNotifier>()) {
+      sl<AppUiPreferencesNotifier>().loadFromPrefs();
+    }
     await NodeUtils.setNode();
     _setChainId();
     await NodeUtils.loadDbNodes();

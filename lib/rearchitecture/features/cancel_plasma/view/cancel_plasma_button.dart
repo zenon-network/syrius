@@ -50,10 +50,10 @@ class CancelPlasmaButton extends StatelessWidget {
               }
             },
             builder: (BuildContext context, CancelPlasmaState state) {
-              return switch (state) {
-                CancelPlasmaLoading() => const SyriusLoadingWidget(size: 25),
-                _ => _buildButton(context),
-              };
+              return _buildButton(
+                context,
+                isLoading: state is CancelPlasmaLoading,
+              );
             },
           ),
         ],
@@ -61,35 +61,30 @@ class CancelPlasmaButton extends StatelessWidget {
     );
   }
 
-  OutlinedButton _buildButton(BuildContext context) {
-    return OutlinedButton.icon(
-      style: OutlinedButton.styleFrom(
-        iconColor: AppColors.errorColor,
-        side: const BorderSide(color: AppColors.errorColor),
-      ),
-      onPressed: () async {
-        final CancelPlasmaBloc cancelPlasmaBloc = context
-            .read<CancelPlasmaBloc>();
-        final bool? cancellationConfirmed = await showDialogWithNoAndYesOptions(
-          isBarrierDismissible: false,
-          context: context,
-          title: context.l10n.cancel,
-          description: context.l10n.cancelPlasmaConfirmation,
-        );
+  Widget _buildButton(BuildContext context, {required bool isLoading}) {
+    return SyriusPillButton(
+      label: context.l10n.cancel,
+      compact: true,
+      isLoading: isLoading,
+      onPressed: isLoading
+          ? null
+          : () async {
+              final CancelPlasmaBloc cancelPlasmaBloc = context
+                  .read<CancelPlasmaBloc>();
+              final bool? cancellationConfirmed =
+                  await showDialogWithNoAndYesOptions(
+                    isBarrierDismissible: false,
+                    context: context,
+                    title: context.l10n.cancel,
+                    description: context.l10n.cancelPlasmaConfirmation,
+                  );
 
-        if (cancellationConfirmed ?? false) {
-          cancelPlasmaBloc.add(
-            CancelPlasmaRequested(plasmaHash: plasmaHash),
-          );
-        }
-      },
-      label: Text(
-        context.l10n.cancel,
-        style: TextStyle(
-          color: context.newThemeData.textTheme.titleSmall!.color,
-        ),
-      ),
-      icon: const Icon(Icons.close),
+              if (cancellationConfirmed ?? false) {
+                cancelPlasmaBloc.add(
+                  CancelPlasmaRequested(plasmaHash: plasmaHash),
+                );
+              }
+            },
     );
   }
 }

@@ -139,24 +139,28 @@ law pillar_sees_all_statuses:
   for +is_owner: Bool
   {M.is_visible_project(True{}, status, is_owner) == True{} : Bool}
 
-# Law 16: Non-pillar ALWAYS sees Active projects and owned projects, and NEVER
-# sees non-owned Voting, Paid, Closed, or Completed projects.
+# Law 16: Non-pillar sees ALL project statuses (Voting, Active, Paid, Closed,
+# Completed) regardless of ownership, while NEVER being allowed to submit a
+# vote on any status.
 law non_pillar_visibility_exact:
   for +status: M.ProjectStatus
   for +is_owner: Bool
   {Bool.and(
     Bool.and(
-      M.is_visible_project(False{}, M.Active{}, is_owner),
-      M.is_visible_project(False{}, status, True{})
+      M.is_visible_project(False{}, status, is_owner),
+      Bool.not(M.can_submit_vote(None{}, status))
     ),
     Bool.and(
       Bool.and(
-        Bool.not(M.is_visible_project(False{}, M.Voting{}, False{})),
-        Bool.not(M.is_visible_project(False{}, M.Paid{}, False{}))
+        M.is_visible_project(False{}, M.Voting{}, False{}),
+        M.is_visible_project(False{}, M.Active{}, False{})
       ),
       Bool.and(
-        Bool.not(M.is_visible_project(False{}, M.Closed{}, False{})),
-        Bool.not(M.is_visible_project(False{}, M.Completed{}, False{}))
+        M.is_visible_project(False{}, M.Paid{}, False{}),
+        Bool.and(
+          M.is_visible_project(False{}, M.Closed{}, False{}),
+          M.is_visible_project(False{}, M.Completed{}, False{})
+        )
       )
     )
   ) == True{} : Bool}

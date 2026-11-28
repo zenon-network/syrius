@@ -38,3 +38,15 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
     unlockFailedTitle,
   ];
 }
+
+/// Switches the active wallet file selected on the lock screen (`#lock-pick`).
+final class WalletUnlockWalletSelected extends WalletUnlockEvent {
+  /// Creates a [WalletUnlockWalletSelected] event.
+  const WalletUnlockWalletSelected({required this.walletPath});
+
+  /// Filesystem path of the newly selected wallet file.
+  final String walletPath;
+
+  @override
+  List<Object?> get props => <Object?>[walletPath];
+}

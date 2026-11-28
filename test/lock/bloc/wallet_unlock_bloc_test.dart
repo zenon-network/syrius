@@ -505,5 +505,34 @@ void main() {
         expect(failedAttempts, 6);
       },
     );
+
+    blocTest<WalletUnlockBloc, WalletUnlockState>(
+      'switches active wallet and recomputes attempts on '
+      'WalletUnlockWalletSelected',
+      setUp: () {
+        failedAttempts = 2;
+      },
+      build: () => WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        getWalletPath: () => walletPath,
+        selectWalletPath: (String nextPath) async {
+          walletPath = nextPath;
+          failedAttempts = 0;
+        },
+        getNumFailedAttempts: () => failedAttempts,
+        saveNumFailedAttempts: (int value) async => failedAttempts = value,
+        getAutoEraseWalletLimit: () => autoEraseLimit,
+      ),
+      act: (WalletUnlockBloc bloc) => bloc.add(
+        const WalletUnlockWalletSelected(walletPath: '/tmp/second-wallet'),
+      ),
+      expect: () => const <WalletUnlockState>[
+        WalletUnlockState(remainingAttempts: 3, nonce: 1),
+      ],
+      verify: (_) {
+        expect(walletPath, '/tmp/second-wallet');
+      },
+    );
   });
 }

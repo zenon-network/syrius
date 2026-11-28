@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -30,17 +31,21 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
 
   bool _showFuseDrawer = false;
   bool _otherAddressesExpanded = false;
+  bool _editingCustomBeneficiary = false;
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _beneficiaryController = TextEditingController();
   final Set<Hash> _selectedFusionIds = <Hash>{};
+  final Set<Hash> _collapsingFusionIds = <Hash>{};
   bool _fusing = false;
   bool _batchCancelling = false;
   Timer? _unlockRefreshTimer;
   int? _scheduledUnlockHeight;
+  String? _lastSelectedAddress;
 
   @override
   void initState() {
     super.initState();
+    _lastSelectedAddress = kSelectedAddress;
     _beneficiaryController.text = kSelectedAddress ?? '';
   }
 
@@ -132,58 +137,98 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     final AppUiPreferencesNotifier uiPrefs = context
         .watch<AppUiPreferencesNotifier>();
 
-    return MultiBlocListener(
-      listeners: <SingleChildWidget>[
-        BlocListener<FusePlasmaBloc, FusePlasmaState>(
-          listener: (BuildContext context, FusePlasmaState state) {
-            if (state is FusePlasmaDone) {
-              setState(() {
-                _fusing = false;
-                _amountController.clear();
-                _showFuseDrawer = false;
-              });
-              _refreshAll(context);
-            } else if (state is FusePlasmaFailure) {
-              setState(() => _fusing = false);
-              unawaited(
-                NotificationUtils.sendNotificationError(
-                  state.exception,
-                  context.l10n.plasmaFusingError,
-                ),
-              );
+    return Consumer<SelectedAddressNotifier>(
+      builder: (BuildContext context, _, _) {
+        final String? currentAddr = kSelectedAddress;
+        if (currentAddr != null && currentAddr != _lastSelectedAddress) {
+          final String? prevAddr = _lastSelectedAddress;
+          _lastSelectedAddress = currentAddr;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) {
+              return;
             }
-          },
-        ),
-        BlocListener<CancelPlasmaBloc, CancelPlasmaState>(
-          listener: (BuildContext context, CancelPlasmaState state) {
-            if (!_batchCancelling &&
-                (state is CancelPlasmaDone || state is CancelPlasmaFailure)) {
-              _refreshAll(context);
-            }
-          },
-        ),
-      ],
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          SizedBox(width: 310, child: _buildLeftGaugePanel(context, tokens)),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                _buildTopSummaryBar(context, tokens, uiPrefs),
-                if (_showFuseDrawer) ...<Widget>[
-                  const SizedBox(height: 12),
-                  _buildFuseDrawer(context, tokens, uiPrefs),
-                ],
-                const SizedBox(height: 12),
-                Expanded(child: _buildFusedTableCard(context, tokens, uiPrefs)),
-              ],
+            setState(() {
+              _selectedFusionIds.clear();
+              _collapsingFusionIds.clear();
+              if (!_editingCustomBeneficiary ||
+                  _beneficiaryController.text == prevAddr) {
+                _beneficiaryController.text = currentAddr;
+                _editingCustomBeneficiary = false;
+              }
+            });
+            context.read<FusedPlasmaBloc>().add(
+              InfiniteListRefreshRequested(address: Address.parse(currentAddr)),
+            );
+          });
+        }
+
+        return MultiBlocListener(
+          listeners: <SingleChildWidget>[
+            BlocListener<FusePlasmaBloc, FusePlasmaState>(
+              listener: (BuildContext context, FusePlasmaState state) {
+                if (state is FusePlasmaDone) {
+                  setState(() {
+                    _fusing = false;
+                    _amountController.clear();
+                    _showFuseDrawer = false;
+                  });
+                  _refreshAll(context);
+                } else if (state is FusePlasmaFailure) {
+                  setState(() => _fusing = false);
+                  unawaited(
+                    NotificationUtils.sendNotificationError(
+                      state.exception,
+                      context.l10n.plasmaFusingError,
+                    ),
+                  );
+                }
+              },
             ),
+            BlocListener<CancelPlasmaBloc, CancelPlasmaState>(
+              listener: (BuildContext context, CancelPlasmaState state) {
+                if (!_batchCancelling &&
+                    (state is CancelPlasmaDone ||
+                        state is CancelPlasmaFailure)) {
+                  _refreshAll(context);
+                }
+              },
+            ),
+          ],
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              SizedBox(
+                width: 340,
+                child: _buildLeftGaugePanel(context, tokens),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _buildTopSummaryBar(context, tokens, uiPrefs),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 320),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: _showFuseDrawer
+                          ? Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: _buildFuseDrawer(context, tokens, uiPrefs),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    const SizedBox(height: 12),
+                    Expanded(
+                      child: _buildFusedTableCard(context, tokens, uiPrefs),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -217,8 +262,8 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                     0.0,
                     1.0,
                   );
-                  final int sendsEst = plasmaVal ~/ 21000;
-                  final String level = _plasmaLevel(plasmaVal);
+                  final int sendsEst = plasmaVal ~/ minPlasmaAmount.toInt();
+                  final String level = _plasmaLevel(context, plasmaVal);
 
                   final List<PlasmaInfoWrapper> others = entries
                       .where(
@@ -228,7 +273,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                   final int lowCount = others
                       .where(
                         (PlasmaInfoWrapper e) =>
-                            e.plasmaInfo.currentPlasma < 42000,
+                            _isLowPlasma(e.plasmaInfo.currentPlasma),
                       )
                       .length;
 
@@ -237,38 +282,19 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(22, 34, 22, 24),
+                          padding: const EdgeInsets.fromLTRB(22, 26, 22, 22),
                           child: Column(
                             children: <Widget>[
-                              Container(
-                                width: 88,
-                                height: 88,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  gradient: RadialGradient(
-                                    colors: <Color>[
-                                      const Color(
-                                        0xFF7B61FF,
-                                      ).withValues(alpha: 0.45),
-                                      tokens.qsrBlue.withValues(alpha: 0.12),
-                                      Colors.transparent,
-                                    ],
-                                  ),
-                                ),
-                                child: Icon(
-                                  Icons.bolt_rounded,
-                                  size: 46,
-                                  color: context.isDarkMode
-                                      ? Colors.white
-                                      : tokens.qsrBlue,
-                                ),
+                              _BreathingPlasmaBolt(
+                                pinkColor: tokens.ztsMagenta,
+                                blueColor: tokens.qsrBlue,
                               ),
-                              const SizedBox(height: 16),
+                              const SizedBox(height: 10),
                               Text(
                                 _intFormat.format(plasmaVal),
                                 style: tokens.monoStyle(
-                                  fontSize: 28,
-                                  fontWeight: FontWeight.w700,
+                                  fontSize: 30,
+                                  fontWeight: FontWeight.w500,
                                   color: tokens.textPrimary,
                                 ),
                               ),
@@ -277,33 +303,59 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                                 '${context.l10n.plasma.toUpperCase()} · $level',
                                 style: tokens.microLabelStyle(),
                               ),
-                              const SizedBox(height: 18),
-                              SyriusPlasmaBar(progress: progress),
-                              const SizedBox(height: 10),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: <Widget>[
-                                  Text(
-                                    '${context.l10n.fused} '
-                                    '${_formatRaw(
-                                      fusedQsr,
-                                      kQsrCoin.decimals,
-                                    )} QSR',
-                                    style: tokens.monoStyle(
-                                      fontSize: 12,
-                                      color: tokens.textSecondary,
+                              const SizedBox(height: 14),
+                              BlocBuilder<
+                                PowGeneratingStatusBloc,
+                                PowGeneratingStatusState
+                              >(
+                                bloc: sl.isRegistered<PowGeneratingStatusBloc>()
+                                    ? sl.get<PowGeneratingStatusBloc>()
+                                    : null,
+                                builder: (_, PowGeneratingStatusState pow) =>
+                                    SyriusPlasmaBar(
+                                      progress: progress,
+                                      flowing: pow.isGenerating,
                                     ),
-                                  ),
-                                  Text(
-                                    'About $sendsEst sends',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: tokens.textMuted,
-                                    ),
-                                  ),
-                                ],
                               ),
+                              if (!_otherAddressesExpanded) ...<Widget>[
+                                const SizedBox(height: 10),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: <Widget>[
+                                    Text.rich(
+                                      TextSpan(
+                                        children: <InlineSpan>[
+                                          TextSpan(
+                                            text: '${context.l10n.fused} ',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              color: tokens.textSecondary,
+                                            ),
+                                          ),
+                                          TextSpan(
+                                            text:
+                                                '${_formatRaw(
+                                                  fusedQsr,
+                                                  kQsrCoin.decimals,
+                                                )} QSR',
+                                            style: tokens.monoStyle(
+                                              color: tokens.textPrimary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Text(
+                                      'About $sendsEst sends',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: tokens.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -324,7 +376,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                                 Text(
                                   context.l10n.otherAddresses,
                                   style: TextStyle(
-                                    fontSize: 13,
+                                    fontSize: 13.5,
                                     fontWeight: FontWeight.w600,
                                     color: tokens.textPrimary,
                                   ),
@@ -333,7 +385,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                                 Text(
                                   '${others.length}',
                                   style: tokens.monoStyle(
-                                    fontSize: 12,
+                                    fontSize: 11.5,
                                     color: tokens.textMuted,
                                   ),
                                 ),
@@ -342,7 +394,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                                   Text(
                                     '$lowCount low',
                                     style: TextStyle(
-                                      fontSize: 12,
+                                      fontSize: 12.5,
                                       color: tokens.textSecondary,
                                     ),
                                   ),
@@ -358,79 +410,108 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                             ),
                           ),
                         ),
-                        if (_otherAddressesExpanded &&
-                            others.isNotEmpty) ...<Widget>[
-                          const SyriusDivider(),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 200),
-                            child: ListView.builder(
-                              shrinkWrap: true,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 10,
-                              ),
-                              itemCount: others.length,
-                              itemBuilder: (_, int i) {
-                                final PlasmaInfoWrapper w = others[i];
-                                final double p =
-                                    (w.plasmaInfo.currentPlasma /
-                                            math.max(w.plasmaInfo.maxPlasma, 1))
-                                        .clamp(0.0, 1.0);
-                                final String lvl = _plasmaLevel(
-                                  w.plasmaInfo.currentPlasma,
-                                );
-                                return InkWell(
-                                  onTap: () => setState(() {
-                                    _beneficiaryController.text = w.address;
-                                    _showFuseDrawer = true;
-                                  }),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 7,
+                        AnimatedSize(
+                          duration: const Duration(milliseconds: 240),
+                          curve: Curves.easeOutCubic,
+                          alignment: Alignment.topCenter,
+                          child: _otherAddressesExpanded && others.isNotEmpty
+                              ? Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    const SyriusDivider(),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxHeight: 200,
+                                      ),
+                                      child: ListView.builder(
+                                        shrinkWrap: true,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 18,
+                                          vertical: 10,
+                                        ),
+                                        itemCount: others.length,
+                                        itemBuilder: (_, int i) {
+                                          final PlasmaInfoWrapper w = others[i];
+                                          final double p =
+                                              (w.plasmaInfo.currentPlasma /
+                                                      math.max(
+                                                        w.plasmaInfo.maxPlasma,
+                                                        1,
+                                                      ))
+                                                  .clamp(0.0, 1.0);
+                                          final String lvl = _plasmaLevel(
+                                            context,
+                                            w.plasmaInfo.currentPlasma,
+                                          );
+                                          final bool isLow = _isLowPlasma(
+                                            w.plasmaInfo.currentPlasma,
+                                          );
+                                          return InkWell(
+                                            borderRadius: BorderRadius.circular(
+                                              6,
+                                            ),
+                                            onTap: () => setState(() {
+                                              _beneficiaryController.text =
+                                                  w.address;
+                                              _editingCustomBeneficiary = false;
+                                              _showFuseDrawer = true;
+                                            }),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    vertical: 7,
+                                                    horizontal: 2,
+                                                  ),
+                                              child: Row(
+                                                children: <Widget>[
+                                                  Expanded(
+                                                    flex: 3,
+                                                    child: Text(
+                                                      ZenonAddressUtils
+                                                          .getLabel(w.address),
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        color:
+                                                            tokens.textPrimary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  SizedBox(
+                                                    width: 90,
+                                                    child: SyriusPlasmaBar(
+                                                      progress: p,
+                                                      height: 5,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 10),
+                                                  SizedBox(
+                                                    width: 48,
+                                                    child: Text(
+                                                      lvl,
+                                                      textAlign:
+                                                          TextAlign.right,
+                                                      style: tokens
+                                                          .microLabelStyle(
+                                                            color: isLow
+                                                                ? tokens.warning
+                                                                : tokens
+                                                                    .textMuted,
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
                                     ),
-                                    child: Row(
-                                      children: <Widget>[
-                                        Expanded(
-                                          flex: 3,
-                                          child: Text(
-                                            ZenonAddressUtils.getLabel(
-                                              w.address,
-                                            ),
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 12.5,
-                                              color: tokens.textPrimary,
-                                            ),
-                                          ),
-                                        ),
-                                        Expanded(
-                                          flex: 3,
-                                          child: SyriusPlasmaBar(
-                                            progress: p,
-                                            height: 4,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 10),
-                                        SizedBox(
-                                          width: 42,
-                                          child: Text(
-                                            lvl,
-                                            textAlign: TextAlign.right,
-                                            style: tokens.microLabelStyle(
-                                              color: lvl == 'LOW'
-                                                  ? tokens.warning
-                                                  : tokens.textMuted,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ],
+                                  ],
+                                )
+                              : const SizedBox.shrink(),
+                        ),
                       ],
                     ),
                   );
@@ -450,17 +531,15 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     final BigInt availableQsr =
         balState.data?[kSelectedAddress]?.getBalance(kQsrCoin.tokenStandard) ??
         BigInt.zero;
-    final InfiniteListState<FusionEntryWrapper> fusedState = context
-        .watch<FusedPlasmaBloc>()
-        .state;
+    final FusedPlasmaBloc fusedBloc = context.watch<FusedPlasmaBloc>();
     final List<FusionEntryWrapper> entries =
-        fusedState.data ?? const <FusionEntryWrapper>[];
+        fusedBloc.state.data ?? const <FusionEntryWrapper>[];
     BigInt loadedFused = BigInt.zero;
     for (final FusionEntryWrapper e in entries) {
       loadedFused += e.fusionEntry.qsrAmount;
     }
-    final BigInt totalFused =
-        context.read<FusedPlasmaBloc>().totalFusedQsr ?? loadedFused;
+    final BigInt totalFused = fusedBloc.totalFusedQsr ?? loadedFused;
+    final int totalEntries = fusedBloc.totalEntryCount ?? entries.length;
 
     return SyriusCard(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
@@ -482,7 +561,9 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                 : _formatRaw(totalFused, kQsrCoin.decimals),
             valueSuffix: kQsrCoin.symbol,
             suffixColor: tokens.qsrBlue,
-            secondaryText: 'in ${entries.length} entries',
+            secondaryText: _showFuseDrawer
+                ? null
+                : context.l10n.inEntriesCount(totalEntries),
           ),
           const Spacer(),
           if (_showFuseDrawer)
@@ -537,6 +618,14 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
         amountError == null &&
         addrError == null;
 
+    final String? knownLabel =
+        uiPrefs.contactLabelFor(beneficiary) ??
+        (kDefaultAddressList.contains(beneficiary)
+            ? ZenonAddressUtils.getLabel(beneficiary)
+            : null);
+    final bool showFriendlyDisplay =
+        !_editingCustomBeneficiary && knownLabel != null;
+
     return SyriusCard(
       padding: const EdgeInsets.all(18),
       child: Column(
@@ -562,13 +651,13 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                         _amountController.text,
                       ),
                       style: tokens.monoStyle(
-                        fontSize: 15,
+                        fontSize: 16,
                         color: tokens.textPrimary,
                       ),
                       decoration: InputDecoration(
                         isDense: true,
                         filled: true,
-                        fillColor: tokens.surfaceSubtle,
+                        fillColor: tokens.surfaceElevated,
                         hintText: '100',
                         errorText: amountError,
                         suffixIcon: Padding(
@@ -577,18 +666,25 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                             mainAxisSize: MainAxisSize.min,
                             children: <Widget>[
                               InkWell(
+                                borderRadius: BorderRadius.circular(4),
                                 onTap: availableQsr > BigInt.zero
                                     ? () => setState(() {
                                         _amountController.text = availableQsr
                                             .addDecimals(kQsrCoin.decimals);
                                       })
                                     : null,
-                                child: Text(
-                                  context.l10n.max,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: tokens.znnGreen,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 2,
+                                  ),
+                                  child: Text(
+                                    context.l10n.max,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: tokens.znnGreen,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -596,7 +692,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                               Text(
                                 'QSR',
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 12.5,
                                   fontWeight: FontWeight.w600,
                                   color: tokens.qsrBlue,
                                 ),
@@ -615,65 +711,39 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text('FOR', style: tokens.microLabelStyle()),
+                    Text(
+                      context.l10n.forText.toUpperCase(),
+                      style: tokens.microLabelStyle(),
+                    ),
                     const SizedBox(height: 8),
-                    TextField(
-                      controller: _beneficiaryController,
-                      onChanged: (_) => setState(() {}),
-                      style: tokens.monoStyle(
-                        color: tokens.textPrimary,
-                      ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        filled: true,
-                        fillColor: tokens.surfaceSubtle,
-                        hintText: context.l10n.beneficiaryAddress,
-                        errorText: addrError,
-                        suffixIcon: PopupMenuButton<String>(
-                          color: tokens.surface,
-                          tooltip: context.l10n.anotherAddress,
-                          onSelected: (String addr) => setState(
-                            () => _beneficiaryController.text = addr,
-                          ),
-                          itemBuilder: (_) => kDefaultAddressList
-                              .whereType<String>()
-                              .map(
-                                (String a) => PopupMenuItem<String>(
-                                  value: a,
-                                  child: Text(
-                                    '${ZenonAddressUtils.getLabel(a)} '
-                                    '(${_shorten(a)})',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: tokens.textPrimary,
-                                    ),
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                Text(
-                                  context.l10n.anotherAddress,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: tokens.textMuted,
-                                  ),
-                                ),
-                                Icon(
-                                  Icons.keyboard_arrow_down_rounded,
-                                  size: 15,
-                                  color: tokens.textMuted,
-                                ),
-                              ],
-                            ),
+                    if (showFriendlyDisplay)
+                      _buildFriendlyBeneficiaryField(
+                        context,
+                        tokens,
+                        uiPrefs,
+                        label: knownLabel,
+                        address: beneficiary,
+                      )
+                    else
+                      TextField(
+                        controller: _beneficiaryController,
+                        onChanged: (_) => setState(() {}),
+                        style: tokens.monoStyle(
+                          color: tokens.textPrimary,
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          filled: true,
+                          fillColor: tokens.surfaceElevated,
+                          hintText: context.l10n.beneficiaryAddress,
+                          errorText: addrError,
+                          suffixIcon: _buildBeneficiaryPickerMenu(
+                            context,
+                            tokens,
+                            uiPrefs,
                           ),
                         ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -703,9 +773,137 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
           const SizedBox(height: 10),
           Text(
             'Fused QSR can be taken back after 10 hours.',
-            style: TextStyle(fontSize: 12, color: tokens.textMuted),
+            style: TextStyle(fontSize: 12.5, color: tokens.textMuted),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildFriendlyBeneficiaryField(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AppUiPreferencesNotifier uiPrefs, {
+    required String label,
+    required String address,
+  }) {
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.only(left: 12, right: 4),
+      decoration: BoxDecoration(
+        color: tokens.surfaceElevated,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: tokens.border),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: InkWell(
+              onTap: () => setState(() => _editingCustomBeneficiary = true),
+              child: Row(
+                children: <Widget>[
+                  Flexible(
+                    child: Text(
+                      label,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (address != kSelectedAddress) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Text(
+                      _shorten(address),
+                      style: tokens.monoStyle(
+                        fontSize: 12,
+                        color: tokens.textMuted,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          _buildBeneficiaryPickerMenu(context, tokens, uiPrefs),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBeneficiaryPickerMenu(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AppUiPreferencesNotifier uiPrefs,
+  ) {
+    const String customValue = '__custom__';
+    final List<String> walletAddresses = kDefaultAddressList
+        .whereType<String>()
+        .toList();
+    final List<MapEntry<String, String>> contacts = uiPrefs.contacts.entries
+        .where((MapEntry<String, String> e) => !walletAddresses.contains(e.key))
+        .toList();
+
+    return PopupMenuButton<String>(
+      color: tokens.surface,
+      tooltip: context.l10n.anotherAddress,
+      onSelected: (String value) {
+        if (value == customValue) {
+          setState(() {
+            _editingCustomBeneficiary = true;
+            _beneficiaryController.clear();
+          });
+          return;
+        }
+        setState(() {
+          _beneficiaryController.text = value;
+          _editingCustomBeneficiary = false;
+        });
+      },
+      itemBuilder: (_) => <PopupMenuEntry<String>>[
+        for (final String a in walletAddresses)
+          PopupMenuItem<String>(
+            value: a,
+            child: Text(
+              '${ZenonAddressUtils.getLabel(a)} (${_shorten(a)})',
+              style: TextStyle(fontSize: 12.5, color: tokens.textPrimary),
+            ),
+          ),
+        if (contacts.isNotEmpty) const PopupMenuDivider(),
+        for (final MapEntry<String, String> c in contacts)
+          PopupMenuItem<String>(
+            value: c.key,
+            child: Text(
+              '${c.value} (${_shorten(c.key)})',
+              style: TextStyle(fontSize: 12.5, color: tokens.textPrimary),
+            ),
+          ),
+        const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          value: customValue,
+          child: Text(
+            context.l10n.anotherAddress,
+            style: TextStyle(fontSize: 12.5, color: tokens.znnGreen),
+          ),
+        ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              context.l10n.anotherAddress,
+              style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
+            ),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 16,
+              color: tokens.textMuted,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -718,82 +916,93 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     return BlocBuilder<FusedPlasmaBloc, InfiniteListState<FusionEntryWrapper>>(
       builder:
           (BuildContext context, InfiniteListState<FusionEntryWrapper> state) {
-        final List<FusionEntryWrapper> entries =
-            state.data ?? const <FusionEntryWrapper>[];
-        return SyriusCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
-                child: Row(
-                  children: <Widget>[
-                    Text(
-                      context.l10n.fused,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: tokens.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${entries.length}',
-                      style: tokens.monoStyle(
-                        fontSize: 12,
-                        color: tokens.textMuted,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (_selectedFusionIds.isNotEmpty) ...<Widget>[
-                      Text(
-                        '${_selectedFusionIds.length} ${context.l10n.selected}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: tokens.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      SyriusPillButton(
-                        label: 'Cancel ${_selectedFusionIds.length} fuses',
-                        compact: true,
-                        isLoading: _batchCancelling,
-                        onPressed: _batchCancelling
-                            ? null
-                            : () => unawaited(_cancelSelectedFusions(context)),
-                      ),
-                    ] else
-                      Text(
-                        context.l10n.selectRowsToCancelTogether,
-                        style: TextStyle(fontSize: 12, color: tokens.textMuted),
-                      ),
-                  ],
-                ),
-              ),
-              const SyriusDivider(),
-              Expanded(
-                child: switch (state.status) {
-                  InfiniteListStatus.initial => const SyriusLoadingWidget(),
-                  InfiniteListStatus.failure when entries.isEmpty =>
-                    SyriusErrorWidget(state.error!),
-                  InfiniteListStatus.failure || InfiniteListStatus.success =>
-                    entries.isEmpty
-                        ? SyriusEmptyState(message: context.l10n.noneYet)
-                        : _buildEntriesTable(
-                            context,
-                            tokens,
-                            uiPrefs,
-                            entries,
-                            hasReachedMax: state.hasReachedMax,
-                            hasLoadMoreError:
-                                state.status == InfiniteListStatus.failure,
+            final FusedPlasmaBloc fusedBloc = context.read<FusedPlasmaBloc>();
+            final List<FusionEntryWrapper> entries =
+                state.data ?? const <FusionEntryWrapper>[];
+            final int totalCount = fusedBloc.totalEntryCount ?? entries.length;
+            return SyriusCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
+                    child: Row(
+                      children: <Widget>[
+                        Text(
+                          context.l10n.fused,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
                           ),
-                },
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '$totalCount',
+                          style: tokens.monoStyle(
+                            fontSize: 11.5,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (_selectedFusionIds.isNotEmpty) ...<Widget>[
+                          Text(
+                            '${_selectedFusionIds.length} '
+                            '${context.l10n.selected}',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: tokens.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          SyriusPillButton(
+                            label: context.l10n.cancelFusesCount(
+                              _selectedFusionIds.length,
+                            ),
+                            compact: true,
+                            isLoading: _batchCancelling,
+                            onPressed: _batchCancelling
+                                ? null
+                                : () => unawaited(
+                                    _cancelSelectedFusions(context),
+                                  ),
+                          ),
+                        ] else
+                          Text(
+                            context.l10n.selectRowsToCancelTogether,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: tokens.textSecondary,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SyriusDivider(),
+                  Expanded(
+                    child: switch (state.status) {
+                      InfiniteListStatus.initial => const SyriusLoadingWidget(),
+                      InfiniteListStatus.failure when entries.isEmpty =>
+                        SyriusErrorWidget(state.error!),
+                      InfiniteListStatus.failure ||
+                      InfiniteListStatus.success =>
+                        entries.isEmpty
+                            ? SyriusEmptyState(message: context.l10n.noneYet)
+                            : _buildEntriesTable(
+                                context,
+                                tokens,
+                                uiPrefs,
+                                entries,
+                                hasReachedMax: state.hasReachedMax,
+                                hasLoadMoreError:
+                                    state.status == InfiniteListStatus.failure,
+                              ),
+                    },
+                  ),
+                ],
               ),
-            ],
-          ),
-        );
-      },
+            );
+          },
     );
   }
 
@@ -825,11 +1034,17 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
               ),
               Expanded(
                 flex: 3,
-                child: Text('BENEFICIARY', style: tokens.microLabelStyle()),
+                child: Text(
+                  context.l10n.beneficiary.toUpperCase(),
+                  style: tokens.microLabelStyle(),
+                ),
               ),
               Expanded(
                 flex: 3,
-                child: Text('EXPIRES', style: tokens.microLabelStyle()),
+                child: Text(
+                  context.l10n.expires.toUpperCase(),
+                  style: tokens.microLabelStyle(),
+                ),
               ),
               const SizedBox(width: 90),
             ],
@@ -859,11 +1074,16 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
               final FusionEntry entry = wrapper.fusionEntry;
               final bool revocable = wrapper.isRevocable;
               final bool selected = _selectedFusionIds.contains(entry.id);
+              final bool collapsing = _collapsingFusionIds.contains(entry.id);
               final String beneStr = entry.beneficiary.toString();
               final bool isSelf = beneStr == kSelectedAddress;
-              final String beneLabel =
-                  uiPrefs.contactLabelFor(beneStr) ??
-                  ZenonAddressUtils.getLabel(beneStr);
+              final String? contactName = uiPrefs.contactLabelFor(beneStr);
+              final bool isOwnWallet = kDefaultAddressList.contains(beneStr);
+              final String primaryBeneLabel =
+                  contactName ??
+                  (isOwnWallet
+                      ? ZenonAddressUtils.getLabel(beneStr)
+                      : _shorten(beneStr));
               final int remainingBlocks = math.max(
                 entry.expirationHeight - lastHeight,
                 0,
@@ -871,102 +1091,132 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
               final Duration remainingDur =
                   kIntervalBetweenMomentums * remainingBlocks;
 
-              return Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 11,
-                ),
-                child: Row(
-                  children: <Widget>[
-                    SizedBox(
-                      width: 34,
-                      child: Checkbox(
-                        value: selected,
-                        onChanged: revocable
-                            ? (bool? val) {
-                                setState(() {
-                                  if (val ?? false) {
-                                    _selectedFusionIds.add(entry.id);
-                                  } else {
-                                    _selectedFusionIds.remove(entry.id);
-                                  }
-                                });
-                              }
-                            : null,
-                      ),
-                    ),
-                    Expanded(
-                      flex: 2,
-                      child: Text(
-                        uiPrefs.hideBalances
-                            ? '•••• QSR'
-                            : '${_formatRaw(
-                                  entry.qsrAmount,
-                                  kQsrCoin.decimals,
-                                )} QSR',
-                        style: tokens.monoStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: tokens.textPrimary,
+              return AnimatedSize(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                child: collapsing
+                    ? const SizedBox.shrink()
+                    : AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        color: selected
+                            ? tokens.surfaceElevated
+                            : Colors.transparent,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 10,
                         ),
-                      ),
-                    ),
-                    Expanded(
-                      flex: 3,
-                      child: Row(
-                        children: <Widget>[
-                          Flexible(
-                            child: Text(
-                              beneLabel,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: tokens.textPrimary,
+                        child: Row(
+                          children: <Widget>[
+                            SizedBox(
+                              width: 34,
+                              child: _buildRowCheckbox(
+                                tokens: tokens,
+                                value: selected,
+                                enabled: revocable && !_batchCancelling,
+                                onChanged: (bool next) {
+                                  setState(() {
+                                    if (next) {
+                                      _selectedFusionIds.add(entry.id);
+                                    } else {
+                                      _selectedFusionIds.remove(entry.id);
+                                    }
+                                  });
+                                },
                               ),
                             ),
-                          ),
-                          if (isSelf) ...<Widget>[
-                            const SizedBox(width: 7),
-                            const SyriusStatusBadge(label: 'this'),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                uiPrefs.hideBalances
+                                    ? '•••• QSR'
+                                    : '${_formatRaw(
+                                          entry.qsrAmount,
+                                          kQsrCoin.decimals,
+                                        )} QSR',
+                                style: tokens.monoStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 3,
+                              child: Row(
+                                children: <Widget>[
+                                  Flexible(
+                                    child: Text(
+                                      primaryBeneLabel,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          contactName != null || !isOwnWallet
+                                          ? tokens.monoStyle(
+                                              color: tokens.textSecondary,
+                                            )
+                                          : TextStyle(
+                                              fontSize: 13.5,
+                                              color: tokens.textPrimary,
+                                            ),
+                                    ),
+                                  ),
+                                  if (contactName != null) ...<Widget>[
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      _shorten(beneStr),
+                                      style: tokens.monoStyle(
+                                        fontSize: 12,
+                                        color: tokens.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                  if (isSelf) ...<Widget>[
+                                    const SizedBox(width: 7),
+                                    SyriusStatusBadge(
+                                      label: context.l10n.thisText,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              flex: 3,
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: revocable
+                                    ? SyriusStatusBadge(
+                                        label: context.l10n.cancelable,
+                                        tone: SyriusBadgeTone.success,
+                                        icon: Icons.check_rounded,
+                                      )
+                                    : SyriusStatusBadge(
+                                        label: _formatDuration(remainingDur),
+                                        tone: SyriusBadgeTone.info,
+                                        icon: Icons.lock_outline_rounded,
+                                      ),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 90,
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: revocable
+                                    ? CancelPlasmaButton(
+                                        plasmaHash: entry.id,
+                                        onCancelled: () => _onSingleCancelled(
+                                          context,
+                                          entry.id,
+                                        ),
+                                      )
+                                    : SyriusPillButton(
+                                        label: context.l10n.cancel,
+                                        compact: true,
+                                        onPressed: null,
+                                      ),
+                              ),
+                            ),
                           ],
-                        ],
+                        ),
                       ),
-                    ),
-                    Expanded(
-                      flex: 3,
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: revocable
-                            ? SyriusStatusBadge(
-                                label: context.l10n.cancelable,
-                                tone: SyriusBadgeTone.success,
-                                icon: Icons.check_rounded,
-                              )
-                            : SyriusStatusBadge(
-                                label: _formatDuration(remainingDur),
-                                tone: SyriusBadgeTone.info,
-                                icon: Icons.lock_outline_rounded,
-                              ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: 90,
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: revocable
-                            ? CancelPlasmaButton(
-                                plasmaHash: entry.id,
-                                onCancelled: () => _refreshAll(context),
-                              )
-                            : SyriusPillButton(
-                                label: context.l10n.cancel,
-                                compact: true,
-                                onPressed: null,
-                              ),
-                      ),
-                    ),
-                  ],
-                ),
               );
             },
           ),
@@ -975,13 +1225,73 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     );
   }
 
+  Widget _buildRowCheckbox({
+    required SyriusThemeTokens tokens,
+    required bool value,
+    required bool enabled,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: InkWell(
+        onTap: enabled ? () => onChanged(!value) : null,
+        borderRadius: BorderRadius.circular(4),
+        mouseCursor: enabled
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        child: Opacity(
+          opacity: enabled ? 1.0 : 0.35,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 16,
+            height: 16,
+            decoration: BoxDecoration(
+              color: value ? tokens.znnGreen : Colors.transparent,
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(
+                color: value ? tokens.znnGreen : tokens.textMuted,
+                width: 1.5,
+              ),
+            ),
+            child: value
+                ? Icon(
+                    Icons.check_rounded,
+                    size: 12,
+                    color: tokens.gradientButtonForeground,
+                  )
+                : null,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _onSingleCancelled(BuildContext context, Hash id) {
+    setState(() {
+      _selectedFusionIds.remove(id);
+      _collapsingFusionIds.add(id);
+    });
+    Future<void>.delayed(const Duration(milliseconds: 220), () {
+      if (!mounted || !context.mounted) {
+        return;
+      }
+      _refreshAll(context);
+      setState(() => _collapsingFusionIds.remove(id));
+    });
+  }
+
   Future<void> _cancelSelectedFusions(BuildContext context) async {
     if (_batchCancelling || _selectedFusionIds.isEmpty) {
       return;
     }
     final List<Hash> hashes = _selectedFusionIds.toList();
+    final int totalRequested = hashes.length;
     final CancelPlasmaBloc cancelBloc = context.read<CancelPlasmaBloc>();
     final String errorTitle = context.l10n.plasmaFusingError;
+    int succeededCount = 0;
+    int failedCount = 0;
+    SyriusException? firstFailure;
+
     setState(() => _batchCancelling = true);
     try {
       for (final Hash id in hashes) {
@@ -993,18 +1303,51 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
         cancelBloc.add(CancelPlasmaRequested(plasmaHash: id));
         final CancelPlasmaState result = await resultFuture;
         if (result is CancelPlasmaDone) {
+          succeededCount++;
           if (mounted) {
-            setState(() => _selectedFusionIds.remove(id));
+            setState(() {
+              _selectedFusionIds.remove(id);
+              _collapsingFusionIds.add(id);
+            });
           }
         } else if (result is CancelPlasmaFailure) {
-          await NotificationUtils.sendNotificationError(
-            result.exception,
-            errorTitle,
-          );
+          failedCount++;
+          firstFailure ??= result.exception;
         }
+      }
+
+      if (failedCount > 0 && mounted && context.mounted) {
+        final String summary = succeededCount > 0
+            ? context.l10n.cancelledOfTotalFusesFailed(
+                succeededCount,
+                totalRequested,
+                failedCount,
+              )
+            : context.l10n.failedToCancelFusesCount(failedCount);
+        await NotificationUtils.sendNotificationError(
+          firstFailure ?? SyriusException(summary),
+          summary,
+        );
+      } else if (succeededCount > 0 &&
+          mounted &&
+          context.mounted &&
+          sl.isRegistered<NotificationsBloc>()) {
+        await sl.get<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: context.l10n.cancelledFusesCount(succeededCount),
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: errorTitle,
+            type: NotificationType.confirm,
+          ),
+        );
+      }
+
+      if (succeededCount > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 220));
       }
       if (mounted && context.mounted) {
         _refreshAll(context);
+        setState(_collapsingFusionIds.clear);
       }
     } finally {
       if (mounted) {
@@ -1026,17 +1369,23 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     );
   }
 
-  static String _plasmaLevel(int plasma) {
-    if (plasma >= 84000) {
-      return 'HIGH';
+  static bool _isLowPlasma(int plasma) {
+    if (plasma <= 0) {
+      return false;
     }
-    if (plasma >= 42000) {
-      return 'MED';
+    final PlasmaTier tier = classifyPlasmaTier(plasma);
+    return tier == PlasmaTier.low || tier == PlasmaTier.insufficient;
+  }
+
+  static String _plasmaLevel(BuildContext context, int plasma) {
+    if (plasma <= 0) {
+      return context.l10n.noneCaps;
     }
-    if (plasma > 0) {
-      return 'LOW';
-    }
-    return 'NONE';
+    return switch (classifyPlasmaTier(plasma)) {
+      PlasmaTier.high => context.l10n.highCaps,
+      PlasmaTier.average => context.l10n.avgCaps,
+      PlasmaTier.low || PlasmaTier.insufficient => context.l10n.lowCaps,
+    };
   }
 
   static String _formatRaw(BigInt raw, int decimals) {
@@ -1058,7 +1407,99 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     if (address.length <= 14) {
       return address;
     }
-    return '${address.substring(0, 6)}...'
+    return '${address.substring(0, 6)}…'
         '${address.substring(address.length - 4)}';
+  }
+}
+
+class _BreathingPlasmaBolt extends StatefulWidget {
+  const _BreathingPlasmaBolt({
+    required this.pinkColor,
+    required this.blueColor,
+  });
+
+  final Color pinkColor;
+  final Color blueColor;
+
+  @override
+  State<_BreathingPlasmaBolt> createState() => _BreathingPlasmaBoltState();
+}
+
+class _BreathingPlasmaBoltState extends State<_BreathingPlasmaBolt>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 3),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller
+        ..stop()
+        ..value = 0.5;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 120,
+      height: 120,
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          AnimatedBuilder(
+            animation: _controller,
+            builder: (_, _) {
+              final double t = Curves.easeInOut.transform(_controller.value);
+              final double scale = 1.0 + (0.12 * t);
+              final double opacity = 1.0 - (0.20 * t);
+              return Transform.scale(
+                scale: scale,
+                child: Opacity(
+                  opacity: opacity,
+                  child: Container(
+                    width: 104,
+                    height: 104,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: RadialGradient(
+                        colors: <Color>[
+                          widget.pinkColor.withValues(alpha: 0.78),
+                          widget.blueColor.withValues(alpha: 0.48),
+                          Colors.transparent,
+                        ],
+                        stops: const <double>[0, 0.55, 1],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+          const Icon(
+            Icons.bolt_rounded,
+            size: 54,
+            color: Colors.white,
+          ),
+        ],
+      ),
+    );
   }
 }

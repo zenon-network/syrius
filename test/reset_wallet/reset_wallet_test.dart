@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/reset_wallet/reset_wallet.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 
 void main() {
@@ -89,5 +90,66 @@ void main() {
       expect(dismissedNotification, isTrue);
       expect(navigatedToResetSplash, isTrue);
     });
+
+    testWidgets(
+      'gates Reset behind seed word confirmation when seed check is required',
+      (WidgetTester tester) async {
+        bool navigated = false;
+        final ResetWalletCubit cubit = ResetWalletCubit(
+          closeEmbeddedNode: () async {},
+          dismissLastNotification: () {},
+        );
+        addTearDown(cubit.close);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ResetWalletScreen(
+              cubit: cubit,
+              requireSeedCheck: true,
+              loadSeedWords: () async => const <String>[
+                'alpha',
+                'bravo',
+                'charlie',
+                'delta',
+              ],
+              seedCheckIndexes: const <int>[0, 2],
+              onNavigateToResetSplash: () => navigated = true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        SyriusPillButton resetBtn() => tester.widget<SyriusPillButton>(
+          find.byKey(const Key('reset_wallet_confirm_button')),
+        );
+
+        expect(resetBtn().onPressed, isNull);
+
+        await tester.enterText(
+          find.byKey(const Key('reset_seed_word_1')),
+          'wrong',
+        );
+        await tester.enterText(
+          find.byKey(const Key('reset_seed_word_3')),
+          'charlie',
+        );
+        await tester.pump();
+        expect(resetBtn().onPressed, isNull);
+
+        await tester.enterText(
+          find.byKey(const Key('reset_seed_word_1')),
+          'alpha',
+        );
+        await tester.pump();
+        expect(resetBtn().onPressed, isNotNull);
+
+        await tester.tap(find.byKey(const Key('reset_wallet_confirm_button')));
+        await tester.pumpAndSettle();
+        expect(navigated, isTrue);
+      },
+    );
   });
 }

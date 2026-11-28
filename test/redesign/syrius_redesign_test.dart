@@ -166,7 +166,7 @@ void main() {
 
       expect(notifier.hideBalances, isFalse);
       expect(notifier.sidebarExpanded, isFalse);
-      expect(notifier.showFiatValues, isFalse);
+      expect(notifier.showFiatValues, isTrue);
       expect(notifier.webAppsEnabled, isFalse);
       expect(notifier.pillarMode, FeatureDisplayMode.auto);
       expect(notifier.sentinelMode, FeatureDisplayMode.auto);
@@ -177,8 +177,8 @@ void main() {
       expect(notifier.hideBalances, isTrue);
       notifier.toggleSidebarExpanded();
       expect(notifier.sidebarExpanded, isTrue);
-      notifier.showFiatValues = true;
-      expect(notifier.showFiatValues, isTrue);
+      notifier.showFiatValues = false;
+      expect(notifier.showFiatValues, isFalse);
       notifier.webAppsEnabled = true;
       expect(notifier.webAppsEnabled, isTrue);
       notifier.setSelectedExplorer('https://zenonhub.io/explorer/');
@@ -989,15 +989,13 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.widget<Checkbox>(utilityCheckbox).value, !initialUtility);
 
-        final Finder createButtonContainer = find.byKey(
+        final Finder createButton = find.byKey(
           const Key('token_create_button'),
         );
+        expect(createButton, findsOneWidget);
         expect(
-          find.descendant(
-            of: createButtonContainer,
-            matching: find.byType(LoadingButton),
-          ),
-          findsOneWidget,
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNotNull,
         );
         expect(tester.takeException(), isNull);
       },
@@ -1258,16 +1256,16 @@ void main() {
         }
         expect(tester.widget<Checkbox>(utilityFinder).value, isFalse);
 
-        final Finder createButtonContainer = find.byKey(
+        final Finder createButton = find.byKey(
           const Key('token_create_button'),
         );
-        await tester.ensureVisible(createButtonContainer);
+        await tester.ensureVisible(createButton);
         await tester.pumpAndSettle();
-        final Finder createButton = find.descendant(
-          of: createButtonContainer,
-          matching: find.byType(LoadingButton),
-        );
         expect(createButton, findsOneWidget);
+        expect(
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNotNull,
+        );
         expect(tester.takeException(), isNull);
       },
     );
@@ -1410,21 +1408,26 @@ void main() {
         final Finder utilityCheckbox = find.byKey(
           const Key('token_utility_checkbox'),
         );
-        final Finder createButton = find.descendant(
-          of: find.byKey(const Key('token_create_button')),
-          matching: find.byType(LoadingButton),
+        final Finder createButton = find.byKey(
+          const Key('token_create_button'),
         );
 
         expect(find.text('Go back'), findsOneWidget);
         expect(tester.widget<Checkbox>(utilityCheckbox).onChanged, isNotNull);
-        expect(tester.widget<LoadingButton>(createButton).onPressed, isNotNull);
+        expect(
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNotNull,
+        );
 
         stateController.add(const IssueTokenLoading());
         await tester.pump();
         await tester.pump();
         expect(find.text('Go back'), findsNothing);
         expect(tester.widget<Checkbox>(utilityCheckbox).onChanged, isNull);
-        expect(tester.widget<LoadingButton>(createButton).onPressed, isNull);
+        expect(
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNull,
+        );
 
         stateController.add(
           IssueTokenDone(
@@ -1438,7 +1441,10 @@ void main() {
         // Favorites write is still pending: controls must remain locked.
         expect(find.text('Go back'), findsNothing);
         expect(tester.widget<Checkbox>(utilityCheckbox).onChanged, isNull);
-        expect(tester.widget<LoadingButton>(createButton).onPressed, isNull);
+        expect(
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNull,
+        );
         expect(issueDone, isFalse);
         expect(backPressed, isFalse);
         expect(issuePressed, isFalse);

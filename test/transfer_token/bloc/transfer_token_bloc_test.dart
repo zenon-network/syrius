@@ -166,5 +166,56 @@ void main() {
         ),
       ],
     );
+
+    blocTest<TransferTokenBloc, TransferTokenState>(
+      'updates token flags keeping current owner on UpdateTokenFlagsRequested',
+      setUp: () {
+        when(() => token.owner).thenReturn(newOwnerAddress);
+        when(
+          () => tokenApi.updateToken(
+            znnZts,
+            newOwnerAddress,
+            false,
+            true,
+          ),
+        ).thenReturn(transactionParams);
+        when(
+          () => accountBlockUtils.createAccountBlock(
+            transactionParams,
+            'update token flags',
+            waitForRequiredPlasma: true,
+          ),
+        ).thenAnswer((_) async => response);
+      },
+      build: () => bloc,
+      act: (TransferTokenBloc bloc) => bloc.add(
+        UpdateTokenFlagsRequested(
+          token: token,
+          isMintable: false,
+          isBurnable: true,
+        ),
+      ),
+      verify: (_) {
+        verify(
+          () => tokenApi.updateToken(
+            znnZts,
+            newOwnerAddress,
+            false,
+            true,
+          ),
+        ).called(1);
+        verify(
+          () => accountBlockUtils.createAccountBlock(
+            transactionParams,
+            'update token flags',
+            waitForRequiredPlasma: true,
+          ),
+        ).called(1);
+      },
+      expect: () => <TransferTokenState>[
+        const TransferTokenLoading(),
+        TransferTokenDone(accountBlock: response),
+      ],
+    );
   });
 }

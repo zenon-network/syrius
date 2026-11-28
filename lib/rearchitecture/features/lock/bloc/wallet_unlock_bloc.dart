@@ -30,6 +30,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     decryptWallet,
     Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
     String? Function()? getWalletPath,
+    Future<void> Function(String walletPath)? selectWalletPath,
     FutureOr<void> Function(WalletFile walletFile)? setWalletFile,
     bool Function()? isWalletInitCompleted,
     int Function()? getNumFailedAttempts,
@@ -41,13 +42,21 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
        _initWalletAfterDecryption =
            initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
        _getWalletPath = getWalletPath ?? _defaultGetWalletPath,
+       _selectWalletPath = selectWalletPath ?? WalletUtils.selectWalletPath,
        _setWalletFile = setWalletFile ?? _defaultSetWalletFile,
        _isWalletInitCompleted =
            isWalletInitCompleted ?? _defaultIsWalletInitCompleted,
        _getNumFailedAttempts =
-           getNumFailedAttempts ?? _defaultGetNumFailedAttempts,
+           getNumFailedAttempts ??
+           (() => WalletUtils.getFailedUnlockAttemptsForWallet(
+             (getWalletPath ?? _defaultGetWalletPath)(),
+           )),
        _saveNumFailedAttempts =
-           saveNumFailedAttempts ?? _defaultSaveNumFailedAttempts,
+           saveNumFailedAttempts ??
+           ((int count) => WalletUtils.saveFailedUnlockAttemptsForWallet(
+             (getWalletPath ?? _defaultGetWalletPath)(),
+             count,
+           )),
        _getAutoEraseWalletLimit =
            getAutoEraseWalletLimit ?? _defaultGetAutoEraseWalletLimit,
        _onFetchBalances = onFetchBalances ?? _defaultFetchBalances,
@@ -62,11 +71,15 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
              limit:
                  (getAutoEraseWalletLimit ?? _defaultGetAutoEraseWalletLimit)(),
              failedAttempts:
-                 (getNumFailedAttempts ?? _defaultGetNumFailedAttempts)(),
+                 (getNumFailedAttempts ??
+                 (() => WalletUtils.getFailedUnlockAttemptsForWallet(
+                   (getWalletPath ?? _defaultGetWalletPath)(),
+                 )))(),
            ),
          ),
        ) {
     on<WalletUnlockSubmitted>(_onUnlockSubmitted, transformer: droppable());
+    on<WalletUnlockWalletSelected>(_onWalletSelected, transformer: droppable());
   }
 
   final Future<void> Function(String password) _afterUnlockCallback;
@@ -75,6 +88,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   _decryptWallet;
   final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
   final String? Function() _getWalletPath;
+  final Future<void> Function(String walletPath) _selectWalletPath;
   final FutureOr<void> Function(WalletFile walletFile) _setWalletFile;
   final bool Function() _isWalletInitCompleted;
   final int Function() _getNumFailedAttempts;
@@ -83,6 +97,29 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final void Function() _onFetchBalances;
   final Future<void> Function(Object error, String title)
   _sendErrorNotification;
+
+  Future<void> _onWalletSelected(
+    WalletUnlockWalletSelected event,
+    Emitter<WalletUnlockState> emit,
+  ) async {
+    if (state.isBusy || event.walletPath.isEmpty) {
+      return;
+    }
+    await _selectWalletPath(event.walletPath);
+    final int limit = _getAutoEraseWalletLimit();
+    final bool autoEraseEnabled = limit > 0;
+    final int attempts = _getNumFailedAttempts();
+    emit(
+      WalletUnlockState(
+        remainingAttempts: _computeRemainingAttempts(
+          limit: limit,
+          failedAttempts: attempts,
+        ),
+        autoEraseEnabled: autoEraseEnabled,
+        nonce: state.nonce + 1,
+      ),
+    );
+  }
 
   Future<void> _onUnlockSubmitted(
     WalletUnlockSubmitted event,
@@ -178,6 +215,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
             remainingAttempts: remaining,
             autoEraseEnabled: autoEraseEnabled,
             nonce: state.nonce + 1,
+            isIncorrectPassword: true,
           ),
         );
       }
@@ -234,13 +272,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       WalletUtils.setWalletFile(walletFile);
 
   static bool _defaultIsWalletInitCompleted() => kWalletInitCompleted;
-
-  static int _defaultGetNumFailedAttempts() => kNumFailedUnlockAttempts ?? 0;
-
-  static Future<void> _defaultSaveNumFailedAttempts(int numAttempts) async {
-    kNumFailedUnlockAttempts = numAttempts;
-    await sharedPrefsService!.put(kNumUnlockFailedAttemptsKey, numAttempts);
-  }
 
   static int _defaultGetAutoEraseWalletLimit() {
     if (kAutoEraseWalletEnabled == false) {

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/initial_htlc_validation/bloc/initial_htlc_validation_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/buttons/instruction_button.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Button that fetches and validates an initial HTLC.
@@ -21,16 +20,17 @@ class InitialHtlcValidationButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return BlocBuilder<InitialHtlcValidationBloc, InitialHtlcValidationState>(
       builder: (BuildContext context, InitialHtlcValidationState state) {
-        return InstructionButton(
+        final bool isLoading = state is InitialHtlcValidationLoading;
+        return SyriusGradientButton(
           key: const Key('join_p2p_swap_validate_button'),
-          text: context.l10n.continueText,
-          loadingText: context.l10n.searching,
-          instructionText: context.l10n.inputDepositId,
-          isEnabled: _isEnabled,
-          isLoading: state is InitialHtlcValidationLoading,
-          onPressed: () => context.read<InitialHtlcValidationBloc>().add(
-            InitialHtlcValidationRequested(id: Hash.parse(_depositId)),
-          ),
+          label: context.l10n.continueText,
+          height: 36,
+          isLoading: isLoading,
+          onPressed: _isEnabled && !isLoading
+              ? () => context.read<InitialHtlcValidationBloc>().add(
+                  InitialHtlcValidationRequested(id: Hash.parse(_depositId)),
+                )
+              : null,
         );
       },
     );

@@ -91,6 +91,7 @@ void main() {
         ).called(1);
         verify(() => mockLedger.getFrontierMomentum()).called(1);
         expect(bloc.lastMomentumHeight, 11);
+        expect(bloc.totalEntryCount, 1);
         expect(bloc.state.data!.single.isRevocable, isTrue);
         expect(bloc.state.data!.single.fusionEntry.id, emptyHash);
       },

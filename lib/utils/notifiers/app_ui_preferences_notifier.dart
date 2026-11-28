@@ -33,6 +33,14 @@ const String kSporksModeKey = 'ui_sporks_mode';
 /// Shared preferences key for saved named contacts (`Map<String, String>`).
 const String kContactsMapKey = 'ui_contacts_map';
 
+/// Shared preferences key for per-address seen zap block hashes
+/// (`Map<String, List<String>>`).
+const String kSeenZapHashesKey = 'ui_seen_zap_hashes';
+
+/// Shared preferences key for last-sent epoch millisecond timestamps per
+/// recipient address (`Map<String, int>`).
+const String kRecipientLastUsedKey = 'ui_recipient_last_used';
+
 /// Display mode preference for optional wallet power features.
 enum FeatureDisplayMode {
   /// Automatically show when the selected address owns one.
@@ -46,23 +54,29 @@ enum FeatureDisplayMode {
 }
 
 /// Manages UI-wide presentation preferences introduced in the Syrius reskin:
-/// balance privacy masking, navigation rail expansion, explorer choice,
-/// feature display modes, and named address book contacts.
+/// balance privacy masking, navigation rail expansion, dollar values, explorer
+/// choice, feature display modes, named address book contacts, seen zap
+/// hashes, and recipient recency timestamps.
 class AppUiPreferencesNotifier extends ChangeNotifier {
   /// Creates an [AppUiPreferencesNotifier] initialized from persisted prefs.
   AppUiPreferencesNotifier() {
     loadFromPrefs();
   }
 
+  static const int _kMaxSeenZapsPerAddress = 250;
+  static const int _kMaxRecentRecipients = 50;
+
   bool _hideBalances = false;
   bool _sidebarExpanded = false;
-  bool _showFiatValues = false;
+  bool _showFiatValues = true;
   bool _webAppsEnabled = false;
   String _selectedExplorer = kExplorer;
   FeatureDisplayMode _pillarMode = FeatureDisplayMode.auto;
   FeatureDisplayMode _sentinelMode = FeatureDisplayMode.auto;
   FeatureDisplayMode _sporksMode = FeatureDisplayMode.off;
   Map<String, String> _contacts = <String, String>{};
+  Map<String, Set<String>> _seenZapHashes = <String, Set<String>>{};
+  Map<String, int> _recipientLastUsedMs = <String, int>{};
   final Map<String, int> _persistVersions = <String, int>{};
 
   /// Whether balances and amounts across the wallet should be masked.
@@ -71,7 +85,8 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   /// Whether the left navigation rail shows text labels alongside icons.
   bool get sidebarExpanded => _sidebarExpanded;
 
-  /// Whether estimated fiat values are displayed when available.
+  /// Whether estimated fiat values are displayed when available (on by
+  /// default per `NOTES['set-display']`).
   bool get showFiatValues => _showFiatValues;
 
   /// Whether local Web apps connection requests are enabled.
@@ -93,6 +108,11 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   Map<String, String> get contacts =>
       Map<String, String>.unmodifiable(_contacts);
 
+  /// Persisted last-used epoch millisecond timestamps keyed by recipient
+  /// address.
+  Map<String, int> get recipientLastUsedMs =>
+      Map<String, int>.unmodifiable(_recipientLastUsedMs);
+
   /// Reloads preferences from [sharedPrefsService] when available.
   void loadFromPrefs() {
     final dynamic prefs = sharedPrefsService;
@@ -109,9 +129,9 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
               as bool? ??
           false;
       _showFiatValues =
-          sharedPrefsService!.get(kShowFiatValuesKey, defaultValue: false)
+          sharedPrefsService!.get(kShowFiatValuesKey, defaultValue: true)
               as bool? ??
-          false;
+          true;
       _webAppsEnabled =
           sharedPrefsService!.get(kWebAppsBridgeKey, defaultValue: false)
               as bool? ??
@@ -139,6 +159,33 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
               MapEntry<String, String>(k.toString(), v.toString()),
         );
       }
+      final dynamic rawSeenZaps = sharedPrefsService!.get(kSeenZapHashesKey);
+      if (rawSeenZaps is Map) {
+        final Map<String, Set<String>> parsedSeen = <String, Set<String>>{};
+        rawSeenZaps.forEach((dynamic key, dynamic value) {
+          if (value is Iterable) {
+            parsedSeen[key.toString()] = value
+                .map((dynamic e) => e.toString())
+                .where((String h) => h.isNotEmpty)
+                .toSet();
+          }
+        });
+        _seenZapHashes = parsedSeen;
+      }
+      final dynamic rawLastUsed = sharedPrefsService!.get(
+        kRecipientLastUsedKey,
+      );
+      if (rawLastUsed is Map) {
+        final Map<String, int> parsedLastUsed = <String, int>{};
+        rawLastUsed.forEach((dynamic key, dynamic value) {
+          final int? ts = value is int ? value : int.tryParse(value.toString());
+          if (ts != null && ts > 0) {
+            parsedLastUsed[key.toString()] = ts;
+          }
+        });
+        _recipientLastUsedMs = parsedLastUsed;
+      }
+      notifyListeners();
     } on Object catch (_) {
       // Fall back safely to defaults in tests or before Hive init.
     }
@@ -282,6 +329,124 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     );
   }
 
+  /// Returns whether a zap block [hash] has already been celebrated for
+  /// [address].
+  bool hasSeenZapHash(String address, String hash) {
+    final Set<String>? hashes = _seenZapHashes[address];
+    return hashes != null && hashes.contains(hash);
+  }
+
+  /// Returns an unmodifiable view of seen zap hashes for [address].
+  Set<String> seenZapHashesFor(String address) {
+    return Set<String>.unmodifiable(
+      _seenZapHashes[address] ?? const <String>{},
+    );
+  }
+
+  /// Marks [hash] as seen for [address] so the celebration burst and modal
+  /// never repeat on subsequent refreshes or restarts.
+  Future<bool> markZapHashSeen(String address, String hash) =>
+      markZapHashesSeen(address, <String>[hash]);
+
+  /// Marks all [hashes] as seen for [address] in a single persisted write.
+  Future<bool> markZapHashesSeen(
+    String address,
+    Iterable<String> hashes,
+  ) async {
+    final String addr = address.trim();
+    if (addr.isEmpty) {
+      return false;
+    }
+    final List<String> clean = hashes
+        .map((String h) => h.trim())
+        .where((String h) => h.isNotEmpty)
+        .toList();
+    if (clean.isEmpty) {
+      return true;
+    }
+    final Set<String> current = _seenZapHashes[addr] ?? <String>{};
+    if (clean.every(current.contains)) {
+      return true;
+    }
+    final List<String> nextList = <String>[
+      ...current,
+      for (final String h in clean)
+        if (!current.contains(h)) h,
+    ];
+    final List<String> trimmed = nextList.length > _kMaxSeenZapsPerAddress
+        ? nextList.sublist(nextList.length - _kMaxSeenZapsPerAddress)
+        : nextList;
+
+    final Map<String, Set<String>> updated = <String, Set<String>>{
+      for (final MapEntry<String, Set<String>> e in _seenZapHashes.entries)
+        e.key: Set<String>.of(e.value),
+      addr: trimmed.toSet(),
+    };
+    final Map<String, List<String>> serialized = <String, List<String>>{
+      for (final MapEntry<String, Set<String>> e in updated.entries)
+        e.key: e.value.toList(),
+    };
+    if (!await _persistMap(
+      key: kSeenZapHashesKey,
+      value: serialized,
+      errorTitle: 'Failed to save seen zaps',
+    )) {
+      return false;
+    }
+    _seenZapHashes = updated;
+    notifyListeners();
+    return true;
+  }
+
+  /// Returns the epoch millisecond timestamp when funds were last sent to
+  /// [address], or `null` if never recorded.
+  int? lastUsedTimestampFor(String address) =>
+      _recipientLastUsedMs[address.trim()];
+
+  /// Returns up to [limit] most recently used recipient addresses ordered
+  /// newest first.
+  List<String> recentRecipientAddresses({int limit = 5}) {
+    final List<MapEntry<String, int>> entries =
+        _recipientLastUsedMs.entries.toList()
+          ..sort(
+            (MapEntry<String, int> a, MapEntry<String, int> b) =>
+                b.value.compareTo(a.value),
+          );
+    return entries.take(limit).map((MapEntry<String, int> e) => e.key).toList();
+  }
+
+  /// Records that funds were sent to [address] at [timestampMs] (defaults to
+  /// now), keeping the recent-recipient index bounded and persisted.
+  Future<bool> recordRecipientUsed(String address, {int? timestampMs}) async {
+    final String trimmed = address.trim();
+    if (trimmed.isEmpty) {
+      return false;
+    }
+    final int ts = timestampMs ?? DateTime.now().millisecondsSinceEpoch;
+    final Map<String, int> updated = Map<String, int>.from(_recipientLastUsedMs)
+      ..[trimmed] = ts;
+    if (updated.length > _kMaxRecentRecipients) {
+      final List<MapEntry<String, int>> sorted = updated.entries.toList()
+        ..sort(
+          (MapEntry<String, int> a, MapEntry<String, int> b) =>
+              b.value.compareTo(a.value),
+        );
+      updated
+        ..clear()
+        ..addEntries(sorted.take(_kMaxRecentRecipients));
+    }
+    if (!await _persistMap(
+      key: kRecipientLastUsedKey,
+      value: updated,
+      errorTitle: 'Failed to save recent recipients',
+    )) {
+      return false;
+    }
+    _recipientLastUsedMs = updated;
+    notifyListeners();
+    return true;
+  }
+
   /// Adds or updates a named contact address and returns whether persistence
   /// succeeded.
   Future<bool> saveContact(String address, String name) async {
@@ -349,17 +514,27 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   /// Returns a contact label if [address] is in the user's contacts.
   String? contactLabelFor(String address) => _contacts[address];
 
-  Future<bool> _persistContacts(Map<String, String> updated) async {
+  Future<bool> _persistContacts(Map<String, String> updated) => _persistMap(
+    key: kContactsMapKey,
+    value: updated,
+    errorTitle: 'Failed to save contacts',
+  );
+
+  Future<bool> _persistMap({
+    required String key,
+    required dynamic value,
+    required String errorTitle,
+  }) async {
     if (sharedPrefsService == null) {
       return true;
     }
-    final int version = (_persistVersions[kContactsMapKey] ?? 0) + 1;
-    _persistVersions[kContactsMapKey] = version;
+    final int version = (_persistVersions[key] ?? 0) + 1;
+    _persistVersions[key] = version;
     try {
-      await sharedPrefsService!.put(kContactsMapKey, updated);
+      await sharedPrefsService!.put(key, value);
       return true;
     } on Object catch (error) {
-      _reportPersistError(error, 'Failed to save contacts');
+      _reportPersistError(error, errorTitle);
       return false;
     }
   }

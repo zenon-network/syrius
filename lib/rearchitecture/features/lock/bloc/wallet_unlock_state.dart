@@ -29,6 +29,7 @@ final class WalletUnlockState extends Equatable {
     this.status = WalletUnlockStatus.initial,
     this.autoEraseEnabled = true,
     this.nonce = 0,
+    this.isIncorrectPassword = false,
   });
 
   /// Current unlock lifecycle status.
@@ -43,6 +44,10 @@ final class WalletUnlockState extends Equatable {
   /// Monotonic counter so repeated status transitions (such as consecutive
   /// failures) trigger UI listeners.
   final int nonce;
+
+  /// Whether the most recent [WalletUnlockStatus.failure] was caused by an
+  /// incorrect password (as opposed to a hardware/file error).
+  final bool isIncorrectPassword;
 
   /// Whether an unlock operation is currently in progress.
   bool get isBusy =>

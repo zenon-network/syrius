@@ -101,7 +101,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
           );
         case SplashFlow.deleteCache:
           clearingWalletData = true;
-          await _deleteCache();
+          await _deleteCacheOnly();
           clearingWalletData = false;
           emit(const SplashCacheDeleted());
           _exitApp();
@@ -150,6 +150,15 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   Future<void> _deleteHtlcSwapsData() async {
     await _deleteHtlcDatabase();
     await _deleteLegacyHtlcBoxes();
+  }
+
+  Future<void> _deleteCacheOnly() async {
+    await _stopHtlcSwapSync();
+    await _closeHtlcSwapStorage();
+    await _closeHive();
+    for (final String boxName in kCacheOnlyBoxesToBeDeleted) {
+      await _deleteCacheBox(boxName);
+    }
   }
 
   Future<void> _deleteCache() async {

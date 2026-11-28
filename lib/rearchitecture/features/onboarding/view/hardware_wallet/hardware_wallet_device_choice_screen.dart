@@ -3,11 +3,11 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-/// Onboarding screen for discovering and verifying a hardware wallet device.
+/// Onboarding screen for discovering and verifying a hardware wallet device
+/// (Step 1 of 3).
 class HardwareWalletDeviceChoiceScreen extends StatelessWidget {
   /// Creates a [HardwareWalletDeviceChoiceScreen].
   const HardwareWalletDeviceChoiceScreen({
@@ -46,175 +46,273 @@ class _View extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
     return Scaffold(
-      body: BlocBuilder<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(
-        builder: (BuildContext context, HardwareWalletDeviceState state) {
-          return Container(
-            padding: const EdgeInsets.symmetric(vertical: 30),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                Column(
-                  children: <Widget>[
-                    const ProgressBar(currentLevel: 1, numLevels: 4),
-                    const SizedBox(height: 30),
-                    if (_showNotificationBanner) const NotificationWidget(),
-                    Text(
-                      context.l10n.chooseYourDevice,
-                      style: Theme.of(context).textTheme.headlineLarge,
+      body: SyriusAmbientBackdrop(
+        child: BlocBuilder<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(
+          builder: (BuildContext context, HardwareWalletDeviceState state) {
+            final WalletDefinition? selectedDevice = state.selectedDevice;
+            final bool canContinue =
+                selectedDevice != null && !state.isConnecting;
+
+            return Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 620),
+                  child: SyriusCard(
+                    bordered: true,
+                    borderRadius: 12,
+                    padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            SyriusGhostButton(
+                              label: context.l10n.back,
+                              icon: Icons.chevron_left,
+                              onPressed: () => Navigator.of(context).pop(),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                context.l10n.chooseYourDevice,
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        SyriusHorizontalStepper(
+                          steps: <String>[
+                            context.l10n.device,
+                            context.l10n.password,
+                            context.l10n.ready,
+                          ],
+                          currentStep: 0,
+                        ),
+                        if (_showNotificationBanner) ...<Widget>[
+                          const SizedBox(height: 12),
+                          const NotificationWidget(),
+                        ],
+                        const SizedBox(height: 18),
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                context.l10n.connectAndUnlockYourDevice,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  color: tokens.textSecondary,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            SyriusPillButton(
+                              label: context.l10n.scanDevices,
+                              icon: Icons.usb_rounded,
+                              isLoading: state.isScanning,
+                              onPressed: state.isScanning
+                                  ? null
+                                  : () => _onScanPressed(context),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        if (state.devices.isEmpty)
+                          _buildEmptyDevicesHint(context, tokens)
+                        else
+                          _buildDevicesList(context, tokens, state),
+                        const SizedBox(height: 22),
+                        Row(
+                          children: <Widget>[
+                            SyriusPillButton(
+                              label: context.l10n.goBack,
+                              onPressed: () => Navigator.of(context).pop(),
+                            ),
+                            const Spacer(),
+                            SyriusGradientButton(
+                              key: const Key('hardware_device_continue_button'),
+                              label: context.l10n.continueText,
+                              isLoading: state.isConnecting,
+                              onPressed: canContinue
+                                  ? () {
+                                      NavigationUtils.push(
+                                        context,
+                                        HardwareWalletPasswordScreen(
+                                          selectedDevice,
+                                        ),
+                                      );
+                                    }
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                    kVerticalSpacing,
-                    Text(
-                      context.l10n.connectAndUnlockYourDevice,
-                      style: Theme.of(context).textTheme.headlineMedium,
-                    ),
-                    kVerticalSpacing,
-                    SizedBox(
-                      height: 40,
-                      child: _buildScanDevicesButton(context, state),
-                    ),
-                    kVerticalSpacing,
-                    SizedBox(
-                      width: 420,
-                      child: _buildDevicesList(context, state),
-                    ),
-                  ],
+                  ),
                 ),
-                _buildActionButtons(context, state),
-              ],
-            ),
-          );
-        },
+              ),
+            );
+          },
+        ),
       ),
     );
   }
 
-  Widget _buildScanDevicesButton(
+  Widget _buildEmptyDevicesHint(
     BuildContext context,
-    HardwareWalletDeviceState state,
+    SyriusThemeTokens tokens,
   ) {
     return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
       decoration: BoxDecoration(
-        color: Colors.transparent,
-        borderRadius: const BorderRadius.all(Radius.circular(6)),
-        border: Border.all(color: AppColors.znnColor),
+        color: tokens.surfaceSubtle,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.border),
       ),
-      child: InkWell(
-        onTap: state.isScanning
-            ? null
-            : () => context.read<HardwareWalletDeviceBloc>().add(
-                const HardwareWalletDevicesScanRequested(),
-              ),
-        child: FocusableActionDetector(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 150, minHeight: 40),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Icon(
-                    Icons.search,
-                    color: Theme.of(context).textTheme.headlineSmall!.color,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    context.l10n.scanDevices,
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                ],
-              ),
+      child: Column(
+        children: <Widget>[
+          Icon(Icons.usb_rounded, size: 26, color: tokens.textMuted),
+          const SizedBox(height: 8),
+          Text(
+            context.l10n.ledgerWithZenonAppOpen,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
+              color: tokens.textPrimary,
             ),
           ),
-        ),
+          const SizedBox(height: 4),
+          Text(
+            context.l10n.connectDeviceOverUsbAndScan,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12.5, color: tokens.textMuted),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildDevicesList(
     BuildContext context,
+    SyriusThemeTokens tokens,
     HardwareWalletDeviceState state,
   ) {
-    return RadioGroup<WalletDefinition?>(
-      groupValue: state.selectedDevice,
-      onChanged: (WalletDefinition? device) {
-        if (device != null) {
-          _onDeviceSelected(context, device);
-        }
-      },
-      child: Column(
-        children: state.devices
-            .map<Widget>(
-              (WalletDefinition device) => _buildDeviceTile(
-                context,
-                device,
-                state.deviceMessages[device.walletId],
-              ),
-            )
-            .toList(),
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        for (int i = 0; i < state.devices.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(height: 8),
+          _buildDeviceTile(
+            context,
+            tokens,
+            device: state.devices[i],
+            selected:
+                state.selectedDevice?.walletId == state.devices[i].walletId,
+            isConnecting: state.isConnecting,
+            statusMessage: state.deviceMessages[state.devices[i].walletId],
+          ),
+        ],
+      ],
     );
   }
 
   Widget _buildDeviceTile(
     BuildContext context,
-    WalletDefinition device,
-    String? statusMessage,
-  ) {
-    return Row(
-      children: <Widget>[
-        Radio<WalletDefinition?>(value: device),
-        Expanded(
-          child: Container(
-            margin: const EdgeInsets.symmetric(vertical: 5),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => _onDeviceSelected(context, device),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 5,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            _getWalletName(context, device),
-                            style: Theme.of(context).textTheme.bodyLarge!
-                                .copyWith(
-                                  color: Theme.of(context)
-                                      .textTheme
-                                      .bodyLarge!
-                                      .color!
-                                      .withValues(alpha: 0.7),
-                                ),
-                          ),
-                          SizedBox(
-                            height: 20,
-                            child: statusMessage == null
-                                ? Text(context.l10n.selectToConnectDevice)
-                                : Text(
-                                    statusMessage,
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.bodyMedium,
-                                  ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+    SyriusThemeTokens tokens, {
+    required WalletDefinition device,
+    required bool selected,
+    required bool isConnecting,
+    required String? statusMessage,
+  }) {
+    final bool isResolvedAddress =
+        statusMessage != null && statusMessage.startsWith('z1');
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: isConnecting ? null : () => _onDeviceSelected(context, device),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: selected ? tokens.surfaceElevated : tokens.surfaceSubtle,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected ? tokens.znnGreen : tokens.border,
             ),
           ),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: selected ? tokens.successSurface : tokens.surface,
+                  border: Border.all(
+                    color: selected ? tokens.znnGreen : tokens.border,
+                  ),
+                ),
+                child: Icon(
+                  selected ? Icons.check_rounded : Icons.usb_rounded,
+                  size: 17,
+                  color: selected
+                      ? tokens.successForeground
+                      : tokens.textSecondary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      _getWalletName(context, device),
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      statusMessage ?? context.l10n.selectToConnectDevice,
+                      style: isResolvedAddress
+                          ? tokens.monoStyle(
+                              fontSize: 12,
+                              color: tokens.znnGreen,
+                            )
+                          : TextStyle(
+                              fontSize: 12.5,
+                              color: statusMessage == null
+                                  ? tokens.textMuted
+                                  : tokens.error,
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
-      ],
+      ),
+    );
+  }
+
+  void _onScanPressed(BuildContext context) {
+    context.read<HardwareWalletDeviceBloc>().add(
+      const HardwareWalletDevicesScanRequested(),
     );
   }
 
@@ -238,33 +336,5 @@ class _View extends StatelessWidget {
       return context.l10n.ledgerWithName(walletDefinition.walletName);
     }
     return walletDefinition.walletName;
-  }
-
-  Widget _buildActionButtons(
-    BuildContext context,
-    HardwareWalletDeviceState state,
-  ) {
-    final WalletDefinition? selectedDevice = state.selectedDevice;
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        OnboardingButton(
-          onPressed: () => Navigator.pop(context),
-          text: context.l10n.goBack,
-        ),
-        kSpacingBetweenActionButtons,
-        OnboardingButton(
-          onPressed: selectedDevice != null
-              ? () {
-                  NavigationUtils.push(
-                    context,
-                    HardwareWalletPasswordScreen(selectedDevice),
-                  );
-                }
-              : null,
-          text: context.l10n.continueText,
-        ),
-      ],
-    );
   }
 }

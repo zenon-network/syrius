@@ -6,7 +6,6 @@ import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/reclaim_deposit/bloc/reclaim_deposit_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/buttons/instruction_button.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Button that reclaims an expired deposit.
@@ -33,16 +32,25 @@ class ReclaimDepositButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return BlocConsumer<ReclaimDepositBloc, ReclaimDepositState>(
       listener: _onStateChanged,
-      builder: (_, ReclaimDepositState state) => InstructionButton(
-        text: _text,
-        isEnabled: _isEnabled,
-        isLoading: state is ReclaimDepositLoading,
-        loadingText: _loadingText,
-        instructionText: _instructionText,
-        onPressed: () => context.read<ReclaimDepositBloc>().add(
-          ReclaimDepositRequested(depositId: Hash.parse(_depositId)),
-        ),
-      ),
+      builder: (_, ReclaimDepositState state) {
+        final bool isLoading = state is ReclaimDepositLoading;
+        final String label = isLoading
+            ? _loadingText
+            : (!_isEnabled && _instructionText != null)
+            ? _instructionText
+            : _text;
+        return SyriusGradientButton(
+          label: label,
+          expanded: true,
+          height: 38,
+          isLoading: isLoading,
+          onPressed: _isEnabled && !isLoading
+              ? () => context.read<ReclaimDepositBloc>().add(
+                  ReclaimDepositRequested(depositId: Hash.parse(_depositId)),
+                )
+              : null,
+        );
+      },
     );
   }
 

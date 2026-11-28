@@ -52,6 +52,41 @@ class WalletFileReadException extends WalletException {
   final Object? walletType;
 }
 
+/// Unencrypted metadata peeked from a wallet file on disk without decrypting.
+class WalletFileMetadata {
+  /// Creates a [WalletFileMetadata] entry.
+  const WalletFileMetadata({
+    required this.walletPath,
+    required this.displayName,
+    required this.walletType,
+    this.baseAddress,
+  });
+
+  /// Absolute filesystem path to the wallet file.
+  final String walletPath;
+
+  /// Human-readable wallet label derived from the file name.
+  final String displayName;
+
+  /// Wallet type metadata (`keyStore` or `ledger`).
+  final String walletType;
+
+  /// Base address stored in unencrypted wallet metadata, if present.
+  final String? baseAddress;
+
+  /// Whether this wallet file represents a hardware device wallet.
+  bool get isHardwareWallet => walletType == ledgerWalletType;
+
+  /// Shortened `z1qq9n…g0mq` representation of [baseAddress], or empty string.
+  String get shortBaseAddress {
+    final String? addr = baseAddress;
+    if (addr == null || addr.length < 14) {
+      return '';
+    }
+    return '${addr.substring(0, 6)}…${addr.substring(addr.length - 4)}';
+  }
+}
+
 /// Abstract handle for an encrypted software or hardware wallet file.
 abstract class WalletFile {
   /// Creates a [WalletFile] bound to filesystem path [_path].
@@ -62,6 +97,42 @@ abstract class WalletFile {
   /// Keystore files are a few KB; anything far larger is a mistaken
   /// drop/pick and would freeze the UI thread in readAsStringSync.
   static const int maxWalletFileSizeBytes = 1024 * 1024;
+
+  /// Reads unencrypted wallet metadata (`baseAddress`, `walletType`, name)
+  /// from [walletPath] without decrypting the payload.
+  ///
+  /// Returns `null` if [walletPath] is missing, unreadable, or not a valid
+  /// Syrius wallet file.
+  static Future<WalletFileMetadata?> peekMetadata(String walletPath) async {
+    try {
+      final EncryptedFile encrypted = await WalletFile.read(walletPath);
+      final Map<String, dynamic>? meta = encrypted.metadata;
+      final Object? rawType = meta?[walletTypeKey];
+      final String walletType = rawType is String && rawType.isNotEmpty
+          ? rawType
+          : keyStoreWalletType;
+      if (walletType != keyStoreWalletType && walletType != ledgerWalletType) {
+        return null;
+      }
+      final Object? rawBaseAddress = meta?[baseAddressKey];
+      final String? baseAddress =
+          rawBaseAddress is String && rawBaseAddress.isNotEmpty
+          ? rawBaseAddress
+          : null;
+      final String baseName = path.basenameWithoutExtension(walletPath);
+      final String displayName = baseName.isNotEmpty
+          ? baseName
+          : path.basename(walletPath);
+      return WalletFileMetadata(
+        walletPath: walletPath,
+        displayName: displayName,
+        walletType: walletType,
+        baseAddress: baseAddress,
+      );
+    } on Object catch (_) {
+      return null;
+    }
+  }
 
   /// Reads and decrypts the wallet file at [walletPath] using [password].
   static Future<WalletFile> decrypt(String walletPath, String password) async {

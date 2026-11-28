@@ -90,6 +90,26 @@ void main() {
     );
 
     blocTest<SentinelsBloc, InfiniteListState<SentinelInfo>>(
+      'requested records totalCount from SentinelInfoList.count',
+      setUp: () {
+        when(() => mockSentinelInfoList.count).thenReturn(12);
+      },
+      build: () => bloc,
+      act: (SentinelsBloc bloc) =>
+          bloc.add(InfiniteListRequested(address: emptyAddress)),
+      verify: (SentinelsBloc bloc) {
+        expect(bloc.totalCount, 12);
+      },
+      expect: () => <InfiniteListState<SentinelInfo>>[
+        InfiniteListState<SentinelInfo>(
+          status: InfiniteListStatus.success,
+          data: <SentinelInfo>[sentinelInfo],
+          hasReachedMax: true,
+        ),
+      ],
+    );
+
+    blocTest<SentinelsBloc, InfiniteListState<SentinelInfo>>(
       'requested emits failure when api throws',
       setUp: () {
         when(

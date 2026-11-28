@@ -18,12 +18,17 @@ part 'key_store_file_state.dart';
 class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   /// Creates a [KeyStoreFileBloc].
   KeyStoreFileBloc({
-    Future<void> Function(String mnemonic, String password)?
-    createKeyStoreWalletFile,
+    this._createKeyStoreWalletFile,
+    Future<void> Function(String mnemonic, String password, {String? name})?
+    createNamedKeyStoreWalletFile,
+    Future<void> Function()? clearCachedAddresses,
     Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
     WalletFile? Function()? getWalletFile,
-  }) : _createKeyStoreWalletFile =
-           createKeyStoreWalletFile ?? WalletUtils.createKeyStoreWalletFile,
+  }) : _createNamedKeyStoreWalletFile =
+           createNamedKeyStoreWalletFile ??
+           WalletUtils.createKeyStoreWalletFile,
+       _clearCachedAddresses =
+           clearCachedAddresses ?? WalletUtils.clearCachedWalletAddresses,
        _initWalletAfterDecryption =
            initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
        _getWalletFile = getWalletFile ?? _defaultGetWalletFile,
@@ -34,8 +39,11 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     );
   }
 
-  final Future<void> Function(String mnemonic, String password)
+  final Future<void> Function(String mnemonic, String password)?
   _createKeyStoreWalletFile;
+  final Future<void> Function(String mnemonic, String password, {String? name})
+  _createNamedKeyStoreWalletFile;
+  final Future<void> Function() _clearCachedAddresses;
   final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
   final WalletFile? Function() _getWalletFile;
 
@@ -45,7 +53,21 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   ) async {
     emit(const KeyStoreFileLoading());
     try {
-      await _createKeyStoreWalletFile(event.mnemonic, event.password);
+      final Future<void> Function(String, String)? legacyCreator =
+          _createKeyStoreWalletFile;
+      if (legacyCreator != null) {
+        await legacyCreator(event.mnemonic, event.password);
+      } else {
+        final String? trimmedName = event.walletName?.trim();
+        await _createNamedKeyStoreWalletFile(
+          event.mnemonic,
+          event.password,
+          name: trimmedName != null && trimmedName.isNotEmpty
+              ? trimmedName
+              : null,
+        );
+      }
+      await _clearCachedAddresses();
       await _initWalletAfterDecryption(
         Crypto.digest(utf8.encode(event.password)),
       );

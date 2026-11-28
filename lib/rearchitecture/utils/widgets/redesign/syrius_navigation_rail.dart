@@ -4,7 +4,9 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buil
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 
-/// Collapsible left navigation rail matching Screens 01 and 02.
+/// Collapsible left navigation rail matching Screens 01 and 02 (`56 px` icon
+/// rail springing to `200 px` with labels, borderless `8 px` `--card` active
+/// item, `<kbd>` shortcut tooltips, and pink bell dot with `--bg` cutout).
 class SyriusNavigationRail extends StatelessWidget {
   /// Creates a [SyriusNavigationRail].
   const SyriusNavigationRail({
@@ -22,10 +24,10 @@ class SyriusNavigationRail extends StatelessWidget {
   /// Currently active navigation tab.
   final Tabs activeTab;
 
-  /// Whether labels are shown alongside icons (`184px` vs `56px`).
+  /// Whether labels are shown alongside icons (`200px` vs `56px`).
   final bool isExpanded;
 
-  /// Displays a magenta badge dot on the Notifications bell when true.
+  /// Displays a pink badge dot on the Notifications bell when true.
   final bool hasUnreadNotifications;
 
   /// Highlights the Notifications item when the slide-over drawer is open.
@@ -54,26 +56,20 @@ class SyriusNavigationRail extends StatelessWidget {
         activeTab == Tabs.walletConnect;
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      width: isExpanded ? 184 : 56,
-      padding: EdgeInsets.fromLTRB(
-        isExpanded ? 10 : 8,
-        2,
-        isExpanded ? 10 : 8,
-        12,
-      ),
+      duration: const Duration(milliseconds: 200),
+      curve: const Cubic(0.2, 0.8, 0.2, 1),
+      width: isExpanded ? 200 : 56,
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
       child: Column(
-        crossAxisAlignment: isExpanded
-            ? CrossAxisAlignment.stretch
-            : CrossAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           _RailExpandButton(isExpanded: isExpanded, onTap: onToggleExpanded),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           _RailItem(
             icon: Icons.home_outlined,
             activeIcon: Icons.home_rounded,
             label: context.l10n.home,
+            shortcutHint: 'Ctrl 1',
             selected: activeTab == Tabs.dashboard && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.dashboard),
@@ -82,6 +78,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.send_outlined,
             activeIcon: Icons.send_rounded,
             label: context.l10n.transfer,
+            shortcutHint: 'Ctrl 2',
             selected: activeTab == Tabs.transfer && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.transfer),
@@ -90,6 +87,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: MaterialCommunityIcons.chart_donut,
             activeIcon: MaterialCommunityIcons.chart_donut,
             label: context.l10n.staking,
+            shortcutHint: 'Ctrl 3',
             selected: activeTab == Tabs.staking && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.staking),
@@ -98,6 +96,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.layers_outlined,
             activeIcon: Icons.layers_rounded,
             label: context.l10n.nodes,
+            shortcutHint: 'Ctrl 4',
             selected: isNodesSelected && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.pillars),
@@ -106,6 +105,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.bolt_outlined,
             activeIcon: Icons.bolt_rounded,
             label: context.l10n.plasma,
+            shortcutHint: 'Ctrl 5',
             selected: activeTab == Tabs.plasma && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.plasma),
@@ -114,6 +114,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.adjust_outlined,
             activeIcon: Icons.adjust_rounded,
             label: context.l10n.tokens,
+            shortcutHint: 'Ctrl 6',
             selected: activeTab == Tabs.tokens && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.tokens),
@@ -122,6 +123,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.swap_horiz_rounded,
             activeIcon: Icons.swap_horiz_rounded,
             label: context.l10n.swap,
+            shortcutHint: 'Ctrl 7',
             selected: activeTab == Tabs.p2pSwap && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.p2pSwap),
@@ -130,6 +132,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: MaterialCommunityIcons.rocket_outline,
             activeIcon: MaterialCommunityIcons.rocket,
             label: context.l10n.accelerator,
+            shortcutHint: 'Ctrl 8',
             selected: activeTab == Tabs.accelerator && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.accelerator),
@@ -142,13 +145,14 @@ class SyriusNavigationRail extends StatelessWidget {
             selected: isNotificationsOpen || activeTab == Tabs.notifications,
             expanded: isExpanded,
             showBadgeDot: hasUnreadNotifications,
-            badgeColor: tokens.ztsMagenta,
+            badgeColor: tokens.pinkBrand,
             onTap: onNotificationsPressed,
           ),
           _RailItem(
             icon: Icons.settings_outlined,
             activeIcon: Icons.settings_rounded,
             label: context.l10n.settings,
+            shortcutHint: 'Ctrl ,',
             selected: isSettingsSelected && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.settings),
@@ -157,6 +161,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.lock_outline_rounded,
             activeIcon: Icons.lock_rounded,
             label: context.l10n.lock,
+            shortcutHint: 'Ctrl L',
             selected: activeTab == Tabs.lock,
             expanded: isExpanded,
             onTap: onLockPressed,
@@ -177,18 +182,18 @@ class _RailExpandButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     return Align(
-      alignment: isExpanded ? Alignment.centerLeft : Alignment.center,
+      alignment: Alignment.centerLeft,
       child: Tooltip(
         message: isExpanded ? context.l10n.icons : context.l10n.labels,
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(8),
           child: SizedBox(
-            width: 34,
-            height: 30,
+            width: 40,
+            height: 32,
             child: Icon(
               isExpanded ? Icons.chevron_left : Icons.chevron_right,
-              size: 17,
+              size: 18,
               color: tokens.textMuted,
             ),
           ),
@@ -206,6 +211,7 @@ class _RailItem extends StatefulWidget {
     required this.selected,
     required this.expanded,
     required this.onTap,
+    this.shortcutHint,
     this.showBadgeDot = false,
     this.badgeColor,
   });
@@ -213,6 +219,7 @@ class _RailItem extends StatefulWidget {
   final IconData icon;
   final IconData activeIcon;
   final String label;
+  final String? shortcutHint;
   final bool selected;
   final bool expanded;
   final VoidCallback onTap;
@@ -230,38 +237,45 @@ class _RailItemState extends State<_RailItem> {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final Color iconColor = widget.selected
-        ? tokens.znnGreen
+        ? tokens.znnInk
         : _hovered
         ? tokens.textPrimary
         : tokens.textSecondary;
     final Color bgColor = widget.selected
         ? tokens.railActiveSurface
-        : _hovered
-        ? tokens.surfaceElevated.withValues(alpha: 0.5)
         : Colors.transparent;
 
-    final Widget iconWidget = Stack(
-      clipBehavior: Clip.none,
-      children: <Widget>[
-        Icon(
-          widget.selected ? widget.activeIcon : widget.icon,
-          size: 19,
-          color: iconColor,
-        ),
-        if (widget.showBadgeDot)
-          Positioned(
-            right: -2,
-            top: -2,
-            child: Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                color: widget.badgeColor ?? tokens.ztsMagenta,
-                shape: BoxShape.circle,
+    final Widget iconWidget = SizedBox(
+      width: 20,
+      height: 20,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: <Widget>[
+          Icon(
+            widget.selected ? widget.activeIcon : widget.icon,
+            size: 18,
+            color: iconColor,
+          ),
+          if (widget.showBadgeDot)
+            Positioned(
+              right: -3,
+              top: -3,
+              child: Container(
+                width: 11,
+                height: 11,
+                decoration: BoxDecoration(
+                  color: widget.badgeColor ?? tokens.pinkBrand,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: tokens.shellBackground,
+                    width: 2,
+                  ),
+                ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
 
     final Widget item = MouseRegion(
@@ -271,40 +285,46 @@ class _RailItemState extends State<_RailItem> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          height: 38,
-          margin: const EdgeInsets.symmetric(vertical: 2),
-          padding: EdgeInsets.symmetric(horizontal: widget.expanded ? 12 : 0),
+          duration: const Duration(milliseconds: 140),
+          height: 40,
+          margin: const EdgeInsets.symmetric(vertical: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: bgColor,
-            borderRadius: BorderRadius.circular(10),
-            border: widget.selected
-                ? Border.all(color: tokens.border)
-                : Border.all(color: Colors.transparent),
+            borderRadius: BorderRadius.circular(8),
           ),
-          child: widget.expanded
-              ? Row(
-                  children: <Widget>[
-                    iconWidget,
-                    const SizedBox(width: 11),
-                    Expanded(
+          child: ClipRect(
+            child: Row(
+              children: <Widget>[
+                iconWidget,
+                if (widget.expanded) ...<Widget>[
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 150),
+                      opacity: widget.expanded ? 1 : 0,
                       child: Text(
                         widget.label,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           fontWeight: widget.selected
-                              ? FontWeight.w600
+                              ? FontWeight.w500
                               : FontWeight.w400,
                           color: widget.selected
+                              ? tokens.textPrimary
+                              : _hovered
                               ? tokens.textPrimary
                               : tokens.textSecondary,
                         ),
                       ),
                     ),
-                  ],
-                )
-              : Center(child: iconWidget),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -314,8 +334,52 @@ class _RailItemState extends State<_RailItem> {
     }
 
     return Tooltip(
-      message: widget.label,
-      waitDuration: const Duration(milliseconds: 350),
+      waitDuration: const Duration(milliseconds: 280),
+      preferBelow: false,
+      verticalOffset: 0,
+      decoration: BoxDecoration(
+        color: tokens.surfaceLevel3,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: tokens.border),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(
+              alpha: context.isDarkMode ? 0.35 : 0.14,
+            ),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      richMessage: WidgetSpan(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              widget.label,
+              style: TextStyle(fontSize: 12.5, color: tokens.textPrimary),
+            ),
+            if (widget.shortcutHint != null) ...<Widget>[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: tokens.border),
+                ),
+                child: Text(
+                  widget.shortcutHint!,
+                  style: tokens.monoStyle(
+                    fontSize: 11,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
       child: item,
     );
   }

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -10,7 +9,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-/// QSR management step for the sentinel creation flow.
+/// QSR deposit and withdrawal management step for the sentinel creation flow.
 class SentinelQsrManagementStep extends StatefulWidget {
   /// Creates a [SentinelQsrManagementStep].
   const SentinelQsrManagementStep({
@@ -18,13 +17,14 @@ class SentinelQsrManagementStep extends StatefulWidget {
     required this.addressController,
     required this.onNextPressed,
     required this.qsrAmountController,
+    this.onBackPressed,
     super.key,
   });
 
   /// Account balances for the selected address.
   final AccountInfo accountInfo;
 
-  /// Selected address controller displayed by the disabled address field.
+  /// Selected address controller displayed in the read-only header.
   final TextEditingController addressController;
 
   /// Controller containing the QSR amount to deposit.
@@ -33,14 +33,16 @@ class SentinelQsrManagementStep extends StatefulWidget {
   /// Called when the user can continue to the next step.
   final VoidCallback onNextPressed;
 
+  /// Optional callback to return to the previous step.
+  final VoidCallback? onBackPressed;
+
   @override
   State<SentinelQsrManagementStep> createState() =>
       _SentinelQsrManagementStepState();
 }
 
 class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
-  final GlobalKey<LoadingButtonState> _depositQsrButtonKey = GlobalKey();
-  final GlobalKey<LoadingButtonState> _withdrawButtonKey = GlobalKey();
+  BigInt? _lastSyncedMaxDeposit;
 
   @override
   Widget build(BuildContext context) {
@@ -67,214 +69,272 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
     );
   }
 
-  Row _buildQsrManagementStepBody(
+  Widget _buildQsrManagementStepBody(
     BuildContext context,
     AccountInfo accountInfo,
     CreateSentinelQsrInfoData qsrInfo,
   ) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final BigInt qsrBalance = accountInfo.getBalance(kQsrCoin.tokenStandard);
     final PillarQsrDepositSummary summary = computePillarQsrDepositSummary(
-      qsrBalance: widget.accountInfo.getBalance(kQsrCoin.tokenStandard),
+      qsrBalance: qsrBalance,
       qsrCost: qsrInfo.cost,
       qsrDeposit: qsrInfo.deposit,
     );
 
-    widget.qsrAmountController.text = summary.maxDeposit.addDecimals(
-      coinDecimals,
-    );
+    if (_lastSyncedMaxDeposit != summary.maxDeposit) {
+      _lastSyncedMaxDeposit = summary.maxDeposit;
+      widget.qsrAmountController.text = summary.maxDeposit.addDecimals(
+        coinDecimals,
+      );
+    }
 
-    return Row(
+    final bool qsrCostCovered = summary.isCovered;
+    final BigInt maxQsrAmount = summary.maxDeposit;
+    final String depositedFormatted = qsrInfo.deposit.addDecimals(coinDecimals);
+    final String costFormatted = qsrInfo.cost.addDecimals(coinDecimals);
+    final String availableFormatted = qsrBalance.addDecimals(coinDecimals);
+
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Expanded(
-          child: _buildFields(accountInfo, context, qsrInfo, summary),
-        ),
-        kHorizontalGap45,
-        Expanded(
-          child: Visibility(
-            visible: summary.canWithdraw,
-            child: _buildDepositedQsrInfo(context, qsrInfo, summary),
+        Text(
+          context.l10n.depositQsr,
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            color: tokens.textPrimary,
           ),
         ),
-      ],
-    );
-  }
-
-  Card _buildDepositedQsrInfo(
-    BuildContext context,
-    CreateSentinelQsrInfoData qsrInfo,
-    PillarQsrDepositSummary summary,
-  ) {
-    return Card.filled(
-      color: context.themeData.inputDecorationTheme.fillColor,
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              child: Stack(
-                alignment: Alignment.center,
+        const SizedBox(height: 6),
+        Text(
+          context.l10n.requiredForSentinelNode(costFormatted, kQsrCoin.symbol),
+          style: TextStyle(fontSize: 13.5, color: tokens.textSecondary),
+        ),
+        const SizedBox(height: 16),
+        SyriusCard(
+          backgroundColor: tokens.surfaceElevated,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
                 children: <Widget>[
-                  AspectRatio(
-                    aspectRatio: 1,
-                    child: StandardPieChart(
-                      sections: <PieChartSectionData>[
-                        PieChartSectionData(
-                          showTitle: false,
-                          radius: 7,
-                          value: summary.remainingFraction,
-                          color: AppColors.qsrColor.withAlpha(
-                            (255 * 0.3).round(),
-                          ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          context.l10n.deposited(kQsrCoin.symbol).toUpperCase(),
+                          style: tokens.microLabelStyle(),
                         ),
-                        PieChartSectionData(
-                          showTitle: false,
-                          radius: 7,
-                          value: summary.depositedFraction,
-                          color: AppColors.qsrColor,
+                        const SizedBox(height: 4),
+                        Text.rich(
+                          TextSpan(
+                            children: <InlineSpan>[
+                              TextSpan(
+                                text: '$depositedFormatted ',
+                                style: tokens.monoStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                              TextSpan(
+                                text: kQsrCoin.symbol,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.qsrBlue,
+                                ),
+                              ),
+                              TextSpan(
+                                text: ' / $costFormatted ${kQsrCoin.symbol}',
+                                style: tokens.monoStyle(
+                                  color: tokens.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text(
-                      context.l10n.currentSentinelSlotFee(
-                        qsrInfo.cost.addDecimals(coinDecimals),
-                        kQsrCoin.symbol,
-                      ),
-                      textAlign: TextAlign.center,
+                  if (qsrCostCovered)
+                    SyriusStatusBadge(
+                      label: context.l10n.deposited(kQsrCoin.symbol),
+                      tone: SyriusBadgeTone.success,
+                      icon: Icons.check_rounded,
+                    )
+                  else if (summary.canWithdraw)
+                    _WithdrawButton(
+                      address: widget.addressController.text,
+                      onDone: _refreshSentinelQsrInfo,
                     ),
-                  ),
                 ],
               ),
-            ),
-            Expanded(
-              flex: 2,
-              child: Column(
-                children: <Widget>[
-                  Text(
-                    context.l10n.youHaveDeposited(
-                      qsrInfo.deposit.addDecimals(coinDecimals),
-                      kQsrCoin.symbol,
-                    ),
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyLarge,
-                  ),
-                  kVerticalSpacing,
-                  _WithdrawButton(
+              const SizedBox(height: 12),
+              SyriusPlasmaBar(progress: summary.depositedFraction),
+              if (qsrCostCovered && summary.canWithdraw) ...<Widget>[
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: _WithdrawButton(
                     address: widget.addressController.text,
-                    loadingKey: _withdrawButtonKey,
                     onDone: _refreshSentinelQsrInfo,
                   ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFields(
-    AccountInfo accountInfo,
-    BuildContext context,
-    CreateSentinelQsrInfoData qsrInfo,
-    PillarQsrDepositSummary summary,
-  ) {
-    final bool qsrCostCovered = summary.isCovered;
-    final BigInt maxQsrAmount = summary.maxDeposit;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        DisabledAddressField(widget.addressController),
-        kVerticalSpacing,
-        DottedBorderInfoWidget(
-          borderColor: AppColors.qsrColor,
-          text: context.l10n.cannotReuseAddressForSentinel,
-        ),
-        kVerticalSpacing,
-        Padding(
-          padding: const EdgeInsets.only(left: 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              AvailableBalance(kQsrCoin, accountInfo),
-              Text(
-                context.l10n.requiredForSentinelNode(
-                  qsrInfo.cost.addDecimals(coinDecimals),
-                  kQsrCoin.symbol,
                 ),
-                style: Theme.of(context).inputDecorationTheme.hintStyle,
-              ),
+              ],
             ],
           ),
         ),
-        if (!qsrCostCovered) _buildQsrAmountField(context, maxQsrAmount),
-        kVerticalGap25,
-        DottedBorderInfoWidget(
-          borderColor: AppColors.qsrColor,
+        if (!qsrCostCovered) ...<Widget>[
+          const SizedBox(height: 16),
+          _buildQsrAmountField(
+            context,
+            tokens,
+            maxQsrAmount: maxQsrAmount,
+            availableFormatted: availableFormatted,
+          ),
+        ],
+        const SizedBox(height: 14),
+        _InfoBanner(
+          tokens: tokens,
+          text: context.l10n.cannotReuseAddressForSentinel,
+          isWarning: true,
+        ),
+        const SizedBox(height: 10),
+        _InfoBanner(
+          tokens: tokens,
           text: context.l10n.disassembleSentinelToUnlockCoin(kQsrCoin.symbol),
         ),
-        kVerticalGap25,
-        if (!qsrCostCovered)
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: widget.qsrAmountController,
-            builder: (_, TextEditingValue value, _) {
-              return _DepositButton(
-                loadingKey: _depositQsrButtonKey,
-                onDone: _refreshSentinelQsrInfo,
-                onPressed:
-                    _canDeposit(
-                      accountInfo: accountInfo,
-                      maxQsrAmount: maxQsrAmount,
-                      qsrAmountText: value.text,
-                    )
-                    ? () => _onDepositButtonPressed(
-                        qsrAmountText: value.text,
-                        qsrInfo: qsrInfo,
-                      )
-                    : null,
-              );
-            },
-          ),
-        if (qsrCostCovered)
-          KeyedSubtree(
-            key: const Key('sentinel_qsr_next_button'),
-            child: OutlinedButton(
-              onPressed: widget.onNextPressed,
-              child: Text(context.l10n.next),
-            ),
-          ),
+        const SizedBox(height: 20),
+        Row(
+          children: <Widget>[
+            if (widget.onBackPressed != null) ...<Widget>[
+              SyriusPillButton(
+                label: context.l10n.back,
+                height: 38,
+                onPressed: widget.onBackPressed,
+              ),
+              const SizedBox(width: 10),
+            ],
+            if (!qsrCostCovered)
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: widget.qsrAmountController,
+                builder: (_, TextEditingValue value, _) {
+                  return _DepositButton(
+                    onDone: _refreshSentinelQsrInfo,
+                    onPressed:
+                        _canDeposit(
+                          accountInfo: accountInfo,
+                          maxQsrAmount: maxQsrAmount,
+                          qsrAmountText: value.text,
+                        )
+                        ? () => _onDepositButtonPressed(
+                            qsrAmountText: value.text,
+                            qsrInfo: qsrInfo,
+                          )
+                        : null,
+                  );
+                },
+              ),
+            if (qsrCostCovered)
+              KeyedSubtree(
+                key: const Key('sentinel_qsr_next_button'),
+                child: SyriusGradientButton(
+                  label: context.l10n.next,
+                  height: 38,
+                  onPressed: widget.onNextPressed,
+                ),
+              ),
+          ],
+        ),
       ],
     );
   }
 
-  Column _buildQsrAmountField(BuildContext context, BigInt maxQsrAmount) {
+  Widget _buildQsrAmountField(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required BigInt maxQsrAmount,
+    required String availableFormatted,
+  }) {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        kVerticalSpacing,
+        Text(
+          context.l10n.amount.toUpperCase(),
+          style: tokens.microLabelStyle(),
+        ),
+        const SizedBox(height: 6),
         TextFormField(
           key: const Key('sentinel_qsr_amount_field'),
           autovalidateMode: AutovalidateMode.always,
           controller: widget.qsrAmountController,
-          cursorColor: AppColors.qsrColor,
+          cursorColor: tokens.qsrBlue,
+          style: tokens.monoStyle(fontSize: 15, color: tokens.textPrimary),
           decoration: InputDecoration(
-            border: const OutlineInputBorder(
-              borderSide: BorderSide(color: AppColors.qsrColor),
-            ),
-            enabledBorder: const OutlineInputBorder(
-              borderSide: BorderSide(color: AppColors.qsrColor),
-            ),
-            focusedBorder: const OutlineInputBorder(
-              borderSide: BorderSide(color: AppColors.qsrColor),
-            ),
+            isDense: true,
+            filled: true,
+            fillColor: tokens.surfaceElevated,
             hintText: context.l10n.amount,
+            hintStyle: TextStyle(fontSize: 13.5, color: tokens.textMuted),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: tokens.border),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: tokens.qsrBlue),
+            ),
+            errorBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: tokens.error),
+            ),
+            focusedErrorBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: tokens.error),
+            ),
+            suffixIcon: Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  InkWell(
+                    onTap: maxQsrAmount > BigInt.zero
+                        ? () {
+                            widget.qsrAmountController.text = maxQsrAmount
+                                .addDecimals(coinDecimals);
+                          }
+                        : null,
+                    child: Text(
+                      context.l10n.max,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.qsrBlue,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    context.l10n.ofAmountSymbol(
+                      availableFormatted,
+                      kQsrCoin.symbol,
+                    ),
+                    style: tokens.monoStyle(
+                      fontSize: 12,
+                      color: tokens.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
           inputFormatters: FormatUtils.getAmountTextInputFormatters(
             widget.qsrAmountController.text,
           ),
-          style: const TextStyle(color: AppColors.qsrColor),
           validator: (String? value) =>
               _qsrAmountValidator(maxQsrAmount: maxQsrAmount, value: value),
         ),
@@ -332,28 +392,73 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
   }
 }
 
+class _InfoBanner extends StatelessWidget {
+  const _InfoBanner({
+    required this.tokens,
+    required this.text,
+    this.isWarning = false,
+  });
+
+  final SyriusThemeTokens tokens;
+  final String text;
+  final bool isWarning;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: isWarning ? tokens.warningSurface : tokens.infoSurface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isWarning
+              ? tokens.warningBorder
+              : tokens.qsrBlue.withValues(alpha: 0.28),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(
+            isWarning
+                ? Icons.warning_amber_rounded
+                : Icons.info_outline_rounded,
+            size: 16,
+            color: isWarning ? tokens.warning : tokens.infoForeground,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: tokens.textSecondary,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _DepositButton extends StatelessWidget {
   const _DepositButton({
-    required this.loadingKey,
     required this.onDone,
     required this.onPressed,
   });
 
-  final GlobalKey<LoadingButtonState> loadingKey;
   final VoidCallback onDone;
   final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
-    return BlocListener<SentinelDepositQsrBloc, SentinelDepositQsrState>(
+    return BlocConsumer<SentinelDepositQsrBloc, SentinelDepositQsrState>(
       listener: (_, SentinelDepositQsrState state) {
         if (state is SentinelDepositQsrDone) {
-          loadingKey.currentState?.animateReverse();
           onDone();
-        } else if (state is SentinelDepositQsrLoading) {
-          loadingKey.currentState?.animateForward();
         } else if (state is SentinelDepositQsrFailure) {
-          loadingKey.currentState?.animateReverse();
           unawaited(
             NotificationUtils.sendNotificationError(
               state.exception,
@@ -362,17 +467,18 @@ class _DepositButton extends StatelessWidget {
           );
         }
       },
-      child: KeyedSubtree(
-        key: const Key('sentinel_qsr_deposit_button'),
-        child: LoadingButton(
-          key: loadingKey,
-          text: context.l10n.deposit,
-          onPressed: onPressed,
-          outlineColor: AppColors.qsrColor,
-          // TODO(maznnwell): make sure that the outline and text colors match
-          textStyle: const TextStyle(color: AppColors.qsrColor),
-        ),
-      ),
+      builder: (BuildContext context, SentinelDepositQsrState state) {
+        final bool loading = state is SentinelDepositQsrLoading;
+        return KeyedSubtree(
+          key: const Key('sentinel_qsr_deposit_button'),
+          child: SyriusGradientButton(
+            label: context.l10n.deposit,
+            height: 38,
+            isLoading: loading,
+            onPressed: loading ? null : onPressed,
+          ),
+        );
+      },
     );
   }
 }
@@ -380,22 +486,17 @@ class _DepositButton extends StatelessWidget {
 class _WithdrawButton extends StatelessWidget {
   const _WithdrawButton({
     required this.address,
-    required this.loadingKey,
     required this.onDone,
   });
 
   final String address;
-  final GlobalKey<LoadingButtonState> loadingKey;
   final VoidCallback onDone;
 
   @override
   Widget build(BuildContext context) {
-    return BlocListener<SentinelWithdrawQsrBloc, SentinelWithdrawQsrState>(
+    return BlocConsumer<SentinelWithdrawQsrBloc, SentinelWithdrawQsrState>(
       listener: (_, SentinelWithdrawQsrState state) {
-        if (state is SentinelWithdrawQsrLoading) {
-          loadingKey.currentState?.animateForward();
-        } else if (state is SentinelWithdrawQsrFailure) {
-          loadingKey.currentState?.animateReverse();
+        if (state is SentinelWithdrawQsrFailure) {
           unawaited(
             NotificationUtils.sendNotificationError(
               state.exception,
@@ -403,23 +504,22 @@ class _WithdrawButton extends StatelessWidget {
             ),
           );
         } else if (state is SentinelWithdrawQsrPopulated) {
-          loadingKey.currentState?.animateReverse();
           onDone();
         }
       },
-      child: LoadingButton(
-        text: context.l10n.withdraw,
-        onPressed: () => _onWithdrawButtonPressed(context: context),
-        key: loadingKey,
-        outlineColor: AppColors.qsrColor,
-        textStyle: const TextStyle(color: AppColors.qsrColor),
-      ),
-    );
-  }
-
-  void _onWithdrawButtonPressed({required BuildContext context}) {
-    context.read<SentinelWithdrawQsrBloc>().add(
-      SentinelWithdrawQsrRequested(address: Address.parse(address)),
+      builder: (BuildContext context, SentinelWithdrawQsrState state) {
+        final bool loading = state is SentinelWithdrawQsrLoading;
+        return SyriusPillButton(
+          label: context.l10n.withdraw,
+          compact: true,
+          isLoading: loading,
+          onPressed: loading
+              ? null
+              : () => context.read<SentinelWithdrawQsrBloc>().add(
+                  SentinelWithdrawQsrRequested(address: Address.parse(address)),
+                ),
+        );
+      },
     );
   }
 }

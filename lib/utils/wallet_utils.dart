@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -29,12 +32,9 @@ class WalletUtils {
     try {
       await walletFile.close();
     } on Object catch (error, stackTrace) {
-      Logger('WalletUtils').log(
-        Level.WARNING,
-        'Failed to close WalletFile',
-        error,
-        stackTrace,
-      );
+      Logger(
+        'WalletUtils',
+      ).log(Level.WARNING, 'Failed to close WalletFile', error, stackTrace);
     }
   }
 
@@ -135,5 +135,134 @@ class WalletUtils {
     } else {
       await _storeWalletPath(kWalletPath);
     }
+  }
+
+  /// Discovers valid encrypted wallet files in [walletDirectory] (defaulting
+  /// to [znnDefaultWalletDirectory]) and peeks their unencrypted metadata.
+  static Future<List<WalletFileMetadata>> discoverWallets({
+    Directory? walletDirectory,
+    String? activeWalletPath,
+  }) async {
+    final Directory dir = walletDirectory ?? znnDefaultWalletDirectory;
+    final List<WalletFileMetadata> discovered = <WalletFileMetadata>[];
+    final Set<String> seenPaths = <String>{};
+
+    Future<void> inspectPath(String filePath) async {
+      final String normalized = p.normalize(filePath);
+      if (!seenPaths.add(normalized)) {
+        return;
+      }
+      final WalletFileMetadata? meta = await WalletFile.peekMetadata(
+        normalized,
+      );
+      if (meta != null) {
+        discovered.add(meta);
+      }
+    }
+
+    if (dir.existsSync()) {
+      List<FileSystemEntity> entities;
+      try {
+        entities = dir.listSync();
+      } on Object catch (_) {
+        entities = const <FileSystemEntity>[];
+      }
+      for (final FileSystemEntity entity in entities) {
+        if (entity is! File) {
+          continue;
+        }
+        final String name = p.basename(entity.path);
+        if (name.startsWith('.') || name.contains('.tmp.')) {
+          continue;
+        }
+        await inspectPath(entity.path);
+      }
+    }
+
+    final String? active = activeWalletPath ?? kWalletPath;
+    if (active != null && active.isNotEmpty) {
+      await inspectPath(active);
+    }
+
+    discovered.sort((WalletFileMetadata a, WalletFileMetadata b) {
+      return a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase());
+    });
+    return discovered;
+  }
+
+  /// Switches the active wallet path to [walletPath] and persists it.
+  static Future<void> selectWalletPath(
+    String walletPath, {
+    @visibleForTesting Future<void> Function(String? path)? storeWalletPath,
+  }) async {
+    final bool changed = kWalletPath != walletPath;
+    if (changed) {
+      await setWalletFile(null);
+      kWalletInitCompleted = false;
+      await clearCachedWalletAddresses();
+    }
+    kWalletPath = walletPath;
+    await (storeWalletPath ?? _storeWalletPath)(walletPath);
+  }
+
+  /// Clears cached derived addresses and default-address preference so the
+  /// newly created or selected wallet derives its own addresses on init.
+  static Future<void> clearCachedWalletAddresses() async {
+    kSelectedAddress = null;
+    kDefaultAddressList = <String?>[];
+    try {
+      if (await Hive.boxExists(kAddressesBox)) {
+        final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
+          kAddressesBox,
+        );
+        await addressesBox.clear();
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'clearCachedWalletAddresses (Hive)',
+        error,
+        stackTrace,
+      );
+    }
+    try {
+      await sharedPrefsService?.put(kDefaultAddressKey, null);
+    } on Object catch (_) {}
+  }
+
+  /// Returns the failed unlock attempt count recorded for [walletPath],
+  /// falling back to the legacy global counter for the primary wallet.
+  static int getFailedUnlockAttemptsForWallet(String? walletPath) {
+    final String? key = _perWalletFailedAttemptsKey(walletPath);
+    if (key != null && sharedPrefsService != null) {
+      final Object? stored = sharedPrefsService!.get(key);
+      if (stored is int) {
+        return stored;
+      }
+    }
+    return kNumFailedUnlockAttempts ?? 0;
+  }
+
+  /// Persists the failed unlock attempt count [numAttempts] for [walletPath].
+  static Future<void> saveFailedUnlockAttemptsForWallet(
+    String? walletPath,
+    int numAttempts,
+  ) async {
+    kNumFailedUnlockAttempts = numAttempts;
+    if (sharedPrefsService == null) {
+      return;
+    }
+    await sharedPrefsService!.put(kNumUnlockFailedAttemptsKey, numAttempts);
+    final String? key = _perWalletFailedAttemptsKey(walletPath);
+    if (key != null) {
+      await sharedPrefsService!.put(key, numAttempts);
+    }
+  }
+
+  static String? _perWalletFailedAttemptsKey(String? walletPath) {
+    if (walletPath == null || walletPath.isEmpty) {
+      return null;
+    }
+    return '${kNumUnlockFailedAttemptsKey}_${p.normalize(walletPath)}';
   }
 }

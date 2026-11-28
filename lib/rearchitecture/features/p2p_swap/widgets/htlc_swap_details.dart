@@ -1,18 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/constants/app_sizes.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/details_row.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Displays expandable technical details for an HTLC swap.
 class HtlcSwapDetailsWidget extends StatefulWidget {
   /// Creates a details widget for the provided swap.
-  const HtlcSwapDetailsWidget({
-    required this._swap,
-    super.key,
-  });
+  const HtlcSwapDetailsWidget({required this._swap, super.key});
 
   final HtlcSwap _swap;
 
@@ -21,50 +16,42 @@ class HtlcSwapDetailsWidget extends StatefulWidget {
 }
 
 class _HtlcSwapDetailsWidgetState extends State<HtlcSwapDetailsWidget> {
-  final Duration _animationDuration = const Duration(milliseconds: 100);
+  static const Duration _animationDuration = Duration(milliseconds: 180);
 
   bool _isExpanded = false;
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     return Column(
+      mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        TextButton.icon(
-          iconAlignment: IconAlignment.end,
-          icon: AnimatedRotation(
-            turns: _isExpanded ? 0.5 : 0,
-            duration: _animationDuration,
-            child: const Icon(Icons.keyboard_arrow_down),
-          ),
-          onPressed: () => setState(() => _isExpanded = !_isExpanded),
-          label: Text(
-            _isExpanded ? context.l10n.hideDetails : context.l10n.showDetails,
+        Center(
+          child: SyriusGhostButton(
+            label: _isExpanded
+                ? context.l10n.hideDetails
+                : context.l10n.showDetails,
+            icon: _isExpanded
+                ? Icons.keyboard_arrow_up
+                : Icons.keyboard_arrow_down,
+            onPressed: () => setState(() => _isExpanded = !_isExpanded),
           ),
         ),
-        AnimatedSwitcher(
+        AnimatedSize(
           duration: _animationDuration,
-          transitionBuilder:
-              (
-                Widget child,
-                Animation<double> animation,
-              ) {
-                return SizeTransition(
-                  sizeFactor: animation,
-                  child: child,
-                );
-              },
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
           child: _isExpanded
               ? Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    kVerticalGap16,
-                    Divider(
-                      color: Colors.white.withAlpha((255 * 0.1).round()),
-                    ),
-                    kVerticalGap16,
+                    const SizedBox(height: 10),
+                    Divider(height: 1, color: tokens.border),
+                    const SizedBox(height: 12),
                     _buildDetailsList(widget._swap),
                   ],
                 )
-              : null,
+              : const SizedBox.shrink(),
         ),
       ],
     );
@@ -122,7 +109,8 @@ class _HtlcSwapDetailsWidgetState extends State<HtlcSwapDetailsWidget> {
     }
 
     return Column(
-      spacing: kVerticalGap16.height!,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 10,
       children: children,
     );
   }

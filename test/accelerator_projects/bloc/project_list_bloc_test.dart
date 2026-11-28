@@ -154,7 +154,7 @@ void main() {
     });
 
     blocTest<ProjectListBloc, ProjectListState>(
-      'non-pillar address sees only active projects and wallet-owned projects',
+      'non-pillar address sees all projects including voting proposals',
       setUp: () {
         when(() => acceleratorApi.getAll(pageSize: 10)).thenAnswer(
           (_) async =>
@@ -184,7 +184,7 @@ void main() {
               (ProjectListState s) =>
                   s.projects.map((Project p) => p.name).toList(),
               'project names',
-              <String>['ActiveProject', 'MyProposal'],
+              <String>['ActiveProject', 'VotingProject', 'MyProposal'],
             ),
       ],
     );
@@ -299,7 +299,7 @@ void main() {
         expect(bloc.state.selectedTags, isEmpty);
         expect(
           bloc.state.projects.map((Project p) => p.name).toList(),
-          <String>['ActiveProject'],
+          <String>['ActiveProject', 'VotingProject'],
         );
       },
     );

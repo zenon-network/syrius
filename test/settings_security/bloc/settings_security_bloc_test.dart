@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/settings_security/settings_security.dart';
+import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/functions.dart';
@@ -214,11 +217,24 @@ void main() {
     );
 
     blocTest<SettingsSecurityBloc, SettingsSecurityState>(
-      'signs message and stores signature and public key',
-      build: buildBloc,
+      'signs message with unified domain-separated UTF-8 payload and stores '
+      'signature and public key',
+      build: () {
+        final List<List<int>> signedPayloads = <List<int>>[];
+        return buildBloc(
+          signBytes: (List<int> message) async {
+            signedPayloads.add(List<int>.from(message));
+            expect(
+              message,
+              NoMService.encodeSignedMessagePayload('hello zenon 🚀'),
+            );
+            return Signature('aabbcc', 'ddeeff');
+          },
+        );
+      },
       act: (SettingsSecurityBloc bloc) => bloc.add(
         const SettingsSecuritySignMessageRequested(
-          message: 'hello zenon',
+          message: 'hello zenon 🚀',
           errorTitle: 'Sign error',
         ),
       ),
@@ -243,11 +259,62 @@ void main() {
     );
 
     blocTest<SettingsSecurityBloc, SettingsSecurityState>(
-      'verifies valid message, notifies, and increments nonce',
-      build: buildBloc,
+      'verifies valid domain-separated message, notifies, and increments nonce',
+      build: () => buildBloc(
+        verifySignature:
+            (List<int> sig, List<int> msg, List<int> pubKey) async {
+              return listEquals(
+                msg,
+                NoMService.encodeSignedMessagePayload('hello 🚀'),
+              );
+            },
+      ),
       act: (SettingsSecurityBloc bloc) => bloc.add(
         const SettingsSecurityVerifyMessageRequested(
-          message: 'hello',
+          message: 'hello 🚀',
+          signature: 'aabb',
+          publicKey: 'ccdd',
+          successTitle: 'Verified',
+          successDetails: 'OK',
+          invalidMessage: 'Invalid',
+          errorTitle: 'Verify error',
+        ),
+      ),
+      expect: () => <Matcher>[
+        isA<SettingsSecurityState>().having(
+          (SettingsSecurityState s) => s.isVerifyingMessage,
+          'isVerifyingMessage',
+          true,
+        ),
+        isA<SettingsSecurityState>()
+            .having(
+              (SettingsSecurityState s) => s.isVerifyingMessage,
+              'isVerifyingMessage',
+              false,
+            )
+            .having(
+              (SettingsSecurityState s) => s.messageVerifiedNonce,
+              'nonce',
+              1,
+            ),
+      ],
+      verify: (_) {
+        expect(notifications, hasLength(1));
+        expect(errorTitles, isEmpty);
+      },
+    );
+
+    blocTest<SettingsSecurityBloc, SettingsSecurityState>(
+      'falls back to verifying legacy unprefixed UTF-8 message signatures',
+      build: () => buildBloc(
+        verifySignature:
+            (List<int> sig, List<int> msg, List<int> pubKey) async {
+              return listEquals(msg, utf8.encode('legacy hello'));
+            },
+      ),
+      act: (SettingsSecurityBloc bloc) => bloc.add(
+        const SettingsSecurityVerifyMessageRequested(
+          message: 'legacy hello',
           signature: 'aabb',
           publicKey: 'ccdd',
           successTitle: 'Verified',
@@ -446,10 +513,11 @@ void main() {
               ? stored[key]
               : inv.namedArguments[#defaultValue];
         });
-        when(() => prefs.put(kAutoEraseNumAttemptsKey, any<dynamic>()))
-            .thenAnswer((Invocation inv) async {
-              stored[kAutoEraseNumAttemptsKey] = inv.positionalArguments[1];
-            });
+        when(
+          () => prefs.put(kAutoEraseNumAttemptsKey, any<dynamic>()),
+        ).thenAnswer((Invocation inv) async {
+          stored[kAutoEraseNumAttemptsKey] = inv.positionalArguments[1];
+        });
         when(
           () => prefs.put(kAutoEraseEnabledKey, any<dynamic>()),
         ).thenThrow(Exception('should not rewrite unchanged enabled flag'));
@@ -576,166 +644,151 @@ void main() {
       },
     );
 
-    test(
-      'rolls back persisted auto-erase threshold when enabling fails '
-      'so startup restores committed policy',
-      () async {
-        final Map<String, dynamic> stored = <String, dynamic>{
-          kAutoEraseNumAttemptsKey: 3.0,
-          kAutoEraseEnabledKey: false,
-        };
-        kAutoEraseWalletLimit = 3.0;
-        kAutoEraseWalletEnabled = false;
+    test('rolls back persisted auto-erase threshold when enabling fails '
+        'so startup restores committed policy', () async {
+      final Map<String, dynamic> stored = <String, dynamic>{
+        kAutoEraseNumAttemptsKey: 3.0,
+        kAutoEraseEnabledKey: false,
+      };
+      kAutoEraseWalletLimit = 3.0;
+      kAutoEraseWalletEnabled = false;
 
-        when(
-          () => prefs.get(
-            any(),
-            defaultValue: any<dynamic>(named: 'defaultValue'),
-          ),
-        ).thenAnswer((Invocation inv) {
-          final String key = inv.positionalArguments.first as String;
-          return stored.containsKey(key)
-              ? stored[key]
-              : inv.namedArguments[#defaultValue];
-        });
-        when(() => prefs.put(kAutoEraseNumAttemptsKey, any<dynamic>()))
-            .thenAnswer((Invocation inv) async {
-              stored[kAutoEraseNumAttemptsKey] = inv.positionalArguments[1];
-            });
-        when(
-          () => prefs.put(kAutoEraseEnabledKey, any<dynamic>()),
-        ).thenThrow(Exception('disk full on enabled flag'));
+      when(
+        () =>
+            prefs.get(any(), defaultValue: any<dynamic>(named: 'defaultValue')),
+      ).thenAnswer((Invocation inv) {
+        final String key = inv.positionalArguments.first as String;
+        return stored.containsKey(key)
+            ? stored[key]
+            : inv.namedArguments[#defaultValue];
+      });
+      when(
+        () => prefs.put(kAutoEraseNumAttemptsKey, any<dynamic>()),
+      ).thenAnswer((Invocation inv) async {
+        stored[kAutoEraseNumAttemptsKey] = inv.positionalArguments[1];
+      });
+      when(
+        () => prefs.put(kAutoEraseEnabledKey, any<dynamic>()),
+      ).thenThrow(Exception('disk full on enabled flag'));
 
-        final SettingsSecurityBloc bloc = buildBloc(
-          initialAutoEraseAttempts: 0,
-        );
-        addTearDown(bloc.close);
+      final SettingsSecurityBloc bloc = buildBloc(initialAutoEraseAttempts: 0);
+      addTearDown(bloc.close);
 
-        bloc
-          ..add(const SettingsSecurityAutoEraseChanged(attempts: 10))
-          ..add(
-            const SettingsSecurityAutoEraseConfirmed(
-              attempts: 10,
-              notificationTitle: 'Changed',
-              notificationDetails: 'Now 10',
-              errorTitle: 'Save failed',
-            ),
-          );
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            isA<SettingsSecurityState>()
-                .having(
-                  (SettingsSecurityState s) => s.isConfirmingAutoErase,
-                  'isConfirmingAutoErase',
-                  false,
-                )
-                .having(
-                  (SettingsSecurityState s) => s.autoEraseAttempts,
-                  'autoEraseAttempts',
-                  0.0,
-                ),
+      bloc
+        ..add(const SettingsSecurityAutoEraseChanged(attempts: 10))
+        ..add(
+          const SettingsSecurityAutoEraseConfirmed(
+            attempts: 10,
+            notificationTitle: 'Changed',
+            notificationDetails: 'Now 10',
+            errorTitle: 'Save failed',
           ),
         );
-        await Future<void>.delayed(Duration.zero);
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<SettingsSecurityState>()
+              .having(
+                (SettingsSecurityState s) => s.isConfirmingAutoErase,
+                'isConfirmingAutoErase',
+                false,
+              )
+              .having(
+                (SettingsSecurityState s) => s.autoEraseAttempts,
+                'autoEraseAttempts',
+                0.0,
+              ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
 
-        expect(kAutoEraseWalletLimit, 3.0);
-        expect(kAutoEraseWalletEnabled, isFalse);
-        expect(errorTitles, <String>['Save failed']);
+      expect(kAutoEraseWalletLimit, 3.0);
+      expect(kAutoEraseWalletEnabled, isFalse);
+      expect(errorTitles, <String>['Save failed']);
 
-        // Simulate startup policy restoration from persisted preferences.
-        final double restoredLimit =
-            prefs.get(
-                  kAutoEraseNumAttemptsKey,
-                  defaultValue: kAutoEraseNumAttemptsDefault,
-                )
-                as double;
-        final bool restoredEnabled =
-            prefs.get(
-                  kAutoEraseEnabledKey,
-                  defaultValue: restoredLimit > 0,
-                )
-                as bool;
-        expect(restoredLimit, 3.0);
-        expect(restoredEnabled, isFalse);
-      },
-    );
+      // Simulate startup policy restoration from persisted preferences.
+      final double restoredLimit =
+          prefs.get(
+                kAutoEraseNumAttemptsKey,
+                defaultValue: kAutoEraseNumAttemptsDefault,
+              )
+              as double;
+      final bool restoredEnabled =
+          prefs.get(kAutoEraseEnabledKey, defaultValue: restoredLimit > 0)
+              as bool;
+      expect(restoredLimit, 3.0);
+      expect(restoredEnabled, isFalse);
+    });
 
-    test(
-      'reflects persisted threshold and unlocks control when rollback write '
-      'also fails',
-      () async {
-        final Map<String, dynamic> stored = <String, dynamic>{
-          kAutoEraseNumAttemptsKey: 3.0,
-          kAutoEraseEnabledKey: false,
-        };
-        kAutoEraseWalletLimit = 3.0;
-        kAutoEraseWalletEnabled = false;
-        int thresholdWrites = 0;
+    test('reflects persisted threshold and unlocks control when rollback write '
+        'also fails', () async {
+      final Map<String, dynamic> stored = <String, dynamic>{
+        kAutoEraseNumAttemptsKey: 3.0,
+        kAutoEraseEnabledKey: false,
+      };
+      kAutoEraseWalletLimit = 3.0;
+      kAutoEraseWalletEnabled = false;
+      int thresholdWrites = 0;
 
-        when(
-          () => prefs.get(
-            any(),
-            defaultValue: any<dynamic>(named: 'defaultValue'),
-          ),
-        ).thenAnswer((Invocation inv) {
-          final String key = inv.positionalArguments.first as String;
-          return stored.containsKey(key)
-              ? stored[key]
-              : inv.namedArguments[#defaultValue];
-        });
-        when(() => prefs.put(kAutoEraseNumAttemptsKey, any<dynamic>()))
-            .thenAnswer((Invocation inv) async {
-              thresholdWrites += 1;
-              if (thresholdWrites == 1) {
-                stored[kAutoEraseNumAttemptsKey] = inv.positionalArguments[1];
-                return;
-              }
-              throw Exception('rollback failed');
-            });
-        when(
-          () => prefs.put(kAutoEraseEnabledKey, any<dynamic>()),
-        ).thenThrow(Exception('disk full on enabled flag'));
+      when(
+        () =>
+            prefs.get(any(), defaultValue: any<dynamic>(named: 'defaultValue')),
+      ).thenAnswer((Invocation inv) {
+        final String key = inv.positionalArguments.first as String;
+        return stored.containsKey(key)
+            ? stored[key]
+            : inv.namedArguments[#defaultValue];
+      });
+      when(
+        () => prefs.put(kAutoEraseNumAttemptsKey, any<dynamic>()),
+      ).thenAnswer((Invocation inv) async {
+        thresholdWrites += 1;
+        if (thresholdWrites == 1) {
+          stored[kAutoEraseNumAttemptsKey] = inv.positionalArguments[1];
+          return;
+        }
+        throw Exception('rollback failed');
+      });
+      when(
+        () => prefs.put(kAutoEraseEnabledKey, any<dynamic>()),
+      ).thenThrow(Exception('disk full on enabled flag'));
 
-        final SettingsSecurityBloc bloc = buildBloc(
-          initialAutoEraseAttempts: 0,
-        );
-        addTearDown(bloc.close);
+      final SettingsSecurityBloc bloc = buildBloc(initialAutoEraseAttempts: 0);
+      addTearDown(bloc.close);
 
-        bloc
-          ..add(const SettingsSecurityAutoEraseChanged(attempts: 10))
-          ..add(
-            const SettingsSecurityAutoEraseConfirmed(
-              attempts: 10,
-              notificationTitle: 'Changed',
-              notificationDetails: 'Now 10',
-              errorTitle: 'Save failed',
-            ),
-          );
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            isA<SettingsSecurityState>()
-                .having(
-                  (SettingsSecurityState s) => s.isConfirmingAutoErase,
-                  'isConfirmingAutoErase',
-                  false,
-                )
-                .having(
-                  (SettingsSecurityState s) => s.autoEraseAttempts,
-                  'autoEraseAttempts',
-                  0.0,
-                ),
+      bloc
+        ..add(const SettingsSecurityAutoEraseChanged(attempts: 10))
+        ..add(
+          const SettingsSecurityAutoEraseConfirmed(
+            attempts: 10,
+            notificationTitle: 'Changed',
+            notificationDetails: 'Now 10',
+            errorTitle: 'Save failed',
           ),
         );
-        await Future<void>.delayed(Duration.zero);
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<SettingsSecurityState>()
+              .having(
+                (SettingsSecurityState s) => s.isConfirmingAutoErase,
+                'isConfirmingAutoErase',
+                false,
+              )
+              .having(
+                (SettingsSecurityState s) => s.autoEraseAttempts,
+                'autoEraseAttempts',
+                0.0,
+              ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
 
-        expect(bloc.state.isConfirmingAutoErase, isFalse);
-        expect(stored[kAutoEraseNumAttemptsKey], 10.0);
-        expect(kAutoEraseWalletLimit, 10.0);
-        expect(kAutoEraseWalletEnabled, isFalse);
-        expect(errorTitles, <String>['Save failed']);
-      },
-    );
+      expect(bloc.state.isConfirmingAutoErase, isFalse);
+      expect(stored[kAutoEraseNumAttemptsKey], 10.0);
+      expect(kAutoEraseWalletLimit, 10.0);
+      expect(kAutoEraseWalletEnabled, isFalse);
+      expect(errorTitles, <String>['Save failed']);
+    });
   });
 }

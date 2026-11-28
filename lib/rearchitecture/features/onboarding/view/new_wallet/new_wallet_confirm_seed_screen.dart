@@ -4,12 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
-/// Screen asking the user to confirm specific seed words (Screen 46).
+/// Screen asking the user to confirm three seed words (Screen 45 `#seed-quiz`).
 ///
-/// Supports both single-click quiz pills and drag-and-drop [DragTarget<String>]
-/// for full test compatibility.
+/// Each position validates immediately on click or drag-and-drop: a correct
+/// choice fills green, while a wrong choice shakes 4px twice over 200ms.
 class NewWalletConfirmSeedScreen extends StatelessWidget {
   /// Creates a [NewWalletConfirmSeedScreen].
   const NewWalletConfirmSeedScreen(
@@ -37,18 +36,25 @@ class _View extends StatefulWidget {
   State<_View> createState() => _ViewState();
 }
 
-class _ViewState extends State<_View> {
+class _ViewState extends State<_View> with TickerProviderStateMixin {
   final List<int> _randomIndexes = <int>[];
-  final Map<int, String> _selectedWords = <int, String>{};
+  final Set<int> _verifiedIndexes = <int>{};
   final Map<int, List<String>> _choicesByIndex = <int, List<String>>{};
-  bool _hasError = false;
-  bool _isSeedVerified = false;
+  final Map<int, AnimationController> _shakeControllers =
+      <int, AnimationController>{};
+  final Map<int, String?> _wrongSelectionByIndex = <int, String?>{};
 
   @override
   void initState() {
     super.initState();
     _initRandomIndexes();
     _buildChoices();
+    for (final int idx in _randomIndexes) {
+      _shakeControllers[idx] = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 220),
+      );
+    }
   }
 
   void _initRandomIndexes() {
@@ -57,7 +63,7 @@ class _ViewState extends State<_View> {
       _randomIndexes.addAll(injected);
       return;
     }
-    final Random random = Random();
+    final Random random = Random.secure();
     final int targetCount = min(3, widget._seedWords.length);
     while (_randomIndexes.length < targetCount) {
       final int pick = random.nextInt(widget._seedWords.length);
@@ -69,7 +75,7 @@ class _ViewState extends State<_View> {
   }
 
   void _buildChoices() {
-    final Random random = Random(42);
+    final Random random = Random.secure();
     for (final int idx in _randomIndexes) {
       final String correct = widget._seedWords[idx];
       final Set<String> options = <String>{correct};
@@ -86,139 +92,131 @@ class _ViewState extends State<_View> {
     }
   }
 
-  void _checkSeed() {
-    bool allMatch = true;
-    for (final int idx in _randomIndexes) {
-      if (_selectedWords[idx] != widget._seedWords[idx]) {
-        allMatch = false;
-        break;
-      }
-    }
-    if (!allMatch) {
-      setState(() {
-        _hasError = true;
-        _isSeedVerified = false;
-        _selectedWords.clear();
-      });
+  void _onWordSelected(int wordIndex, String word) {
+    if (_verifiedIndexes.contains(wordIndex)) {
       return;
     }
-    setState(() {
-      _hasError = false;
-      _isSeedVerified = true;
-    });
+    if (word == widget._seedWords[wordIndex]) {
+      setState(() {
+        _wrongSelectionByIndex[wordIndex] = null;
+        _verifiedIndexes.add(wordIndex);
+      });
+    } else {
+      setState(() {
+        _wrongSelectionByIndex[wordIndex] = word;
+      });
+      final AnimationController? controller = _shakeControllers[wordIndex];
+      if (controller != null) {
+        controller.forward(from: 0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final AnimationController controller in _shakeControllers.values) {
+      controller.dispose();
+    }
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final int answeredCount = _selectedWords.length;
+    final int doneCount = _verifiedIndexes.length;
+    final int totalCount = _randomIndexes.length;
+    final bool allVerified = doneCount == totalCount && totalCount > 0;
+    final bool hasWrong = _wrongSelectionByIndex.values.any(
+      (String? w) => w != null,
+    );
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
-        child: Stack(
-          children: <Widget>[
-            Positioned(
-              top: 16,
-              left: 18,
-              child: Text(
-                'S Y R I U S',
-                style: TextStyle(
-                  fontSize: 11,
-                  letterSpacing: 3.5,
-                  color: tokens.textMuted,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 580),
-                  child: SyriusCard(
-                    borderRadius: 14,
-                    padding: const EdgeInsets.all(26),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620),
+              child: SyriusCard(
+                bordered: true,
+                borderRadius: 12,
+                padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
                       children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            SyriusGhostButton(
-                              label: context.l10n.back,
-                              icon: Icons.chevron_left,
-                              onPressed: () => Navigator.of(context).pop(),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              context.l10n.confirmYourSeed,
-                              style: TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.textPrimary,
-                              ),
-                            ),
-                          ],
+                        SyriusGhostButton(
+                          label: context.l10n.back,
+                          icon: Icons.chevron_left,
+                          onPressed: () => Navigator.of(context).pop(),
                         ),
-                        const SizedBox(height: 18),
-                        SyriusHorizontalStepper(
-                          steps: <String>[
-                            context.l10n.seed,
-                            context.l10n.confirm,
-                            context.l10n.password,
-                            context.l10n.ready,
-                          ],
-                          currentStep: 1,
+                        const SizedBox(width: 10),
+                        Text(
+                          context.l10n.confirmYourSeed,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
+                          ),
                         ),
-                        const SizedBox(height: 22),
-                        for (
-                          int i = 0;
-                          i < _randomIndexes.length;
-                          i++
-                        ) ...<Widget>[
-                          if (i > 0) Divider(height: 1, color: tokens.border),
-                          _buildQuizRow(context, tokens, _randomIndexes[i]),
-                        ],
-                        const SizedBox(height: 20),
-                        Row(
-                          children: <Widget>[
-                            Text(
-                              _hasError
-                                  ? context.l10n.mnemonicIsNotValid
-                                  : '$answeredCount of '
-                                        '${_randomIndexes.length} done.',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: _hasError
-                                    ? tokens.error
-                                    : tokens.textMuted,
-                              ),
-                            ),
-                            const Spacer(),
-                            if (_isSeedVerified)
-                              OnboardingButton(
-                                text: context.l10n.continueText,
-                                onPressed: () {
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    SyriusHorizontalStepper(
+                      steps: <String>[
+                        context.l10n.seed,
+                        context.l10n.confirm,
+                        context.l10n.password,
+                        context.l10n.ready,
+                      ],
+                      currentStep: 1,
+                    ),
+                    const SizedBox(height: 18),
+                    for (int i = 0; i < _randomIndexes.length; i++) ...<Widget>[
+                      if (i > 0) Divider(height: 1, color: tokens.border),
+                      _buildQuizRow(context, tokens, _randomIndexes[i]),
+                    ],
+                    const SizedBox(height: 18),
+                    Row(
+                      children: <Widget>[
+                        Text(
+                          hasWrong
+                              ? context.l10n.mnemonicIsNotValid
+                              : context.l10n.countOfTotalDone(
+                                  doneCount,
+                                  totalCount,
+                                ),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: hasWrong
+                                ? tokens.error
+                                : allVerified
+                                ? tokens.znnGreen
+                                : tokens.textMuted,
+                          ),
+                        ),
+                        const Spacer(),
+                        SyriusGradientButton(
+                          key: const Key('seed_quiz_continue_button'),
+                          label: context.l10n.continueText,
+                          onPressed: allVerified
+                              ? () {
                                   NavigationUtils.push(
                                     context,
                                     NewWalletPasswordScreen(widget._seedWords),
                                   );
-                                },
-                              )
-                            else
-                              OnboardingButton(
-                                text: context.l10n.verify,
-                                onPressed: _checkSeed,
-                              ),
-                          ],
+                                }
+                              : null,
                         ),
                       ],
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -229,86 +227,125 @@ class _ViewState extends State<_View> {
     SyriusThemeTokens tokens,
     int wordIndex,
   ) {
-    final String? chosen = _selectedWords[wordIndex];
+    final bool verified = _verifiedIndexes.contains(wordIndex);
+    final String correctWord = widget._seedWords[wordIndex];
+    final String? wrongWord = _wrongSelectionByIndex[wordIndex];
     final List<String> options = _choicesByIndex[wordIndex] ?? const <String>[];
+    final AnimationController? shakeController = _shakeControllers[wordIndex];
+
+    Widget rowBody = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Row(
+        children: <Widget>[
+          SizedBox(
+            width: 96,
+            child: Text(
+              context.l10n.wordNumber(wordIndex + 1),
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                color: verified ? tokens.znnGreen : tokens.textPrimary,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
+              children: options.map((String word) {
+                final bool isCorrectMatch = verified && word == correctWord;
+                final bool isWrongMatch = !verified && word == wrongWord;
+                final Color bgColor = isCorrectMatch
+                    ? tokens.successSurface
+                    : isWrongMatch
+                    ? tokens.errorSurface
+                    : tokens.surfaceSubtle;
+                final Color borderColor = isCorrectMatch
+                    ? tokens.znnGreen
+                    : isWrongMatch
+                    ? tokens.error
+                    : tokens.border;
+                final Color textColor = isCorrectMatch
+                    ? tokens.successForeground
+                    : isWrongMatch
+                    ? tokens.error
+                    : verified
+                    ? tokens.textMuted
+                    : tokens.textSecondary;
+
+                return Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: verified
+                        ? null
+                        : () => _onWordSelected(wordIndex, word),
+                    borderRadius: BorderRadius.circular(999),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 13,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: bgColor,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: borderColor),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          if (isCorrectMatch) ...<Widget>[
+                            Icon(
+                              Icons.check_rounded,
+                              size: 13,
+                              color: tokens.successForeground,
+                            ),
+                            const SizedBox(width: 5),
+                          ],
+                          Text(
+                            word,
+                            style: tokens.monoStyle(
+                              fontSize: 12.5,
+                              fontWeight: isCorrectMatch
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                              color: textColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (shakeController != null) {
+      rowBody = AnimatedBuilder(
+        animation: shakeController,
+        builder: (BuildContext context, Widget? child) {
+          final double dx =
+              sin(shakeController.value * pi * 4) *
+              4 *
+              (1 - shakeController.value);
+          return Transform.translate(offset: Offset(dx, 0), child: child);
+        },
+        child: rowBody,
+      );
+    }
 
     return DragTarget<String>(
       onWillAcceptWithDetails: (_) => true,
       onAcceptWithDetails: (DragTargetDetails<String> details) {
-        setState(() {
-          _hasError = false;
-          _selectedWords[wordIndex] = details.data;
-        });
+        _onWordSelected(wordIndex, details.data);
       },
-      builder: (_, _, _) {
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          child: Row(
-            children: <Widget>[
-              SizedBox(
-                width: 96,
-                child: Text(
-                  'Word ${wordIndex + 1}',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                    color: tokens.textPrimary,
-                  ),
-                ),
-              ),
-              Expanded(
-                child: Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: options.map((String word) {
-                    final bool selected = chosen == word;
-                    return InkWell(
-                      onTap: () {
-                        setState(() {
-                          _hasError = false;
-                          _selectedWords[wordIndex] = word;
-                        });
-                      },
-                      borderRadius: BorderRadius.circular(999),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 120),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 13,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? tokens.surfaceElevated
-                              : tokens.surfaceSubtle,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: selected
-                                ? tokens.textPrimary
-                                : tokens.border,
-                          ),
-                        ),
-                        child: Text(
-                          word,
-                          style: tokens.monoStyle(
-                            fontSize: 12.5,
-                            fontWeight: selected
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                            color: selected
-                                ? tokens.textPrimary
-                                : tokens.textSecondary,
-                          ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
+      builder: (_, _, _) => rowBody,
     );
   }
 }

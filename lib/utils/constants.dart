@@ -41,14 +41,10 @@ const Size kLoadingButtonMinSize = Size(120, 40);
 const Size kSettingsButtonMinSize = Size(100, 35);
 
 /// Standard vertical spacer between form sections.
-const SizedBox kVerticalSpacing = SizedBox(
-  height: 15,
-);
+const SizedBox kVerticalSpacing = SizedBox(height: 15);
 
 /// Standard horizontal spacer between paired action buttons.
-const SizedBox kSpacingBetweenActionButtons = SizedBox(
-  width: 70,
-);
+const SizedBox kSpacingBetweenActionButtons = SizedBox(width: 70);
 
 /// Size of Accelerator-Z project voting progress bars.
 const Size kAcceleratorProgressBarSize = Size(300, 10);
@@ -92,7 +88,7 @@ const String kLastCheckedHtlcBlockBox = 'last_checked_htlc_block_box';
 /// SQLite database filename for encrypted HTLC P2P swaps.
 const String kHtlcSwapsDatabase = 'htlc_swaps.sqlite';
 
-/// Hive cache boxes deleted during the delete-cache flow and wallet reset.
+/// Hive boxes deleted during the full wallet reset flow.
 const List<String> kCacheBoxesToBeDeleted = <String>[
   kFavoriteTokensBox,
   kAddressesBox,
@@ -101,6 +97,15 @@ const List<String> kCacheBoxesToBeDeleted = <String>[
   kRecipientAddressBox,
   kSharedPrefsBox,
   kNodesBox,
+  kLastCheckedHtlcBlockBox,
+];
+
+/// Hive cache-only boxes deleted by Settings > Wallet > Delete cache.
+///
+/// Clears node scan markers and notifications while preserving user-created
+/// labels, contacts, favorite tokens, custom nodes, addresses, and preferences.
+const List<String> kCacheOnlyBoxesToBeDeleted = <String>[
+  kNotificationsBox,
   kLastCheckedHtlcBlockBox,
 ];
 
@@ -404,9 +409,7 @@ const Map<BlockTypeEnum, Color> kBlockTypeColorMap = <BlockTypeEnum, Color>{
 
 // Duration constants
 /// Cooldown duration after account block creation calls.
-const Duration kDelayAfterAccountBlockCreationCall = Duration(
-  seconds: 31,
-);
+const Duration kDelayAfterAccountBlockCreationCall = Duration(seconds: 31);
 
 /// Voting window duration for Accelerator-Z projects and phases.
 const Duration kProjectVotingPeriod = Duration(days: 14);
@@ -429,9 +432,7 @@ const List<Tabs> kTabsWithTextTitles = <Tabs>[
 
 // P2P swap constants
 /// Default lock duration for an initiator's initial HTLC.
-const Duration kInitialHtlcDuration = Duration(
-  hours: 8,
-);
+const Duration kInitialHtlcDuration = Duration(hours: 8);
 
 /// Default lock duration for a counterparty's counter HTLC.
 const Duration kCounterHtlcDuration = Duration(hours: 1);

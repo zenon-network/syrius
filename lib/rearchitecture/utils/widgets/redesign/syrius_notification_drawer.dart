@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:reown_walletkit/reown_walletkit.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/bloc/notifications_list_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/data/notifications_repository.dart';
@@ -10,15 +13,65 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buil
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_buttons.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_controls.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_modal.dart';
+import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
-/// Right slide-over Notification Drawer matching Screen 04.
+/// Actionable pending approval item surfaced in the `Needs you` section of
+/// [SyriusNotificationDrawer] (Screen 04 `#home-bell`).
+@immutable
+class PendingApprovalItem {
+  /// Creates a [PendingApprovalItem].
+  const PendingApprovalItem({
+    required this.id,
+    required this.source,
+    required this.description,
+    required this.onApprove,
+    required this.onDecline,
+    this.timestampMs,
+  });
+
+  /// Unique identifier (e.g. WalletConnect request ID).
+  final String id;
+
+  /// Requesting dApp domain or label (e.g. `bridge.zenon.foo`).
+  final String source;
+
+  /// Concise description of what approval is requested.
+  final String description;
+
+  /// Optional creation timestamp in epoch milliseconds.
+  final int? timestampMs;
+
+  /// Called when the user presses `Approve`.
+  final Future<void> Function() onApprove;
+
+  /// Called when the user presses `Decline`.
+  final Future<void> Function() onDecline;
+}
+
+/// Frosted right slide-over Notification Drawer matching Screen 04
+/// (`width: 380`, glass blur, `Needs you` actionable items, folded consecutive
+/// duplicate events, semantic per-type icons).
 class SyriusNotificationDrawer extends StatelessWidget {
   /// Creates a [SyriusNotificationDrawer].
-  const SyriusNotificationDrawer({required this.onClose, super.key});
+  const SyriusNotificationDrawer({
+    required this.onClose,
+    this.pendingApprovals,
+    this.onOpenAppsSettings,
+    super.key,
+  });
 
   /// Callback closing the drawer.
   final VoidCallback onClose;
+
+  /// Optional explicit list of actionable pending approvals (primarily for
+  /// tests; falls back to live [IWeb3WalletService] pending session requests).
+  final List<PendingApprovalItem>? pendingApprovals;
+
+  /// Optional callback navigating to Settings -> Apps to review a dApp
+  /// request.
+  final VoidCallback? onOpenAppsSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -26,90 +79,212 @@ class SyriusNotificationDrawer extends StatelessWidget {
       create: (_) =>
           NotificationsListBloc(repository: const HiveNotificationsRepository())
             ..add(const NotificationsListStarted()),
-      child: _DrawerBody(onClose: onClose),
+      child: _DrawerBody(
+        onClose: onClose,
+        pendingApprovals: pendingApprovals,
+        onOpenAppsSettings: onOpenAppsSettings,
+      ),
     );
   }
 }
 
-class _DrawerBody extends StatelessWidget {
-  const _DrawerBody({required this.onClose});
+class _DrawerBody extends StatefulWidget {
+  const _DrawerBody({
+    required this.onClose,
+    this.pendingApprovals,
+    this.onOpenAppsSettings,
+  });
 
   final VoidCallback onClose;
+  final List<PendingApprovalItem>? pendingApprovals;
+  final VoidCallback? onOpenAppsSettings;
+
+  @override
+  State<_DrawerBody> createState() => _DrawerBodyState();
+}
+
+class _DrawerBodyState extends State<_DrawerBody> {
+  final Set<String> _handledApprovalIds = <String>{};
+  final Set<String> _busyApprovalIds = <String>{};
+
+  List<PendingApprovalItem> _resolvePendingApprovals() {
+    if (widget.pendingApprovals != null) {
+      return widget.pendingApprovals!
+          .where((PendingApprovalItem e) => !_handledApprovalIds.contains(e.id))
+          .toList();
+    }
+    if (!sl.isRegistered<IWeb3WalletService>()) {
+      return const <PendingApprovalItem>[];
+    }
+    try {
+      final IWeb3WalletService wc = sl<IWeb3WalletService>();
+      final Map<String, SessionRequest> pending = wc
+          .getPendingSessionRequests();
+      if (pending.isEmpty) {
+        return const <PendingApprovalItem>[];
+      }
+      final Map<String, SessionData> sessions = wc.getActiveSessions();
+      final List<PendingApprovalItem> out = <PendingApprovalItem>[];
+      for (final MapEntry<String, SessionRequest> entry in pending.entries) {
+        if (_handledApprovalIds.contains(entry.key)) {
+          continue;
+        }
+        final SessionRequest req = entry.value;
+        final SessionData? session = sessions[req.topic];
+        final String peerName = session?.peer.metadata.name ?? 'Web app';
+        final String method = req.method;
+        out.add(
+          PendingApprovalItem(
+            id: entry.key,
+            source: peerName,
+            description: method,
+            onApprove: () async {
+              widget.onClose();
+              widget.onOpenAppsSettings?.call();
+            },
+            onDecline: () async {
+              try {
+                await wc.getWeb3Wallet().respondSessionRequest(
+                  topic: req.topic,
+                  response: JsonRpcResponse<dynamic>(
+                    id: req.id,
+                    error: const JsonRpcError(
+                      code: 4001,
+                      message: 'User rejected request',
+                    ),
+                  ),
+                );
+              } on Object {
+                // Ignore if already expired.
+              }
+            },
+          ),
+        );
+      }
+      return out;
+    } on Object {
+      return const <PendingApprovalItem>[];
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    return Container(
-      width: 368,
-      decoration: BoxDecoration(
-        color: tokens.surface,
-        border: Border(left: BorderSide(color: tokens.border)),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 30,
-            offset: const Offset(-8, 0),
+    final bool isDark = context.isDarkMode;
+
+    return TweenAnimationBuilder<double>(
+      duration: const Duration(milliseconds: 240),
+      curve: const Cubic(0.2, 0.8, 0.2, 1),
+      tween: Tween<double>(begin: 0, end: 1),
+      builder: (_, double t, Widget? child) {
+        return Opacity(
+          opacity: t.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(24 * (1 - t), 0),
+            child: child,
           ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
-            child: Row(
-              children: <Widget>[
-                Text(
-                  context.l10n.notifications,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: tokens.textPrimary,
+        );
+      },
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.16),
+              blurRadius: 48,
+              offset: const Offset(-18, 0),
+            ),
+          ],
+        ),
+        child: ClipRect(
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+            child: Container(
+              width: 380,
+              decoration: BoxDecoration(
+                color: tokens.glassSurface,
+                border: Border(left: BorderSide(color: tokens.border)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 11, 10, 11),
+                    child: Row(
+                      children: <Widget>[
+                        Text(
+                          context.l10n.notifications,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
+                        const Spacer(),
+                        BlocBuilder<
+                          NotificationsListBloc,
+                          NotificationsListState
+                        >(
+                          builder:
+                              (
+                                BuildContext context,
+                                NotificationsListState state,
+                              ) {
+                                final bool hasItems =
+                                    state is NotificationsListPopulated &&
+                                    state.notifications.isNotEmpty;
+                                return SyriusGhostButton(
+                                  label: context.l10n.clear,
+                                  fontSize: 12,
+                                  onPressed: hasItems
+                                      ? () => _confirmClearAll(context)
+                                      : null,
+                                );
+                              },
+                        ),
+                        IconButton(
+                          iconSize: 16,
+                          splashRadius: 15,
+                          color: tokens.textMuted,
+                          onPressed: widget.onClose,
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const Spacer(),
-                BlocBuilder<NotificationsListBloc, NotificationsListState>(
-                  builder:
-                      (BuildContext context, NotificationsListState state) {
-                        final bool hasItems =
-                            state is NotificationsListPopulated &&
-                            state.notifications.isNotEmpty;
-                        return SyriusGhostButton(
-                          label: context.l10n.clear,
-                          onPressed: hasItems
-                              ? () => _confirmClearAll(context)
-                              : null,
-                        );
-                      },
-                ),
-                IconButton(
-                  iconSize: 17,
-                  splashRadius: 16,
-                  color: tokens.textMuted,
-                  onPressed: onClose,
-                  icon: const Icon(Icons.close),
-                ),
-              ],
+                  Divider(height: 1, color: tokens.border),
+                  Expanded(
+                    child:
+                        BlocBuilder<
+                          NotificationsListBloc,
+                          NotificationsListState
+                        >(
+                          builder:
+                              (
+                                BuildContext context,
+                                NotificationsListState state,
+                              ) {
+                                return switch (state) {
+                                  NotificationsListInitial() ||
+                                  NotificationsListLoading() =>
+                                    const SyriusLoadingWidget(),
+                                  NotificationsListFailure(
+                                    :final SyriusException exception,
+                                  ) =>
+                                    SyriusErrorWidget(exception),
+                                  NotificationsListPopulated(
+                                    :final List<StoredWalletNotification>
+                                    notifications,
+                                  ) =>
+                                    _buildList(context, tokens, notifications),
+                                };
+                              },
+                        ),
+                  ),
+                ],
+              ),
             ),
           ),
-          Divider(height: 1, color: tokens.border),
-          Expanded(
-            child: BlocBuilder<NotificationsListBloc, NotificationsListState>(
-              builder: (BuildContext context, NotificationsListState state) {
-                return switch (state) {
-                  NotificationsListInitial() ||
-                  NotificationsListLoading() => const SyriusLoadingWidget(),
-                  NotificationsListFailure(:final SyriusException exception) =>
-                    SyriusErrorWidget(exception),
-                  NotificationsListPopulated(
-                    :final List<StoredWalletNotification> notifications,
-                  ) =>
-                    _buildList(context, tokens, notifications),
-                };
-              },
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -119,7 +294,8 @@ class _DrawerBody extends StatelessWidget {
     SyriusThemeTokens tokens,
     List<StoredWalletNotification> items,
   ) {
-    if (items.isEmpty) {
+    final List<PendingApprovalItem> approvals = _resolvePendingApprovals();
+    if (items.isEmpty && approvals.isEmpty) {
       return SyriusEmptyState(message: context.l10n.noNotifications);
     }
 
@@ -151,44 +327,164 @@ class _DrawerBody extends StatelessWidget {
     }
 
     return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      padding: const EdgeInsets.only(bottom: 16),
       children: <Widget>[
+        if (approvals.isNotEmpty) ...<Widget>[
+          _SectionLabel(label: context.l10n.needsYou),
+          for (final PendingApprovalItem item in approvals)
+            _buildApprovalCard(context, tokens, item),
+        ],
         if (today.isNotEmpty) ...<Widget>[
           _SectionLabel(label: context.l10n.today),
-          ...today.map(
-            (StoredWalletNotification e) => _NotificationRow(entry: e),
-          ),
-          const SizedBox(height: 16),
+          ..._foldRuns(today).map((_NotificationRun run) => _RunRow(run: run)),
         ],
         if (yesterday.isNotEmpty) ...<Widget>[
           _SectionLabel(label: context.l10n.yesterday),
-          ...yesterday.map(
-            (StoredWalletNotification e) => _NotificationRow(entry: e),
-          ),
-          const SizedBox(height: 16),
+          ..._foldRuns(
+            yesterday,
+          ).map((_NotificationRun run) => _RunRow(run: run)),
         ],
         if (earlier.isNotEmpty) ...<Widget>[
-          const _SectionLabel(label: 'Earlier'),
-          ...earlier.map(
-            (StoredWalletNotification e) => _NotificationRow(entry: e),
-          ),
+          _SectionLabel(label: context.l10n.earlier),
+          ..._foldRuns(
+            earlier,
+          ).map((_NotificationRun run) => _RunRow(run: run)),
         ],
       ],
     );
   }
 
+  Widget _buildApprovalCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    PendingApprovalItem item,
+  ) {
+    final bool busy = _busyApprovalIds.contains(item.id);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      color: tokens.surfaceElevated,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.link_rounded, size: 15, color: tokens.warning),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  item.source,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+              ),
+              Text(
+                _relativeTime(item.timestampMs),
+                style: tokens.monoStyle(
+                  fontSize: 11.5,
+                  color: tokens.textMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            item.description,
+            style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              SyriusGradientButton(
+                label: context.l10n.approve,
+                height: 30,
+                fontSize: 12.5,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                isLoading: busy,
+                onPressed: busy
+                    ? null
+                    : () => _handleApproval(item, approve: true),
+              ),
+              const SizedBox(width: 8),
+              SyriusPillButton(
+                label: context.l10n.decline,
+                compact: true,
+                height: 30,
+                onPressed: busy
+                    ? null
+                    : () => _handleApproval(item, approve: false),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleApproval(
+    PendingApprovalItem item, {
+    required bool approve,
+  }) async {
+    setState(() => _busyApprovalIds.add(item.id));
+    try {
+      if (approve) {
+        await item.onApprove();
+      } else {
+        await item.onDecline();
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busyApprovalIds.remove(item.id);
+          _handledApprovalIds.add(item.id);
+        });
+      }
+    }
+  }
+
+  List<_NotificationRun> _foldRuns(List<StoredWalletNotification> entries) {
+    final List<_NotificationRun> runs = <_NotificationRun>[];
+    for (final StoredWalletNotification entry in entries) {
+      final WalletNotification n = entry.notification;
+      if (runs.isNotEmpty) {
+        final _NotificationRun prev = runs.last;
+        final WalletNotification prevN = prev.entries.first.notification;
+        final bool sameKind =
+            prevN.type == n.type &&
+            (prevN.title ?? '').trim() == (n.title ?? '').trim() &&
+            n.type != NotificationType.error;
+        if (sameKind) {
+          prev.entries.add(entry);
+          continue;
+        }
+      }
+      runs.add(_NotificationRun(entries: <StoredWalletNotification>[entry]));
+    }
+    return runs;
+  }
+
   Future<void> _confirmClearAll(BuildContext context) async {
     final NotificationsListBloc bloc = context.read<NotificationsListBloc>();
-    final bool? confirmed = await showDialogWithNoAndYesOptions(
+    final bool? confirmed = await showSyriusConfirmDialog(
       context: context,
-      isBarrierDismissible: true,
       title: context.l10n.clearAllNotifications,
       description: context.l10n.deleteAllNotificationsCannotBeUndone,
+      confirmLabel: context.l10n.clear,
+      destructive: true,
     );
     if ((confirmed ?? false) && !bloc.isClosed) {
       bloc.add(const NotificationsClearAllRequested());
     }
   }
+}
+
+class _NotificationRun {
+  _NotificationRun({required this.entries});
+
+  final List<StoredWalletNotification> entries;
 }
 
 class _SectionLabel extends StatelessWidget {
@@ -199,7 +495,7 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
       child: Text(
         label.toUpperCase(),
         style: context.syriusTheme.microLabelStyle(),
@@ -208,31 +504,138 @@ class _SectionLabel extends StatelessWidget {
   }
 }
 
+class _RunRow extends StatefulWidget {
+  const _RunRow({required this.run});
+
+  final _NotificationRun run;
+
+  @override
+  State<_RunRow> createState() => _RunRowState();
+}
+
+class _RunRowState extends State<_RunRow> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final List<StoredWalletNotification> entries = widget.run.entries;
+    if (entries.length == 1) {
+      return _NotificationRow(entry: entries.first);
+    }
+
+    final WalletNotification first = entries.first.notification;
+    final (IconData iconData, Color iconColor) = _notificationVisuals(
+      tokens,
+      first,
+      muted: true,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        InkWell(
+          onTap: () => setState(() => _expanded = !_expanded),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+            child: Row(
+              children: <Widget>[
+                Icon(iconData, size: 15, color: iconColor),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text.rich(
+                    overflow: TextOverflow.ellipsis,
+                    TextSpan(
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: tokens.textSecondary,
+                      ),
+                      children: <InlineSpan>[
+                        TextSpan(
+                          text:
+                              (first.title ?? '').trim().isEmpty
+                                  ? context.l10n.blockPublished
+                                  : first.title!,
+                        ),
+                        TextSpan(
+                          text: ' × ${entries.length}',
+                          style: tokens.monoStyle(
+                            fontSize: 12.5,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                AnimatedRotation(
+                  turns: _expanded ? 0.5 : 0,
+                  duration: const Duration(milliseconds: 200),
+                  child: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 14,
+                    color: tokens.textMuted,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  _relativeTime(first.timestamp),
+                  style: tokens.monoStyle(
+                    fontSize: 11.5,
+                    color: tokens.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_expanded)
+          Container(
+            color: tokens.surfaceElevated.withValues(alpha: 0.55),
+            padding: const EdgeInsets.only(left: 14),
+            child: Column(
+              children: entries
+                  .map(
+                    (StoredWalletNotification e) =>
+                        _NotificationRow(entry: e, dense: true),
+                  )
+                  .toList(),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _NotificationRow extends StatelessWidget {
-  const _NotificationRow({required this.entry});
+  const _NotificationRow({required this.entry, this.dense = false});
 
   final StoredWalletNotification entry;
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final WalletNotification n = entry.notification;
-    final bool isError = n.type == NotificationType.error;
-    final Color iconColor = isError ? tokens.error : tokens.znnGreen;
-    final IconData iconData = isError
-        ? Icons.warning_amber_rounded
-        : Icons.check_rounded;
+    final (IconData iconData, Color iconColor) = _notificationVisuals(
+      tokens,
+      n,
+    );
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 9),
+      padding: EdgeInsets.symmetric(
+        horizontal: 16,
+        vertical: dense ? 6 : 9,
+      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Padding(
             padding: const EdgeInsets.only(top: 2),
-            child: Icon(iconData, size: 16, color: iconColor),
+            child: Icon(iconData, size: 15, color: iconColor),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -240,8 +643,8 @@ class _NotificationRow extends StatelessWidget {
                 Text(
                   n.title ?? '',
                   style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
+                    fontSize: dense ? 12.5 : 13.5,
+                    fontWeight: FontWeight.w400,
                     color: tokens.textPrimary,
                   ),
                 ),
@@ -251,7 +654,10 @@ class _NotificationRow extends StatelessWidget {
                     n.details!,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: tokens.textSecondary,
+                    ),
                   ),
                 ],
               ],
@@ -260,29 +666,59 @@ class _NotificationRow extends StatelessWidget {
           const SizedBox(width: 10),
           Text(
             _relativeTime(n.timestamp),
-            style: tokens.monoStyle(fontSize: 11, color: tokens.textMuted),
+            style: tokens.monoStyle(fontSize: 11.5, color: tokens.textMuted),
           ),
         ],
       ),
     );
   }
+}
 
-  String _relativeTime(int? timestampMs) {
-    if (timestampMs == null) {
-      return '';
-    }
-    final Duration diff = DateTime.now().difference(
-      DateTime.fromMillisecondsSinceEpoch(timestampMs),
-    );
-    if (diff.inMinutes < 1) {
-      return 'now';
-    }
-    if (diff.inHours < 1) {
-      return '${diff.inMinutes} min';
-    }
-    if (diff.inDays < 1) {
-      return '${diff.inHours} h';
-    }
-    return '${diff.inDays} d';
+(IconData, Color) _notificationVisuals(
+  SyriusThemeTokens tokens,
+  WalletNotification n, {
+  bool muted = false,
+}) {
+  final String titleLower = (n.title ?? '').toLowerCase();
+  if (titleLower.startsWith('zap')) {
+    return (Icons.bolt_rounded, tokens.pinkInk);
   }
+  if (titleLower.contains('block published') || muted) {
+    return (Icons.check_circle_outline_rounded, tokens.textMuted);
+  }
+  return switch (n.type) {
+    NotificationType.error => (Icons.warning_amber_rounded, tokens.error),
+    NotificationType.paymentReceived => (
+      Icons.arrow_downward_rounded,
+      tokens.znnInk,
+    ),
+    NotificationType.paymentSent => (Icons.check_rounded, tokens.znnInk),
+    NotificationType.rewardReceived => (Icons.toll_outlined, tokens.textMuted),
+    NotificationType.generatingPlasma => (Icons.bolt_rounded, tokens.qsrInk),
+    NotificationType.confirm => (Icons.link_rounded, tokens.warning),
+    NotificationType.stakingDeactivated => (
+      Icons.warning_amber_rounded,
+      tokens.warning,
+    ),
+    _ => (Icons.check_circle_outline_rounded, tokens.textMuted),
+  };
+}
+
+String _relativeTime(int? timestampMs) {
+  if (timestampMs == null) {
+    return 'now';
+  }
+  final Duration diff = DateTime.now().difference(
+    DateTime.fromMillisecondsSinceEpoch(timestampMs),
+  );
+  if (diff.inMinutes < 1) {
+    return 'now';
+  }
+  if (diff.inHours < 1) {
+    return '${diff.inMinutes} min';
+  }
+  if (diff.inDays < 1) {
+    return '${diff.inHours} h';
+  }
+  return '${diff.inDays} d';
 }

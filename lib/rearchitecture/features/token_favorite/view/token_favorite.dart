@@ -8,7 +8,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notification
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/token_favorite/bloc/token_favorite_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/token_favorite/exceptions/favorite_tokens_exception.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_colors.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -63,28 +63,30 @@ class _View extends StatelessWidget {
   }
 
   Widget _buildAddButton(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     return Tooltip(
       message: context.l10n.clickToAddToFavorites,
       child: IconButton(
         onPressed: () => context.read<TokenFavoriteBloc>().add(
           const TokenFavoriteAdded(),
         ),
-        icon: const Icon(
+        icon: Icon(
           Icons.star_border,
-          color: AppColors.lightSecondaryContainer,
+          color: tokens.textMuted,
         ),
       ),
     );
   }
 
   Widget _buildRemoveButton(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     return Tooltip(
       message: context.l10n.clickToRemoveFromFavorites,
       child: IconButton(
         onPressed: () => context.read<TokenFavoriteBloc>().add(
           const TokenFavoriteRemoved(),
         ),
-        icon: const Icon(Icons.star, color: AppColors.znnColor),
+        icon: Icon(Icons.star, color: tokens.ztsMagenta),
       ),
     );
   }

@@ -148,7 +148,7 @@ Reviewers and maintainers must keep these boundaries explicit:
 All **445** laws (root `17` + domain `381` + `test/bend/common/nat.bend` `47`)
 are mechanically proved in Bend and rechecked by the Lean `--verdict` kernel.
 The differential Dart <-> Bend conformance surface is **exact 107 oracle ops
-across 11 suites** (**834** Bend oracle vectors at default `depth=3, seed=1`),
+across 11 suites** (**837** Bend oracle vectors at default `depth=3, seed=1`),
 mechanically cross-checked 1:1 between `test/bend/coverage.json` (`oracle_ops`),
 `test/bend/specs.py` (`ORACLE_SPECS`), and Dart `seenOps`.
 
@@ -467,7 +467,7 @@ flutter test --no-pub --exclude-tags chain,bend
 
 ## 5. Domain Law Catalog
 
-### Summary Table (445 Total Lean-Verified Laws, 107 Oracle Ops / 834 Real Bend Oracle Vectors at Default `depth=3, seed=1`, 56 Fault Injections)
+### Summary Table (445 Total Lean-Verified Laws, 107 Oracle Ops / 837 Real Bend Oracle Vectors at Default `depth=3, seed=1`, 56 Fault Injections)
 
 Stage 1 audits **398 laws across 12 proof suites** (root `LAWS.bend` + 11 domain
 `LAWS.bend` files across **36 audited `.bend` files** — **291** oracle-exercised
@@ -492,8 +492,8 @@ short sequences + deterministic seeded histories scale with `--depth` and
 | `test/bend/pillars_sentinels/` | 26 | 12 (2) | Pass | 9 | 82 | `pillars_sentinels_conformance_test.dart` | 2 / 6 | `pillars`, `pillar_rules_utils`, `create_pillar_*`, `deploy_pillar`, `update_pillar*`, `revoke_pillar`, `delegation*`, `undelegate`, `sentinels*`, `pillar_qsr_deposit_utils`, `pillar_momentum_utils` |
 | `test/bend/tokens_zts/` | 28 | 5 (0) | Pass | 8 | 78 | `tokens_zts_conformance_test.dart` | 2 / 3 | `tokens`, `create_token*`, `token_validation_utils`, `mint_token`, `burn_token`, `transfer_token`, `token_favorite`, `search_token`, `token_capabilities`, `zts_utils` |
 | `test/bend/p2p_htlc/` | 35 | 10 (1) | Pass | 9 | 61 | `p2p_htlc_conformance_test.dart` | 2 / 3 | `p2p_swap`, `initial_htlc_validation`, `htlc_window_utils`, `reclaim_deposit`, `htlc_swaps_dao`, 2-phase SQLCipher rekey, legacy migrator, `swap_storage_error_sanitizer` |
-| `test/bend/accelerator/` | 28 | 6 (0) | Pass | 7 | 54 | `accelerator_conformance_test.dart` | 2 / 3 | `accelerator_pillar`, `accelerator_projects`, `accelerator_lifecycle_utils`, `accelerator_project_details`, `accelerator_vote_summary`, `accelerator_donation_stepper`, `create_project_stepper`, `create_phase_stepper`, `update_phase_stepper` |
-| **Total** | **445** | **107 (8)** | **13/13 Pass** | **107** | **834** | **11 suites** | **22 / 34** | **All 11 wallet domains + root + shared Nat library** |
+| `test/bend/accelerator/` | 28 | 6 (0) | Pass | 7 | 57 | `accelerator_conformance_test.dart` | 2 / 3 | `accelerator_pillar`, `accelerator_projects`, `accelerator_lifecycle_utils`, `accelerator_project_details`, `accelerator_vote_summary`, `accelerator_donation_stepper`, `create_project_stepper`, `create_phase_stepper`, `update_phase_stepper` |
+| **Total** | **445** | **107 (8)** | **13/13 Pass** | **107** | **837** | **11 suites** | **22 / 34** | **All 11 wallet domains + root + shared Nat library** |
 
 ---
 
@@ -921,7 +921,8 @@ Provides constructive proofs unavailable in Bend's `Base` library:
   gate, quorum arithmetic (`0` when no pillars, `1 <= quorum <= n`, strictly
   `> 33%`), abstain counting for quorum but not majority, strict majority
   (ties fail), clamped 3-segment & quorum progress-bar conservation with
-  zero-total safety, pillar vs non-pillar project visibility, voting-tag
+  zero-total safety, all-status read-only project visibility for both pillars
+  and non-pillars (with voting still restricted to pillars), voting-tag
   stripping upon losing pillar role & strict AND filter conjunction,
   non-negative donation leg validation & partial-failure no-double-ZNN retry
   safety, project budget caps (`1 ZNN` fee, `10..5000 ZNN`, `100..50000 QSR`) &

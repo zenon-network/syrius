@@ -65,7 +65,7 @@
     "all_verified_laws": 445,
     "maintained_bend_files": 36,
     "oracle_ops": 107,
-    "oracle_vectors_default": 834,
+    "oracle_vectors_default": 837,
     "oracle_exercised_domain_laws": 291,
     "model_only_domain_laws": 90,
     "model_only_root_laws": 17,
@@ -1410,7 +1410,7 @@
     {
       "area": "accelerator",
       "domain": "accelerator",
-      "contract": "Accelerator-Z quorum threshold strictly exceeding 33% of active pillars (with 0 pillars never reaching quorum), AcceleratorVoteSummary total/remaining/quorumReached arithmetic and voting progress-bar clamped percentage spans, project visibility rules for pillars vs non-pillars (owner + active), Pillar-only voting eligibility and phase-creation ownership rules, SubmitDonationBloc non-negative/positive-sum/balance validation, project creation fee (1 ZNN) and ZNN [10..5000] / QSR [100..50000] budget caps, phase budget conservation against remaining project funds, and parallel-let governance evaluator equivalence.",
+      "contract": "Accelerator-Z quorum threshold strictly exceeding 33% of active pillars (with 0 pillars never reaching quorum), AcceleratorVoteSummary total/remaining/quorumReached arithmetic and voting progress-bar clamped percentage spans, all-status read-only project visibility for both pillars and non-pillars (with voting tags stripped on pillar loss and voting restricted to pillars), Pillar-only voting eligibility and phase-creation ownership rules, SubmitDonationBloc non-negative/positive-sum/balance validation, project creation fee (1 ZNN) and ZNN [10..5000] / QSR [100..50000] budget caps, phase budget conservation against remaining project funds, and parallel-let governance evaluator equivalence.",
       "bend_files": [
         "test/bend/accelerator/model.bend",
         "test/bend/accelerator/LAWS.bend",
@@ -1510,7 +1510,7 @@
         "vote_summary"
       ],
       "oracle_op_count": 7,
-      "oracle_vectors_default": 54,
+      "oracle_vectors_default": 57,
       "model_only_laws": {
         "accelerator.non_pillar_never_votes": "UI vote-button non-pillar guard predicate (model-only in Bend conformance)",
         "accelerator.can_submit_vote_requires_pillar_and_voting": "UI vote-button pillar+voting guard predicate (model-only in Bend conformance)",

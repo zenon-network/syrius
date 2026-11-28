@@ -3,10 +3,9 @@ import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/create_token_stepper/utils/token_validation_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-/// Step that collects token decimal and supply metrics.
+/// Step that collects token decimal and supply metrics (Screen 25).
 class TokenMetricsStep extends StatefulWidget {
   /// Creates a [TokenMetricsStep].
   const TokenMetricsStep({
@@ -72,78 +71,127 @@ class _TokenMetricsStepState extends State<TokenMetricsStep> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: <Widget>[
-        CustomSlider(
-          activeColor: AppColors.ztsColor,
-          description: context.l10n.numberOfDecimals(_decimals),
-          startValue: _decimals
-              .clamp(kTokenDecimalsMin, kTokenDecimalsMax)
-              .toDouble(),
-          min: kTokenDecimalsMin.toDouble(),
-          maxValue: kTokenDecimalsMax.toDouble(),
-          sliderKey: const Key('token_decimals_slider'),
-          callback: (double value) {
-            widget.tokenData.value = widget.tokenData.value.copyWith(
-              decimals: value.toInt(),
-            );
-          },
-        ),
-        kVerticalGap16,
-        Visibility(
-          visible: _isMintable,
-          child: Column(
-            children: <Widget>[
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[
+        widget.totalSupplyController,
+        widget.maxSupplyController,
+      ]),
+      builder: (_, _) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+              decoration: BoxDecoration(
+                color: tokens.surfaceSubtle,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: tokens.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      Text(
+                        context.l10n.decimalsLabel.toUpperCase(),
+                        style: tokens.microLabelStyle(),
+                      ),
+                      SyriusStatusBadge(label: '$_decimals'),
+                    ],
+                  ),
+                  SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: tokens.znnGreen,
+                      inactiveTrackColor: tokens.border,
+                      thumbColor: tokens.znnGreen,
+                      overlayColor: tokens.znnGreen.withValues(alpha: 0.16),
+                      trackHeight: 4,
+                    ),
+                    child: Slider(
+                      key: const Key('token_decimals_slider'),
+                      value: _decimals
+                          .clamp(kTokenDecimalsMin, kTokenDecimalsMax)
+                          .toDouble(),
+                      min: kTokenDecimalsMin.toDouble(),
+                      max: kTokenDecimalsMax.toDouble(),
+                      divisions: kTokenDecimalsMax - kTokenDecimalsMin,
+                      onChanged: (double value) {
+                        widget.tokenData.value = widget.tokenData.value
+                            .copyWith(decimals: value.toInt());
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (_isMintable) ...<Widget>[
+              Text(
+                context.l10n.maxSupply.toUpperCase(),
+                style: tokens.microLabelStyle(),
+              ),
+              const SizedBox(height: 6),
               TextField(
                 key: const Key('token_max_supply_field'),
                 inputFormatters: FormatUtils.getAmountTextInputFormatters(
                   widget.maxSupplyController.text,
                 ),
                 controller: widget.maxSupplyController,
+                style: tokens.monoStyle(
+                  fontSize: 15,
+                  color: tokens.textPrimary,
+                ),
                 decoration: InputDecoration(
+                  filled: true,
+                  fillColor: tokens.surfaceElevated,
                   errorText: _maxSupply.isNotEmpty ? _maxSupplyError : null,
                   hintText: context.l10n.maxSupply,
                 ),
               ),
-              kVerticalGap16,
+              const SizedBox(height: 16),
             ],
-          ),
-        ),
-        TextField(
-          key: const Key('token_total_supply_field'),
-          inputFormatters: FormatUtils.getAmountTextInputFormatters(
-            widget.totalSupplyController.text,
-          ),
-          controller: widget.totalSupplyController,
-          decoration: InputDecoration(
-            errorText: _totalSupply.isNotEmpty ? _totalSupplyError : null,
-            hintText: context.l10n.totalSupply,
-          ),
-        ),
-        kVerticalGap16,
-        Row(
-          children: <Widget>[
-            StepperButton(
-              text: context.l10n.goBack,
-              onPressed: widget.onBackPressed,
+            Text(
+              context.l10n.totalSupply.toUpperCase(),
+              style: tokens.microLabelStyle(),
             ),
-            kHorizontalGap25,
-            ListenableBuilder(
-              listenable: Listenable.merge(<Listenable>[
-                widget.totalSupplyController,
-                widget.maxSupplyController,
-              ]),
-              builder: (_, _) => StepperButton(
-                key: const Key('token_metrics_next_button'),
-                text: context.l10n.continueText,
-                onPressed: _areTokenMetricsCorrect()
-                    ? _onContinuePressed
-                    : null,
+            const SizedBox(height: 6),
+            TextField(
+              key: const Key('token_total_supply_field'),
+              inputFormatters: FormatUtils.getAmountTextInputFormatters(
+                widget.totalSupplyController.text,
+              ),
+              controller: widget.totalSupplyController,
+              style: tokens.monoStyle(fontSize: 15, color: tokens.textPrimary),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: tokens.surfaceElevated,
+                errorText: _totalSupply.isNotEmpty ? _totalSupplyError : null,
+                hintText: context.l10n.totalSupply,
               ),
             ),
+            const SizedBox(height: 22),
+            Row(
+              children: <Widget>[
+                SyriusPillButton(
+                  label: context.l10n.goBack,
+                  onPressed: widget.onBackPressed,
+                ),
+                const SizedBox(width: 10),
+                SyriusGradientButton(
+                  key: const Key('token_metrics_next_button'),
+                  label: context.l10n.continueText,
+                  onPressed: _areTokenMetricsCorrect()
+                      ? _onContinuePressed
+                      : null,
+                ),
+              ],
+            ),
           ],
-        ),
-      ],
+        );
+      },
     );
   }
 

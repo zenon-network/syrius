@@ -8,7 +8,7 @@ final ElevatedButtonThemeData _kElevatedButtonThemeData =
         backgroundColor: AppColors.znnColor,
         disabledMouseCursor: SystemMouseCursors.forbidden,
         enabledMouseCursor: SystemMouseCursors.click,
-        foregroundColor: const Color(0xFF0A140E),
+        foregroundColor: SyriusThemeTokens.dark.gradientButtonForeground,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(999),
         ),
@@ -26,7 +26,7 @@ final FilledButtonThemeData _kFilledButtonThemeData = FilledButtonThemeData(
 );
 
 final IconButtonThemeData _kIconButtonThemeData = IconButtonThemeData(
-  style: FilledButton.styleFrom(
+  style: IconButton.styleFrom(
     disabledMouseCursor: SystemMouseCursors.forbidden,
     enabledMouseCursor: SystemMouseCursors.click,
   ),
@@ -46,133 +46,176 @@ final OutlinedButtonThemeData _kOutlinedButtonThemeData =
       ),
     );
 
-final TextButtonThemeData _kTextButtonThemeData = TextButtonThemeData(
-  style: TextButton.styleFrom(
-    disabledMouseCursor: SystemMouseCursors.forbidden,
-    enabledMouseCursor: SystemMouseCursors.click,
-  ),
-);
+ThemeData _buildNewTheme({
+  required Brightness brightness,
+  required SyriusThemeTokens tokens,
+}) {
+  final bool isDark = brightness == Brightness.dark;
+  final ColorScheme colorScheme = isDark
+      ? ColorScheme.dark(
+          primary: tokens.znnInk,
+          onPrimary: tokens.gradientButtonForeground,
+          primaryContainer: tokens.surfaceElevated,
+          onPrimaryContainer: tokens.textPrimary,
+          secondary: tokens.qsrInk,
+          onSecondary: Colors.white,
+          secondaryContainer: tokens.surfaceLevel3,
+          onSecondaryContainer: tokens.textPrimary,
+          surface: tokens.surface,
+          onSurface: tokens.textPrimary,
+          onSurfaceVariant: tokens.textSecondary,
+          surfaceContainerHighest: tokens.surfaceLevel3,
+          outline: tokens.border,
+          outlineVariant: tokens.borderStrong,
+          error: tokens.error,
+          onError: Colors.white,
+        )
+      : ColorScheme.light(
+          primary: tokens.znnInk,
+          primaryContainer: tokens.surfaceElevated,
+          onPrimaryContainer: tokens.textPrimary,
+          secondary: tokens.qsrInk,
+          onSecondary: Colors.white,
+          secondaryContainer: tokens.surfaceLevel3,
+          onSecondaryContainer: tokens.textPrimary,
+          surface: tokens.surface,
+          onSurface: tokens.textPrimary,
+          onSurfaceVariant: tokens.textSecondary,
+          surfaceContainerHighest: tokens.surfaceLevel3,
+          outline: tokens.border,
+          outlineVariant: tokens.borderStrong,
+          error: tokens.error,
+        );
+
+  return ThemeData(
+    useMaterial3: true,
+    brightness: brightness,
+    extensions: <ThemeExtension<dynamic>>[tokens],
+    hoverColor: tokens.surfaceLevel3,
+    cardTheme: CardThemeData(
+      color: tokens.surface,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: tokens.surface,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: tokens.border),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: tokens.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: tokens.border),
+      ),
+      textStyle: TextStyle(fontSize: 13.5, color: tokens.textPrimary),
+    ),
+    colorScheme: colorScheme,
+    dividerTheme: kDefaultDividerThemeData.copyWith(color: tokens.border),
+    elevatedButtonTheme: _kElevatedButtonThemeData,
+    filledButtonTheme: _kFilledButtonThemeData,
+    iconButtonTheme: _kIconButtonThemeData,
+    iconTheme: IconThemeData(color: tokens.textSecondary),
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: tokens.znnInk,
+      selectionHandleColor: tokens.znnInk,
+      selectionColor: tokens.znnBrand.withValues(alpha: 0.22),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      fillColor: tokens.surfaceElevated,
+      filled: true,
+      floatingLabelBehavior: FloatingLabelBehavior.always,
+      errorStyle: TextStyle(color: tokens.error, fontSize: 12),
+      hintStyle: kHintTextStyle.copyWith(color: tokens.textMuted),
+      enabledBorder: kOutlineInputBorder.copyWith(
+        borderSide: BorderSide(color: tokens.border),
+      ),
+      disabledBorder: kOutlineInputBorder.copyWith(
+        borderSide: BorderSide(color: tokens.border),
+      ),
+      focusedBorder: kOutlineInputBorder.copyWith(
+        borderSide: BorderSide(color: tokens.borderStrong),
+      ),
+      errorBorder: kOutlineInputBorder.copyWith(
+        borderSide: BorderSide(color: tokens.error, width: 1.5),
+      ),
+      focusedErrorBorder: kOutlineInputBorder.copyWith(
+        borderSide: BorderSide(color: tokens.error, width: 1.5),
+      ),
+      iconColor: tokens.znnInk,
+      prefixIconColor: tokens.textMuted,
+      suffixIconColor: tokens.textSecondary,
+    ),
+    outlinedButtonTheme: _kOutlinedButtonThemeData,
+    scaffoldBackgroundColor: tokens.shellBackground,
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        backgroundColor: Colors.transparent,
+        foregroundColor: tokens.textPrimary,
+        disabledMouseCursor: SystemMouseCursors.forbidden,
+        enabledMouseCursor: SystemMouseCursors.click,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+      ),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith<Color?>(
+        (Set<WidgetState> states) => states.contains(WidgetState.selected)
+            ? tokens.gradientButtonForeground
+            : tokens.textPrimary,
+      ),
+      trackColor: WidgetStateProperty.resolveWith<Color?>(
+        (Set<WidgetState> states) => states.contains(WidgetState.selected)
+            ? tokens.znnBrand
+            : tokens.border,
+      ),
+      trackOutlineColor: const WidgetStatePropertyAll<Color>(
+        Colors.transparent,
+      ),
+    ),
+    checkboxTheme: CheckboxThemeData(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+      side: BorderSide(color: tokens.textMuted, width: 1.5),
+      fillColor: WidgetStateProperty.resolveWith<Color?>(
+        (Set<WidgetState> states) => states.contains(WidgetState.selected)
+            ? tokens.znnBrand
+            : Colors.transparent,
+      ),
+      checkColor: WidgetStatePropertyAll<Color>(
+        tokens.gradientButtonForeground,
+      ),
+    ),
+    radioTheme: RadioThemeData(
+      fillColor: WidgetStateProperty.resolveWith<Color?>(
+        (Set<WidgetState> states) {
+          if (states.contains(WidgetState.disabled)) {
+            return null;
+          }
+          if (states.contains(WidgetState.selected)) {
+            return tokens.znnBrand;
+          }
+          return tokens.textMuted;
+        },
+      ),
+    ),
+  );
+}
 
 /// The new light theme aligned with the Syrius redesign tokens.
-final ThemeData newLightTheme = ThemeData(
-  useMaterial3: true,
-  extensions: const <ThemeExtension<dynamic>>[SyriusThemeTokens.light],
-  cardTheme: CardThemeData(
-    color: SyriusThemeTokens.light.surface,
-    elevation: 0,
-    margin: EdgeInsets.zero,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(12),
-      side: BorderSide(color: SyriusThemeTokens.light.border),
-    ),
-  ),
-  colorScheme: ColorScheme.fromSeed(
-    seedColor: AppColors.znnColor,
-    surface: SyriusThemeTokens.light.surface,
-  ),
-  dividerTheme: kDefaultDividerThemeData.copyWith(
-    color: SyriusThemeTokens.light.border,
-  ),
-  elevatedButtonTheme: _kElevatedButtonThemeData,
-  filledButtonTheme: _kFilledButtonThemeData,
-  iconButtonTheme: _kIconButtonThemeData,
-  inputDecorationTheme: InputDecorationTheme(
-    fillColor: SyriusThemeTokens.light.surfaceElevated,
-    filled: true,
-    floatingLabelBehavior: FloatingLabelBehavior.always,
-    errorStyle: kTextFormFieldErrorStyle,
-    hintStyle: kHintTextStyle.copyWith(
-      color: SyriusThemeTokens.light.textMuted,
-    ),
-    enabledBorder: kOutlineInputBorder.copyWith(
-      borderSide: BorderSide(color: SyriusThemeTokens.light.border),
-    ),
-    disabledBorder: kOutlineInputBorder.copyWith(
-      borderSide: BorderSide(color: SyriusThemeTokens.light.border),
-    ),
-    focusedBorder: kOutlineInputBorder.copyWith(
-      borderSide: BorderSide(color: SyriusThemeTokens.light.borderStrong),
-    ),
-    errorBorder: kOutlineInputBorder.copyWith(
-      borderSide: const BorderSide(
-        color: AppColors.errorColor,
-        width: 1.5,
-      ),
-    ),
-    focusedErrorBorder: kOutlineInputBorder.copyWith(
-      borderSide: const BorderSide(
-        color: AppColors.errorColor,
-        width: 1.5,
-      ),
-    ),
-    iconColor: SyriusThemeTokens.light.znnGreen,
-    prefixIconColor: SyriusThemeTokens.light.textMuted,
-    suffixIconColor: SyriusThemeTokens.light.textSecondary,
-  ),
-  outlinedButtonTheme: _kOutlinedButtonThemeData,
-  scaffoldBackgroundColor: SyriusThemeTokens.light.shellBackground,
-  textButtonTheme: _kTextButtonThemeData,
+final ThemeData newLightTheme = _buildNewTheme(
+  brightness: Brightness.light,
+  tokens: SyriusThemeTokens.light,
 );
 
 /// The new dark theme aligned with the Syrius redesign tokens.
-final ThemeData newDarkTheme = ThemeData(
-  useMaterial3: true,
+final ThemeData newDarkTheme = _buildNewTheme(
   brightness: Brightness.dark,
-  extensions: const <ThemeExtension<dynamic>>[SyriusThemeTokens.dark],
-  cardTheme: CardThemeData(
-    color: SyriusThemeTokens.dark.surface,
-    elevation: 0,
-    margin: EdgeInsets.zero,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(12),
-      side: BorderSide(color: SyriusThemeTokens.dark.border),
-    ),
-  ),
-  colorScheme: ColorScheme.fromSeed(
-    brightness: Brightness.dark,
-    seedColor: AppColors.znnColor,
-    surface: SyriusThemeTokens.dark.surface,
-  ),
-  dividerTheme: kDefaultDividerThemeData.copyWith(
-    color: SyriusThemeTokens.dark.border,
-  ),
-  elevatedButtonTheme: _kElevatedButtonThemeData,
-  filledButtonTheme: _kFilledButtonThemeData,
-  iconButtonTheme: _kIconButtonThemeData,
-  inputDecorationTheme: InputDecorationTheme(
-    fillColor: SyriusThemeTokens.dark.surfaceElevated,
-    filled: true,
-    floatingLabelBehavior: FloatingLabelBehavior.always,
-    errorStyle: kTextFormFieldErrorStyle,
-    hintStyle: kHintTextStyle.copyWith(
-      color: SyriusThemeTokens.dark.textMuted,
-    ),
-    enabledBorder: kOutlineInputBorder.copyWith(
-      borderSide: BorderSide(color: SyriusThemeTokens.dark.border),
-    ),
-    disabledBorder: kOutlineInputBorder.copyWith(
-      borderSide: BorderSide(color: SyriusThemeTokens.dark.border),
-    ),
-    focusedBorder: kOutlineInputBorder.copyWith(
-      borderSide: BorderSide(color: SyriusThemeTokens.dark.borderStrong),
-    ),
-    errorBorder: kOutlineInputBorder.copyWith(
-      borderSide: const BorderSide(
-        color: AppColors.errorColor,
-        width: 1.5,
-      ),
-    ),
-    focusedErrorBorder: kOutlineInputBorder.copyWith(
-      borderSide: const BorderSide(
-        color: AppColors.errorColor,
-        width: 1.5,
-      ),
-    ),
-    iconColor: SyriusThemeTokens.dark.znnGreen,
-    prefixIconColor: SyriusThemeTokens.dark.textMuted,
-    suffixIconColor: SyriusThemeTokens.dark.textSecondary,
-  ),
-  outlinedButtonTheme: _kOutlinedButtonThemeData,
-  scaffoldBackgroundColor: SyriusThemeTokens.dark.shellBackground,
-  textButtonTheme: _kTextButtonThemeData,
+  tokens: SyriusThemeTokens.dark,
 );

@@ -17,12 +17,16 @@ class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
 
   int? _lastMomentumHeight;
   BigInt? _totalFusedQsr;
+  int? _totalEntryCount;
 
   /// The latest known momentum height, used for cancellation countdowns.
   int? get lastMomentumHeight => _lastMomentumHeight;
 
   /// The authoritative total fused QSR across all pages from the last fetch.
   BigInt? get totalFusedQsr => _totalFusedQsr;
+
+  /// The authoritative total count of fusion entries across all pages.
+  int? get totalEntryCount => _totalEntryCount;
 
   @override
   Future<List<FusionEntryWrapper>> paginationFetch({
@@ -51,6 +55,7 @@ class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
     registerPageCommit(items, () {
       _lastMomentumHeight = lastMomentum.height;
       _totalFusedQsr = fusionEntryList.qsrAmount;
+      _totalEntryCount = fusionEntryList.count;
     });
 
     return items;

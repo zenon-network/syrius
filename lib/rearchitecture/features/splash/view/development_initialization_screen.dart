@@ -64,17 +64,59 @@ class _ViewState extends State<_View> {
 
   @override
   Widget build(BuildContext context) {
-    return BlocConsumer<SplashBloc, SplashState>(
-      listener: _onSplashStateChanged,
-      builder: (BuildContext context, SplashState state) {
-        return switch (state) {
-          SplashFailure(:final Object error) => Text(
-            context.l10n.errorWithMessage(error.toString()),
-          ),
-          SplashNavigateTo() => const SizedBox.shrink(),
-          _ => const Center(child: CircularProgressIndicator()),
-        };
-      },
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return Scaffold(
+      backgroundColor: tokens.shellBackground,
+      body: SyriusAmbientBackdrop(
+        child: BlocConsumer<SplashBloc, SplashState>(
+          listener: _onSplashStateChanged,
+          builder: (BuildContext context, SplashState state) {
+            return Center(
+              child: switch (state) {
+                SplashFailure(:final Object error) => Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: SyriusCard(
+                      bordered: true,
+                      borderRadius: 12,
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(
+                            Icons.error_outline_rounded,
+                            size: 32,
+                            color: tokens.error,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            context.l10n.errorWithMessage(error.toString()),
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                SplashNavigateTo() => const SizedBox.shrink(),
+                _ => SizedBox.square(
+                  dimension: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                    color: tokens.znnGreen,
+                  ),
+                ),
+              },
+            );
+          },
+        ),
+      ),
     );
   }
 
