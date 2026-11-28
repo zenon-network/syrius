@@ -85,9 +85,9 @@ class PillarDepositQsrBloc
         return;
       }
 
-      _zenonAddressUtils.refreshBalance();
-
       emit(PillarDepositQsrDone(accountBlock: response));
+
+      _zenonAddressUtils.refreshBalance();
     } on SyriusException catch (e, stackTrace) {
       addError(e, stackTrace);
       if (!isClosed) {

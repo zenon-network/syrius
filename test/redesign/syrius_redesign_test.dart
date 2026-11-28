@@ -51,6 +51,14 @@ class _MockDeployPillarBloc
     extends MockBloc<DeployPillarEvent, DeployPillarState>
     implements DeployPillarBloc {}
 
+class _MockPillarDepositQsrBloc
+    extends MockBloc<PillarDepositQsrEvent, PillarDepositQsrState>
+    implements PillarDepositQsrBloc {}
+
+class _MockPillarWithdrawQsrBloc
+    extends MockBloc<PillarWithdrawQsrEvent, PillarWithdrawQsrState>
+    implements PillarWithdrawQsrBloc {}
+
 class _MockIssueTokenBloc extends MockBloc<IssueTokenEvent, IssueTokenState>
     implements IssueTokenBloc {}
 
@@ -2015,6 +2023,148 @@ void main() {
           (ownerBloc.state as FetchPopulated<List<PillarInfo>>).data,
           isEmpty,
         );
+      },
+    );
+
+    testWidgets(
+      'CreatePillarStepperView stays mounted during MultipleBalanceBloc '
+      'loading refreshes so PillarDepositQsrDone still refreshes QSR info',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final BigInt qsrCost = BigInt.from(150000) * BigInt.from(100000000);
+        BigInt depositedQsr = BigInt.zero;
+        final AccountInfo accountInfo = AccountInfo.fromJson(<String, dynamic>{
+          'address': selfAddress,
+          'accountHeight': 1,
+          'balanceInfoMap': <String, dynamic>{
+            kZnnCoin.tokenStandard.toString(): <String, dynamic>{
+              'token': kZnnCoin.toJson(),
+              'balance': (pillarRegisterZnnAmount * BigInt.two).toString(),
+            },
+            kQsrCoin.tokenStandard.toString(): <String, dynamic>{
+              'token': kQsrCoin.toJson(),
+              'balance': (qsrCost * BigInt.two).toString(),
+            },
+          },
+        });
+
+        Completer<AccountInfo>? pendingBalanceFetch;
+        when(() => mockLedgerApi.getAccountInfoByAddress(any())).thenAnswer((
+          _,
+        ) {
+          final Completer<AccountInfo>? pending = pendingBalanceFetch;
+          if (pending != null) {
+            return pending.future;
+          }
+          return Future<AccountInfo>.value(accountInfo);
+        });
+        when(() => mockPlasmaApi.get(any())).thenAnswer(
+          (_) async => PlasmaInfo(
+            currentPlasma: kPillarPlasmaAmountNeeded,
+            maxPlasma: kPillarPlasmaAmountNeeded,
+            qsrAmount: BigInt.from(120) * BigInt.from(100000000),
+          ),
+        );
+        when(
+          () => mockPillarApi.getDepositedQsr(any()),
+        ).thenAnswer((_) async => depositedQsr);
+        when(
+          () => mockPillarApi.getQsrRegistrationCost(),
+        ).thenAnswer((_) async => qsrCost);
+
+        final MultipleBalanceBloc balanceBloc = MultipleBalanceBloc(
+          zenon: mockZenon,
+        );
+        final CreatePillarQsrInfoBloc qsrInfoBloc = CreatePillarQsrInfoBloc(
+          zenon: mockZenon,
+        );
+        final _MockPillarDepositQsrBloc depositBloc =
+            _MockPillarDepositQsrBloc();
+        final _MockPillarWithdrawQsrBloc withdrawBloc =
+            _MockPillarWithdrawQsrBloc();
+        final _MockDeployPillarBloc deployBloc = _MockDeployPillarBloc();
+        final StreamController<PillarDepositQsrState> depositController =
+            StreamController<PillarDepositQsrState>.broadcast();
+
+        addTearDown(() async {
+          await depositController.close();
+          await balanceBloc.close();
+          await qsrInfoBloc.close();
+        });
+
+        whenListen<PillarDepositQsrState>(
+          depositBloc,
+          depositController.stream,
+          initialState: const PillarDepositQsrInitial(),
+        );
+        whenListen<PillarWithdrawQsrState>(
+          withdrawBloc,
+          const Stream<PillarWithdrawQsrState>.empty(),
+          initialState: const PillarWithdrawQsrInitial(),
+        );
+        whenListen<DeployPillarState>(
+          deployBloc,
+          const Stream<DeployPillarState>.empty(),
+          initialState: const DeployPillarInitial(),
+        );
+
+        if (app.sl.isRegistered<MultipleBalanceBloc>()) {
+          await app.sl.unregister<MultipleBalanceBloc>();
+        }
+        app.sl.registerSingleton<MultipleBalanceBloc>(balanceBloc);
+
+        await tester.pumpWidget(
+          _wrapThemed(
+            MultiBlocProvider(
+              providers: <SingleChildWidget>[
+                BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+                BlocProvider<CreatePillarQsrInfoBloc>.value(value: qsrInfoBloc),
+                BlocProvider<PillarDepositQsrBloc>.value(value: depositBloc),
+                BlocProvider<PillarWithdrawQsrBloc>.value(value: withdrawBloc),
+                BlocProvider<DeployPillarBloc>.value(value: deployBloc),
+              ],
+              child: const CreatePillarStepperView(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('pillar_plasma_next_button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('pillar_qsr_deposit_button')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('pillar_qsr_next_button')), findsNothing);
+
+        // Simulate a background MultipleBalanceFetch staying in `loading`
+        // while PillarDepositQsrDone arrives.
+        pendingBalanceFetch = Completer<AccountInfo>();
+        balanceBloc.add(
+          const MultipleBalanceFetch(addresses: <String>[selfAddress]),
+        );
+        await tester.pump();
+        expect(balanceBloc.state.status, MultipleBalanceStatus.loading);
+        expect(
+          find.byKey(const Key('pillar_qsr_deposit_button')),
+          findsOneWidget,
+        );
+
+        depositedQsr = qsrCost;
+        depositController.add(
+          PillarDepositQsrDone(
+            accountBlock: AccountBlockTemplate(blockType: 2),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.byKey(const Key('pillar_qsr_next_button')), findsOneWidget);
+        pendingBalanceFetch.complete(accountInfo);
+        await tester.pumpAndSettle();
       },
     );
   });
