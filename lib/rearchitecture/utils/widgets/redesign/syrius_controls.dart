@@ -173,35 +173,44 @@ class SyriusSegmentedControl<T> extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: options.map((SyriusSegmentOption<T> opt) {
             final bool isActive = opt.value == selected;
-            return MouseRegion(
-              cursor: enabled
-                  ? SystemMouseCursors.click
-                  : SystemMouseCursors.basic,
-              child: GestureDetector(
-                onTap: enabled ? () => onChanged(opt.value) : null,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
-                  padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 11 : 14,
-                    vertical: compact ? 5 : 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isActive
-                        ? tokens.surfaceElevated
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(999),
-                    border: isActive
-                        ? Border.all(color: tokens.borderStrong)
-                        : Border.all(color: Colors.transparent),
-                  ),
-                  child: Text(
-                    opt.label,
-                    style: TextStyle(
-                      fontSize: compact ? 12 : 12.5,
-                      fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+            return Semantics(
+              button: true,
+              selected: isActive,
+              enabled: enabled,
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  mouseCursor: enabled
+                      ? SystemMouseCursors.click
+                      : SystemMouseCursors.basic,
+                  onTap: enabled ? () => onChanged(opt.value) : null,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? 11 : 14,
+                      vertical: compact ? 5 : 6,
+                    ),
+                    decoration: BoxDecoration(
                       color: isActive
-                          ? tokens.textPrimary
-                          : tokens.textSecondary,
+                          ? tokens.surfaceElevated
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(999),
+                      border: isActive
+                          ? Border.all(color: tokens.borderStrong)
+                          : Border.all(color: Colors.transparent),
+                    ),
+                    child: Text(
+                      opt.label,
+                      style: TextStyle(
+                        fontSize: compact ? 12 : 12.5,
+                        fontWeight: isActive
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: isActive
+                            ? tokens.textPrimary
+                            : tokens.textSecondary,
+                      ),
                     ),
                   ),
                 ),

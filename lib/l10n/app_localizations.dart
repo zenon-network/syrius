@@ -1036,6 +1036,12 @@ abstract class AppLocalizations {
   /// **'Counterparty deposit ID'**
   String get counterpartyDepositId;
 
+  /// No description provided for @counterpartyFundedOpenDetailsToComplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Counterparty funded. Open Details to complete the swap.'**
+  String get counterpartyFundedOpenDetailsToComplete;
+
   /// Explains how many hours the counterparty has to complete a swap.
   ///
   /// In en, this message translates to:

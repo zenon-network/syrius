@@ -61,6 +61,27 @@ class _TransferTabChildState extends State<TransferTabChild> {
   bool _isZapping = false;
   bool _zapZnnCompleted = false;
   bool _zapQsrCompleted = false;
+  String? _zapCompletedSender;
+  String? _zapCompletedRecipient;
+  String? _zapCompletedMessage;
+
+  void _clearZapCompletion() {
+    _zapZnnCompleted = false;
+    _zapQsrCompleted = false;
+    _zapCompletedSender = null;
+    _zapCompletedRecipient = null;
+    _zapCompletedMessage = null;
+  }
+
+  bool _matchesZapDraft({
+    required String sender,
+    required String recipient,
+    required String message,
+  }) {
+    return _zapCompletedSender == sender &&
+        _zapCompletedRecipient == recipient &&
+        _zapCompletedMessage == message;
+  }
 
   @override
   void didChangeDependencies() {
@@ -81,10 +102,11 @@ class _TransferTabChildState extends State<TransferTabChild> {
   void _onTransferRequest() {
     final TransferNavigationRequest? req =
         _navController?.transferRequest.value;
-    if (req == null || req.nonce == _lastHandledNonce) {
+    if (req == null || req.nonce <= 0 || req.nonce == _lastHandledNonce) {
       return;
     }
     _lastHandledNonce = req.nonce;
+    _navController?.consumeTransferRequest(req.nonce);
     if (!mounted) {
       return;
     }
@@ -96,8 +118,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
       if (req.recipientAddress != null && req.recipientAddress!.isNotEmpty) {
         if (req.mode == TransferMode.zap) {
           _zapAddressController.text = req.recipientAddress!;
-          _zapZnnCompleted = false;
-          _zapQsrCompleted = false;
+          _clearZapCompletion();
         } else {
           _recipientController.text = req.recipientAddress!;
           _lookalikeDismissed = false;
@@ -336,13 +357,13 @@ class _TransferTabChildState extends State<TransferTabChild> {
         : '';
 
     return PopupMenuButton<String>(
+      enabled: !_isZapping && !_isSending,
       color: tokens.surface,
       onSelected: (String value) {
         setState(() {
           _senderAddress = value;
           _selectedToken = kZnnCoin;
-          _zapZnnCompleted = false;
-          _zapQsrCompleted = false;
+          _clearZapCompletion();
         });
       },
       itemBuilder: (_) => addresses.map((String addr) {
@@ -1173,12 +1194,20 @@ class _TransferTabChildState extends State<TransferTabChild> {
     final String znnTxt = _zapZnnController.text.trim();
     final String qsrTxt = _zapQsrController.text.trim();
     final String msg = _zapMessageController.text;
+    final String trimmedMsg = msg.trim();
+    final bool draftMatches = _matchesZapDraft(
+      sender: effectiveSender,
+      recipient: target,
+      message: trimmedMsg,
+    );
+    final bool znnCompleted = _zapZnnCompleted && draftMatches;
+    final bool qsrCompleted = _zapQsrCompleted && draftMatches;
     final BigInt availableZnn =
         accountInfo?.getBalance(kZnnCoin.tokenStandard) ?? BigInt.zero;
     final BigInt availableQsr =
         accountInfo?.getBalance(kQsrCoin.tokenStandard) ?? BigInt.zero;
 
-    final String? znnError = znnTxt.isNotEmpty && !_zapZnnCompleted
+    final String? znnError = znnTxt.isNotEmpty && !znnCompleted
         ? InputValidators.correctValue(
             znnTxt,
             availableZnn,
@@ -1187,7 +1216,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
             l10n: context.l10n,
           )
         : null;
-    final String? qsrError = qsrTxt.isNotEmpty && !_zapQsrCompleted
+    final String? qsrError = qsrTxt.isNotEmpty && !qsrCompleted
         ? InputValidators.correctValue(
             qsrTxt,
             availableQsr,
@@ -1204,8 +1233,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
         ? _tryExtractDecimals(qsrTxt, kQsrCoin.decimals)
         : BigInt.zero;
 
-    final bool pendingZnn = znnAmount > BigInt.zero && !_zapZnnCompleted;
-    final bool pendingQsr = qsrAmount > BigInt.zero && !_zapQsrCompleted;
+    final bool pendingZnn = znnAmount > BigInt.zero && !znnCompleted;
+    final bool pendingQsr = qsrAmount > BigInt.zero && !qsrCompleted;
     final bool validTarget =
         target.isNotEmpty && InputValidators.checkAddress(target) == null;
     final bool canZap =
@@ -1247,10 +1276,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
             Expanded(
               child: TextField(
                 controller: _zapAddressController,
-                onChanged: (_) => setState(() {
-                  _zapZnnCompleted = false;
-                  _zapQsrCompleted = false;
-                }),
+                enabled: !_isZapping,
+                onChanged: (_) => setState(_clearZapCompletion),
                 style: tokens.monoStyle(
                   color: tokens.textPrimary,
                 ),
@@ -1276,7 +1303,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
               label: context.l10n.pickAnother,
               icon: Icons.casino_outlined,
               height: 44,
-              onPressed: () => _pickRandomAlien(context),
+              onPressed: _isZapping ? null : () => _pickRandomAlien(context),
             ),
           ],
         ),
@@ -1288,9 +1315,9 @@ class _TransferTabChildState extends State<TransferTabChild> {
               child: TextField(
                 key: const Key('zap_znn_field'),
                 controller: _zapZnnController,
+                enabled: !_isZapping,
                 onChanged: (_) => setState(() {
                   _zapZnnCompleted = false;
-                  _zapQsrCompleted = false;
                 }),
                 inputFormatters: FormatUtils.getAmountTextInputFormatters(
                   _zapZnnController.text,
@@ -1316,8 +1343,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
               child: TextField(
                 key: const Key('zap_qsr_field'),
                 controller: _zapQsrController,
+                enabled: !_isZapping,
                 onChanged: (_) => setState(() {
-                  _zapZnnCompleted = false;
                   _zapQsrCompleted = false;
                 }),
                 inputFormatters: FormatUtils.getAmountTextInputFormatters(
@@ -1346,9 +1373,10 @@ class _TransferTabChildState extends State<TransferTabChild> {
           children: <Widget>[
             TextField(
               controller: _zapMessageController,
+              enabled: !_isZapping,
               maxLength: 140,
               maxLines: 3,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(_clearZapCompletion),
               style: TextStyle(fontSize: 13.5, color: tokens.textPrimary),
               decoration: InputDecoration(
                 filled: true,
@@ -1389,7 +1417,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
                   toAddress: target,
                   znnAmount: znnAmount,
                   qsrAmount: qsrAmount,
-                  message: msg.trim(),
+                  message: trimmedMsg,
                 )
               : null,
         ),
@@ -1427,8 +1455,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
       final String chosen = list[Random().nextInt(list.length)];
       setState(() {
         _zapAddressController.text = chosen;
-        _zapZnnCompleted = false;
-        _zapQsrCompleted = false;
+        _clearZapCompletion();
       });
     }
   }
@@ -1444,6 +1471,26 @@ class _TransferTabChildState extends State<TransferTabChild> {
     if (_isZapping || _isSending) {
       return;
     }
+    final bool draftMatchedAtStart = _matchesZapDraft(
+      sender: fromAddress,
+      recipient: toAddress,
+      message: message,
+    );
+    final bool alreadyZnn = _zapZnnCompleted && draftMatchedAtStart;
+    final bool alreadyQsr = _zapQsrCompleted && draftMatchedAtStart;
+    bool isCurrentDraft() {
+      final List<String> walletAddresses = kDefaultAddressList
+          .whereType<String>()
+          .toList();
+      final String activeSender = walletAddresses.contains(_senderAddress)
+          ? _senderAddress
+          : (kSelectedAddress ??
+                (walletAddresses.isNotEmpty ? walletAddresses.first : ''));
+      return activeSender == fromAddress &&
+          _zapAddressController.text.trim() == toAddress &&
+          _zapMessageController.text.trim() == message;
+    }
+
     setState(() => _isZapping = true);
     final SendTransactionBloc zapBloc = SendTransactionBloc();
     final String zapReason = context.l10n.zap;
@@ -1480,7 +1527,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
       }
 
       bool allSucceeded = true;
-      if (znnAmount > BigInt.zero && !_zapZnnCompleted) {
+      if (znnAmount > BigInt.zero && !alreadyZnn) {
         final AccountBlockTemplate znnBlock = AccountBlockTemplate.send(
           Address.parse(toAddress),
           kZnnCoin.tokenStandard,
@@ -1488,11 +1535,16 @@ class _TransferTabChildState extends State<TransferTabChild> {
           dataBytes,
         );
         allSucceeded = await submitBlock(znnBlock);
-        if (allSucceeded && mounted) {
-          setState(() => _zapZnnCompleted = true);
+        if (allSucceeded && mounted && isCurrentDraft()) {
+          setState(() {
+            _zapZnnCompleted = true;
+            _zapCompletedSender = fromAddress;
+            _zapCompletedRecipient = toAddress;
+            _zapCompletedMessage = message;
+          });
         }
       }
-      if (allSucceeded && qsrAmount > BigInt.zero && !_zapQsrCompleted) {
+      if (allSucceeded && qsrAmount > BigInt.zero && !alreadyQsr) {
         final AccountBlockTemplate qsrBlock = AccountBlockTemplate.send(
           Address.parse(toAddress),
           kQsrCoin.tokenStandard,
@@ -1500,15 +1552,19 @@ class _TransferTabChildState extends State<TransferTabChild> {
           znnAmount > BigInt.zero ? const <int>[] : dataBytes,
         );
         allSucceeded = await submitBlock(qsrBlock);
-        if (allSucceeded && mounted) {
-          setState(() => _zapQsrCompleted = true);
+        if (allSucceeded && mounted && isCurrentDraft()) {
+          setState(() {
+            _zapQsrCompleted = true;
+            _zapCompletedSender = fromAddress;
+            _zapCompletedRecipient = toAddress;
+            _zapCompletedMessage = message;
+          });
         }
       }
-      if (allSucceeded && mounted) {
+      if (allSucceeded && mounted && isCurrentDraft()) {
         setState(() {
           _zapMessageController.clear();
-          _zapZnnCompleted = false;
-          _zapQsrCompleted = false;
+          _clearZapCompletion();
         });
       }
     } finally {

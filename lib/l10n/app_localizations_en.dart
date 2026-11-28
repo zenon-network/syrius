@@ -549,6 +549,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get counterpartyDepositId => 'Counterparty deposit ID';
 
   @override
+  String get counterpartyFundedOpenDetailsToComplete =>
+      'Counterparty funded. Open Details to complete the swap.';
+
+  @override
   String counterpartyTimeToCompleteSwap(int hours) {
     return 'The counterparty will have <highlight>~$hours hour</highlight> to complete the swap.';
   }

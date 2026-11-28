@@ -591,7 +591,24 @@ class _SwapExpandableRow extends StatelessWidget {
     return '${elapsed ~/ 86400} d ago';
   }
 
+  bool get _isReadyToComplete {
+    if (swap is! HtlcSwap) {
+      return false;
+    }
+    final HtlcSwap htlc = swap as HtlcSwap;
+    return swap.state == P2pSwapState.active &&
+        htlc.direction == P2pSwapDirection.outgoing &&
+        htlc.counterHtlcId != null;
+  }
+
   SyriusStatusBadge _buildBadge(BuildContext context) {
+    if (_isReadyToComplete) {
+      return SyriusStatusBadge(
+        label: context.l10n.ready,
+        tone: SyriusBadgeTone.success,
+        leadingDot: true,
+      );
+    }
     return switch (swap.state) {
       P2pSwapState.pending || P2pSwapState.active => SyriusStatusBadge(
         label: context.l10n.waiting,
@@ -721,8 +738,11 @@ class _SwapExpandableRow extends StatelessWidget {
         : elapsed < 86400
         ? '${elapsed ~/ 3600} h ago'
         : '${elapsed ~/ 86400} d ago';
+    final bool isReadyToComplete = _isReadyToComplete;
     final bool isWaiting =
-        swap.state == P2pSwapState.active || swap.state == P2pSwapState.pending;
+        !isReadyToComplete &&
+        (swap.state == P2pSwapState.active ||
+            swap.state == P2pSwapState.pending);
     final String yourDepositId = htlc.direction == P2pSwapDirection.outgoing
         ? htlc.initialHtlcId
         : (htlc.counterHtlcId ?? htlc.initialHtlcId);
@@ -734,7 +754,45 @@ class _SwapExpandableRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (isWaiting) ...<Widget>[
+          if (isReadyToComplete) ...<Widget>[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: tokens.znnGreen.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: tokens.znnGreen.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.check_circle_outline,
+                    size: 15,
+                    color: tokens.znnGreen,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      context.l10n.counterpartyFundedOpenDetailsToComplete,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    _formatTiming(swap),
+                    style: tokens.monoStyle(
+                      fontSize: 12,
+                      color: tokens.znnGreen,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ] else if (isWaiting) ...<Widget>[
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(

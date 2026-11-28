@@ -301,6 +301,7 @@
   "counterparty": "Counterparty",
   "counterpartyAddress": "Counterparty address",
   "counterpartyDepositId": "Counterparty deposit ID",
+  "counterpartyFundedOpenDetailsToComplete": "Counterparty funded. Open Details to complete the swap.",
   "counterpartyTimeToCompleteSwap": "The counterparty will have <highlight>~{hours} hour</highlight> to complete the swap.",
   "@counterpartyTimeToCompleteSwap": {
     "description": "Explains how many hours the counterparty has to complete a swap.",

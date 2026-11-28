@@ -37,10 +37,7 @@ class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
           pageSize: pageSize,
         );
     final Momentum lastMomentum = await zenon.ledger.getFrontierMomentum();
-    _lastMomentumHeight = lastMomentum.height;
-    _totalFusedQsr = fusionEntryList.qsrAmount;
-
-    return fusionEntryList.list
+    final List<FusionEntryWrapper> items = fusionEntryList.list
         .map(
           (FusionEntry fusionEntry) => FusionEntryWrapper(
             fusionEntry: fusionEntry,
@@ -51,5 +48,11 @@ class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
           ),
         )
         .toList();
+    registerPageCommit(items, () {
+      _lastMomentumHeight = lastMomentum.height;
+      _totalFusedQsr = fusionEntryList.qsrAmount;
+    });
+
+    return items;
   }
 }

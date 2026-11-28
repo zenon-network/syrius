@@ -42,6 +42,7 @@ class ProjectDetailsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final RefreshProjectBloc? providedBloc = _refreshProjectBloc;
     final Widget view = _View(
+      projectId: _project.id,
       pillarInfo: _pillarInfo,
       activePillarCount: _activePillarCount,
       onStepperNotificationSeeMorePressed: _onStepperNotificationSeeMorePressed,
@@ -72,11 +73,13 @@ class ProjectDetailsScreen extends StatelessWidget {
 
 class _View extends StatefulWidget {
   const _View({
+    required this._projectId,
     required this._pillarInfo,
     required this._onStepperNotificationSeeMorePressed,
     this._activePillarCount,
   });
 
+  final Hash _projectId;
   final VoidCallback _onStepperNotificationSeeMorePressed;
   final PillarInfo? _pillarInfo;
   final int? _activePillarCount;
@@ -129,9 +132,35 @@ class _ViewState extends State<_View> {
                     }
                     return switch (state) {
                       RefreshProjectInitial() ||
-                      RefreshProjectLoading() => const SyriusLoadingWidget(),
+                      RefreshProjectLoading() => _buildStatusShell(
+                        context,
+                        tokens,
+                        child: const Center(child: SyriusLoadingWidget()),
+                      ),
                       RefreshProjectFailure(:final SyriusException exception) =>
-                        SyriusErrorWidget(exception),
+                        _buildStatusShell(
+                          context,
+                          tokens,
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                SyriusErrorWidget(exception),
+                                const SizedBox(height: 16),
+                                SyriusPillButton(
+                                  label: context.l10n.retry,
+                                  onPressed: () {
+                                    context.read<RefreshProjectBloc>().add(
+                                      RefreshProjectRequested(
+                                        projectId: widget._projectId,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       RefreshProjectPopulated(:final Project project) =>
                         _buildScreenLayout(context, tokens, project),
                     };
@@ -172,6 +201,35 @@ class _ViewState extends State<_View> {
         }
       },
       child: scaffold,
+    );
+  }
+
+  Widget _buildStatusShell(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required Widget child,
+  }) {
+    return SyriusCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+            child: Row(
+              children: <Widget>[
+                SyriusGhostButton(
+                  label: context.l10n.projects,
+                  icon: Icons.chevron_left,
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: tokens.border),
+          Expanded(child: child),
+        ],
+      ),
     );
   }
 

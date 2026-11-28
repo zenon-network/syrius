@@ -230,26 +230,44 @@ class _SettingsWorkspaceViewState extends State<_SettingsWorkspaceView> {
         ),
         const SizedBox(width: 16),
         Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: IndexedStack(
-              index: _section.index,
-              children: <Widget>[
-                const _AddressesSettingsPane(),
-                _NodeSettingsPane(
+          child: IndexedStack(
+            index: _section.index,
+            children: <Widget>[
+              const SingleChildScrollView(
+                padding: EdgeInsets.only(bottom: 16),
+                child: _AddressesSettingsPane(),
+              ),
+              SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: _NodeSettingsPane(
                   onNodeChangedCallback: widget.onNodeChangedCallback,
                 ),
-                _SecuritySettingsPane(
+              ),
+              SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: _SecuritySettingsPane(
                   onChangeAutoLockTime: widget.onChangeAutoLockTime,
                   onStepperNotificationSeeMorePressed:
                       widget.onStepperNotificationSeeMorePressed,
                 ),
-                const _DisplaySettingsPane(),
-                const _WalletSettingsPane(),
-                _AppsSettingsPane(hasWeb3: widget.hasWeb3),
-                const _AboutSettingsPane(),
-              ],
-            ),
+              ),
+              const SingleChildScrollView(
+                padding: EdgeInsets.only(bottom: 16),
+                child: _DisplaySettingsPane(),
+              ),
+              const SingleChildScrollView(
+                padding: EdgeInsets.only(bottom: 16),
+                child: _WalletSettingsPane(),
+              ),
+              SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: _AppsSettingsPane(hasWeb3: widget.hasWeb3),
+              ),
+              const SingleChildScrollView(
+                padding: EdgeInsets.only(bottom: 16),
+                child: _AboutSettingsPane(),
+              ),
+            ],
           ),
         ),
       ],

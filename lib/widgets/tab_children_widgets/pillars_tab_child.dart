@@ -237,16 +237,6 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     final FetchState<UncollectedReward> uncollectedState = context
         .watch<UncollectedPillarRewardsBloc>()
         .state;
-    final BigInt uncollectedZnn =
-        uncollectedState is FetchPopulated<UncollectedReward>
-        ? uncollectedState.data.znnAmount
-        : BigInt.zero;
-    final BigInt uncollectedQsr =
-        uncollectedState is FetchPopulated<UncollectedReward>
-        ? uncollectedState.data.qsrAmount
-        : BigInt.zero;
-    final bool canCollect =
-        uncollectedZnn > BigInt.zero || uncollectedQsr > BigInt.zero;
 
     if (_showMyPillarPanel &&
         ownedPillar == null &&
@@ -366,21 +356,14 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
               ],
             ),
             const SizedBox(width: 28),
-            SyriusMetricBlock(
-              label: context.l10n.toCollect,
-              value: uiPrefs.hideBalances
-                  ? '••••'
-                  : _formatRaw(uncollectedZnn, kZnnCoin.decimals),
-              valueSuffix: kZnnCoin.symbol,
-              suffixColor: tokens.znnGreen,
-            ),
-            const SizedBox(width: 18),
-            SyriusPillButton(
-              label: context.l10n.collect,
-              isLoading: _collecting,
-              onPressed: canCollect
-                  ? () => _collectPillarRewards(context)
-                  : null,
+            ..._buildUncollectedRewardsControls(
+              context,
+              tokens,
+              uiPrefs,
+              rewardState: uncollectedState,
+              includeQsr: false,
+              onCollect: () => _collectPillarRewards(context),
+              onRetry: () => _retryPillarRewards(context),
             ),
             const Spacer(),
             SyriusPillButton(
@@ -459,19 +442,14 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             ),
           ],
           const SizedBox(width: 28),
-          SyriusMetricBlock(
-            label: context.l10n.toCollect,
-            value: uiPrefs.hideBalances
-                ? '••••'
-                : _formatRaw(uncollectedZnn, kZnnCoin.decimals),
-            valueSuffix: kZnnCoin.symbol,
-            suffixColor: tokens.znnGreen,
-          ),
-          const SizedBox(width: 16),
-          SyriusPillButton(
-            label: context.l10n.collect,
-            isLoading: _collecting,
-            onPressed: canCollect ? () => _collectPillarRewards(context) : null,
+          ..._buildUncollectedRewardsControls(
+            context,
+            tokens,
+            uiPrefs,
+            rewardState: uncollectedState,
+            includeQsr: false,
+            onCollect: () => _collectPillarRewards(context),
+            onRetry: () => _retryPillarRewards(context),
           ),
           const Spacer(),
           if (ownedPillar != null) ...<Widget>[
@@ -813,13 +791,6 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     final FetchState<UncollectedReward> rewardState = context
         .watch<UncollectedSentinelRewardsBloc>()
         .state;
-    final BigInt znnAmt = rewardState is FetchPopulated<UncollectedReward>
-        ? rewardState.data.znnAmount
-        : BigInt.zero;
-    final BigInt qsrAmt = rewardState is FetchPopulated<UncollectedReward>
-        ? rewardState.data.qsrAmount
-        : BigInt.zero;
-    final bool canCollect = znnAmt > BigInt.zero || qsrAmt > BigInt.zero;
 
     return SyriusCard(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
@@ -868,25 +839,14 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             ],
           ),
           const SizedBox(width: 28),
-          SyriusMetricBlock(
-            label: context.l10n.toCollect,
-            value: uiPrefs.hideBalances
-                ? '••••'
-                : _formatRaw(znnAmt, kZnnCoin.decimals),
-            valueSuffix:
-                'ZNN · ${uiPrefs.hideBalances ? '••••' : _formatRaw(
-                      qsrAmt,
-                      kQsrCoin.decimals,
-                    )} QSR',
-            suffixColor: tokens.textSecondary,
-          ),
-          const SizedBox(width: 16),
-          SyriusPillButton(
-            label: context.l10n.collect,
-            isLoading: _collecting,
-            onPressed: canCollect
-                ? () => _collectSentinelRewards(context)
-                : null,
+          ..._buildUncollectedRewardsControls(
+            context,
+            tokens,
+            uiPrefs,
+            rewardState: rewardState,
+            includeQsr: true,
+            onCollect: () => _collectSentinelRewards(context),
+            onRetry: () => _retrySentinelRewards(context),
           ),
           if (owned != null) ...<Widget>[
             const SizedBox(width: 24),
@@ -1690,6 +1650,136 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     return '${address.substring(0, 6)}...'
         '${address.substring(address.length - 4)}';
   }
+
+  void _retryPillarRewards(BuildContext context) {
+    final String? address = kSelectedAddress;
+    if (address == null || address.isEmpty) {
+      return;
+    }
+    context.read<UncollectedPillarRewardsBloc>().add(
+      FetchRequestData(address: Address.parse(address)),
+    );
+  }
+
+  void _retrySentinelRewards(BuildContext context) {
+    final String? address = kSelectedAddress;
+    if (address == null || address.isEmpty) {
+      return;
+    }
+    context.read<UncollectedSentinelRewardsBloc>().add(
+      FetchRequestData(address: Address.parse(address)),
+    );
+  }
+
+  List<Widget> _buildUncollectedRewardsControls(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AppUiPreferencesNotifier uiPrefs, {
+    required FetchState<UncollectedReward> rewardState,
+    required bool includeQsr,
+    required VoidCallback onCollect,
+    required VoidCallback onRetry,
+  }) {
+    if (rewardState is FetchFailure<UncollectedReward>) {
+      return <Widget>[
+        Tooltip(
+          message: rewardState.exception.toString(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                context.l10n.toCollect.toUpperCase(),
+                style: tokens.microLabelStyle(),
+              ),
+              const SizedBox(height: 5),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 15,
+                    color: tokens.error,
+                  ),
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 180),
+                    child: Text(
+                      context.l10n.somethingWentWrong,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: tokens.error,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 14),
+        SyriusPillButton(
+          label: context.l10n.retry,
+          icon: Icons.refresh_rounded,
+          compact: true,
+          onPressed: onRetry,
+        ),
+      ];
+    }
+
+    final bool isPopulated = rewardState is FetchPopulated<UncollectedReward>;
+    final BigInt znnAmt = isPopulated
+        ? rewardState.data.znnAmount
+        : BigInt.zero;
+    final BigInt qsrAmt = isPopulated
+        ? rewardState.data.qsrAmount
+        : BigInt.zero;
+    final bool canCollect =
+        isPopulated &&
+        (znnAmt > BigInt.zero || (includeQsr && qsrAmt > BigInt.zero));
+
+    final String valueText;
+    final String valueSuffix;
+    final Color suffixColor;
+    if (!isPopulated) {
+      valueText = '—';
+      valueSuffix = includeQsr ? 'ZNN · QSR' : kZnnCoin.symbol;
+      suffixColor = tokens.textMuted;
+    } else if (includeQsr) {
+      valueText = uiPrefs.hideBalances
+          ? '••••'
+          : _formatRaw(znnAmt, kZnnCoin.decimals);
+      valueSuffix =
+          'ZNN · ${uiPrefs.hideBalances ? '••••' : _formatRaw(
+                qsrAmt,
+                kQsrCoin.decimals,
+              )} QSR';
+      suffixColor = tokens.textSecondary;
+    } else {
+      valueText = uiPrefs.hideBalances
+          ? '••••'
+          : _formatRaw(znnAmt, kZnnCoin.decimals);
+      valueSuffix = kZnnCoin.symbol;
+      suffixColor = tokens.znnGreen;
+    }
+
+    return <Widget>[
+      SyriusMetricBlock(
+        label: context.l10n.toCollect,
+        value: valueText,
+        valueSuffix: valueSuffix,
+        suffixColor: suffixColor,
+      ),
+      const SizedBox(width: 16),
+      SyriusPillButton(
+        label: context.l10n.collect,
+        isLoading: _collecting,
+        onPressed: canCollect ? onCollect : null,
+      ),
+    ];
+  }
 }
 
 class _UnderlineTabButton extends StatelessWidget {
@@ -1708,37 +1798,46 @@ class _UnderlineTabButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                width: 2,
-                color: active ? tokens.znnGreen : Colors.transparent,
-              ),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  color: active ? tokens.textPrimary : tokens.textSecondary,
+    return Semantics(
+      button: true,
+      selected: active,
+      label: label,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(6),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 14),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  width: 2,
+                  color: active ? tokens.znnGreen : Colors.transparent,
                 ),
               ),
-              const SizedBox(width: 7),
-              Text(
-                '$count',
-                style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
-              ),
-            ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: active ? tokens.textPrimary : tokens.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  '$count',
+                  style: tokens.monoStyle(
+                    fontSize: 12,
+                    color: tokens.textMuted,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

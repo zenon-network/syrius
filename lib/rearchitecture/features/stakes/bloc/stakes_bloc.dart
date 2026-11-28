@@ -28,8 +28,11 @@ class StakesBloc extends InfiniteListBloc<StakeEntry> {
       pageIndex: pageIndex,
       pageSize: pageSize,
     );
-    _totalStakedAmount = stakeList.totalAmount;
+    final List<StakeEntry> items = List<StakeEntry>.of(stakeList.list);
+    registerPageCommit(items, () {
+      _totalStakedAmount = stakeList.totalAmount;
+    });
 
-    return stakeList.list;
+    return items;
   }
 }

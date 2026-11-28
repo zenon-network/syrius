@@ -37,23 +37,30 @@ class LatestTransactionsBloc extends InfiniteListBloc<AccountBlock> {
       return accountBlock.list ?? <AccountBlock>[];
     }
 
-    if (pageIndex == 0) {
-      _allAddressesNextPage = 0;
-      _exhaustedAddresses.clear();
-    }
+    final int fetchPage = pageIndex == 0 ? 0 : _allAddressesNextPage;
+    final Set<String> priorExhausted = pageIndex == 0
+        ? <String>{}
+        : Set<String>.of(_exhaustedAddresses);
 
     final List<String> allAddresses = kDefaultAddressList
         .whereType<String>()
         .where((String a) => a.isNotEmpty)
         .toList();
     final List<String> pendingAddresses = allAddresses
-        .where((String a) => !_exhaustedAddresses.contains(a))
+        .where((String a) => !priorExhausted.contains(a))
         .toList();
     if (pendingAddresses.isEmpty) {
-      return <AccountBlock>[];
+      final List<AccountBlock> empty = <AccountBlock>[];
+      if (pageIndex == 0) {
+        registerPageCommit(empty, () {
+          _allAddressesNextPage = 0;
+          _exhaustedAddresses.clear();
+        });
+      }
+      return empty;
     }
 
-    final int fetchPage = _allAddressesNextPage;
+    final Set<String> newlyExhausted = <String>{};
     final List<List<AccountBlock>> perAddressPages = await Future.wait(
       pendingAddresses.map((String addr) async {
         final AccountBlockList response = await zenon.ledger
@@ -64,12 +71,11 @@ class LatestTransactionsBloc extends InfiniteListBloc<AccountBlock> {
             );
         final List<AccountBlock> items = response.list ?? <AccountBlock>[];
         if (items.length < pageSize) {
-          _exhaustedAddresses.add(addr);
+          newlyExhausted.add(addr);
         }
         return items;
       }),
     );
-    _allAddressesNextPage = fetchPage + 1;
 
     final Map<String, AccountBlock> deduped = <String, AccountBlock>{};
     for (final List<AccountBlock> page in perAddressPages) {
@@ -87,6 +93,13 @@ class LatestTransactionsBloc extends InfiniteListBloc<AccountBlock> {
         }
         return b.height.compareTo(a.height);
       });
+    registerPageCommit(merged, () {
+      _allAddressesNextPage = fetchPage + 1;
+      _exhaustedAddresses
+        ..clear()
+        ..addAll(priorExhausted)
+        ..addAll(newlyExhausted);
+    });
     return merged;
   }
 }

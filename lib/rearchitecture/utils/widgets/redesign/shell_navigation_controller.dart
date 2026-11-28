@@ -68,12 +68,18 @@ class ShellNavigationController {
   /// Pending transfer sub-mode and optional recipient.
   final ValueNotifier<TransferNavigationRequest> transferRequest =
       ValueNotifier<TransferNavigationRequest>(
-        const TransferNavigationRequest(mode: TransferMode.send),
+        const TransferNavigationRequest(mode: TransferMode.send, nonce: -1),
       );
 
   /// Active settings sub-section.
   final ValueNotifier<SettingsSection> settingsSection =
       ValueNotifier<SettingsSection>(SettingsSection.addresses);
+
+  /// Whether the Home/Dashboard activity feed currently shows all wallet
+  /// addresses instead of only the selected address.
+  final ValueNotifier<bool> dashboardAllAddressesFilter = ValueNotifier<bool>(
+    false,
+  );
 
   int _nonce = 0;
 
@@ -93,6 +99,28 @@ class ShellNavigationController {
     );
   }
 
+  /// Marks [nonce] as handled so remounting the Transfer workspace will not
+  /// reapply an already-consumed navigation intent.
+  void consumeTransferRequest(int nonce) {
+    if (transferRequest.value.nonce == nonce) {
+      transferRequest.value = const TransferNavigationRequest(
+        mode: TransferMode.send,
+        nonce: -1,
+      );
+    }
+  }
+
+  /// Clears any pending transfer navigation intent (e.g. when locking the
+  /// wallet).
+  void clearTransferRequest() {
+    if (transferRequest.value.nonce != -1) {
+      transferRequest.value = const TransferNavigationRequest(
+        mode: TransferMode.send,
+        nonce: -1,
+      );
+    }
+  }
+
   /// Requests switching the Settings tab to [section].
   void requestSettingsSection(SettingsSection section) {
     if (settingsSection.value == section) {
@@ -105,5 +133,6 @@ class ShellNavigationController {
   void dispose() {
     transferRequest.dispose();
     settingsSection.dispose();
+    dashboardAllAddressesFilter.dispose();
   }
 }

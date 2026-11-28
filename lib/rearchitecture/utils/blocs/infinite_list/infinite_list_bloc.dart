@@ -85,6 +85,8 @@ abstract class InfiniteListBloc<T>
 
   final ValueNotifier<bool> _isLoading = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _isLoadingMore = ValueNotifier<bool>(false);
+  final Map<List<T>, VoidCallback> _pendingPageCommits =
+      Map<List<T>, VoidCallback>.identity();
   int _activeMoreRequests = 0;
   bool _isLoadingDisposed = false;
   int _activeFirstPageRequestId = 0;
@@ -97,6 +99,13 @@ abstract class InfiniteListBloc<T>
   /// Notifies listeners while a subsequent page (`InfiniteListMoreRequested`)
   /// fetch is in flight.
   ValueListenable<bool> get isLoadingMoreListenable => _isLoadingMore;
+
+  /// Registers [onCommit] to run only if [page] returned from [paginationFetch]
+  /// is accepted by this bloc (i.e. not superseded or discarded).
+  @protected
+  void registerPageCommit(List<T> page, VoidCallback onCommit) {
+    _pendingPageCommits[page] = onCommit;
+  }
 
   /// Retrieves the data in a pagination manner, with the first page being 0
   Future<List<T>> paginationFetch({
@@ -125,10 +134,12 @@ abstract class InfiniteListBloc<T>
         pageIndex: 0,
         pageSize: pageSize,
       );
+      final VoidCallback? onCommit = _pendingPageCommits.remove(newData);
       if (emit.isDone || requestId != _activeFirstPageRequestId) {
         return;
       }
 
+      onCommit?.call();
       final bool hasReachedMax = newData.length < pageSize;
 
       emit(
@@ -184,12 +195,14 @@ abstract class InfiniteListBloc<T>
         pageIndex: pageIndex,
         pageSize: pageSize,
       );
+      final VoidCallback? onCommit = _pendingPageCommits.remove(data);
       if (emit.isDone ||
           requestId != _activeFirstPageRequestId ||
           !identical(state.data, snapshotData)) {
         return;
       }
 
+      onCommit?.call();
       final bool hasReachedMax = data.length < pageSize;
 
       emit(

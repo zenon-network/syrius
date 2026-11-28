@@ -36,8 +36,28 @@ class _DashboardTabChildState extends State<DashboardTabChild> {
   bool _collectingAll = false;
   String? _lastRewardsAddress;
 
-  Address? _activityQueryAddress() {
-    if (_allAddressesFilter) {
+  bool _isAllAddressesFilter(BuildContext context) {
+    final ShellNavigationController? nav =
+        Provider.of<ShellNavigationController?>(context, listen: false);
+    return nav?.dashboardAllAddressesFilter.value ?? _allAddressesFilter;
+  }
+
+  void _setAllAddressesFilter(BuildContext context, bool value) {
+    final ShellNavigationController? nav =
+        Provider.of<ShellNavigationController?>(context, listen: false);
+    if (nav != null) {
+      nav.dashboardAllAddressesFilter.value = value;
+    }
+    setState(() {
+      _allAddressesFilter = value;
+    });
+  }
+
+  Address? _activityQueryAddress([BuildContext? context]) {
+    final bool allAddresses = context != null
+        ? _isAllAddressesFilter(context)
+        : _allAddressesFilter;
+    if (allAddresses) {
       return null;
     }
     final String? addr = kSelectedAddress;
@@ -466,18 +486,17 @@ class _DashboardTabChildState extends State<DashboardTabChild> {
                 const Spacer(),
                 SyriusPillButton(
                   key: const Key('dashboard_activity_filter_button'),
-                  label: _allAddressesFilter
+                  label: _isAllAddressesFilter(context)
                       ? context.l10n.allAddresses
                       : ZenonAddressUtils.getLabel(kSelectedAddress ?? ''),
                   compact: true,
                   trailingIcon: Icons.keyboard_arrow_down_rounded,
                   onPressed: () {
-                    setState(() {
-                      _allAddressesFilter = !_allAddressesFilter;
-                    });
+                    final bool next = !_isAllAddressesFilter(context);
+                    _setAllAddressesFilter(context, next);
                     context.read<LatestTransactionsBloc>().add(
                       InfiniteListRefreshRequested(
-                        address: _activityQueryAddress(),
+                        address: _activityQueryAddress(context),
                       ),
                     );
                   },
@@ -560,9 +579,9 @@ class _DashboardTabChildState extends State<DashboardTabChild> {
       dataIdentity: blocks,
       separatorBuilder: (_, _) => const SyriusDivider(),
       onLoadMore: () {
-        if (_allAddressesFilter || kSelectedAddress != null) {
+        if (_isAllAddressesFilter(context) || kSelectedAddress != null) {
           context.read<LatestTransactionsBloc>().add(
-            InfiniteListMoreRequested(address: _activityQueryAddress()),
+            InfiniteListMoreRequested(address: _activityQueryAddress(context)),
           );
         }
       },
@@ -888,7 +907,7 @@ class _DashboardTabChildState extends State<DashboardTabChild> {
           break;
         }
       }
-      if (mounted && context.mounted) {
+      if (mounted && context.mounted && kSelectedAddress == address) {
         final Address parsed = Address.parse(address);
         if (hasPillar) {
           context.read<UncollectedPillarRewardsBloc>().add(
@@ -1271,7 +1290,7 @@ class _DashboardTabChildState extends State<DashboardTabChild> {
     context.read<PlasmaBeneficiaryAddressCubit>().changeAddress(newAddress);
     final Address parsed = Address.parse(newAddress);
     context.read<LatestTransactionsBloc>().add(
-      InfiniteListRefreshRequested(address: parsed),
+      InfiniteListRefreshRequested(address: _activityQueryAddress(context)),
     );
     context.read<PendingTransactionsBloc>().add(
       InfiniteListRefreshRequested(address: parsed),

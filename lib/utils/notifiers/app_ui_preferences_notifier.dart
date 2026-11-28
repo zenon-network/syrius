@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
 
 /// Shared preferences key for hiding balances globally (discreet mode).
 const String kHideBalancesKey = 'ui_hide_balances';
@@ -61,6 +63,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   FeatureDisplayMode _sentinelMode = FeatureDisplayMode.auto;
   FeatureDisplayMode _sporksMode = FeatureDisplayMode.off;
   Map<String, String> _contacts = <String, String>{};
+  final Map<String, int> _persistVersions = <String, int>{};
 
   /// Whether balances and amounts across the wallet should be masked.
   bool get hideBalances => _hideBalances;
@@ -146,9 +149,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     if (_hideBalances == value) {
       return;
     }
+    final bool previous = _hideBalances;
     _hideBalances = value;
-    _persist(kHideBalancesKey, value);
     notifyListeners();
+    _persistToggle<bool>(
+      key: kHideBalancesKey,
+      persistedValue: value,
+      previousValue: previous,
+      rollback: (bool v) => _hideBalances = v,
+    );
   }
 
   /// Toggles global balance masking.
@@ -161,9 +170,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     if (_sidebarExpanded == value) {
       return;
     }
+    final bool previous = _sidebarExpanded;
     _sidebarExpanded = value;
-    _persist(kSidebarExpandedKey, value);
     notifyListeners();
+    _persistToggle<bool>(
+      key: kSidebarExpandedKey,
+      persistedValue: value,
+      previousValue: previous,
+      rollback: (bool v) => _sidebarExpanded = v,
+    );
   }
 
   /// Toggles navigation rail expansion.
@@ -176,9 +191,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     if (_showFiatValues == value) {
       return;
     }
+    final bool previous = _showFiatValues;
     _showFiatValues = value;
-    _persist(kShowFiatValuesKey, value);
     notifyListeners();
+    _persistToggle<bool>(
+      key: kShowFiatValuesKey,
+      persistedValue: value,
+      previousValue: previous,
+      rollback: (bool v) => _showFiatValues = v,
+    );
   }
 
   /// Sets whether local Web apps bridge is enabled.
@@ -186,9 +207,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     if (_webAppsEnabled == value) {
       return;
     }
+    final bool previous = _webAppsEnabled;
     _webAppsEnabled = value;
-    _persist(kWebAppsBridgeKey, value);
     notifyListeners();
+    _persistToggle<bool>(
+      key: kWebAppsBridgeKey,
+      persistedValue: value,
+      previousValue: previous,
+      rollback: (bool v) => _webAppsEnabled = v,
+    );
   }
 
   /// Updates the active block explorer base URL.
@@ -196,9 +223,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     if (_selectedExplorer == url) {
       return;
     }
+    final String previous = _selectedExplorer;
     _selectedExplorer = url;
-    _persist(kSelectedExplorerKey, url);
     notifyListeners();
+    _persistToggle<String>(
+      key: kSelectedExplorerKey,
+      persistedValue: url,
+      previousValue: previous,
+      rollback: (String v) => _selectedExplorer = v,
+    );
   }
 
   /// Updates the Pillar display mode.
@@ -206,9 +239,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     if (_pillarMode == mode) {
       return;
     }
+    final FeatureDisplayMode previous = _pillarMode;
     _pillarMode = mode;
-    _persist(kPillarModeKey, mode.name);
     notifyListeners();
+    _persistToggle<FeatureDisplayMode>(
+      key: kPillarModeKey,
+      persistedValue: mode.name,
+      previousValue: previous,
+      rollback: (FeatureDisplayMode v) => _pillarMode = v,
+    );
   }
 
   /// Updates the Sentinel display mode.
@@ -216,9 +255,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     if (_sentinelMode == mode) {
       return;
     }
+    final FeatureDisplayMode previous = _sentinelMode;
     _sentinelMode = mode;
-    _persist(kSentinelModeKey, mode.name);
     notifyListeners();
+    _persistToggle<FeatureDisplayMode>(
+      key: kSentinelModeKey,
+      persistedValue: mode.name,
+      previousValue: previous,
+      rollback: (FeatureDisplayMode v) => _sentinelMode = v,
+    );
   }
 
   /// Updates the Sporks display mode.
@@ -226,33 +271,44 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     if (_sporksMode == mode) {
       return;
     }
+    final FeatureDisplayMode previous = _sporksMode;
     _sporksMode = mode;
-    _persist(kSporksModeKey, mode.name);
     notifyListeners();
+    _persistToggle<FeatureDisplayMode>(
+      key: kSporksModeKey,
+      persistedValue: mode.name,
+      previousValue: previous,
+      rollback: (FeatureDisplayMode v) => _sporksMode = v,
+    );
   }
 
-  /// Adds or updates a named contact address.
-  void saveContact(String address, String name) {
+  /// Adds or updates a named contact address and returns whether persistence
+  /// succeeded.
+  Future<bool> saveContact(String address, String name) async {
     final String trimmedAddress = address.trim();
     final String trimmedName = name.trim();
     if (trimmedAddress.isEmpty || trimmedName.isEmpty) {
-      return;
+      return false;
     }
-    _contacts = Map<String, String>.from(_contacts)
+    final Map<String, String> updated = Map<String, String>.from(_contacts)
       ..[trimmedAddress] = trimmedName;
-    _persist(kContactsMapKey, _contacts);
+    if (!await _persistContacts(updated)) {
+      return false;
+    }
+    _contacts = updated;
     notifyListeners();
+    return true;
   }
 
   /// Atomically replaces [originalAddress] with [newAddress] and [name].
   ///
-  /// Returns `false` without mutating contacts if [newAddress] is invalid or
-  /// already belongs to a different saved contact.
-  bool replaceContact({
+  /// Returns `false` without mutating contacts if [newAddress] is invalid,
+  /// already belongs to a different saved contact, or persistence fails.
+  Future<bool> replaceContact({
     required String originalAddress,
     required String newAddress,
     required String name,
-  }) {
+  }) async {
     final String trimmedOriginal = originalAddress.trim();
     final String trimmedNew = newAddress.trim();
     final String trimmedName = name.trim();
@@ -267,33 +323,73 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
       updated.remove(trimmedOriginal);
     }
     updated[trimmedNew] = trimmedName;
+    if (!await _persistContacts(updated)) {
+      return false;
+    }
     _contacts = updated;
-    _persist(kContactsMapKey, _contacts);
     notifyListeners();
     return true;
   }
 
-  /// Removes a saved contact address.
-  void removeContact(String address) {
+  /// Removes a saved contact address and returns whether persistence succeeded.
+  Future<bool> removeContact(String address) async {
     if (!_contacts.containsKey(address)) {
-      return;
+      return false;
     }
-    _contacts = Map<String, String>.from(_contacts)..remove(address);
-    _persist(kContactsMapKey, _contacts);
+    final Map<String, String> updated = Map<String, String>.from(_contacts)
+      ..remove(address);
+    if (!await _persistContacts(updated)) {
+      return false;
+    }
+    _contacts = updated;
     notifyListeners();
+    return true;
   }
 
   /// Returns a contact label if [address] is in the user's contacts.
   String? contactLabelFor(String address) => _contacts[address];
 
-  void _persist(String key, dynamic value) {
+  Future<bool> _persistContacts(Map<String, String> updated) async {
+    if (sharedPrefsService == null) {
+      return true;
+    }
+    final int version = (_persistVersions[kContactsMapKey] ?? 0) + 1;
+    _persistVersions[kContactsMapKey] = version;
+    try {
+      await sharedPrefsService!.put(kContactsMapKey, updated);
+      return true;
+    } on Object catch (error) {
+      _reportPersistError(error, 'Failed to save contacts');
+      return false;
+    }
+  }
+
+  void _persistToggle<T>({
+    required String key,
+    required dynamic persistedValue,
+    required T previousValue,
+    required void Function(T) rollback,
+  }) {
     if (sharedPrefsService == null) {
       return;
     }
-    try {
-      unawaited(sharedPrefsService!.put(key, value));
-    } on Object catch (_) {
-      // Ignore storage persistence errors when Hive isn't open (unit tests).
+    final int version = (_persistVersions[key] ?? 0) + 1;
+    _persistVersions[key] = version;
+    unawaited(
+      Future<void>.sync(() => sharedPrefsService!.put(key, persistedValue))
+          .catchError((Object error) {
+            if (_persistVersions[key] == version) {
+              rollback(previousValue);
+              notifyListeners();
+            }
+            _reportPersistError(error, 'Failed to save preference');
+          }),
+    );
+  }
+
+  void _reportPersistError(Object error, String title) {
+    if (sl.isRegistered<NotificationsBloc>()) {
+      unawaited(NotificationUtils.sendNotificationError(error, title));
     }
   }
 

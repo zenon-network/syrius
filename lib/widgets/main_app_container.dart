@@ -255,25 +255,32 @@ class _MainAppContainerState extends State<MainAppContainer>
       const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
           unawaited(_openQuickNav(context)),
       const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
-          _navigateTo(Tabs.dashboard),
+          _navigateFromShortcut(Tabs.dashboard),
       const SingleActivator(LogicalKeyboardKey.digit2, control: true): () =>
-          _navigateTo(Tabs.transfer),
+          _navigateFromShortcut(Tabs.transfer),
       const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
-          _navigateTo(Tabs.staking),
+          _navigateFromShortcut(Tabs.staking),
       const SingleActivator(LogicalKeyboardKey.digit4, control: true): () =>
-          _navigateTo(Tabs.pillars),
+          _navigateFromShortcut(Tabs.pillars),
       const SingleActivator(LogicalKeyboardKey.digit5, control: true): () =>
-          _navigateTo(Tabs.plasma),
+          _navigateFromShortcut(Tabs.plasma),
       const SingleActivator(LogicalKeyboardKey.digit6, control: true): () =>
-          _navigateTo(Tabs.tokens),
+          _navigateFromShortcut(Tabs.tokens),
       const SingleActivator(LogicalKeyboardKey.digit7, control: true): () =>
-          _navigateTo(Tabs.p2pSwap),
+          _navigateFromShortcut(Tabs.p2pSwap),
       const SingleActivator(LogicalKeyboardKey.digit8, control: true): () =>
-          _navigateTo(Tabs.accelerator),
+          _navigateFromShortcut(Tabs.accelerator),
       const SingleActivator(LogicalKeyboardKey.keyL, control: true): _lockNow,
       const SingleActivator(LogicalKeyboardKey.keyR, control: true):
           _refreshCurrentData,
     };
+  }
+
+  void _navigateFromShortcut(Tabs target) {
+    if (!mounted || _isWalletLocked()) {
+      return;
+    }
+    _navigateTo(target);
   }
 
   bool _isOnLockScreen() {
@@ -437,7 +444,29 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   void _refreshCurrentData() {
-    if (kSelectedAddress != null && kSelectedAddress!.isNotEmpty) {
+    if (_isWalletLocked()) {
+      return;
+    }
+    if (_shellNavigation.dashboardAllAddressesFilter.value) {
+      if (sl.isRegistered<LatestTransactionsBloc>()) {
+        final LatestTransactionsBloc latestTransactionsBloc = sl
+            .get<LatestTransactionsBloc>();
+        if (!latestTransactionsBloc.isClosed) {
+          latestTransactionsBloc.add(const InfiniteListRefreshRequested());
+        }
+      }
+      if (kSelectedAddress != null &&
+          kSelectedAddress!.isNotEmpty &&
+          sl.isRegistered<PendingTransactionsBloc>()) {
+        final PendingTransactionsBloc pendingTransactionsBloc = sl
+            .get<PendingTransactionsBloc>();
+        if (!pendingTransactionsBloc.isClosed) {
+          pendingTransactionsBloc.add(
+            InfiniteListRequested(address: Address.parse(kSelectedAddress!)),
+          );
+        }
+      }
+    } else if (kSelectedAddress != null && kSelectedAddress!.isNotEmpty) {
       requestInitialTransactionsForAddress(kSelectedAddress);
     }
     if (sl.isRegistered<MultipleBalanceBloc>() &&
@@ -451,6 +480,9 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _openQuickNav(BuildContext context) async {
+    if (_isWalletLocked()) {
+      return;
+    }
     final AppUiPreferencesNotifier uiPrefs = context
         .read<AppUiPreferencesNotifier>();
     final List<QuickNavCommand> commands = buildDefaultQuickNavCommands(
@@ -489,6 +521,8 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _onNavigateToLock() async {
+    _shellNavigation.clearTransferRequest();
+    _shellNavigation.dashboardAllAddressesFilter.value = false;
     final WalletFile? walletFile = kWalletFile;
     kWalletFile = null;
     _navigateToLockTimer?.cancel();

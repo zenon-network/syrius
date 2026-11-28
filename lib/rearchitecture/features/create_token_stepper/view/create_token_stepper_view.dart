@@ -34,6 +34,7 @@ class _CreateTokenStepperViewState extends State<CreateTokenStepperView> {
   final ValueNotifier<_Step?> _currentStep = ValueNotifier<_Step?>(
     _Step.checkPlasma,
   );
+  final GlobalKey _issueTokenStepKey = GlobalKey();
 
   final TextEditingController _addressController = TextEditingController(
     text: kSelectedAddress,
@@ -423,6 +424,7 @@ class _CreateTokenStepperViewState extends State<CreateTokenStepperView> {
         totalSupplyController: _totalSupplyController,
       ),
       _Step.issueToken => IssueTokenStep(
+        key: _issueTokenStepKey,
         onBackPressed: _onBackButtonPressed,
         onIssueDone: _onIssueDone,
         onIssuePressed: _onCreatePressed,

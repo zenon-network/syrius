@@ -163,8 +163,16 @@ class _AddressesSettingsPane extends StatelessWidget {
     context.read<AccountChainStatsBloc>().add(
       FetchRequestData(address: parsed),
     );
+    final bool showAllActivity =
+        Provider.of<ShellNavigationController?>(
+          context,
+          listen: false,
+        )?.dashboardAllAddressesFilter.value ??
+        false;
     context.read<LatestTransactionsBloc>().add(
-      InfiniteListRefreshRequested(address: parsed),
+      showAllActivity
+          ? const InfiniteListRefreshRequested()
+          : InfiniteListRefreshRequested(address: parsed),
     );
     context.read<PendingTransactionsBloc>().add(
       InfiniteListRefreshRequested(address: parsed),
@@ -187,44 +195,16 @@ class _AddressesSettingsPane extends StatelessWidget {
     required String address,
     required String currentLabel,
   }) async {
-    final TextEditingController controller = TextEditingController(
-      text: currentLabel,
-    );
     final SettingsAddressesBloc bloc = context.read<SettingsAddressesBloc>();
     await showSyriusBlurredDialog<void>(
       context: context,
       maxWidth: 400,
-      builder: (BuildContext dialogContext) {
-        return SyriusModalShell(
-          title: context.l10n.edit,
-          actions: <Widget>[
-            SyriusPillButton(
-              label: context.l10n.cancel,
-              onPressed: () => Navigator.of(dialogContext).pop(),
-            ),
-            SyriusGradientButton(
-              label: context.l10n.confirm,
-              height: 36,
-              onPressed: () {
-                bloc.add(
-                  SettingsAddressesLabelUpdated(
-                    address: address,
-                    label: controller.text.trim(),
-                  ),
-                );
-                Navigator.of(dialogContext).pop();
-              },
-            ),
-          ],
-          child: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: InputDecoration(hintText: context.l10n.addressLabel),
-          ),
-        );
-      },
+      builder: (_) => _EditAddressLabelDialog(
+        address: address,
+        currentLabel: currentLabel,
+        bloc: bloc,
+      ),
     );
-    controller.dispose();
   }
 
   Future<void> _showAddContactDialog(
@@ -232,90 +212,17 @@ class _AddressesSettingsPane extends StatelessWidget {
     String? initialAddress,
     String? initialName,
   }) async {
-    final TextEditingController nameCtrl = TextEditingController(
-      text: initialName ?? '',
-    );
-    final TextEditingController addrCtrl = TextEditingController(
-      text: initialAddress ?? '',
-    );
     final AppUiPreferencesNotifier prefs = context
         .read<AppUiPreferencesNotifier>();
-
     await showSyriusBlurredDialog<void>(
       context: context,
       maxWidth: 440,
-      builder: (BuildContext dialogContext) {
-        return StatefulBuilder(
-          builder: (BuildContext ctx, StateSetter setModalState) {
-            final String addr = addrCtrl.text.trim();
-            final String name = nameCtrl.text.trim();
-            final String? formatError = addr.isEmpty
-                ? null
-                : InputValidators.checkAddress(addr, l10n: context.l10n);
-            final bool isDuplicate =
-                addr.isNotEmpty &&
-                addr != initialAddress &&
-                prefs.contacts.containsKey(addr);
-            final String? addrError =
-                formatError ??
-                (isDuplicate ? context.l10n.addressAlreadyInContacts : null);
-            final bool canSave =
-                addr.isNotEmpty && name.isNotEmpty && addrError == null;
-
-            return SyriusModalShell(
-              title: context.l10n.addContact,
-              actions: <Widget>[
-                SyriusPillButton(
-                  label: context.l10n.cancel,
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                ),
-                SyriusGradientButton(
-                  label: context.l10n.confirm,
-                  height: 36,
-                  onPressed: canSave
-                      ? () {
-                          final bool saved = prefs.replaceContact(
-                            originalAddress: initialAddress ?? '',
-                            newAddress: addr,
-                            name: name,
-                          );
-                          if (saved) {
-                            Navigator.of(dialogContext).pop();
-                          }
-                        }
-                      : null,
-                ),
-              ],
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  TextField(
-                    controller: nameCtrl,
-                    onChanged: (_) => setModalState(() {}),
-                    decoration: InputDecoration(hintText: context.l10n.name),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: addrCtrl,
-                    onChanged: (_) => setModalState(() {}),
-                    decoration: InputDecoration(
-                      hintText: context.l10n.p2pSwapAddressHint,
-                      errorText: addrError,
-                      suffixIcon: PasteContentButton(
-                        controller: addrCtrl,
-                        onPasted: (_) => setModalState(() {}),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => _ContactEditorDialog(
+        prefs: prefs,
+        initialAddress: initialAddress,
+        initialName: initialName,
+      ),
     );
-    nameCtrl.dispose();
-    addrCtrl.dispose();
   }
 
   @override
@@ -680,7 +587,8 @@ class _AddressesSettingsPane extends StatelessWidget {
                               iconSize: 15,
                               splashRadius: 16,
                               color: tokens.textMuted,
-                              onPressed: () => uiPrefs.removeContact(entry.key),
+                              onPressed: () =>
+                                  unawaited(uiPrefs.removeContact(entry.key)),
                               icon: const Icon(Icons.delete_outline),
                             ),
                           ],
@@ -792,66 +700,12 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
   }
 
   Future<void> _showAddNodeDialog(BuildContext context) async {
-    final TextEditingController nodeCtrl = TextEditingController();
     final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
     await showSyriusBlurredDialog<void>(
       context: context,
       maxWidth: 420,
-      builder: (BuildContext dialogContext) {
-        return StatefulBuilder(
-          builder: (BuildContext ctx, StateSetter setModalState) {
-            final String? err = InputValidators.node(
-              nodeCtrl.text,
-              l10n: context.l10n,
-            );
-            final bool valid = nodeCtrl.text.isNotEmpty && err == null;
-            return SyriusModalShell(
-              title: context.l10n.addNode,
-              actions: <Widget>[
-                SyriusPillButton(
-                  label: context.l10n.cancel,
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                ),
-                SyriusGradientButton(
-                  label: context.l10n.addNode,
-                  height: 36,
-                  onPressed: valid
-                      ? () {
-                          final String node = nodeCtrl.text.trim();
-                          bloc.add(
-                            NodeManagementAddNodeRequested(
-                              node: node,
-                              duplicateDetails: context.l10n
-                                  .nodeAlreadyExistsNamed(node),
-                              duplicateTitle: context.l10n.nodeAlreadyExists,
-                              successTitle: context.l10n.successfullyAddedNode(
-                                node,
-                              ),
-                              successDetails: context.l10n
-                                  .successfullyAddedNode(node),
-                              errorTitle: context.l10n.errorAddingNewNode,
-                            ),
-                          );
-                          Navigator.of(dialogContext).pop();
-                        }
-                      : null,
-                ),
-              ],
-              child: TextField(
-                controller: nodeCtrl,
-                autofocus: true,
-                onChanged: (_) => setModalState(() {}),
-                decoration: InputDecoration(
-                  hintText: context.l10n.nodeAddressWithPort,
-                  errorText: nodeCtrl.text.isEmpty ? null : err,
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => _AddNodeDialog(bloc: bloc),
     );
-    nodeCtrl.dispose();
   }
 
   Future<void> _showChainIdMismatchDialog(
@@ -1692,6 +1546,7 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                             )
                             ..add(
                               SettingsSecurityAutoEraseConfirmed(
+                                attempts: val,
                                 notificationTitle:
                                     context.l10n.autoEraseLimitChanged,
                                 notificationDetails: attempts == 0
@@ -2110,16 +1965,6 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
 class _DisplaySettingsPane extends StatelessWidget {
   const _DisplaySettingsPane();
 
-  TextScaling _normalizeTextScale(TextScaling? raw) {
-    if (raw == TextScaling.small) {
-      return TextScaling.small;
-    }
-    if (raw == TextScaling.large || raw == TextScaling.huge) {
-      return TextScaling.large;
-    }
-    return TextScaling.normal;
-  }
-
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
@@ -2133,9 +1978,8 @@ class _DisplaySettingsPane extends StatelessWidget {
 
     final ThemeMode currentTheme =
         themeNotifier.currentThemeMode ?? ThemeMode.dark;
-    final TextScaling currentScale = _normalizeTextScale(
-      scaleNotifier.currentTextScaling,
-    );
+    final TextScaling currentScale =
+        scaleNotifier.currentTextScaling ?? TextScaling.normal;
 
     const List<MapEntry<String, String>> explorers = <MapEntry<String, String>>[
       MapEntry<String, String>('explorer.zenon.network', kExplorer),
@@ -2219,6 +2063,10 @@ class _DisplaySettingsPane extends StatelessWidget {
                 SyriusSegmentOption<TextScaling>(
                   value: TextScaling.large,
                   label: context.l10n.large,
+                ),
+                SyriusSegmentOption<TextScaling>(
+                  value: TextScaling.huge,
+                  label: context.l10n.huge,
                 ),
               ],
             ),
@@ -2598,64 +2446,13 @@ class _AppsSettingsPane extends StatelessWidget {
   final bool hasWeb3;
 
   Future<void> _showConnectLinkDialog(BuildContext context) async {
-    final TextEditingController uriController = TextEditingController(
-      text: kLastWalletConnectUriNotifier.value ?? '',
-    );
     final WalletConnectPairBloc pairBloc = context
         .read<WalletConnectPairBloc>();
     await showSyriusBlurredDialog<void>(
       context: context,
       maxWidth: 460,
-      builder: (BuildContext dialogContext) {
-        return StatefulBuilder(
-          builder: (BuildContext ctx, StateSetter setModalState) {
-            final bool valid =
-                extractWalletConnectUri(
-                  uriController.text,
-                  isWindows: Platform.isWindows,
-                ) !=
-                null;
-            return SyriusModalShell(
-              title: context.l10n.connectByLink,
-              actions: <Widget>[
-                SyriusPillButton(
-                  label: context.l10n.cancel,
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                ),
-                SyriusGradientButton(
-                  label: context.l10n.connect,
-                  height: 36,
-                  onPressed: valid
-                      ? () {
-                          pairBloc.add(
-                            WalletConnectPairRequested(
-                              rawUri: uriController.text,
-                              isWindows: Platform.isWindows,
-                            ),
-                          );
-                          Navigator.of(dialogContext).pop();
-                        }
-                      : null,
-                ),
-              ],
-              child: TextField(
-                controller: uriController,
-                autofocus: true,
-                onChanged: (_) => setModalState(() {}),
-                decoration: InputDecoration(
-                  hintText: context.l10n.walletConnectUri,
-                  suffixIcon: PasteContentButton(
-                    controller: uriController,
-                    onPasted: (_) => setModalState(() {}),
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => _ConnectWalletLinkDialog(pairBloc: pairBloc),
     );
-    uriController.dispose();
   }
 
   void _disconnectSession(BuildContext context, String topic) {
@@ -3567,6 +3364,325 @@ class _HoverLottieTileState extends State<_HoverLottieTile> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _EditAddressLabelDialog extends StatefulWidget {
+  const _EditAddressLabelDialog({
+    required this.address,
+    required this.currentLabel,
+    required this.bloc,
+  });
+
+  final String address;
+  final String currentLabel;
+  final SettingsAddressesBloc bloc;
+
+  @override
+  State<_EditAddressLabelDialog> createState() =>
+      _EditAddressLabelDialogState();
+}
+
+class _EditAddressLabelDialogState extends State<_EditAddressLabelDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.currentLabel);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SyriusModalShell(
+      title: context.l10n.edit,
+      actions: <Widget>[
+        SyriusPillButton(
+          label: context.l10n.cancel,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        SyriusGradientButton(
+          label: context.l10n.confirm,
+          height: 36,
+          onPressed: () {
+            widget.bloc.add(
+              SettingsAddressesLabelUpdated(
+                address: widget.address,
+                label: _controller.text.trim(),
+              ),
+            );
+            Navigator.of(context).pop();
+          },
+        ),
+      ],
+      child: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: InputDecoration(hintText: context.l10n.addressLabel),
+      ),
+    );
+  }
+}
+
+class _ContactEditorDialog extends StatefulWidget {
+  const _ContactEditorDialog({
+    required this.prefs,
+    this.initialAddress,
+    this.initialName,
+  });
+
+  final AppUiPreferencesNotifier prefs;
+  final String? initialAddress;
+  final String? initialName;
+
+  @override
+  State<_ContactEditorDialog> createState() => _ContactEditorDialogState();
+}
+
+class _ContactEditorDialogState extends State<_ContactEditorDialog> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _addrCtrl;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initialName ?? '');
+    _addrCtrl = TextEditingController(text: widget.initialAddress ?? '');
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _addrCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _onConfirm(String addr, String name) async {
+    if (_isSaving) {
+      return;
+    }
+    setState(() => _isSaving = true);
+    final bool saved = await widget.prefs.replaceContact(
+      originalAddress: widget.initialAddress ?? '',
+      newAddress: addr,
+      name: name,
+    );
+    if (!mounted) {
+      return;
+    }
+    if (saved) {
+      Navigator.of(context).pop();
+    } else {
+      setState(() => _isSaving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String addr = _addrCtrl.text.trim();
+    final String name = _nameCtrl.text.trim();
+    final String? formatError = addr.isEmpty
+        ? null
+        : InputValidators.checkAddress(addr, l10n: context.l10n);
+    final bool isDuplicate =
+        addr.isNotEmpty &&
+        addr != widget.initialAddress &&
+        widget.prefs.contacts.containsKey(addr);
+    final String? addrError =
+        formatError ??
+        (isDuplicate ? context.l10n.addressAlreadyInContacts : null);
+    final bool canSave =
+        !_isSaving && addr.isNotEmpty && name.isNotEmpty && addrError == null;
+
+    return SyriusModalShell(
+      title: context.l10n.addContact,
+      actions: <Widget>[
+        SyriusPillButton(
+          label: context.l10n.cancel,
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+        ),
+        SyriusGradientButton(
+          label: context.l10n.confirm,
+          height: 36,
+          isLoading: _isSaving,
+          onPressed: canSave ? () => unawaited(_onConfirm(addr, name)) : null,
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          TextField(
+            controller: _nameCtrl,
+            enabled: !_isSaving,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(hintText: context.l10n.name),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _addrCtrl,
+            enabled: !_isSaving,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: context.l10n.p2pSwapAddressHint,
+              errorText: addrError,
+              suffixIcon: PasteContentButton(
+                controller: _addrCtrl,
+                onPasted: (_) => setState(() {}),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AddNodeDialog extends StatefulWidget {
+  const _AddNodeDialog({required this.bloc});
+
+  final NodeManagementBloc bloc;
+
+  @override
+  State<_AddNodeDialog> createState() => _AddNodeDialogState();
+}
+
+class _AddNodeDialogState extends State<_AddNodeDialog> {
+  final TextEditingController _nodeCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _nodeCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String? err = InputValidators.node(
+      _nodeCtrl.text,
+      l10n: context.l10n,
+    );
+    final bool valid = _nodeCtrl.text.isNotEmpty && err == null;
+    return SyriusModalShell(
+      title: context.l10n.addNode,
+      actions: <Widget>[
+        SyriusPillButton(
+          label: context.l10n.cancel,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        SyriusGradientButton(
+          label: context.l10n.addNode,
+          height: 36,
+          onPressed: valid
+              ? () {
+                  final String node = _nodeCtrl.text.trim();
+                  widget.bloc.add(
+                    NodeManagementAddNodeRequested(
+                      node: node,
+                      duplicateDetails: context.l10n.nodeAlreadyExistsNamed(
+                        node,
+                      ),
+                      duplicateTitle: context.l10n.nodeAlreadyExists,
+                      successTitle: context.l10n.successfullyAddedNode(node),
+                      successDetails: context.l10n.successfullyAddedNode(node),
+                      errorTitle: context.l10n.errorAddingNewNode,
+                    ),
+                  );
+                  Navigator.of(context).pop();
+                }
+              : null,
+        ),
+      ],
+      child: TextField(
+        controller: _nodeCtrl,
+        autofocus: true,
+        onChanged: (_) => setState(() {}),
+        decoration: InputDecoration(
+          hintText: context.l10n.nodeAddressWithPort,
+          errorText: _nodeCtrl.text.isEmpty ? null : err,
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectWalletLinkDialog extends StatefulWidget {
+  const _ConnectWalletLinkDialog({required this.pairBloc});
+
+  final WalletConnectPairBloc pairBloc;
+
+  @override
+  State<_ConnectWalletLinkDialog> createState() =>
+      _ConnectWalletLinkDialogState();
+}
+
+class _ConnectWalletLinkDialogState extends State<_ConnectWalletLinkDialog> {
+  late final TextEditingController _uriController;
+
+  @override
+  void initState() {
+    super.initState();
+    _uriController = TextEditingController(
+      text: kLastWalletConnectUriNotifier.value ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _uriController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool valid =
+        extractWalletConnectUri(
+          _uriController.text,
+          isWindows: Platform.isWindows,
+        ) !=
+        null;
+    return SyriusModalShell(
+      title: context.l10n.connectByLink,
+      actions: <Widget>[
+        SyriusPillButton(
+          label: context.l10n.cancel,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        SyriusGradientButton(
+          label: context.l10n.connect,
+          height: 36,
+          onPressed: valid
+              ? () {
+                  widget.pairBloc.add(
+                    WalletConnectPairRequested(
+                      rawUri: _uriController.text,
+                      isWindows: Platform.isWindows,
+                    ),
+                  );
+                  Navigator.of(context).pop();
+                }
+              : null,
+        ),
+      ],
+      child: TextField(
+        controller: _uriController,
+        autofocus: true,
+        onChanged: (_) => setState(() {}),
+        decoration: InputDecoration(
+          hintText: context.l10n.walletConnectUri,
+          suffixIcon: PasteContentButton(
+            controller: _uriController,
+            onPasted: (_) => setState(() {}),
+          ),
+        ),
       ),
     );
   }

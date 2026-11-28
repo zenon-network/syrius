@@ -67,6 +67,16 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
   final Map<String, BurnTokenBloc> _burnBlocs = <String, BurnTokenBloc>{};
   final Map<String, StreamSubscription<BurnTokenState>> _burnSubscriptions =
       <String, StreamSubscription<BurnTokenState>>{};
+  final Map<String, int> _burnSuccessNonces = <String, int>{};
+  final Map<String, MintTokenBloc> _mintBlocs = <String, MintTokenBloc>{};
+  final Map<String, StreamSubscription<MintTokenState>> _mintSubscriptions =
+      <String, StreamSubscription<MintTokenState>>{};
+  final Map<String, int> _mintSuccessNonces = <String, int>{};
+  final Map<String, TransferTokenBloc> _transferBlocs =
+      <String, TransferTokenBloc>{};
+  final Map<String, StreamSubscription<TransferTokenState>>
+  _transferSubscriptions = <String, StreamSubscription<TransferTokenState>>{};
+  final Map<String, int> _transferSuccessNonces = <String, int>{};
   _TokenFilter _filter = _TokenFilter.held;
   String? _expandedZts;
 
@@ -84,23 +94,55 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
 
   @override
   void dispose() {
-    for (final StreamSubscription<BurnTokenState> sub
-        in _burnSubscriptions.values) {
-      unawaited(sub.cancel());
-    }
-    _burnSubscriptions.clear();
-    for (final BurnTokenBloc bloc in _burnBlocs.values) {
-      unawaited(bloc.close());
-    }
-    _burnBlocs.clear();
+    _burnBlocs.keys.toList().forEach(_disposeBurnBloc);
+    _mintBlocs.keys.toList().forEach(_disposeMintBloc);
+    _transferBlocs.keys.toList().forEach(_disposeTransferBloc);
     _searchController.dispose();
     super.dispose();
   }
 
-  BurnTokenBloc _burnBlocFor(String zts) {
-    final BurnTokenBloc? existing = _burnBlocs[zts];
-    if (existing != null) {
-      return existing;
+  void _disposeBurnBloc(String zts) {
+    final StreamSubscription<BurnTokenState>? sub = _burnSubscriptions.remove(
+      zts,
+    );
+    final BurnTokenBloc? bloc = _burnBlocs.remove(zts);
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    if (bloc != null) {
+      unawaited(bloc.close());
+    }
+  }
+
+  void _disposeMintBloc(String zts) {
+    final StreamSubscription<MintTokenState>? sub = _mintSubscriptions.remove(
+      zts,
+    );
+    final MintTokenBloc? bloc = _mintBlocs.remove(zts);
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    if (bloc != null) {
+      unawaited(bloc.close());
+    }
+  }
+
+  void _disposeTransferBloc(String zts) {
+    final StreamSubscription<TransferTokenState>? sub = _transferSubscriptions
+        .remove(zts);
+    final TransferTokenBloc? bloc = _transferBlocs.remove(zts);
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    if (bloc != null) {
+      unawaited(bloc.close());
+    }
+  }
+
+  void _submitBurn(Token token, BigInt amount) {
+    final String zts = token.tokenStandard.toString();
+    if (_burnBlocs.containsKey(zts)) {
+      return;
     }
     final BurnTokenBloc bloc = BurnTokenBloc(
       accountBlockUtils: AccountBlockUtils(),
@@ -109,10 +151,15 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
     );
     _burnBlocs[zts] = bloc;
     _burnSubscriptions[zts] = bloc.stream.listen((BurnTokenState state) {
+      if (state is! BurnTokenDone && state is! BurnTokenFailure) {
+        return;
+      }
+      _disposeBurnBloc(zts);
       if (!mounted) {
         return;
       }
       if (state is BurnTokenDone) {
+        _burnSuccessNonces[zts] = (_burnSuccessNonces[zts] ?? 0) + 1;
         _refreshTokens();
       } else if (state is BurnTokenFailure) {
         unawaited(
@@ -124,7 +171,106 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
       }
       setState(() {});
     });
-    return bloc;
+    bloc.add(BurnTokenRequested(amount: amount, token: token));
+    setState(() {});
+  }
+
+  void _submitMint(Token token, BigInt amount, Address beneficiaryAddress) {
+    final String zts = token.tokenStandard.toString();
+    if (_mintBlocs.containsKey(zts)) {
+      return;
+    }
+    final MintTokenBloc bloc = MintTokenBloc(
+      accountBlockUtils: AccountBlockUtils(),
+      zenon: zenon!,
+      zenonAddressUtils: ZenonAddressUtils(),
+    );
+    _mintBlocs[zts] = bloc;
+    _mintSubscriptions[zts] = bloc.stream.listen((MintTokenState state) {
+      if (state is! MintTokenDone && state is! MintTokenFailure) {
+        return;
+      }
+      _disposeMintBloc(zts);
+      if (!mounted) {
+        return;
+      }
+      if (state is MintTokenDone) {
+        _mintSuccessNonces[zts] = (_mintSuccessNonces[zts] ?? 0) + 1;
+        _refreshTokens();
+        if (sl.isRegistered<NotificationsBloc>()) {
+          unawaited(
+            sl.get<NotificationsBloc>().addNotification(
+              WalletNotification(
+                title: context.l10n.successfullyMinted(
+                  state.accountBlock.amount.addDecimals(token.decimals),
+                  token.symbol,
+                ),
+                timestamp: DateTime.now().millisecondsSinceEpoch,
+                details: context.l10n.hashValue(
+                  state.accountBlock.hash.toString(),
+                ),
+                type: NotificationType.paymentSent,
+              ),
+            ),
+          );
+        }
+      } else if (state is MintTokenFailure) {
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            state.exception,
+            context.l10n.errorMintingToken(token.symbol),
+          ),
+        );
+      }
+      setState(() {});
+    });
+    bloc.add(
+      MintTokenRequested(
+        amount: amount,
+        beneficiaryAddress: beneficiaryAddress,
+        token: token,
+      ),
+    );
+    setState(() {});
+  }
+
+  void _submitTransferOwnership(Token token, Address newOwnerAddress) {
+    final String zts = token.tokenStandard.toString();
+    if (_transferBlocs.containsKey(zts)) {
+      return;
+    }
+    final TransferTokenBloc bloc = TransferTokenBloc(
+      accountBlockUtils: AccountBlockUtils(),
+      zenon: zenon!,
+    );
+    _transferBlocs[zts] = bloc;
+    _transferSubscriptions[zts] = bloc.stream.listen((
+      TransferTokenState state,
+    ) {
+      if (state is! TransferTokenDone && state is! TransferTokenFailure) {
+        return;
+      }
+      _disposeTransferBloc(zts);
+      if (!mounted) {
+        return;
+      }
+      if (state is TransferTokenDone) {
+        _transferSuccessNonces[zts] = (_transferSuccessNonces[zts] ?? 0) + 1;
+        _refreshTokens();
+      } else if (state is TransferTokenFailure) {
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            state.exception,
+            context.l10n.errorTransferringTokenOwnership,
+          ),
+        );
+      }
+      setState(() {});
+    });
+    bloc.add(
+      TransferTokenRequested(newOwnerAddress: newOwnerAddress, token: token),
+    );
+    setState(() {});
   }
 
   Set<String> _favoriteStandards() {
@@ -556,14 +702,23 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
           hideBalances: uiPrefs.hideBalances,
           explorerBaseUrl: uiPrefs.selectedExplorer,
           expanded: expanded,
-          burnBloc: _burnBlocFor(zts),
+          isBurning: _burnBlocs.containsKey(zts),
+          isMinting: _mintBlocs.containsKey(zts),
+          isTransferring: _transferBlocs.containsKey(zts),
+          burnSuccessNonce: _burnSuccessNonces[zts] ?? 0,
+          mintSuccessNonce: _mintSuccessNonces[zts] ?? 0,
+          transferSuccessNonce: _transferSuccessNonces[zts] ?? 0,
+          onBurn: (BigInt amount) => _submitBurn(token, amount),
+          onMint: (BigInt amount, Address beneficiary) =>
+              _submitMint(token, amount, beneficiary),
+          onTransferOwnership: (Address newOwner) =>
+              _submitTransferOwnership(token, newOwner),
           onToggleExpand: () {
             setState(() {
               _expandedZts = expanded ? null : zts;
             });
           },
           onFavoriteChanged: () => setState(() {}),
-          onMutationSuccess: _refreshTokens,
         );
       },
     );
@@ -577,10 +732,17 @@ class _TokenExpandableRow extends StatefulWidget {
     required this.hideBalances,
     required this.explorerBaseUrl,
     required this.expanded,
-    required this.burnBloc,
+    required this.isBurning,
+    required this.isMinting,
+    required this.isTransferring,
+    required this.burnSuccessNonce,
+    required this.mintSuccessNonce,
+    required this.transferSuccessNonce,
+    required this.onBurn,
+    required this.onMint,
+    required this.onTransferOwnership,
     required this.onToggleExpand,
     required this.onFavoriteChanged,
-    required this.onMutationSuccess,
     super.key,
   });
 
@@ -589,10 +751,17 @@ class _TokenExpandableRow extends StatefulWidget {
   final bool hideBalances;
   final String explorerBaseUrl;
   final bool expanded;
-  final BurnTokenBloc burnBloc;
+  final bool isBurning;
+  final bool isMinting;
+  final bool isTransferring;
+  final int burnSuccessNonce;
+  final int mintSuccessNonce;
+  final int transferSuccessNonce;
+  final ValueChanged<BigInt> onBurn;
+  final void Function(BigInt amount, Address beneficiary) onMint;
+  final ValueChanged<Address> onTransferOwnership;
   final VoidCallback onToggleExpand;
   final VoidCallback onFavoriteChanged;
-  final VoidCallback onMutationSuccess;
 
   @override
   State<_TokenExpandableRow> createState() => _TokenExpandableRowState();
@@ -772,11 +941,26 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                           const SizedBox(width: 8),
                           SyriusStatusBadge(label: context.l10n.you),
                         ],
-                        if (widget.burnBloc.state
-                            is BurnTokenLoading) ...<Widget>[
+                        if (widget.isMinting) ...<Widget>[
+                          const SizedBox(width: 8),
+                          SyriusStatusBadge(
+                            label: context.l10n.mint,
+                            tone: SyriusBadgeTone.warning,
+                            leadingDot: true,
+                          ),
+                        ],
+                        if (widget.isBurning) ...<Widget>[
                           const SizedBox(width: 8),
                           SyriusStatusBadge(
                             label: context.l10n.burn,
+                            tone: SyriusBadgeTone.warning,
+                            leadingDot: true,
+                          ),
+                        ],
+                        if (widget.isTransferring) ...<Widget>[
+                          const SizedBox(width: 8),
+                          SyriusStatusBadge(
+                            label: context.l10n.transfer,
                             tone: SyriusBadgeTone.warning,
                             leadingDot: true,
                           ),
@@ -985,14 +1169,15 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
           if (_isOwnerOnSelectedAddress) ...<Widget>[
             const SizedBox(height: 14),
             _buildOwnerActionPanel(context, tokens),
-          ] else if ((_showHolderBurn ||
-                  widget.burnBloc.state is BurnTokenLoading) &&
+          ] else if ((_showHolderBurn || widget.isBurning) &&
               widget.accountInfo != null) ...<Widget>[
             const SizedBox(height: 14),
             _InlineBurnForm(
               token: widget.token,
               accountInfo: widget.accountInfo!,
-              burnBloc: widget.burnBloc,
+              isLoading: widget.isBurning,
+              successNonce: widget.burnSuccessNonce,
+              onSubmit: widget.onBurn,
             ),
           ],
         ],
@@ -1022,7 +1207,9 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
     return switch (_ownerTab) {
       _OwnerActionTab.mint => _InlineMintForm(
         token: widget.token,
-        onSuccess: widget.onMutationSuccess,
+        isLoading: widget.isMinting,
+        successNonce: widget.mintSuccessNonce,
+        onSubmit: widget.onMint,
       ),
       _OwnerActionTab.burn =>
         widget.accountInfo == null
@@ -1030,11 +1217,15 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
             : _InlineBurnForm(
                 token: widget.token,
                 accountInfo: widget.accountInfo!,
-                burnBloc: widget.burnBloc,
+                isLoading: widget.isBurning,
+                successNonce: widget.burnSuccessNonce,
+                onSubmit: widget.onBurn,
               ),
       _OwnerActionTab.transfer => _InlineTransferForm(
         token: widget.token,
-        onSuccess: widget.onMutationSuccess,
+        isLoading: widget.isTransferring,
+        successNonce: widget.transferSuccessNonce,
+        onSubmit: widget.onTransferOwnership,
       ),
       _OwnerActionTab.flags => Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1085,10 +1276,17 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
 }
 
 class _InlineMintForm extends StatefulWidget {
-  const _InlineMintForm({required this.token, required this.onSuccess});
+  const _InlineMintForm({
+    required this.token,
+    required this.isLoading,
+    required this.successNonce,
+    required this.onSubmit,
+  });
 
   final Token token;
-  final VoidCallback onSuccess;
+  final bool isLoading;
+  final int successNonce;
+  final void Function(BigInt amount, Address beneficiary) onSubmit;
 
   @override
   State<_InlineMintForm> createState() => _InlineMintFormState();
@@ -1101,6 +1299,14 @@ class _InlineMintFormState extends State<_InlineMintForm> {
   );
 
   @override
+  void didUpdateWidget(covariant _InlineMintForm oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.successNonce != oldWidget.successNonce) {
+      _amountController.clear();
+    }
+  }
+
+  @override
   void dispose() {
     _amountController.dispose();
     _addressController.dispose();
@@ -1111,168 +1317,126 @@ class _InlineMintFormState extends State<_InlineMintForm> {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final BigInt remaining = widget.token.maxSupply - widget.token.totalSupply;
+    final String? amountErr = InputValidators.correctValue(
+      _amountController.text,
+      remaining,
+      widget.token.decimals,
+      BigInt.zero,
+      l10n: context.l10n,
+    );
+    final String? addrErr = InputValidators.checkAddress(
+      _addressController.text,
+      l10n: context.l10n,
+    );
+    final bool canSubmit =
+        !widget.isLoading &&
+        widget.token.isMintable &&
+        remaining > BigInt.zero &&
+        _amountController.text.isNotEmpty &&
+        amountErr == null &&
+        addrErr == null;
 
-    return BlocProvider<MintTokenBloc>(
-      create: (_) => MintTokenBloc(
-        accountBlockUtils: AccountBlockUtils(),
-        zenon: zenon!,
-        zenonAddressUtils: ZenonAddressUtils(),
-      ),
-      child: BlocConsumer<MintTokenBloc, MintTokenState>(
-        listener: (BuildContext context, MintTokenState state) {
-          if (state is MintTokenDone) {
-            _amountController.clear();
-            widget.onSuccess();
-            unawaited(
-              sl.get<NotificationsBloc>().addNotification(
-                WalletNotification(
-                  title: context.l10n.successfullyMinted(
-                    state.accountBlock.amount.addDecimals(
-                      widget.token.decimals,
-                    ),
-                    widget.token.symbol,
-                  ),
-                  timestamp: DateTime.now().millisecondsSinceEpoch,
-                  details: context.l10n.hashValue(
-                    state.accountBlock.hash.toString(),
-                  ),
-                  type: NotificationType.paymentSent,
-                ),
-              ),
-            );
-          } else if (state is MintTokenFailure) {
-            unawaited(
-              NotificationUtils.sendNotificationError(
-                state.exception,
-                context.l10n.errorMintingToken(widget.token.symbol),
-              ),
-            );
-          }
-        },
-        builder: (BuildContext context, MintTokenState state) {
-          final String? amountErr = InputValidators.correctValue(
-            _amountController.text,
-            remaining,
-            widget.token.decimals,
-            BigInt.zero,
-            l10n: context.l10n,
-          );
-          final String? addrErr = InputValidators.checkAddress(
-            _addressController.text,
-            l10n: context.l10n,
-          );
-          final bool canSubmit =
-              widget.token.isMintable &&
-              remaining > BigInt.zero &&
-              _amountController.text.isNotEmpty &&
-              amountErr == null &&
-              addrErr == null;
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: tokens.surfaceSubtle,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: tokens.border),
+          ),
+          child: Row(
             children: <Widget>[
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: tokens.surfaceSubtle,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: tokens.border),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    SizedBox(
-                      width: 170,
-                      child: TextField(
-                        controller: _amountController,
-                        onChanged: (_) => setState(() {}),
-                        inputFormatters:
-                            FormatUtils.getAmountTextInputFormatters(
-                              _amountController.text,
-                            ),
-                        style: tokens.monoStyle(),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText: '0',
-                          suffixText: widget.token.symbol,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                        ),
-                      ),
+              SizedBox(
+                width: 170,
+                child: TextField(
+                  controller: _amountController,
+                  enabled: !widget.isLoading,
+                  onChanged: (_) => setState(() {}),
+                  inputFormatters: FormatUtils.getAmountTextInputFormatters(
+                    _amountController.text,
+                  ),
+                  style: tokens.monoStyle(),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: '0',
+                    suffixText: widget.token.symbol,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: _addressController,
-                        onChanged: (_) => setState(() {}),
-                        inputFormatters: <TextInputFormatter>[
-                          FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
-                        ],
-                        style: tokens.monoStyle(fontSize: 12.5),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText: context.l10n.beneficiaryAddress,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          suffixIcon: Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: TextButton(
-                              onPressed: () {
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _addressController,
+                  enabled: !widget.isLoading,
+                  onChanged: (_) => setState(() {}),
+                  inputFormatters: <TextInputFormatter>[
+                    FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
+                  ],
+                  style: tokens.monoStyle(fontSize: 12.5),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: context.l10n.beneficiaryAddress,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    suffixIcon: Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: TextButton(
+                        onPressed: widget.isLoading
+                            ? null
+                            : () {
                                 setState(() {
                                   _addressController.text =
                                       kSelectedAddress ?? '';
                                 });
                               },
-                              child: Text(
-                                context.l10n.thisAddress,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: tokens.textSecondary,
-                                ),
-                              ),
-                            ),
+                        child: Text(
+                          context.l10n.thisAddress,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: tokens.textSecondary,
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    SyriusGradientButton(
-                      label: context.l10n.mint,
-                      height: 36,
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                      isLoading: state is MintTokenLoading,
-                      onPressed: canSubmit
-                          ? () {
-                              context.read<MintTokenBloc>().add(
-                                MintTokenRequested(
-                                  amount: _amountController.text
-                                      .extractDecimals(widget.token.decimals),
-                                  beneficiaryAddress: Address.parse(
-                                    _addressController.text,
-                                  ),
-                                  token: widget.token,
-                                ),
-                              );
-                            }
-                          : null,
-                    ),
-                  ],
+                  ),
                 ),
               ),
-              const SizedBox(height: 6),
-              Text(
-                context.l10n.leftUnderMaxSupply(
-                  remaining.addDecimals(widget.token.decimals),
-                ),
-                style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
+              const SizedBox(width: 10),
+              SyriusGradientButton(
+                label: context.l10n.mint,
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                isLoading: widget.isLoading,
+                onPressed: canSubmit
+                    ? () {
+                        widget.onSubmit(
+                          _amountController.text.extractDecimals(
+                            widget.token.decimals,
+                          ),
+                          Address.parse(_addressController.text),
+                        );
+                      }
+                    : null,
               ),
             ],
-          );
-        },
-      ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          context.l10n.leftUnderMaxSupply(
+            remaining.addDecimals(widget.token.decimals),
+          ),
+          style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
+        ),
+      ],
     );
   }
 }
@@ -1281,12 +1445,16 @@ class _InlineBurnForm extends StatefulWidget {
   const _InlineBurnForm({
     required this.token,
     required this.accountInfo,
-    required this.burnBloc,
+    required this.isLoading,
+    required this.successNonce,
+    required this.onSubmit,
   });
 
   final Token token;
   final AccountInfo accountInfo;
-  final BurnTokenBloc burnBloc;
+  final bool isLoading;
+  final int successNonce;
+  final ValueChanged<BigInt> onSubmit;
 
   @override
   State<_InlineBurnForm> createState() => _InlineBurnFormState();
@@ -1294,6 +1462,14 @@ class _InlineBurnForm extends StatefulWidget {
 
 class _InlineBurnFormState extends State<_InlineBurnForm> {
   final TextEditingController _amountController = TextEditingController();
+
+  @override
+  void didUpdateWidget(covariant _InlineBurnForm oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.successNonce != oldWidget.successNonce) {
+      _amountController.clear();
+    }
+  }
 
   @override
   void dispose() {
@@ -1307,107 +1483,95 @@ class _InlineBurnFormState extends State<_InlineBurnForm> {
     final BigInt maxBurn = widget.accountInfo.getBalance(
       widget.token.tokenStandard,
     );
+    final String? err = InputValidators.correctValue(
+      _amountController.text,
+      maxBurn,
+      widget.token.decimals,
+      BigInt.zero,
+      l10n: context.l10n,
+    );
+    final bool isBurning = widget.isLoading;
+    final bool canSubmit =
+        !isBurning && _amountController.text.isNotEmpty && err == null;
 
-    return BlocProvider<BurnTokenBloc>.value(
-      value: widget.burnBloc,
-      child: BlocConsumer<BurnTokenBloc, BurnTokenState>(
-        listener: (BuildContext context, BurnTokenState state) {
-          if (state is BurnTokenDone) {
-            _amountController.clear();
-          }
-        },
-        builder: (BuildContext context, BurnTokenState state) {
-          final String? err = InputValidators.correctValue(
-            _amountController.text,
-            maxBurn,
-            widget.token.decimals,
-            BigInt.zero,
-            l10n: context.l10n,
-          );
-          final bool isBurning = state is BurnTokenLoading;
-          final bool canSubmit =
-              !isBurning && _amountController.text.isNotEmpty && err == null;
-
-          return Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: tokens.surfaceSubtle,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: tokens.border),
-            ),
-            child: Row(
-              children: <Widget>[
-                SizedBox(
-                  width: 240,
-                  child: TextField(
-                    controller: _amountController,
-                    enabled: !isBurning,
-                    onChanged: (_) => setState(() {}),
-                    inputFormatters: FormatUtils.getAmountTextInputFormatters(
-                      _amountController.text,
-                    ),
-                    style: tokens.monoStyle(),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: context.l10n.amount,
-                      errorText: _amountController.text.isEmpty ? null : err,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      suffixIcon: TextButton(
-                        onPressed: isBurning
-                            ? null
-                            : () {
-                                setState(() {
-                                  _amountController.text = maxBurn.addDecimals(
-                                    widget.token.decimals,
-                                  );
-                                });
-                              },
-                        child: Text(
-                          context.l10n.max.toUpperCase(),
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: tokens.znnGreen,
-                          ),
-                        ),
-                      ),
-                    ),
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: tokens.surfaceSubtle,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.border),
+      ),
+      child: Row(
+        children: <Widget>[
+          SizedBox(
+            width: 240,
+            child: TextField(
+              controller: _amountController,
+              enabled: !isBurning,
+              onChanged: (_) => setState(() {}),
+              inputFormatters: FormatUtils.getAmountTextInputFormatters(
+                _amountController.text,
+              ),
+              style: tokens.monoStyle(),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: context.l10n.amount,
+                errorText: _amountController.text.isEmpty ? null : err,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                suffixIcon: TextButton(
+                  onPressed: isBurning
+                      ? null
+                      : () {
+                          setState(() {
+                            _amountController.text = maxBurn.addDecimals(
+                              widget.token.decimals,
+                            );
+                          });
+                        },
+                  child: Text(
+                    context.l10n.max.toUpperCase(),
+                    style: TextStyle(fontSize: 11, color: tokens.znnGreen),
                   ),
                 ),
-                const SizedBox(width: 10),
-                SyriusPillButton(
-                  label: context.l10n.burn,
-                  destructive: true,
-                  isLoading: isBurning,
-                  onPressed: canSubmit
-                      ? () {
-                          widget.burnBloc.add(
-                            BurnTokenRequested(
-                              amount: _amountController.text.extractDecimals(
-                                widget.token.decimals,
-                              ),
-                              token: widget.token,
-                            ),
-                          );
-                        }
-                      : null,
-                ),
-              ],
+              ),
             ),
-          );
-        },
+          ),
+          const SizedBox(width: 10),
+          SyriusPillButton(
+            label: context.l10n.burn,
+            destructive: true,
+            isLoading: isBurning,
+            onPressed: canSubmit
+                ? () {
+                    widget.onSubmit(
+                      _amountController.text.extractDecimals(
+                        widget.token.decimals,
+                      ),
+                    );
+                  }
+                : null,
+          ),
+        ],
       ),
     );
   }
 }
 
 class _InlineTransferForm extends StatefulWidget {
-  const _InlineTransferForm({required this.token, required this.onSuccess});
+  const _InlineTransferForm({
+    required this.token,
+    required this.isLoading,
+    required this.successNonce,
+    required this.onSubmit,
+  });
 
   final Token token;
-  final VoidCallback onSuccess;
+  final bool isLoading;
+  final int successNonce;
+  final ValueChanged<Address> onSubmit;
 
   @override
   State<_InlineTransferForm> createState() => _InlineTransferFormState();
@@ -1415,6 +1579,14 @@ class _InlineTransferForm extends StatefulWidget {
 
 class _InlineTransferFormState extends State<_InlineTransferForm> {
   final TextEditingController _ownerController = TextEditingController();
+
+  @override
+  void didUpdateWidget(covariant _InlineTransferForm oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.successNonce != oldWidget.successNonce) {
+      _ownerController.clear();
+    }
+  }
 
   @override
   void dispose() {
@@ -1425,85 +1597,55 @@ class _InlineTransferFormState extends State<_InlineTransferForm> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final String? err = InputValidators.checkAddress(
+      _ownerController.text,
+      l10n: context.l10n,
+    );
+    final bool canSubmit =
+        !widget.isLoading && _ownerController.text.isNotEmpty && err == null;
 
-    return BlocProvider<TransferTokenBloc>(
-      create: (_) => TransferTokenBloc(
-        accountBlockUtils: AccountBlockUtils(),
-        zenon: zenon!,
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: tokens.surfaceSubtle,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.border),
       ),
-      child: BlocConsumer<TransferTokenBloc, TransferTokenState>(
-        listener: (BuildContext context, TransferTokenState state) {
-          if (state is TransferTokenDone) {
-            _ownerController.clear();
-            widget.onSuccess();
-          } else if (state is TransferTokenFailure) {
-            unawaited(
-              NotificationUtils.sendNotificationError(
-                state.exception,
-                context.l10n.errorTransferringTokenOwnership,
-              ),
-            );
-          }
-        },
-        builder: (BuildContext context, TransferTokenState state) {
-          final String? err = InputValidators.checkAddress(
-            _ownerController.text,
-            l10n: context.l10n,
-          );
-          final bool canSubmit =
-              _ownerController.text.isNotEmpty && err == null;
-
-          return Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: tokens.surfaceSubtle,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: tokens.border),
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    controller: _ownerController,
-                    onChanged: (_) => setState(() {}),
-                    inputFormatters: <TextInputFormatter>[
-                      FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
-                    ],
-                    style: tokens.monoStyle(fontSize: 12.5),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: context.l10n.newOwnerAddress,
-                      errorText: _ownerController.text.isEmpty ? null : err,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                SyriusGradientButton(
-                  label: context.l10n.transfer,
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  isLoading: state is TransferTokenLoading,
-                  onPressed: canSubmit
-                      ? () {
-                          context.read<TransferTokenBloc>().add(
-                            TransferTokenRequested(
-                              newOwnerAddress: Address.parse(
-                                _ownerController.text,
-                              ),
-                              token: widget.token,
-                            ),
-                          );
-                        }
-                      : null,
-                ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: TextField(
+              controller: _ownerController,
+              enabled: !widget.isLoading,
+              onChanged: (_) => setState(() {}),
+              inputFormatters: <TextInputFormatter>[
+                FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
               ],
+              style: tokens.monoStyle(fontSize: 12.5),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: context.l10n.newOwnerAddress,
+                errorText: _ownerController.text.isEmpty ? null : err,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
             ),
-          );
-        },
+          ),
+          const SizedBox(width: 10),
+          SyriusGradientButton(
+            label: context.l10n.transfer,
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            isLoading: widget.isLoading,
+            onPressed: canSubmit
+                ? () {
+                    widget.onSubmit(Address.parse(_ownerController.text));
+                  }
+                : null,
+          ),
+        ],
       ),
     );
   }

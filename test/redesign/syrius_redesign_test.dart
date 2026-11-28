@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
@@ -15,6 +15,7 @@ import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/screens/screens.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -42,6 +43,14 @@ class _MockPillarApi extends Mock implements PillarApi {}
 class _MockSentinelApi extends Mock implements SentinelApi {}
 
 class _MockTokenApi extends Mock implements TokenApi {}
+
+class _MockStakeApi extends Mock implements StakeApi {}
+
+class _MockSharedPrefsService extends Mock implements SharedPrefsService {}
+
+class _MockRefreshProjectBloc
+    extends MockBloc<RefreshProjectEvent, RefreshProjectState>
+    implements RefreshProjectBloc {}
 
 class _MockStartP2pSwapBloc
     extends MockBloc<StartP2pSwapEvent, StartP2pSwapState>
@@ -150,7 +159,7 @@ void main() {
   initHydratedStorage();
 
   group('AppUiPreferencesNotifier', () {
-    test('exposes sensible defaults and notifies on updates', () {
+    test('exposes sensible defaults and notifies on updates', () async {
       final AppUiPreferencesNotifier notifier = AppUiPreferencesNotifier();
       int notifications = 0;
       notifier.addListener(() => notifications += 1);
@@ -181,15 +190,27 @@ void main() {
       notifier.setSporksMode(FeatureDisplayMode.auto);
       expect(notifier.sporksMode, FeatureDisplayMode.auto);
 
-      notifier.saveContact('z1qr4pm3x9ue2a6kz0t2g8s3x5c7q1wl4r9d2a', 'Alice');
+      expect(
+        await notifier.saveContact(
+          'z1qr4pm3x9ue2a6kz0t2g8s3x5c7q1wl4r9d2a',
+          'Alice',
+        ),
+        isTrue,
+      );
       expect(
         notifier.contactLabelFor('z1qr4pm3x9ue2a6kz0t2g8s3x5c7q1wl4r9d2a'),
         'Alice',
       );
-      notifier.saveContact('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7', 'Bob');
+      expect(
+        await notifier.saveContact(
+          'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+          'Bob',
+        ),
+        isTrue,
+      );
       // Replacing into an existing different contact address must fail cleanly.
       expect(
-        notifier.replaceContact(
+        await notifier.replaceContact(
           originalAddress: 'z1qr4pm3x9ue2a6kz0t2g8s3x5c7q1wl4r9d2a',
           newAddress: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
           name: 'Alice Updated',
@@ -207,7 +228,7 @@ void main() {
       // Replacing into a fresh address removes the old key in a single update.
       final int beforeReplace = notifications;
       expect(
-        notifier.replaceContact(
+        await notifier.replaceContact(
           originalAddress: 'z1qr4pm3x9ue2a6kz0t2g8s3x5c7q1wl4r9d2a',
           newAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
           name: 'Alice New',
@@ -223,19 +244,93 @@ void main() {
         notifier.contactLabelFor('z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d'),
         'Alice New',
       );
-      notifier
-        ..removeContact('z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d')
-        ..removeContact('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7');
+      expect(
+        await notifier.removeContact(
+          'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+        ),
+        isTrue,
+      );
+      expect(
+        await notifier.removeContact(
+          'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+        ),
+        isTrue,
+      );
       expect(notifier.contacts, isEmpty);
       expect(notifications, greaterThanOrEqualTo(10));
     });
+
+    test(
+      'keeps contacts unchanged and rolls back toggle writes on storage errors',
+      () async {
+        final SharedPrefsService? previousPrefs = app.sharedPrefsService;
+        final _MockSharedPrefsService mockPrefs = _MockSharedPrefsService();
+        app.sharedPrefsService = mockPrefs;
+        addTearDown(() => app.sharedPrefsService = previousPrefs);
+
+        when(
+          () => mockPrefs.put(kContactsMapKey, any<dynamic>()),
+        ).thenAnswer((_) => Future<void>.error(Exception('disk full')));
+
+        final AppUiPreferencesNotifier notifier = AppUiPreferencesNotifier();
+        expect(
+          await notifier.saveContact(
+            'z1qr4pm3x9ue2a6kz0t2g8s3x5c7q1wl4r9d2a',
+            'Alice',
+          ),
+          isFalse,
+        );
+        expect(notifier.contacts, isEmpty);
+
+        // First hideBalances write fails asynchronously -> rolls back to false.
+        final Completer<void> failedWrite = Completer<void>();
+        int hideWrites = 0;
+        when(() => mockPrefs.put(kHideBalancesKey, any<dynamic>())).thenAnswer((
+          _,
+        ) {
+          hideWrites += 1;
+          if (hideWrites == 1) {
+            return failedWrite.future;
+          }
+          return Future<void>.value();
+        });
+
+        notifier.hideBalances = true;
+        expect(notifier.hideBalances, isTrue);
+        failedWrite.completeError(Exception('disk error'));
+        await Future<void>.delayed(Duration.zero);
+        expect(notifier.hideBalances, isFalse);
+
+        // Stale failed write must not clobber a newer write on the same key.
+        final Completer<void> staleFailedWrite = Completer<void>();
+        hideWrites = 0;
+        when(() => mockPrefs.put(kHideBalancesKey, any<dynamic>())).thenAnswer((
+          _,
+        ) {
+          hideWrites += 1;
+          if (hideWrites == 1) {
+            return staleFailedWrite.future;
+          }
+          return Future<void>.value();
+        });
+        notifier
+          ..hideBalances = true
+          ..hideBalances = false;
+        staleFailedWrite.completeError(Exception('stale error'));
+        await Future<void>.delayed(Duration.zero);
+        expect(notifier.hideBalances, isFalse);
+      },
+    );
   });
 
   group('ShellNavigationController', () {
-    test('updates transfer requests with monotonic nonce and settings '
-        'sections', () {
+    test('updates transfer requests with monotonic nonce, consumes once, and '
+        'tracks dashboard all-addresses filter', () {
       final ShellNavigationController controller = ShellNavigationController();
       addTearDown(controller.dispose);
+
+      expect(controller.transferRequest.value.nonce, -1);
+      expect(controller.dashboardAllAddressesFilter.value, isFalse);
 
       controller.requestTransfer(
         mode: TransferMode.zap,
@@ -247,6 +342,18 @@ void main() {
         'z1qr4pm3x9ue2a6kz0t2g8s3x5c7q1wl4r9d2a',
       );
       expect(controller.transferRequest.value.nonce, 1);
+
+      // Consuming a non-matching nonce does not clear the current request.
+      controller.consumeTransferRequest(999);
+      expect(controller.transferRequest.value.nonce, 1);
+
+      // Consuming the matching nonce resets the request so remounts ignore it.
+      controller.consumeTransferRequest(1);
+      expect(controller.transferRequest.value.nonce, -1);
+      expect(controller.transferRequest.value.recipientAddress, isNull);
+
+      controller.dashboardAllAddressesFilter.value = true;
+      expect(controller.dashboardAllAddressesFilter.value, isTrue);
 
       controller.requestTransfer(mode: TransferMode.zap, token: kQsrCoin);
       expect(controller.transferRequest.value.nonce, 2);
@@ -2165,6 +2272,463 @@ void main() {
         expect(find.byKey(const Key('pillar_qsr_next_button')), findsOneWidget);
         pendingBalanceFetch.complete(accountInfo);
         await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'SyriusSegmentedControl options are keyboard focusable and activatable',
+      (WidgetTester tester) async {
+        String selected = 'send';
+        await tester.pumpWidget(
+          _wrapThemed(
+            StatefulBuilder(
+              builder: (BuildContext context, StateSetter setState) {
+                return Center(
+                  child: SyriusSegmentedControl<String>(
+                    selected: selected,
+                    onChanged: (String next) => setState(() => selected = next),
+                    options: const <SyriusSegmentOption<String>>[
+                      SyriusSegmentOption<String>(value: 'send', label: 'Send'),
+                      SyriusSegmentOption<String>(
+                        value: 'receive',
+                        label: 'Receive',
+                      ),
+                      SyriusSegmentOption<String>(value: 'zap', label: 'Zap'),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+
+        expect(selected, 'receive');
+      },
+    );
+
+    test(
+      'LatestTransactionsBloc does not mark addresses exhausted on failed '
+      'merged pages or advance cursor on stale load-more',
+      () async {
+        const String secondAddress = counterpartyAddress;
+        final List<String?> prevList = List<String?>.of(kDefaultAddressList);
+        kDefaultAddressList = <String?>[selfAddress, secondAddress];
+        addTearDown(() => kDefaultAddressList = prevList);
+
+        AccountBlock block(String addr, int height) =>
+            AccountBlock.fromJson(<String, dynamic>{
+              'version': 1,
+              'chainIdentifier': 1,
+              'blockType': 2,
+              'hash': Hash.digest(
+                Uint8List.fromList(<int>[...addr.codeUnits, height]),
+              ).toString(),
+              'previousHash': emptyHash.toString(),
+              'height': height,
+              'momentumAcknowledged': <String, dynamic>{
+                'hash': emptyHash.toString(),
+                'height': height,
+              },
+              'address': addr,
+              'toAddress': secondAddress,
+              'amount': '100',
+              'tokenStandard': kZnnCoin.tokenStandard.toString(),
+              'fromBlockHash': emptyHash.toString(),
+              'descendantBlocks': const <dynamic>[],
+              'data': '',
+              'fusedPlasma': 0,
+              'difficulty': 0,
+              'nonce': '0000000000000000',
+              'basePlasma': 0,
+              'usedPlasma': 0,
+              'changesHash': emptyHash.toString(),
+              'publicKey': '',
+              'signature': '',
+              'confirmationDetail': <String, dynamic>{
+                'numConfirmations': 1,
+                'momentumHeight': height,
+                'momentumHash': emptyHash.toString(),
+                'momentumTimestamp': 1700000000 + height,
+              },
+            });
+
+        bool failSecondPageOnB = true;
+        Completer<AccountBlockList>? stalePageOneA;
+
+        when(
+          () => mockLedgerApi.getAccountBlocksByPage(
+            any(),
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer((Invocation inv) {
+          final Address addr = inv.positionalArguments.first as Address;
+          final int page = inv.namedArguments[#pageIndex] as int;
+          if (page == 0) {
+            return Future<AccountBlockList>.value(
+              AccountBlockList(
+                count: 3,
+                list: <AccountBlock>[
+                  block(addr.toString(), 30),
+                  block(addr.toString(), 20),
+                ],
+              ),
+            );
+          }
+          final Completer<AccountBlockList>? pendingA = stalePageOneA;
+          if (addr.toString() == selfAddress && pendingA != null) {
+            return pendingA.future;
+          }
+          if (addr.toString() == secondAddress && failSecondPageOnB) {
+            return Future<AccountBlockList>.error(
+              Exception('transient RPC error'),
+            );
+          }
+          return Future<AccountBlockList>.value(
+            AccountBlockList(
+              count: 3,
+              list: <AccountBlock>[block(addr.toString(), 10)],
+            ),
+          );
+        });
+
+        final LatestTransactionsBloc bloc = LatestTransactionsBloc(
+          zenon: mockZenon,
+          pageSize: 2,
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(const InfiniteListRequested());
+        await bloc.stream.firstWhere(
+          (InfiniteListState<AccountBlock> s) =>
+              s.status == InfiniteListStatus.success,
+        );
+        expect(bloc.state.data!.length, 4);
+
+        // Page 1 fails on B after A returns its final block; retrying must
+        // still include A's final block.
+        bloc.add(const InfiniteListMoreRequested());
+        await bloc.stream.firstWhere(
+          (InfiniteListState<AccountBlock> s) =>
+              s.status == InfiniteListStatus.failure,
+        );
+        failSecondPageOnB = false;
+        bloc.add(const InfiniteListMoreRequested());
+        await bloc.stream.firstWhere(
+          (InfiniteListState<AccountBlock> s) =>
+              s.status == InfiniteListStatus.success && s.data!.length == 6,
+        );
+        expect(bloc.state.data!.length, 6);
+
+        // Start a refresh, then start a slow page-1 load-more, then interrupt
+        // with another refresh so the slow load-more completes stale.
+        bloc.add(const InfiniteListRefreshRequested());
+        await bloc.stream.firstWhere(
+          (InfiniteListState<AccountBlock> s) =>
+              s.status == InfiniteListStatus.success && s.data!.length == 4,
+        );
+
+        final Completer<AccountBlockList> capturedStale =
+            Completer<AccountBlockList>();
+        stalePageOneA = capturedStale;
+        bloc.add(const InfiniteListMoreRequested());
+        await Future<void>.delayed(Duration.zero);
+
+        stalePageOneA = null;
+        bloc.add(const InfiniteListRefreshRequested());
+        await bloc.stream.firstWhere(
+          (InfiniteListState<AccountBlock> s) =>
+              s.status == InfiniteListStatus.success && s.data!.length == 4,
+        );
+
+        // Complete the stale load-more; it must NOT advance the cursor.
+        capturedStale.complete(
+          AccountBlockList(
+            count: 3,
+            list: <AccountBlock>[block(selfAddress, 10)],
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Next load-more must still fetch page 1 and receive both final blocks.
+        bloc.add(const InfiniteListMoreRequested());
+        await bloc.stream.firstWhere(
+          (InfiniteListState<AccountBlock> s) =>
+              s.status == InfiniteListStatus.success && s.data!.length == 6,
+        );
+        expect(bloc.state.data!.length, 6);
+      },
+    );
+
+    test(
+      'StakesBloc and FusedPlasmaBloc ignore stale load-more totals after '
+      'refresh',
+      () async {
+        final _MockStakeApi mockStakeApi = _MockStakeApi();
+        when(() => mockEmbeddedApi.stake).thenReturn(mockStakeApi);
+        final Address addr = Address.parse(selfAddress);
+
+        StakeEntry stakeEntry(int idx) => StakeEntry.fromJson(<String, dynamic>{
+          'amount': '100000000',
+          'weightedAmount': '100000000',
+          'startTimestamp': 1700000000 + idx,
+          'expirationTimestamp': 1702592000 + idx,
+          'address': selfAddress,
+          'id': Hash.digest(Uint8List.fromList(<int>[idx, 1, 2])).toString(),
+        });
+
+        Completer<StakeList>? staleStakePage1;
+        int stakePage0Calls = 0;
+        when(
+          () => mockStakeApi.getEntriesByAddress(
+            any(),
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer((Invocation inv) {
+          final int page = inv.namedArguments[#pageIndex] as int;
+          if (page == 0) {
+            stakePage0Calls += 1;
+            return Future<StakeList>.value(
+              StakeList(
+                totalAmount: BigInt.from(stakePage0Calls == 1 ? 100 : 80),
+                totalWeightedAmount: BigInt.from(100),
+                count: 2,
+                list: <StakeEntry>[stakeEntry(1)],
+              ),
+            );
+          }
+          return staleStakePage1!.future;
+        });
+
+        final StakesBloc stakesBloc = StakesBloc(zenon: mockZenon, pageSize: 1);
+        addTearDown(stakesBloc.close);
+
+        stakesBloc.add(InfiniteListRequested(address: addr));
+        await stakesBloc.stream.firstWhere(
+          (InfiniteListState<StakeEntry> s) =>
+              s.status == InfiniteListStatus.success,
+        );
+        expect(stakesBloc.totalStakedAmount, BigInt.from(100));
+
+        staleStakePage1 = Completer<StakeList>();
+        stakesBloc.add(InfiniteListMoreRequested(address: addr));
+        await Future<void>.delayed(Duration.zero);
+
+        stakesBloc.add(InfiniteListRefreshRequested(address: addr));
+        await stakesBloc.stream.firstWhere(
+          (InfiniteListState<StakeEntry> s) =>
+              s.status == InfiniteListStatus.success &&
+              stakesBloc.totalStakedAmount == BigInt.from(80),
+        );
+
+        staleStakePage1.complete(
+          StakeList(
+            totalAmount: BigInt.from(100),
+            totalWeightedAmount: BigInt.from(100),
+            count: 2,
+            list: <StakeEntry>[stakeEntry(2)],
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(stakesBloc.totalStakedAmount, BigInt.from(80));
+
+        // Same check for FusedPlasmaBloc totalFusedQsr.
+        Map<String, dynamic> fusionEntryJson(int idx) => <String, dynamic>{
+          'qsrAmount': '1000000000',
+          'beneficiary': selfAddress,
+          'expirationHeight': 100 + idx,
+          'id': Hash.digest(Uint8List.fromList(<int>[idx, 9, 8])).toString(),
+        };
+        final Momentum momentum = Momentum.fromJson(<String, dynamic>{
+          'version': 1,
+          'chainIdentifier': 1,
+          'hash': emptyHash.toString(),
+          'previousHash': emptyHash.toString(),
+          'height': 50,
+          'timestamp': 1700000000,
+          'data': '',
+          'content': const <dynamic>[],
+          'changesHash': emptyHash.toString(),
+          'publicKey': '',
+          'signature': '',
+          'producer': selfAddress,
+        });
+        when(
+          () => mockLedgerApi.getFrontierMomentum(),
+        ).thenAnswer((_) async => momentum);
+
+        Completer<FusionEntryList>? stalePlasmaPage1;
+        int plasmaPage0Calls = 0;
+        when(
+          () => mockPlasmaApi.getEntriesByAddress(
+            any(),
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer((Invocation inv) {
+          final int page = inv.namedArguments[#pageIndex] as int;
+          if (page == 0) {
+            plasmaPage0Calls += 1;
+            return Future<FusionEntryList>.value(
+              FusionEntryList.fromJson(<String, dynamic>{
+                'qsrAmount': plasmaPage0Calls == 1 ? '100' : '80',
+                'count': 2,
+                'list': <Map<String, dynamic>>[fusionEntryJson(1)],
+              }),
+            );
+          }
+          return stalePlasmaPage1!.future;
+        });
+
+        final FusedPlasmaBloc plasmaBloc = FusedPlasmaBloc(
+          zenon: mockZenon,
+          pageSize: 1,
+        );
+        addTearDown(plasmaBloc.close);
+
+        plasmaBloc.add(InfiniteListRequested(address: addr));
+        await plasmaBloc.stream.firstWhere(
+          (InfiniteListState<FusionEntryWrapper> s) =>
+              s.status == InfiniteListStatus.success,
+        );
+        expect(plasmaBloc.totalFusedQsr, BigInt.from(100));
+
+        stalePlasmaPage1 = Completer<FusionEntryList>();
+        plasmaBloc.add(InfiniteListMoreRequested(address: addr));
+        await Future<void>.delayed(Duration.zero);
+
+        plasmaBloc.add(InfiniteListRefreshRequested(address: addr));
+        await plasmaBloc.stream.firstWhere(
+          (InfiniteListState<FusionEntryWrapper> s) =>
+              s.status == InfiniteListStatus.success &&
+              plasmaBloc.totalFusedQsr == BigInt.from(80),
+        );
+
+        stalePlasmaPage1.complete(
+          FusionEntryList.fromJson(<String, dynamic>{
+            'qsrAmount': '100',
+            'count': 2,
+            'list': <Map<String, dynamic>>[fusionEntryJson(2)],
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(plasmaBloc.totalFusedQsr, BigInt.from(80));
+      },
+    );
+
+    testWidgets(
+      'ProjectDetailsScreen keeps Projects back button and Retry on failure',
+      (WidgetTester tester) async {
+        registerFallbackValue(RefreshProjectRequested(projectId: emptyHash));
+        final _MockRefreshProjectBloc refreshBloc = _MockRefreshProjectBloc();
+        final Hash projectId = Hash.digest(Uint8List.fromList(<int>[1, 2, 3]));
+        final Project project = Project.fromJson(<String, dynamic>{
+          'id': projectId.toString(),
+          'name': 'Demo Project',
+          'owner': selfAddress,
+          'description': 'Desc',
+          'url': 'https://zenon.network',
+          'znnFundsNeeded': '100000000',
+          'qsrFundsNeeded': '100000000',
+          'creationTimestamp': 1700000000,
+          'lastUpdateTimestamp': 1700000000,
+          'status': 0,
+          'phaseIds': const <String>[],
+          'votes': <String, dynamic>{
+            'id': emptyHash.toString(),
+            'total': 0,
+            'yes': 0,
+            'no': 0,
+          },
+          'phases': const <dynamic>[],
+        });
+
+        whenListen<RefreshProjectState>(
+          refreshBloc,
+          const Stream<RefreshProjectState>.empty(),
+          initialState: RefreshProjectFailure(
+            exception: SyriusException('network error'),
+          ),
+        );
+        final _MockNotificationsBloc notificationsBloc =
+            _MockNotificationsBloc();
+        when(() => notificationsBloc.state).thenReturn(
+          const NotificationsState(),
+        );
+        when(() => notificationsBloc.stream).thenAnswer(
+          (_) => const Stream<NotificationsState>.empty(),
+        );
+        if (app.sl.isRegistered<NotificationsBloc>()) {
+          await app.sl.unregister<NotificationsBloc>();
+        }
+        app.sl.registerSingleton<NotificationsBloc>(notificationsBloc);
+
+        final Zenon? prevZenon = app.zenon;
+        app.zenon = null;
+        addTearDown(() => app.zenon = prevZenon);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Builder(
+              builder: (BuildContext context) {
+                return Scaffold(
+                  body: TextButton(
+                    onPressed: () {
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => ProjectDetailsScreen(
+                            project: project,
+                            pillarInfo: null,
+                            onStepperNotificationSeeMorePressed: () {},
+                            refreshProjectBloc: refreshBloc,
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Open Project'),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open Project'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.text('Projects'), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
+
+        await tester.tap(find.text('Retry'));
+        await tester.pump();
+        verify(
+          () => refreshBloc.add(
+            any(
+              that: isA<RefreshProjectRequested>().having(
+                (RefreshProjectRequested e) => e.projectId,
+                'projectId',
+                projectId,
+              ),
+            ),
+          ),
+        ).called(1);
+
+        await tester.tap(find.text('Projects'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('Open Project'), findsOneWidget);
       },
     );
   });

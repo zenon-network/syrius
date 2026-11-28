@@ -246,154 +246,169 @@ class _StakingTabChildState extends State<StakingTabChild> {
           )
         : null;
     final bool valid = amountText.isNotEmpty && amountError == null;
+    final List<int> durationChoices = buildValidStakeDurations()
+        .map((Duration duration) => duration.inSeconds ~/ stakeTimeUnitSec)
+        .toList();
+    final int selectedMonths = durationChoices.contains(_selectedMonths)
+        ? _selectedMonths
+        : durationChoices.first;
     final DateTime unlockDate = DateTime.now().add(
-      Duration(days: _selectedMonths * 30),
+      Duration(seconds: stakeDurationForMonths(selectedMonths)),
     );
-
-    const List<int> durationChoices = <int>[1, 2, 3, 6, 9, 12];
 
     return SyriusCard(
       padding: const EdgeInsets.all(18),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                context.l10n.duration.toUpperCase(),
-                style: tokens.microLabelStyle(),
-              ),
-              const SizedBox(height: 8),
-              SyriusSegmentedControl<int>(
+          Text(
+            context.l10n.duration.toUpperCase(),
+            style: tokens.microLabelStyle(),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SyriusSegmentedControl<int>(
                 compact: true,
-                selected: _selectedMonths,
+                selected: selectedMonths,
                 onChanged: (int m) => setState(() => _selectedMonths = m),
                 options: durationChoices
                     .map(
                       (int m) => SyriusSegmentOption<int>(
                         value: m,
-                        label: m == 12 ? '12 months' : '$m',
+                        label: m == durationChoices.last ? '$m months' : '$m',
                       ),
                     )
                     .toList(),
               ),
-            ],
+            ),
           ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  context.l10n.amount.toUpperCase(),
-                  style: tokens.microLabelStyle(),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  key: const Key('create_stake_amount_field'),
-                  controller: _amountController,
-                  onChanged: (_) => setState(() {}),
-                  inputFormatters: FormatUtils.getAmountTextInputFormatters(
-                    _amountController.text,
-                  ),
-                  style: tokens.monoStyle(
-                    fontSize: 15,
-                    color: tokens.textPrimary,
-                  ),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: true,
-                    fillColor: tokens.surfaceSubtle,
-                    hintText: '100',
-                    errorText: amountError,
-                    suffixIcon: Padding(
-                      padding: const EdgeInsets.only(right: 10),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          InkWell(
-                            onTap: availableZnn > BigInt.zero
-                                ? () => setState(() {
-                                    _amountController.text = availableZnn
-                                        .addDecimals(kZnnCoin.decimals);
-                                  })
-                                : null,
-                            child: Text(
-                              context.l10n.max,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.znnGreen,
+          const SizedBox(height: 14),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      context.l10n.amount.toUpperCase(),
+                      style: tokens.microLabelStyle(),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      key: const Key('create_stake_amount_field'),
+                      controller: _amountController,
+                      onChanged: (_) => setState(() {}),
+                      inputFormatters: FormatUtils.getAmountTextInputFormatters(
+                        _amountController.text,
+                      ),
+                      style: tokens.monoStyle(
+                        fontSize: 15,
+                        color: tokens.textPrimary,
+                      ),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        filled: true,
+                        fillColor: tokens.surfaceSubtle,
+                        hintText: '100',
+                        errorText: amountError,
+                        suffixIcon: Padding(
+                          padding: const EdgeInsets.only(right: 10),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              InkWell(
+                                onTap: availableZnn > BigInt.zero
+                                    ? () => setState(() {
+                                        _amountController.text = availableZnn
+                                            .addDecimals(kZnnCoin.decimals);
+                                      })
+                                    : null,
+                                child: Text(
+                                  context.l10n.max,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: tokens.znnGreen,
+                                  ),
+                                ),
                               ),
-                            ),
+                              const SizedBox(width: 6),
+                              Text(
+                                uiPrefs.hideBalances
+                                    ? 'of •••• ZNN'
+                                    : 'of ${_formatRaw(
+                                        availableZnn,
+                                        kZnnCoin.decimals,
+                                      )} ZNN',
+                                style: tokens.monoStyle(
+                                  fontSize: 12,
+                                  color: tokens.textMuted,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'of ${uiPrefs.hideBalances ? '••••' : _formatRaw(
-                                  availableZnn,
-                                  kZnnCoin.decimals,
-                                )} ZNN',
-                            style: tokens.monoStyle(
-                              fontSize: 12,
-                              color: tokens.textMuted,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 16),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    context.l10n.unlocks.toUpperCase(),
+                    style: tokens.microLabelStyle(),
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                context.l10n.unlocks.toUpperCase(),
-                style: tokens.microLabelStyle(),
+                  const SizedBox(height: 14),
+                  Text(
+                    _unlockDateFormat.format(unlockDate),
+                    style: tokens.monoStyle(
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
               ),
-              const SizedBox(height: 14),
-              Text(
-                _unlockDateFormat.format(unlockDate),
-                style: tokens.monoStyle(
-                  color: tokens.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 8),
-            ],
-          ),
-          const SizedBox(width: 16),
-          KeyedSubtree(
-            key: const Key('create_stake_submit_button'),
-            child: SyriusGradientButton(
-              isLoading: _submittingStake,
-              label: amountText.isNotEmpty
-                  ? '${context.l10n.stake} $amountText ZNN'
-                  : context.l10n.stake,
-              onPressed: valid && !_submittingStake
-                  ? () {
-                      setState(() => _submittingStake = true);
-                      final AccountBlockTemplate block = zenon!.embedded.stake
-                          .stake(
-                            _selectedMonths * stakeTimeUnitSec,
-                            amountText.extractDecimals(kZnnCoin.decimals),
+              const SizedBox(width: 16),
+              KeyedSubtree(
+                key: const Key('create_stake_submit_button'),
+                child: SyriusGradientButton(
+                  isLoading: _submittingStake,
+                  label: amountText.isNotEmpty
+                      ? '${context.l10n.stake} $amountText ZNN'
+                      : context.l10n.stake,
+                  onPressed: valid && !_submittingStake
+                      ? () {
+                          setState(() => _submittingStake = true);
+                          final AccountBlockTemplate block = zenon!
+                              .embedded
+                              .stake
+                              .stake(
+                                stakeDurationForMonths(selectedMonths),
+                                amountText.extractDecimals(kZnnCoin.decimals),
+                              );
+                          context.read<SendTransactionBloc>().add(
+                            SendTransactionInitiateFromBlock(
+                              block: block,
+                              fromAddress: kSelectedAddress!,
+                              reasonForGeneratingPlasma:
+                                  context.l10n.createStake,
+                            ),
                           );
-                      context.read<SendTransactionBloc>().add(
-                        SendTransactionInitiateFromBlock(
-                          block: block,
-                          fromAddress: kSelectedAddress!,
-                          reasonForGeneratingPlasma: context.l10n.createStake,
-                        ),
-                      );
-                    }
-                  : null,
-            ),
+                        }
+                      : null,
+                ),
+              ),
+            ],
           ),
         ],
       ),
