@@ -232,6 +232,8 @@ Future<void> _loadDefaultCommunityNodes() async {
 void setup({
   PlatformCapabilities? capabilities,
   HostWindowService? hostWindowService,
+  MobileAuthService? mobileAuthService,
+  MobilePrivacyScreenService? mobilePrivacyScreenService,
 }) {
   final PlatformCapabilities resolvedCapabilities =
       capabilities ?? RuntimePlatformCapabilities.current();
@@ -244,6 +246,18 @@ void setup({
           (resolvedCapabilities.supportsWindowManagement
               ? DesktopHostWindowService()
               : const NoOpHostWindowService()),
+    );
+  }
+  if (!sl.isRegistered<MobileAuthService>()) {
+    sl.registerSingleton<MobileAuthService>(
+      mobileAuthService ??
+          DefaultMobileAuthService(capabilities: resolvedCapabilities),
+    );
+  }
+  if (!sl.isRegistered<MobilePrivacyScreenService>()) {
+    sl.registerSingleton<MobilePrivacyScreenService>(
+      mobilePrivacyScreenService ??
+          MobilePrivacyScreenService(capabilities: resolvedCapabilities),
     );
   }
   sl.registerSingleton<Zenon>(Zenon());
@@ -375,15 +389,37 @@ class MyApp extends StatefulWidget {
   }
 }
 
-class _MyAppState extends State<MyApp> with WindowListener {
+class _MyAppState extends State<MyApp>
+    with WindowListener, WidgetsBindingObserver {
   final FocusNode _keyboardFocusNode = FocusNode();
-  late final HostWindowService _hostWindowService = resolveHostWindowService();
+  late final PlatformCapabilities _capabilities = platformCapabilities;
+  late final HostWindowService _hostWindowService = resolveHostWindowService(
+    capabilities: _capabilities,
+  );
+  late final MobilePrivacyScreenService _privacyScreenService =
+      resolveMobilePrivacyScreenService(capabilities: _capabilities);
+  bool _privacyCurtainVisible = false;
 
   @override
   void initState() {
+    WidgetsBinding.instance.addObserver(this);
     _hostWindowService.addWindowListener(this);
     unawaited(initPlatformState());
     super.initState();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final bool shouldObscure = shouldShowPrivacyCurtainForLifecycle(
+      state: state,
+      isMobile: _capabilities.isMobile,
+      privacyScreenEnabled: _privacyScreenService.isEnabled,
+    );
+    if (shouldObscure != _privacyCurtainVisible && mounted) {
+      setState(() {
+        _privacyCurtainVisible = shouldObscure;
+      });
+    }
   }
 
   // Platform messages are asynchronous, so we initialize in an async method
@@ -457,8 +493,10 @@ class _MyAppState extends State<MyApp> with WindowListener {
                     onKeyEvent: (KeyEvent event) {
                       lockBloc.add(const LockTimerResetRequested());
                     },
-                    child: Layout(
-                      child: MaterialApp(
+                    child: MobilePrivacyCurtain(
+                      visible: _privacyCurtainVisible,
+                      child: Layout(
+                        child: MaterialApp(
                         title: 's y r i u s',
                         navigatorKey: globalNavigatorKey,
                         debugShowCheckedModeBanner: false,
@@ -494,6 +532,7 @@ class _MyAppState extends State<MyApp> with WindowListener {
                         },
                       ),
                     ),
+                    ),
                   ),
                 ),
               ),
@@ -524,6 +563,7 @@ class _MyAppState extends State<MyApp> with WindowListener {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _hostWindowService
       ..removeWindowListener(this)
       ..dispose();

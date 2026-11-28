@@ -16,20 +16,23 @@ class LockTabChild extends StatelessWidget {
     this._afterUnlockCallback,
     this._afterInitCallback, {
     this._unlockBloc,
+    this._mobileAuthService,
     super.key,
   });
 
   final Future<void> Function(String) _afterUnlockCallback;
   final void Function() _afterInitCallback;
   final WalletUnlockBloc? _unlockBloc;
+  final MobileAuthService? _mobileAuthService;
 
   @override
   Widget build(BuildContext context) {
+    final Widget view = _View(mobileAuthService: _mobileAuthService);
     final WalletUnlockBloc? injectedBloc = _unlockBloc;
     if (injectedBloc != null) {
       return BlocProvider<WalletUnlockBloc>.value(
         value: injectedBloc,
-        child: const _View(),
+        child: view,
       );
     }
 
@@ -38,13 +41,15 @@ class LockTabChild extends StatelessWidget {
         afterUnlockCallback: _afterUnlockCallback,
         afterInitCallback: _afterInitCallback,
       ),
-      child: const _View(),
+      child: view,
     );
   }
 }
 
 class _View extends StatefulWidget {
-  const _View();
+  const _View({this.mobileAuthService});
+
+  final MobileAuthService? mobileAuthService;
 
   @override
   State<_View> createState() => _ViewState();
@@ -52,6 +57,84 @@ class _View extends StatefulWidget {
 
 class _ViewState extends State<_View> {
   final TextEditingController _passwordController = TextEditingController();
+  late final MobileAuthService _mobileAuthService =
+      widget.mobileAuthService ?? resolveMobileAuthService();
+  bool _biometricEnabled = false;
+  bool _biometricInProgress = false;
+  String? _biometricNotice;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadBiometricAvailability());
+  }
+
+  Future<void> _loadBiometricAvailability() async {
+    if (!platformCapabilities.supportsBiometricUnlock) {
+      return;
+    }
+    final bool available = await _mobileAuthService.isBiometricAvailable();
+    final bool enabled =
+        available && await _mobileAuthService.isBiometricUnlockEnabled();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _biometricEnabled = enabled;
+    });
+  }
+
+  Future<void> _onBiometricUnlockPressed(
+    BuildContext context,
+    WalletUnlockState state,
+  ) async {
+    if (_biometricInProgress || state.isBusy) {
+      return;
+    }
+    setState(() {
+      _biometricInProgress = true;
+      _biometricNotice = null;
+    });
+    try {
+      final BiometricAuthResult result = await _mobileAuthService
+          .authenticateAndRetrievePassword(
+            localizedReason: context.l10n.unlockYourSyriusWallet,
+          );
+      if (!context.mounted) {
+        return;
+      }
+      switch (result) {
+        case BiometricAuthSuccess(:final String password):
+          context.read<WalletUnlockBloc>().add(
+            WalletUnlockSubmitted(
+              password: password,
+              incorrectPasswordTitle: context.l10n.incorrectPassword,
+              unlockFailedTitle: context.l10n.unlockFailed,
+              ledgerErrorTitleBuilder: context.l10n.ledgerWithDetails,
+              fromBiometrics: true,
+            ),
+          );
+        case BiometricAuthCancelled():
+          break;
+        case BiometricAuthInvalidated():
+          setState(() {
+            _biometricEnabled = false;
+            _biometricNotice =
+                context.l10n.biometricCredentialsInvalidatedEnterPassword;
+          });
+        case BiometricAuthFailure():
+          setState(() {
+            _biometricNotice = context.l10n.biometricAuthenticationFailed;
+          });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _biometricInProgress = false;
+        });
+      }
+    }
+  }
 
   String _currentWalletLabel() {
     final String? path = kWalletPath;
@@ -81,152 +164,191 @@ class _ViewState extends State<_View> {
         final bool hasError = state.status == WalletUnlockStatus.failure;
 
         return SyriusAmbientBackdrop(
-          child: Stack(
-            children: <Widget>[
-              Positioned(
-                top: 16,
-                left: 18,
-                child: Text(
-                  'S Y R I U S',
-                  style: TextStyle(
-                    fontSize: 11,
-                    letterSpacing: 3.5,
-                    color: tokens.textMuted,
-                    fontWeight: FontWeight.w500,
+          child: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.only(top: 16, left: 18, right: 18),
+                  child: Text(
+                    'S Y R I U S',
+                    style: TextStyle(
+                      fontSize: 11,
+                      letterSpacing: 3.5,
+                      color: tokens.textMuted,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
-              ),
-              Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 400),
-                    child: SyriusCard(
-                      borderRadius: 14,
-                      padding: EdgeInsets.zero,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(13),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            _buildBrandBanner(tokens, hasError: hasError),
-                            Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: <Widget>[
-                                  Text(
-                                    context.l10n.welcomeBack,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                      color: tokens.textPrimary,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    context.l10n.enterPasswordToAccessWallet,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: tokens.textMuted,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    context.l10n.wallet.toUpperCase(),
-                                    style: tokens.microLabelStyle(),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  _buildActiveWalletTile(tokens),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    context.l10n.password.toUpperCase(),
-                                    style: tokens.microLabelStyle(),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  PasswordInputField(
-                                    key: const Key('wallet_password_field'),
-                                    controller: _passwordController,
-                                    hintText: context.l10n.password,
-                                    onSubmitted: (_) =>
-                                        _onSubmitPressed(context, state),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  _buildStatusMessage(
-                                    context,
-                                    tokens,
-                                    isInitializing: isInitializing,
-                                    hasError: hasError,
-                                    autoEraseEnabled: state.autoEraseEnabled,
-                                    remainingAttempts: state.remainingAttempts,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  SyriusGradientButton(
-                                    key: const Key('wallet_unlock_button'),
-                                    label: context.l10n.unlock,
-                                    icon: Icons.lock_open_rounded,
-                                    height: 44,
-                                    isLoading: state.isBusy,
-                                    onPressed: state.isBusy
-                                        ? null
-                                        : () =>
-                                              _onSubmitPressed(context, state),
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Row(
+                Expanded(
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 400),
+                        child: SyriusCard(
+                          borderRadius: 14,
+                          padding: EdgeInsets.zero,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(13),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                _buildBrandBanner(tokens, hasError: hasError),
+                                Padding(
+                                  padding: const EdgeInsets.all(24),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
                                     children: <Widget>[
-                                      Flexible(
-                                        child: SyriusGhostButton(
-                                          label: context.l10n.addAWallet,
-                                          onPressed: state.isBusy
-                                              ? null
-                                              : () {
-                                                  NavigationUtils.push(
-                                                    context,
-                                                    const AccessWalletScreen(),
-                                                  );
-                                                },
+                                      Text(
+                                        context.l10n.welcomeBack,
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                          color: tokens.textPrimary,
                                         ),
                                       ),
-                                      const SizedBox(width: 8),
-                                      Flexible(
-                                        child: Align(
-                                          alignment: Alignment.centerRight,
-                                          child: SyriusGhostButton(
-                                            label: context
-                                                .l10n
-                                                .forgotThePassword,
-                                            onPressed: state.isBusy
-                                                ? null
-                                                : () {
-                                                    NavigationUtils.push(
-                                                      context,
-                                                      const ResetWalletScreen(),
-                                                    );
-                                                  },
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        context
+                                            .l10n
+                                            .enterPasswordToAccessWallet,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: tokens.textMuted,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 16),
+                                      Text(
+                                        context.l10n.wallet.toUpperCase(),
+                                        style: tokens.microLabelStyle(),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      _buildActiveWalletTile(tokens),
+                                      const SizedBox(height: 16),
+                                      Text(
+                                        context.l10n.password.toUpperCase(),
+                                        style: tokens.microLabelStyle(),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      PasswordInputField(
+                                        key: const Key('wallet_password_field'),
+                                        controller: _passwordController,
+                                        hintText: context.l10n.password,
+                                        onSubmitted: (_) =>
+                                            _onSubmitPressed(context, state),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      _buildStatusMessage(
+                                        context,
+                                        tokens,
+                                        isInitializing: isInitializing,
+                                        hasError: hasError,
+                                        autoEraseEnabled:
+                                            state.autoEraseEnabled,
+                                        remainingAttempts:
+                                            state.remainingAttempts,
+                                      ),
+                                      const SizedBox(height: 16),
+                                      SyriusGradientButton(
+                                        key: const Key('wallet_unlock_button'),
+                                        label: context.l10n.unlock,
+                                        icon: Icons.lock_open_rounded,
+                                        height: 44,
+                                        isLoading: state.isBusy,
+                                        onPressed: state.isBusy
+                                            ? null
+                                            : () => _onSubmitPressed(
+                                                context,
+                                                state,
+                                              ),
+                                      ),
+                                      if (_biometricEnabled) ...<Widget>[
+                                        const SizedBox(height: 10),
+                                        OutlinedButton.icon(
+                                          key: const Key(
+                                            'wallet_biometric_unlock_button',
+                                          ),
+                                          onPressed:
+                                              state.isBusy ||
+                                                  _biometricInProgress
+                                              ? null
+                                              : () => unawaited(
+                                                  _onBiometricUnlockPressed(
+                                                    context,
+                                                    state,
+                                                  ),
+                                                ),
+                                          icon: const Icon(
+                                            Icons.fingerprint_rounded,
+                                            size: 20,
+                                          ),
+                                          label: Text(
+                                            context.l10n.unlockWithBiometrics,
                                           ),
                                         ),
+                                      ],
+                                      if (_biometricNotice != null) ...<Widget>[
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          _biometricNotice!,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: tokens.warning,
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(height: 16),
+                                      Row(
+                                        children: <Widget>[
+                                          Flexible(
+                                            child: SyriusGhostButton(
+                                              label: context.l10n.addAWallet,
+                                              onPressed: state.isBusy
+                                                  ? null
+                                                  : () => _openAccessWallet(
+                                                      context,
+                                                    ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Flexible(
+                                            child: Align(
+                                              alignment: Alignment.centerRight,
+                                              child: SyriusGhostButton(
+                                                label: context
+                                                    .l10n
+                                                    .forgotThePassword,
+                                                onPressed: state.isBusy
+                                                    ? null
+                                                    : () => _openResetWallet(
+                                                        context,
+                                                      ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              Positioned(
-                left: 14,
-                right: 14,
-                bottom: 14,
-                child: _buildFooterStrip(context, tokens),
-              ),
-            ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                  child: _buildFooterStrip(context, tokens),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -407,6 +529,14 @@ class _ViewState extends State<_View> {
         ],
       ),
     );
+  }
+
+  void _openAccessWallet(BuildContext context) {
+    NavigationUtils.push(context, const AccessWalletScreen());
+  }
+
+  void _openResetWallet(BuildContext context) {
+    NavigationUtils.push(context, const ResetWalletScreen());
   }
 
   void _onSubmitPressed(BuildContext context, WalletUnlockState state) {

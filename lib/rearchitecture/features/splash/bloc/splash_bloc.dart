@@ -7,6 +7,7 @@ import 'package:equatable/equatable.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -32,6 +33,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function()? deleteLegacyHtlcBoxes,
     Future<void> Function()? deleteKeyStoreBox,
     Future<void> Function()? closeAndDeleteWalletFile,
+    Future<void> Function()? clearBiometricCredential,
     String? Function()? getWalletPath,
     String? Function()? getSelectedNode,
     void Function()? exitApp,
@@ -55,6 +57,8 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _deleteKeyStoreBox = deleteKeyStoreBox ?? _defaultDeleteKeyStoreBox,
        _closeAndDeleteWalletFile =
            closeAndDeleteWalletFile ?? _defaultCloseAndDeleteWalletFile,
+       _clearBiometricCredential =
+           clearBiometricCredential ?? _defaultClearBiometricCredential,
        _getWalletPath = getWalletPath ?? _defaultGetWalletPath,
        _getSelectedNode = getSelectedNode ?? _defaultGetSelectedNode,
        _exitApp = exitApp ?? _defaultExitApp,
@@ -75,6 +79,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _deleteLegacyHtlcBoxes;
   final Future<void> Function() _deleteKeyStoreBox;
   final Future<void> Function() _closeAndDeleteWalletFile;
+  final Future<void> Function() _clearBiometricCredential;
   final String? Function() _getWalletPath;
   final String? Function() _getSelectedNode;
   final void Function() _exitApp;
@@ -163,6 +168,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   Future<void> _deleteWalletFile() async {
+    await _clearBiometricCredential();
     await _deleteKeyStoreBox();
     await _closeAndDeleteWalletFile();
   }
@@ -226,6 +232,12 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     if (kWalletPath != null) {
       await FileUtils.deleteFile(kWalletPath!);
       kWalletPath = null;
+    }
+  }
+
+  static Future<void> _defaultClearBiometricCredential() async {
+    if (sl.isRegistered<MobileAuthService>()) {
+      await sl<MobileAuthService>().clearStoredCredential();
     }
   }
 

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/legacy_htlc_swaps_migrator.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
@@ -25,6 +26,7 @@ class InitUtils {
     WidgetUtils.setTextScale(context);
     _setAutoEraseWalletNumAttempts();
     _setAutoLockWalletTimeInterval();
+    await resolveMobilePrivacyScreenService().applyPersistedSetting();
     await WalletUtils.setWalletPath();
     await _setNumUnlockFailedAttempts();
     await NodeUtils.setNode();
@@ -74,11 +76,15 @@ class InitUtils {
     );
   }
 
-  static void _setAutoLockWalletTimeInterval() =>
-      kAutoLockWalletMinutes = sharedPrefsService!.get(
-        kAutoLockWalletMinutesKey,
-        defaultValue: kAutoLockWalletDefaultIntervalMinutes,
-      );
+  static void _setAutoLockWalletTimeInterval() {
+    final int defaultInterval = platformCapabilities.isMobile
+        ? kMobileAutoLockWalletDefaultIntervalMinutes
+        : kAutoLockWalletDefaultIntervalMinutes;
+    kAutoLockWalletMinutes = sharedPrefsService!.get(
+      kAutoLockWalletMinutesKey,
+      defaultValue: defaultInterval,
+    );
+  }
 
   /// Initializes addresses, WebSocket connectivity, and encrypted swap storage
   /// after the wallet has been decrypted with [cipherKey].

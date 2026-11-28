@@ -5,6 +5,7 @@ import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
@@ -38,6 +39,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     int Function()? getAutoEraseWalletLimit,
     void Function()? onFetchBalances,
     Future<void> Function(Object error, String title)? sendErrorNotification,
+    Future<void> Function()? clearBiometricCredential,
   }) : _decryptWallet = decryptWallet ?? WalletUtils.decryptWalletFile,
        _initWalletAfterDecryption =
            initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
@@ -54,6 +56,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
        _onFetchBalances = onFetchBalances ?? _defaultFetchBalances,
        _sendErrorNotification =
            sendErrorNotification ?? NotificationUtils.sendNotificationError,
+       _clearBiometricCredential =
+           clearBiometricCredential ?? _defaultClearBiometricCredential,
        super(
          WalletUnlockState(
            autoEraseEnabled:
@@ -84,6 +88,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final void Function() _onFetchBalances;
   final Future<void> Function(Object error, String title)
   _sendErrorNotification;
+  final Future<void> Function() _clearBiometricCredential;
 
   Future<void> _onUnlockSubmitted(
     WalletUnlockSubmitted event,
@@ -152,6 +157,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       );
     } on IncorrectPasswordException catch (error, stackTrace) {
       addError(error, stackTrace);
+      if (event.fromBiometrics) {
+        await _safeClearBiometricCredential();
+      }
       await _safeSendErrorNotification(error, event.incorrectPasswordTitle);
       final int updatedAttempts = currentAttempts + 1;
       try {
@@ -164,6 +172,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         failedAttempts: updatedAttempts,
       );
       if (autoEraseEnabled && updatedAttempts >= limit) {
+        await _safeClearBiometricCredential();
         emit(
           WalletUnlockState(
             status: WalletUnlockStatus.autoEraseTriggered,
@@ -233,6 +242,20 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       await _sendErrorNotification(error, title);
     } on Object catch (notificationError, stackTrace) {
       addError(notificationError, stackTrace);
+    }
+  }
+
+  Future<void> _safeClearBiometricCredential() async {
+    try {
+      await _clearBiometricCredential();
+    } on Object catch (clearError, stackTrace) {
+      addError(clearError, stackTrace);
+    }
+  }
+
+  static Future<void> _defaultClearBiometricCredential() async {
+    if (sl.isRegistered<MobileAuthService>()) {
+      await sl<MobileAuthService>().clearStoredCredential();
     }
   }
 

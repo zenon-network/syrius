@@ -9,13 +9,15 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 void main() {
   group('Mobile ZNN path bootstrap', () {
     late Directory tempRoot;
+    late ZnnPaths previousPaths;
 
     setUp(() {
+      previousPaths = znnDefaultPaths;
       tempRoot = Directory.systemTemp.createTempSync('syrius_mobile_boot_');
     });
 
     tearDown(() {
-      resetZnnPathsForTesting();
+      configureZnnPaths(previousPaths);
       if (tempRoot.existsSync()) {
         tempRoot.deleteSync(recursive: true);
       }
@@ -24,16 +26,15 @@ void main() {
     test(
       'configures Android paths inside app support without reading HOME',
       () async {
-        resetZnnPathsForTesting(
-          operatingSystem: 'android',
-          environment: const <String, String>{},
-        );
         final List<String> excludedPaths = <String>[];
 
         final ZnnPaths paths = await configureAppZnnDataDirectories(
           capabilities: const RuntimePlatformCapabilities.android(),
           customDirectoryName: '',
           getAppSupportDirectory: () async => tempRoot,
+          getDesktopDefaultDirectory: () => throw StateError(
+            'Desktop default path getter must not be invoked on mobile',
+          ),
           excludeFromIosBackup: (String dirPath) async {
             excludedPaths.add(dirPath);
           },
@@ -57,16 +58,15 @@ void main() {
     test(
       'configures iOS paths inside app support and excludes wallet from backup',
       () async {
-        resetZnnPathsForTesting(
-          operatingSystem: 'ios',
-          environment: const <String, String>{},
-        );
         final List<String> excludedPaths = <String>[];
 
         final ZnnPaths paths = await configureAppZnnDataDirectories(
           capabilities: const RuntimePlatformCapabilities.ios(),
           customDirectoryName: '',
           getAppSupportDirectory: () async => tempRoot,
+          getDesktopDefaultDirectory: () => throw StateError(
+            'Desktop default path getter must not be invoked on mobile',
+          ),
           excludeFromIosBackup: (String dirPath) async {
             excludedPaths.add(dirPath);
           },

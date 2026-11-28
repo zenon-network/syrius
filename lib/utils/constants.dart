@@ -346,8 +346,22 @@ const double kAutoEraseNumAttemptsDefault = 3;
 /// Default inactivity timeout in minutes before auto-locking the wallet.
 const int kAutoLockWalletDefaultIntervalMinutes = 15;
 
+/// Default background/inactivity timeout in minutes before auto-locking on
+/// mobile platforms.
+const int kMobileAutoLockWalletDefaultIntervalMinutes = 2;
+
 /// Shared preferences key for the wallet auto-lock interval in minutes.
 const String kAutoLockWalletMinutesKey = 'auto_lock_interval_minutes';
+
+/// Shared preferences key for mobile screenshot & app-switcher privacy screen.
+const String kMobilePrivacyScreenEnabledKey = 'mobile_privacy_screen_enabled';
+
+/// Default value for [kMobilePrivacyScreenEnabledKey].
+const bool kMobilePrivacyScreenDefaultValue = true;
+
+/// Secure storage key for the wrapped mobile biometric unlock credential.
+const String kMobileBiometricCredentialStorageKey =
+    'syrius_mobile_biometric_credential_v1';
 
 /// Shared preferences key for the wallet auto-erase failed attempt threshold.
 const String kAutoEraseNumAttemptsKey = 'auto_erase_num_attempts';

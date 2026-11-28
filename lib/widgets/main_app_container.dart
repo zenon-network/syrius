@@ -25,6 +25,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/clipboard_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/text_scaling_notifier.dart';
@@ -166,7 +167,11 @@ class MainAppContainer extends StatefulWidget {
 }
 
 class _MainAppContainerState extends State<MainAppContainer>
-    with TickerProviderStateMixin, ClipboardListener, WindowListener {
+    with
+        TickerProviderStateMixin,
+        ClipboardListener,
+        WindowListener,
+        WidgetsBindingObserver {
   late StreamSubscription<WalletLockState> _lockBlockStreamSubscription;
   StreamSubscription<Uri>? _incomingLinkSubscription;
   late LockBloc _lockBloc;
@@ -176,6 +181,7 @@ class _MainAppContainerState extends State<MainAppContainer>
   );
 
   Timer? _navigateToLockTimer;
+  DateTime? _backgroundedAt;
   TabController? _tabController;
   bool _initialUriIsHandled = false;
   bool _notificationsDrawerOpen = false;
@@ -190,6 +196,7 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   @override
   void initState() {
+    WidgetsBinding.instance.addObserver(this);
     if (_capabilities.supportsClipboardWatcher) {
       clipboardWatcher.addListener(this);
     }
@@ -212,6 +219,52 @@ class _MainAppContainerState extends State<MainAppContainer>
     }
 
     super.initState();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_capabilities.isMobile) {
+      return;
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _backgroundedAt ??= DateTime.now();
+    } else if (state == AppLifecycleState.resumed) {
+      final DateTime? backgroundedAt = _backgroundedAt;
+      _backgroundedAt = null;
+      unawaited(_handleMobileResume(backgroundedAt: backgroundedAt));
+    }
+  }
+
+  Future<void> _handleMobileResume({required DateTime? backgroundedAt}) async {
+    if (!mounted) {
+      return;
+    }
+    final int autoLockMinutes =
+        kAutoLockWalletMinutes ?? kMobileAutoLockWalletDefaultIntervalMinutes;
+    final bool hasActiveIncomingSwaps =
+        sl.isRegistered<HtlcSwapSyncService>() &&
+        await sl<HtlcSwapSyncService>().hasActiveIncomingSwaps();
+    if (!mounted) {
+      return;
+    }
+    final bool shouldLock = shouldAutoLockOnAppResume(
+      backgroundedAt: backgroundedAt,
+      resumedAt: DateTime.now(),
+      autoLockMinutes: autoLockMinutes,
+      isWalletLocked: _isWalletLocked(),
+      hasActiveIncomingSwaps: hasActiveIncomingSwaps,
+    );
+    if (shouldLock) {
+      _lockBloc.add(const LockNavigateToLockRequested());
+      return;
+    }
+    if (!_isWalletLocked()) {
+      await NodeUtils.reconnectWebSocketIfNeeded();
+      if (mounted && !_isWalletLocked()) {
+        _refreshCurrentData();
+      }
+    }
   }
 
   @override
@@ -595,6 +648,7 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_capabilities.supportsClipboardWatcher) {
       clipboardWatcher.removeListener(this);
     }

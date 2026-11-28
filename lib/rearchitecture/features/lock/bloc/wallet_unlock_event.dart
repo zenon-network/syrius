@@ -17,9 +17,10 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
     required this.incorrectPasswordTitle,
     required this.unlockFailedTitle,
     required this.ledgerErrorTitleBuilder,
+    this.fromBiometrics = false,
   });
 
-  /// Password entered by the user.
+  /// Password entered by the user or retrieved via OS biometric unlock.
   final String password;
 
   /// Localized notification title for an incorrect password.
@@ -31,10 +32,14 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
   /// Builds a localized notification title for a Ledger error.
   final String Function(String details) ledgerErrorTitleBuilder;
 
+  /// Whether [password] originated from a stored mobile biometric credential.
+  final bool fromBiometrics;
+
   @override
   List<Object?> get props => <Object?>[
     password,
     incorrectPasswordTitle,
     unlockFailedTitle,
+    fromBiometrics,
   ];
 }

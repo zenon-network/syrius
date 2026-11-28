@@ -514,6 +514,30 @@ abstract class AppLocalizations {
   /// **'Beneficiary address'**
   String get beneficiaryAddress;
 
+  /// No description provided for @biometricAuthenticationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Biometric authentication failed'**
+  String get biometricAuthenticationFailed;
+
+  /// No description provided for @biometricCredentialsInvalidatedEnterPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Biometrics changed. Please enter your password to unlock.'**
+  String get biometricCredentialsInvalidatedEnterPassword;
+
+  /// No description provided for @biometricUnlock.
+  ///
+  /// In en, this message translates to:
+  /// **'Biometric unlock'**
+  String get biometricUnlock;
+
+  /// No description provided for @biometricUnlockDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock your wallet using Face ID, Touch ID, or fingerprint'**
+  String get biometricUnlockDescription;
+
   /// No description provided for @blockHash.
   ///
   /// In en, this message translates to:
@@ -4106,6 +4130,18 @@ abstract class AppLocalizations {
   /// **'Preview'**
   String get preview;
 
+  /// No description provided for @privacyScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy screen'**
+  String get privacyScreen;
+
+  /// No description provided for @privacyScreenDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide wallet content in the app switcher and block screenshots'**
+  String get privacyScreenDescription;
+
   /// No description provided for @proceedAnyway.
   ///
   /// In en, this message translates to:
@@ -5928,11 +5964,23 @@ abstract class AppLocalizations {
   /// **'Unlock failed'**
   String get unlockFailed;
 
+  /// No description provided for @unlockWithBiometrics.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock with biometrics'**
+  String get unlockWithBiometrics;
+
   /// No description provided for @unlockYourSeedVault.
   ///
   /// In en, this message translates to:
   /// **'Unlock your Seed Vault'**
   String get unlockYourSeedVault;
+
+  /// No description provided for @unlockYourSyriusWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock your Syrius wallet'**
+  String get unlockYourSyriusWallet;
 
   /// No description provided for @unlocked.
   ///

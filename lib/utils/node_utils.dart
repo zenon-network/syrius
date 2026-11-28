@@ -158,6 +158,28 @@ class NodeUtils {
     } on Object catch (_) {}
   }
 
+  /// Reconnects the active Zenon WebSocket client if it has been closed (for
+  /// example after a mobile app returns from OS background suspension).
+  static Future<void> reconnectWebSocketIfNeeded() async {
+    final Zenon? client = zenon;
+    final String? node = kCurrentNode;
+    if (client == null || node == null || node.isEmpty) {
+      return;
+    }
+    try {
+      if (client.wsClient.isClosed()) {
+        await initWebSocketClient();
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('NodeUtils').log(
+        Level.WARNING,
+        'reconnectWebSocketIfNeeded',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
   /// Registers connection callbacks and connects the WebSocket client to the
   /// selected node, falling back to background retries if initial connect
   /// fails.

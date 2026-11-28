@@ -254,6 +254,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get beneficiaryAddress => 'Beneficiary address';
 
   @override
+  String get biometricAuthenticationFailed => 'Biometric authentication failed';
+
+  @override
+  String get biometricCredentialsInvalidatedEnterPassword =>
+      'Biometrics changed. Please enter your password to unlock.';
+
+  @override
+  String get biometricUnlock => 'Biometric unlock';
+
+  @override
+  String get biometricUnlockDescription =>
+      'Unlock your wallet using Face ID, Touch ID, or fingerprint';
+
+  @override
   String get blockHash => 'Block hash';
 
   @override
@@ -2332,6 +2346,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get preview => 'Preview';
 
   @override
+  String get privacyScreen => 'Privacy screen';
+
+  @override
+  String get privacyScreenDescription =>
+      'Hide wallet content in the app switcher and block screenshots';
+
+  @override
   String get proceedAnyway => 'Proceed anyway';
 
   @override
@@ -3384,7 +3405,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get unlockFailed => 'Unlock failed';
 
   @override
+  String get unlockWithBiometrics => 'Unlock with biometrics';
+
+  @override
   String get unlockYourSeedVault => 'Unlock your Seed Vault';
+
+  @override
+  String get unlockYourSyriusWallet => 'Unlock your Syrius wallet';
 
   @override
   String get unlocked => 'Unlocked';
