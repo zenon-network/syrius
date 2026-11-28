@@ -211,8 +211,8 @@ class WalletUtils {
     if (changed) {
       await (teardownSession ?? InitUtils.teardownWalletSession)();
     }
-    kWalletPath = walletPath;
     await (storeWalletPath ?? _storeWalletPath)(walletPath);
+    kWalletPath = walletPath;
     kNumFailedUnlockAttempts = getFailedUnlockAttemptsForWallet(walletPath);
   }
 

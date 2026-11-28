@@ -103,6 +103,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                             child: SizedBox.square(
                               dimension: globeSize,
                               child: OverflowBox(
+                                minWidth: 0,
+                                minHeight: 0,
                                 maxWidth: globeSize * (836 / 470),
                                 maxHeight: globeSize,
                                 child: SizedBox(

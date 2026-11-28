@@ -145,7 +145,11 @@ class NodeUtils {
       return;
     }
     if (!connected) {
-      unawaited(zenon!.wsClient.initialize(url));
+      final WebsocketStatus status = zenon!.wsClient.status();
+      if (status != WebsocketStatus.connecting &&
+          status != WebsocketStatus.running) {
+        unawaited(zenon!.wsClient.initialize(url));
+      }
     }
   }
 

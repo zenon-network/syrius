@@ -991,18 +991,37 @@ class _SplashWellBannerState extends State<_SplashWellBanner>
           width: double.infinity,
           child: ClipRect(
             child: composition != null
-                ? OverflowBox(
-                    maxWidth: 640,
-                    maxHeight: 360,
-                    child: SizedBox(
-                      width: 640,
-                      height: 360,
-                      child: Lottie(
-                        composition: composition,
-                        controller: _controller,
-                        fit: BoxFit.contain,
-                      ),
-                    ),
+                ? LayoutBuilder(
+                    builder:
+                        (BuildContext context, BoxConstraints constraints) {
+                          final double targetWidth = math.max(
+                            constraints.maxWidth.isFinite
+                                ? constraints.maxWidth
+                                : 0,
+                            640,
+                          );
+                          final double targetHeight = math.max(
+                            constraints.maxHeight.isFinite
+                                ? constraints.maxHeight
+                                : 0,
+                            360,
+                          );
+                          return OverflowBox(
+                            minWidth: 0,
+                            minHeight: 0,
+                            maxWidth: targetWidth,
+                            maxHeight: targetHeight,
+                            child: SizedBox(
+                              width: targetWidth,
+                              height: targetHeight,
+                              child: Lottie(
+                                composition: composition,
+                                controller: _controller,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          );
+                        },
                   )
                 : const Center(
                     child: Text(

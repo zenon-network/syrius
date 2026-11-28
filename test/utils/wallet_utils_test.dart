@@ -1209,5 +1209,57 @@ void main() {
         expect(prefs.get(InitUtils.legacyHtlcSwapOwnerWalletPathKey), isNull);
       },
     );
+
+    test('selectWalletPath keeps kWalletPath unchanged when persisting fails '
+        '(Minor B)', () async {
+      kWalletPath = '/wallets/CurrentWallet';
+
+      await expectLater(
+        WalletUtils.selectWalletPath(
+          '/wallets/NextWallet',
+          teardownSession: () async {},
+          storeWalletPath: (_) =>
+              Future<void>.error(StateError('hive box write failed')),
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      expect(kWalletPath, '/wallets/CurrentWallet');
+    });
+
+    test(
+      'NodeUtils.initWebSocketClient avoids launching a duplicate retry loop '
+      'when wsClient is already connecting (Minor C)',
+      () async {
+        final Zenon? originalZenon = zenon;
+        final String? originalNode = kCurrentNode;
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(
+          () => mockWs.addOnConnectionEstablishedCallback(any()),
+        ).thenReturn(null);
+        when(mockWs.stop).thenReturn(null);
+        when(
+          () => mockWs.initialize(any(), retry: false),
+        ).thenAnswer((_) async => false);
+        when(mockWs.status).thenReturn(WebsocketStatus.connecting);
+        when(() => mockWs.initialize(any())).thenAnswer((_) async => false);
+
+        zenon = mockZenon;
+        kCurrentNode = 'wss://remote.node:35998';
+        NodeUtils.resetWebSocketCallbackStateForTesting();
+        addTearDown(() {
+          zenon = originalZenon;
+          kCurrentNode = originalNode;
+          NodeUtils.resetWebSocketCallbackStateForTesting();
+        });
+
+        await NodeUtils.initWebSocketClient();
+
+        verifyNever(() => mockWs.initialize('wss://remote.node:35998'));
+      },
+    );
   });
 }

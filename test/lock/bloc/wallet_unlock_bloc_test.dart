@@ -695,9 +695,10 @@ void main() {
       expect(failedAttempts, 1);
     });
 
-    test('triggers catchUpAutoReceiveAfterUnlock on re-unlock of an '
-        'already-initialized wallet (Major 4)', () async {
+    test('triggers catchUpAutoReceiveAfterUnlock without blocking re-unlock '
+        'success when the node stalls (Major 4 / Minor A)', () async {
       int catchUpCalls = 0;
+      final Completer<void> stalledCatchUp = Completer<void>();
       walletInitCompleted = true;
 
       final WalletUnlockBloc bloc = WalletUnlockBloc(
@@ -712,7 +713,10 @@ void main() {
         saveNumFailedAttempts: (_) async {},
         getAutoEraseWalletLimit: () => 3,
         onFetchBalances: () {},
-        onCatchUpAutoReceive: () async => catchUpCalls += 1,
+        onCatchUpAutoReceive: () {
+          catchUpCalls += 1;
+          return stalledCatchUp.future;
+        },
         sendErrorNotification: (_, _) async {},
       );
       addTearDown(bloc.close);
@@ -730,6 +734,7 @@ void main() {
       );
 
       expect(catchUpCalls, 1);
+      expect(stalledCatchUp.isCompleted, isFalse);
     });
   });
 }

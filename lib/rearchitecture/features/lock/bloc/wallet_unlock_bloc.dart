@@ -239,7 +239,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       } else {
         await _writeNumFailedAttempts(walletPath, 0);
         await _afterUnlockCallback(event.password);
-        await _onCatchUpAutoReceive();
+        unawaited(_onCatchUpAutoReceive());
       }
 
       emit(

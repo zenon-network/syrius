@@ -786,9 +786,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                             const SizedBox(width: 10),
                             Text(
                               qsrUsdText,
-                              style: tokens.monoStyle(
-                                color: tokens.textMuted,
-                              ),
+                              style: tokens.monoStyle(color: tokens.textMuted),
                             ),
                           ],
                         ],
@@ -798,9 +796,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                       const SizedBox(height: 4),
                       Text(
                         totalUsdText,
-                        style: tokens.monoStyle(
-                          color: tokens.textSecondary,
-                        ),
+                        style: tokens.monoStyle(color: tokens.textSecondary),
                       ),
                     ],
                   ],
@@ -932,8 +928,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
               1,
             );
             final double progress = (currentPlasma / maxPlasma).clamp(0.0, 1.0);
-            final int estimatedSends =
-                currentPlasma ~/ minPlasmaAmount.toInt();
+            final int estimatedSends = currentPlasma ~/ minPlasmaAmount.toInt();
             final PlasmaTier tier = classifyPlasmaTier(currentPlasma);
             final String levelLabel = switch (tier) {
               PlasmaTier.high => 'HIGH',
@@ -2288,6 +2283,8 @@ class _HiddenBalanceEyeState extends State<_HiddenBalanceEye>
             width: 48,
             height: 34,
             child: OverflowBox(
+              minWidth: 0,
+              minHeight: 0,
               maxWidth: 140,
               maxHeight: 140,
               child: Lottie.asset(
@@ -2403,14 +2400,15 @@ class _ZapSparkBurstOverlayState extends State<_ZapSparkBurstOverlay>
         colorIndex: i % 3,
       );
     });
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    )..addStatusListener((AnimationStatus status) {
-        if (status == AnimationStatus.completed) {
-          widget.onFinished();
-        }
-      });
+    _controller =
+        AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 900),
+        )..addStatusListener((AnimationStatus status) {
+          if (status == AnimationStatus.completed) {
+            widget.onFinished();
+          }
+        });
     _controller.forward();
   }
 

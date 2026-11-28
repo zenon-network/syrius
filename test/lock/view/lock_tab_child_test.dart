@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lottie/lottie.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -9,6 +11,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/release_update_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockWalletFile extends Mock implements WalletFile {}
@@ -547,6 +550,83 @@ void main() {
           );
         } finally {
           await bloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'SplashScreen -> LockTabChild Hero flight keeps SplashWellBanner '
+      'OverflowBox constraints normalized at 1400x800',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final LottieComposition? composition = await tester.runAsync(
+          () => LottieComposition.fromBytes(
+            File('assets/lottie/ic_anim_splash.json').readAsBytesSync(),
+          ),
+        );
+        expect(composition, isNotNull);
+
+        final WalletUnlockBloc unlockBloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => '/tmp/Main',
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getAutoEraseWalletLimit: () => 3,
+        );
+        final SplashBloc splashBloc = SplashBloc(
+          getWalletPath: () => '/tmp/Main',
+          getSelectedNode: () => 'Embedded Node',
+        );
+
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: SplashScreen(
+                splashBloc: splashBloc,
+                compositionFuture: Future<LottieComposition>.value(
+                  composition!,
+                ),
+                initApp: (_) async {},
+              ),
+              routes: <String, WidgetBuilder>{
+                MainAppContainer.route: (_) => Scaffold(
+                  body: LockTabChild(
+                    (_) async {},
+                    () {},
+                    unlockBloc: unlockBloc,
+                    discoverWallets: () async => const <WalletFileMetadata>[],
+                    splashCompositionFuture: Future<LottieComposition>.value(
+                      composition,
+                    ),
+                  ),
+                ),
+              },
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          // Tap SplashScreen to skip intro and trigger Hero flight into
+          // LockTabChild at full 1400x800 viewport size.
+          await tester.tap(find.byType(SplashScreen));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+          await tester.pump(const Duration(milliseconds: 120));
+          await tester.pumpAndSettle();
+
+          expect(tester.takeException(), isNull);
+          expect(find.byType(LockTabChild), findsOneWidget);
+          expect(find.byType(Lottie), findsOneWidget);
+        } finally {
+          await splashBloc.close();
+          await unlockBloc.close();
         }
       },
     );
