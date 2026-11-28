@@ -50,7 +50,6 @@ class CreateLedgerWalletScreen extends StatelessWidget {
 
     return BlocProvider<LedgerWalletFileBloc>(
       create: (_) {
-        _ensureDefaultNodeSynchronously();
         return LedgerWalletFileBloc()..add(
           LedgerWalletFileCreateRequested(
             walletId: _deviceInfo.walletId,
@@ -61,16 +60,6 @@ class CreateLedgerWalletScreen extends StatelessWidget {
       },
       child: view,
     );
-  }
-
-  static void _ensureDefaultNodeSynchronously() {
-    kCurrentNode ??= kEmbeddedNode;
-    try {
-      if (sharedPrefsService != null &&
-          sharedPrefsService!.get(kSelectedNodeKey) == null) {
-        unawaited(sharedPrefsService!.put(kSelectedNodeKey, kEmbeddedNode));
-      }
-    } on Object catch (_) {}
   }
 }
 

@@ -21,12 +21,19 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     this._createKeyStoreWalletFile,
     Future<void> Function(String mnemonic, String password, {String? name})?
     createNamedKeyStoreWalletFile,
+    Future<bool> Function(String name)? walletNameExists,
     Future<void> Function()? clearCachedAddresses,
     Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
     WalletFile? Function()? getWalletFile,
   }) : _createNamedKeyStoreWalletFile =
            createNamedKeyStoreWalletFile ??
            WalletUtils.createKeyStoreWalletFile,
+       _walletNameExists =
+           walletNameExists ??
+           (_createKeyStoreWalletFile == null &&
+                   createNamedKeyStoreWalletFile == null
+               ? WalletFile.walletNameExistsCaseInsensitive
+               : null),
        _clearCachedAddresses =
            clearCachedAddresses ?? WalletUtils.clearCachedWalletAddresses,
        _initWalletAfterDecryption =
@@ -43,6 +50,7 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   _createKeyStoreWalletFile;
   final Future<void> Function(String mnemonic, String password, {String? name})
   _createNamedKeyStoreWalletFile;
+  final Future<bool> Function(String name)? _walletNameExists;
   final Future<void> Function() _clearCachedAddresses;
   final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
   final WalletFile? Function() _getWalletFile;
@@ -53,18 +61,28 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   ) async {
     emit(const KeyStoreFileLoading());
     try {
+      final String? trimmedName = event.walletName?.trim();
+      final String? effectiveName =
+          trimmedName != null && trimmedName.isNotEmpty ? trimmedName : null;
+      if (effectiveName != null) {
+        if (WalletFile.validateWalletNameSyntax(effectiveName) != null) {
+          throw WalletException('Wallet name contains invalid characters');
+        }
+        if (_walletNameExists != null &&
+            await _walletNameExists(effectiveName)) {
+          throw WalletException('A wallet with that name already exists');
+        }
+      }
+
       final Future<void> Function(String, String)? legacyCreator =
           _createKeyStoreWalletFile;
       if (legacyCreator != null) {
         await legacyCreator(event.mnemonic, event.password);
       } else {
-        final String? trimmedName = event.walletName?.trim();
         await _createNamedKeyStoreWalletFile(
           event.mnemonic,
           event.password,
-          name: trimmedName != null && trimmedName.isNotEmpty
-              ? trimmedName
-              : null,
+          name: effectiveName,
         );
       }
       await _clearCachedAddresses();

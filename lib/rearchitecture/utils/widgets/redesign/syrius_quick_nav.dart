@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
@@ -138,6 +139,9 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final String mod = defaultTargetPlatform == TargetPlatform.macOS
+        ? 'Cmd'
+        : 'Ctrl';
     final String query = _queryController.text.trim();
     final List<QuickNavCommand> items = _filtered;
     final int safeIndex = items.isEmpty
@@ -288,17 +292,17 @@ class _QuickNavPaletteState extends State<_QuickNavPalette> {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
                         _FooterHint(
-                          keys: 'Ctrl 1–8',
+                          keys: '$mod 1–8',
                           label: context.l10n.pagesLowercase,
                           tokens: tokens,
                         ),
                         _FooterHint(
-                          keys: 'Ctrl L',
+                          keys: '$mod L',
                           label: context.l10n.lockLowercase,
                           tokens: tokens,
                         ),
                         _FooterHint(
-                          keys: 'Ctrl R',
+                          keys: '$mod R',
                           label: context.l10n.refreshLowercase,
                           tokens: tokens,
                         ),
@@ -488,13 +492,16 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
   required BuildContext context,
   required Map<String, String> contacts,
 }) {
+  final String mod = defaultTargetPlatform == TargetPlatform.macOS
+      ? 'Cmd'
+      : 'Ctrl';
   final List<QuickNavCommand> list = <QuickNavCommand>[
     QuickNavCommand(
       id: 'page_home',
       category: context.l10n.pages,
       title: context.l10n.home,
       icon: Icons.home_outlined,
-      shortcutHint: 'Ctrl 1',
+      shortcutHint: '$mod 1',
       tab: Tabs.dashboard,
     ),
     QuickNavCommand(
@@ -505,7 +512,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
           '${context.l10n.send} · ${context.l10n.receive} · '
           '${context.l10n.zap}',
       icon: Icons.send_outlined,
-      shortcutHint: 'Ctrl 2',
+      shortcutHint: '$mod 2',
       tab: Tabs.transfer,
     ),
     QuickNavCommand(
@@ -513,7 +520,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.pages,
       title: context.l10n.staking,
       icon: Icons.donut_large_outlined,
-      shortcutHint: 'Ctrl 3',
+      shortcutHint: '$mod 3',
       tab: Tabs.staking,
     ),
     QuickNavCommand(
@@ -522,7 +529,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       title: context.l10n.delegation,
       subtitle: context.l10n.nodes,
       icon: Icons.layers_outlined,
-      shortcutHint: 'Ctrl 4',
+      shortcutHint: '$mod 4',
       tab: Tabs.pillars,
     ),
     QuickNavCommand(
@@ -530,7 +537,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.pages,
       title: context.l10n.plasma,
       icon: Icons.bolt_outlined,
-      shortcutHint: 'Ctrl 5',
+      shortcutHint: '$mod 5',
       tab: Tabs.plasma,
     ),
     QuickNavCommand(
@@ -538,7 +545,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.pages,
       title: context.l10n.tokens,
       icon: Icons.adjust_outlined,
-      shortcutHint: 'Ctrl 6',
+      shortcutHint: '$mod 6',
       tab: Tabs.tokens,
     ),
     QuickNavCommand(
@@ -546,7 +553,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.pages,
       title: context.l10n.swap,
       icon: Icons.swap_horiz_rounded,
-      shortcutHint: 'Ctrl 7',
+      shortcutHint: '$mod 7',
       tab: Tabs.p2pSwap,
     ),
     QuickNavCommand(
@@ -554,7 +561,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.pages,
       title: context.l10n.accelerator,
       icon: Icons.rocket_launch_outlined,
-      shortcutHint: 'Ctrl 8',
+      shortcutHint: '$mod 8',
       tab: Tabs.accelerator,
     ),
     QuickNavCommand(
@@ -562,7 +569,7 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.pages,
       title: context.l10n.settings,
       icon: Icons.settings_outlined,
-      shortcutHint: 'Ctrl ,',
+      shortcutHint: '$mod ,',
       tab: Tabs.settings,
     ),
     QuickNavCommand(
@@ -592,14 +599,14 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.actionsLabel,
       title: context.l10n.hideBalances,
       icon: Icons.visibility_off_outlined,
-      shortcutHint: 'Ctrl H',
+      shortcutHint: '$mod H',
     ),
     QuickNavCommand(
       id: 'action_lock',
       category: context.l10n.actionsLabel,
       title: context.l10n.lock,
       icon: Icons.lock_outline_rounded,
-      shortcutHint: 'Ctrl L',
+      shortcutHint: '$mod L',
       tab: Tabs.lock,
     ),
   ];

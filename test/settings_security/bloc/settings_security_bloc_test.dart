@@ -13,6 +13,7 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/functions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class MockSharedPrefsService extends Mock implements SharedPrefsService {}
 
@@ -348,6 +349,49 @@ void main() {
     );
 
     blocTest<SettingsSecurityBloc, SettingsSecurityState>(
+      'falls back to verifying legacy UTF-16 codeUnits for non-ASCII messages',
+      build: () => buildBloc(
+        verifySignature:
+            (List<int> sig, List<int> msg, List<int> pubKey) async {
+              return listEquals(msg, Uint8List.fromList('café 🚀'.codeUnits));
+            },
+      ),
+      act: (SettingsSecurityBloc bloc) => bloc.add(
+        const SettingsSecurityVerifyMessageRequested(
+          message: 'café 🚀',
+          signature: 'aabb',
+          publicKey: 'ccdd',
+          successTitle: 'Verified',
+          successDetails: 'OK',
+          invalidMessage: 'Invalid',
+          errorTitle: 'Verify error',
+        ),
+      ),
+      expect: () => <Matcher>[
+        isA<SettingsSecurityState>().having(
+          (SettingsSecurityState s) => s.isVerifyingMessage,
+          'isVerifyingMessage',
+          true,
+        ),
+        isA<SettingsSecurityState>()
+            .having(
+              (SettingsSecurityState s) => s.isVerifyingMessage,
+              'isVerifyingMessage',
+              false,
+            )
+            .having(
+              (SettingsSecurityState s) => s.messageVerifiedNonce,
+              'nonce',
+              1,
+            ),
+      ],
+      verify: (_) {
+        expect(notifications, hasLength(1));
+        expect(errorTitles, isEmpty);
+      },
+    );
+
+    blocTest<SettingsSecurityBloc, SettingsSecurityState>(
       'reports error when message verification returns false',
       build: () => buildBloc(verifySignature: (_, _, _) async => false),
       act: (SettingsSecurityBloc bloc) => bloc.add(
@@ -368,8 +412,26 @@ void main() {
     );
 
     blocTest<SettingsSecurityBloc, SettingsSecurityState>(
-      'signs file digest and increments fileSignedNonce',
-      build: buildBloc,
+      'signs domain-separated file digest payload (never bare 32-byte digest) '
+      'and increments fileSignedNonce',
+      build: () {
+        final List<int> expectedDigest = Crypto.digest(<int>[1, 2, 3]);
+        final Uint8List expectedPayload =
+            SettingsSecurityBloc.encodeSignedFilePayload(expectedDigest);
+        expect(expectedDigest.length, 32);
+        expect(expectedPayload.length, isNot(32));
+        expect(
+          utf8.decode(expectedPayload),
+          startsWith(SettingsSecurityBloc.signedFilePrefix),
+        );
+        return buildBloc(
+          signBytes: (List<int> message) async {
+            expect(message, expectedPayload);
+            expect(listEquals(message, expectedDigest), isFalse);
+            return Signature('aabbcc', 'ddeeff');
+          },
+        );
+      },
       act: (SettingsSecurityBloc bloc) => bloc.add(
         const SettingsSecuritySignFileRequested(
           filePath: '/tmp/sample.bin',
@@ -402,8 +464,19 @@ void main() {
     );
 
     blocTest<SettingsSecurityBloc, SettingsSecurityState>(
-      'verifies file hash and increments fileVerifiedNonce',
-      build: buildBloc,
+      'verifies domain-separated file payload and increments fileVerifiedNonce',
+      build: () {
+        final Uint8List expectedPayload =
+            SettingsSecurityBloc.encodeSignedFilePayload(
+              Crypto.digest(<int>[1, 2, 3]),
+            );
+        return buildBloc(
+          verifySignature:
+              (List<int> sig, List<int> msg, List<int> pubKey) async {
+                return listEquals(msg, expectedPayload);
+              },
+        );
+      },
       act: (SettingsSecurityBloc bloc) => bloc.add(
         const SettingsSecurityVerifyFileRequested(
           filePath: '/tmp/sample.bin',
@@ -436,6 +509,36 @@ void main() {
       verify: (_) {
         expect(notifications, hasLength(1));
         expect(errorTitles, isEmpty);
+      },
+    );
+
+    blocTest<SettingsSecurityBloc, SettingsSecurityState>(
+      'rejects bare 32-byte digest signature during file verification',
+      build: () {
+        final List<int> bareDigest = Crypto.digest(<int>[1, 2, 3]);
+        return buildBloc(
+          verifySignature:
+              (List<int> sig, List<int> msg, List<int> pubKey) async {
+                // Simulates a signature valid only over the bare 32-byte digest
+                // (e.g. a transaction block hash). Must NOT verify as a file.
+                return listEquals(msg, bareDigest);
+              },
+        );
+      },
+      act: (SettingsSecurityBloc bloc) => bloc.add(
+        const SettingsSecurityVerifyFileRequested(
+          filePath: '/tmp/sample.bin',
+          signedHash: 'aabb',
+          publicKey: 'ccdd',
+          successTitle: 'File verified',
+          successDetails: 'OK',
+          invalidMessage: 'Invalid hash',
+          errorTitle: 'Verify file error',
+        ),
+      ),
+      verify: (_) {
+        expect(notifications, isEmpty);
+        expect(errorTitles, <String>['Verify file error']);
       },
     );
 

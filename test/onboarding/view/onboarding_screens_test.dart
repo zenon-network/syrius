@@ -7,6 +7,7 @@ import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/onboarding_password_view.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -236,7 +237,7 @@ void main() {
 
         await tester.enterText(
           find.byKey(const Key('import_seed_text_field')),
-          mnemonic24,
+          mnemonic24.toUpperCase(),
         );
         await tester.pump();
 
@@ -552,6 +553,46 @@ void main() {
       }
     });
 
+    testWidgets(
+      'shows clean error and closes file when decrypted keystore has no '
+      'mnemonic',
+      (WidgetTester tester) async {
+        _configureDesktopViewport(tester);
+
+        final _MockKeyStoreWalletFile keyStoreFile = _MockKeyStoreWalletFile();
+        when(
+          () => keyStoreFile.access<String?>(any()),
+        ).thenAnswer((_) async => null);
+        when(keyStoreFile.close).thenAnswer((_) async {});
+
+        final DecryptWalletFileBloc bloc = DecryptWalletFileBloc(
+          decryptWalletFile: (_, _) async => keyStoreFile,
+        );
+
+        try {
+          await tester.pumpWidget(
+            _buildDesktopApp(
+              ImportWalletDecryptScreen('/tmp/entropy-only', decryptBloc: bloc),
+            ),
+          );
+
+          await tester.enterText(find.byType(TextFormField), 'GoodPass1!');
+          await tester.pump();
+          await tester.tap(find.text('Continue'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          expect(
+            find.text('This keystore file does not contain a recovery phrase.'),
+            findsOneWidget,
+          );
+          verify(keyStoreFile.close).called(1);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
+
     testWidgets('navigates to ImportWalletPasswordScreen and closes temporary '
         'KeyStoreWalletFile on success', (WidgetTester tester) async {
       _configureDesktopViewport(tester);
@@ -560,12 +601,12 @@ void main() {
       final KeyStore keyStore = KeyStore.fromMnemonic(
         Mnemonic.generateMnemonic(128),
       );
-      when(() => keyStoreFile.access<String>(any())).thenAnswer((
+      when(() => keyStoreFile.access<String?>(any())).thenAnswer((
         Invocation invocation,
       ) async {
-        final Future<String> Function(Wallet) callback =
+        final Future<String?> Function(Wallet) callback =
             invocation.positionalArguments.first
-                as Future<String> Function(Wallet);
+                as Future<String?> Function(Wallet);
         return await callback(keyStore);
       });
       when(keyStoreFile.close).thenAnswer((_) async {});
@@ -602,7 +643,7 @@ void main() {
 
         final _MockKeyStoreWalletFile keyStoreFile = _MockKeyStoreWalletFile();
         when(
-          () => keyStoreFile.access<String>(any()),
+          () => keyStoreFile.access<String?>(any()),
         ).thenThrow(StateError('corrupt seed'));
         when(keyStoreFile.close).thenAnswer((_) async {});
 
@@ -673,6 +714,78 @@ void main() {
         expect(confirmButton().onPressed, isNotNull);
       },
     );
+
+    testWidgets(
+      'OnboardingPasswordView rejects case-insensitive duplicate and invalid '
+      'wallet names (C1)',
+      (WidgetTester tester) async {
+        _configureDesktopViewport(tester);
+
+        await tester.pumpWidget(
+          _buildDesktopApp(
+            OnboardingPasswordView(
+              currentLevel: 2,
+              numLevels: 4,
+              showWalletNameField: true,
+              existingWalletNames: const <String>['Main'],
+              onConfirmed: (_) {},
+            ),
+          ),
+        );
+
+        final Finder fields = find.byType(TextFormField);
+        await tester.enterText(fields.at(0), 'StrongPass1!');
+        await tester.enterText(fields.at(1), 'StrongPass1!');
+        await tester.pump();
+
+        SyriusGradientButton confirmButton() =>
+            tester.widget<SyriusGradientButton>(
+              find.byKey(const Key('onboarding_password_confirm_button')),
+            );
+
+        expect(confirmButton().onPressed, isNotNull);
+
+        await tester.enterText(
+          find.byKey(const Key('onboarding_wallet_name_field')),
+          'main',
+        );
+        await tester.pump();
+        expect(
+          find.text('A wallet with that name already exists'),
+          findsOneWidget,
+        );
+        expect(confirmButton().onPressed, isNull);
+
+        await tester.enterText(
+          find.byKey(const Key('onboarding_wallet_name_field')),
+          '.secret',
+        );
+        await tester.pump();
+        expect(
+          find.text('Wallet name contains invalid characters'),
+          findsOneWidget,
+        );
+        expect(confirmButton().onPressed, isNull);
+
+        await tester.enterText(
+          find.byKey(const Key('onboarding_wallet_name_field')),
+          'wallet.tmp.bak',
+        );
+        await tester.pump();
+        expect(
+          find.text('Wallet name contains invalid characters'),
+          findsOneWidget,
+        );
+        expect(confirmButton().onPressed, isNull);
+
+        await tester.enterText(
+          find.byKey(const Key('onboarding_wallet_name_field')),
+          'Treasury',
+        );
+        await tester.pump();
+        expect(confirmButton().onPressed, isNotNull);
+      },
+    );
   });
 
   group('NewWalletConfirmSeedScreen', () {
@@ -722,7 +835,10 @@ void main() {
         );
         await tester.pump();
         expect(continueBtn().onPressed, isNull);
-        expect(find.text('Mnemonic is not valid'), findsOneWidget);
+        expect(
+          find.text('That word does not match. Try again.'),
+          findsOneWidget,
+        );
 
         // Correct answers verify immediately and enable Continue.
         targets[0].onAcceptWithDetails!(

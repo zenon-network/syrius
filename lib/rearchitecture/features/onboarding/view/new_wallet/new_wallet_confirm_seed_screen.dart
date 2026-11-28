@@ -181,23 +181,25 @@ class _ViewState extends State<_View> with TickerProviderStateMixin {
                     const SizedBox(height: 18),
                     Row(
                       children: <Widget>[
-                        Text(
-                          hasWrong
-                              ? context.l10n.mnemonicIsNotValid
-                              : context.l10n.countOfTotalDone(
-                                  doneCount,
-                                  totalCount,
-                                ),
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: hasWrong
-                                ? tokens.error
-                                : allVerified
-                                ? tokens.znnGreen
-                                : tokens.textMuted,
+                        Expanded(
+                          child: Text(
+                            hasWrong
+                                ? context.l10n.wordDoesNotMatchTryAgain
+                                : context.l10n.countOfTotalDone(
+                                    doneCount,
+                                    totalCount,
+                                  ),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: hasWrong
+                                  ? tokens.error
+                                  : allVerified
+                                  ? tokens.znnGreen
+                                  : tokens.textMuted,
+                            ),
                           ),
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 12),
                         SyriusGradientButton(
                           key: const Key('seed_quiz_continue_button'),
                           label: context.l10n.continueText,

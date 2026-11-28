@@ -40,10 +40,13 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   bool _collectingAll = false;
   bool _copiedAddress = false;
   Timer? _copiedResetTimer;
+  Timer? _risingResetTimer;
   String? _lastRewardsAddress;
 
-  // Fiat polling attachment
+  // Fiat polling attachment (gated strictly on uiPrefs.showFiatValues)
+  AppUiPreferencesNotifier? _uiPrefsNotifier;
   FiatPriceService? _fiatService;
+  bool _fiatPollingAcquired = false;
 
   // Value-flash state on ZNN/QSR balance changes (Screen 02 #home-open).
   String? _lastBalanceAddress;
@@ -57,6 +60,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   final Set<String> _knownActivityHashes = <String>{};
   final Set<String> _risingActivityHashes = <String>{};
   final Set<String> _sessionCelebratedZapHashes = <String>{};
+  final Set<String> _seedingZapAddresses = <String>{};
   bool _zapModalOpen = false;
 
   @override
@@ -75,18 +79,46 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final AppUiPreferencesNotifier? uiPrefs =
+        _tryReadProvider<AppUiPreferencesNotifier>(context);
+    if (!identical(uiPrefs, _uiPrefsNotifier)) {
+      _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+      _uiPrefsNotifier = uiPrefs;
+      _uiPrefsNotifier?.addListener(_syncFiatPolling);
+    }
+
     final FiatPriceService? fiat = _tryReadProvider<FiatPriceService>(context);
     if (!identical(fiat, _fiatService)) {
-      _fiatService?.releasePolling();
+      _releaseFiatPolling();
       _fiatService = fiat;
-      _fiatService?.acquirePolling();
+    }
+    _syncFiatPolling();
+  }
+
+  void _syncFiatPolling() {
+    final bool shouldPoll =
+        _fiatService != null && (_uiPrefsNotifier?.showFiatValues ?? false);
+    if (shouldPoll && !_fiatPollingAcquired) {
+      _fiatService!.acquirePolling();
+      _fiatPollingAcquired = true;
+    } else if (!shouldPoll && _fiatPollingAcquired) {
+      _releaseFiatPolling();
+    }
+  }
+
+  void _releaseFiatPolling() {
+    if (_fiatPollingAcquired) {
+      _fiatService?.releasePolling();
+      _fiatPollingAcquired = false;
     }
   }
 
   @override
   void dispose() {
     _copiedResetTimer?.cancel();
-    _fiatService?.releasePolling();
+    _risingResetTimer?.cancel();
+    _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+    _releaseFiatPolling();
     _znnFlashController.dispose();
     _qsrFlashController.dispose();
     super.dispose();
@@ -157,31 +189,31 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     AppUiPreferencesNotifier uiPrefs,
     List<AccountBlock> blocks,
   ) {
-    if (blocks.isEmpty) {
-      return;
-    }
-    final List<String> hashes = blocks
-        .map((AccountBlock b) => b.hash.toString())
-        .toList();
-    if (_activityInitialized) {
-      final List<String> newlyArrived = <String>[
-        for (final String h in hashes)
-          if (!_knownActivityHashes.contains(h)) h,
-      ];
-      if (newlyArrived.isNotEmpty) {
-        _risingActivityHashes.addAll(newlyArrived);
-        Timer(const Duration(milliseconds: 1400), () {
-          if (mounted) {
-            setState(() {
-              _risingActivityHashes.removeAll(newlyArrived);
-            });
-          }
-        });
+    if (blocks.isNotEmpty) {
+      final List<String> hashes = blocks
+          .map((AccountBlock b) => b.hash.toString())
+          .toList();
+      if (_activityInitialized) {
+        final List<String> newlyArrived = <String>[
+          for (final String h in hashes)
+            if (!_knownActivityHashes.contains(h)) h,
+        ];
+        if (newlyArrived.isNotEmpty) {
+          _risingActivityHashes.addAll(newlyArrived);
+          _risingResetTimer?.cancel();
+          _risingResetTimer = Timer(const Duration(milliseconds: 1400), () {
+            if (mounted) {
+              setState(_risingActivityHashes.clear);
+            }
+          });
+        }
+      } else {
+        _activityInitialized = true;
       }
+      _knownActivityHashes.addAll(hashes);
     } else {
       _activityInitialized = true;
     }
-    _knownActivityHashes.addAll(hashes);
 
     _checkForUnseenZapArrival(context, uiPrefs, blocks);
   }
@@ -193,6 +225,36 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   ) {
     final String? selected = kSelectedAddress;
     if (selected == null || selected.isEmpty || _zapModalOpen) {
+      return;
+    }
+
+    // Seed historical zap hashes silently on the first baseline load for an
+    // address so freshly imported wallets do not celebrate historical zaps.
+    if (!uiPrefs.hasInitializedSeenZapsFor(selected)) {
+      if (_seedingZapAddresses.add(selected)) {
+        final List<String> baselineHashes = <String>[];
+        for (final AccountBlock block in blocks) {
+          if (!BlockUtils.isReceiveBlock(block.blockType)) {
+            continue;
+          }
+          final AccountBlock info = block.pairedAccountBlock ?? block;
+          if (info.toAddress.toString() != selected) {
+            continue;
+          }
+          final ZapDecodeResult? decoded = ZapMessageCodec.decode(
+            info.data,
+            allowLegacyUtf8: false,
+          );
+          if (decoded != null && decoded.hasMagicPrefix) {
+            baselineHashes.add(block.hash.toString());
+          }
+        }
+        _sessionCelebratedZapHashes.addAll(baselineHashes);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _seedingZapAddresses.remove(selected);
+          unawaited(uiPrefs.seedSeenZapHashes(selected, baselineHashes));
+        });
+      }
       return;
     }
 
@@ -950,17 +1012,21 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                       (
                         InfiniteListState<AccountBlock> prev,
                         InfiniteListState<AccountBlock> curr,
-                      ) => !identical(prev.data, curr.data),
+                      ) =>
+                          !identical(prev.data, curr.data) ||
+                          prev.status != curr.status,
                   listener:
                       (
                         BuildContext context,
                         InfiniteListState<AccountBlock> state,
                       ) {
-                        _handleActivitySnapshot(
-                          context,
-                          uiPrefs,
-                          state.data ?? const <AccountBlock>[],
-                        );
+                        if (state.status == InfiniteListStatus.success) {
+                          _handleActivitySnapshot(
+                            context,
+                            uiPrefs,
+                            state.data ?? const <AccountBlock>[],
+                          );
+                        }
                       },
                   builder:
                       (
@@ -969,7 +1035,12 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                       ) {
                         final List<AccountBlock> loaded =
                             state.data ?? const <AccountBlock>[];
-                        if (!_activityInitialized && loaded.isNotEmpty) {
+                        if (state.status == InfiniteListStatus.success &&
+                            (!_activityInitialized ||
+                                (kSelectedAddress != null &&
+                                    !uiPrefs.hasInitializedSeenZapsFor(
+                                      kSelectedAddress!,
+                                    )))) {
                           _handleActivitySnapshot(context, uiPrefs, loaded);
                         }
                         return switch (state.status) {
@@ -1395,6 +1466,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
             block: block,
             fromAddress: address,
             reasonForGeneratingPlasma: reason,
+            inFlightTrackerId: trackId,
           ),
         );
         final SendTransactionState result = await resultFuture;

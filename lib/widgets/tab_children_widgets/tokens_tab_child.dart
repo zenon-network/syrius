@@ -25,10 +25,16 @@ class TokensTabChild extends StatelessWidget {
   /// Creates a [TokensTabChild].
   const TokensTabChild({
     required this._onStepperNotificationSeeMorePressed,
+    @visibleForTesting this.flagsBlocBuilder,
     super.key,
   });
 
   final VoidCallback _onStepperNotificationSeeMorePressed;
+
+  /// Optional test hook to override [TransferTokenBloc] creation for flag
+  /// updates.
+  @visibleForTesting
+  final TransferTokenBloc Function()? flagsBlocBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -45,6 +51,7 @@ class TokensTabChild extends StatelessWidget {
       child: _TokensWorkspaceView(
         onStepperNotificationSeeMorePressed:
             _onStepperNotificationSeeMorePressed,
+        flagsBlocBuilder: flagsBlocBuilder,
       ),
     );
   }
@@ -53,9 +60,11 @@ class TokensTabChild extends StatelessWidget {
 class _TokensWorkspaceView extends StatefulWidget {
   const _TokensWorkspaceView({
     required this.onStepperNotificationSeeMorePressed,
+    this.flagsBlocBuilder,
   });
 
   final VoidCallback onStepperNotificationSeeMorePressed;
+  final TransferTokenBloc Function()? flagsBlocBuilder;
 
   @override
   State<_TokensWorkspaceView> createState() => _TokensWorkspaceViewState();
@@ -299,10 +308,12 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
     if (_flagsBlocs.containsKey(zts)) {
       return;
     }
-    final TransferTokenBloc bloc = TransferTokenBloc(
-      accountBlockUtils: AccountBlockUtils(),
-      zenon: zenon!,
-    );
+    final TransferTokenBloc bloc =
+        widget.flagsBlocBuilder?.call() ??
+        TransferTokenBloc(
+          accountBlockUtils: AccountBlockUtils(),
+          zenon: zenon!,
+        );
     _flagsBlocs[zts] = bloc;
     _flagsSubscriptions[zts] = bloc.stream.listen((TransferTokenState state) {
       if (state is! TransferTokenDone && state is! TransferTokenFailure) {
@@ -1572,7 +1583,7 @@ class _InlineMintFormState extends State<_InlineMintForm> {
             const SizedBox(height: 6),
             Text(
               !widget.token.isMintable
-                  ? 'Minting is disabled for this token.'
+                  ? context.l10n.mintingDisabledForThisToken
                   : context.l10n.leftUnderMaxSupply(
                       remaining.addDecimals(widget.token.decimals),
                     ),
@@ -1876,11 +1887,37 @@ class _InlineFlagsFormState extends State<_InlineFlagsForm> {
     }
   }
 
+  Future<void> _handleUpdatePressed() async {
+    if (widget.token.isMintable && !_isMintable) {
+      final bool? confirmed = await showSyriusConfirmDialog(
+        context: context,
+        title: context.l10n.disableMintingPermanently,
+        description: context.l10n.disableMintingForSymbolPermanent(
+          widget.token.symbol,
+        ),
+        confirmLabel: context.l10n.disableMinting,
+        destructive: true,
+        barrierDismissible: false,
+        leadingIcon: Icons.warning_amber_rounded,
+        confirmKey: const Key('confirm_disable_minting_button'),
+      );
+      if (confirmed != true || !mounted) {
+        return;
+      }
+    }
+    widget.onSubmit(
+      isMintable: _isMintable,
+      isBurnable: _isBurnable,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool canToggleMintable = widget.token.isMintable;
+    final bool effectiveMintable = canToggleMintable && _isMintable;
     final bool hasChanges =
-        _isMintable != widget.token.isMintable ||
+        effectiveMintable != widget.token.isMintable ||
         _isBurnable != widget.token.isBurnable;
 
     return Align(
@@ -1894,47 +1931,98 @@ class _InlineFlagsFormState extends State<_InlineFlagsForm> {
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: tokens.border),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              _buildFlagToggle(
-                tokens: tokens,
-                label: context.l10n.mintable,
-                value: _isMintable,
-                enabled: !widget.isLoading,
-                onChanged: (bool next) => setState(() => _isMintable = next),
+              Row(
+                children: <Widget>[
+                  _buildFlagToggle(
+                    switchKey: const Key('token_flags_mintable_switch'),
+                    tokens: tokens,
+                    label: context.l10n.mintable,
+                    value: effectiveMintable,
+                    enabled: !widget.isLoading && canToggleMintable,
+                    onChanged: (bool next) =>
+                        setState(() => _isMintable = next),
+                  ),
+                  const SizedBox(width: 24),
+                  _buildFlagToggle(
+                    switchKey: const Key('token_flags_burnable_switch'),
+                    tokens: tokens,
+                    label: context.l10n.burnable,
+                    value: _isBurnable,
+                    enabled: !widget.isLoading,
+                    onChanged: (bool next) =>
+                        setState(() => _isBurnable = next),
+                  ),
+                  const SizedBox(width: 20),
+                  SyriusStatusBadge(
+                    label:
+                        '${context.l10n.utility}: '
+                        '${widget.token.isUtility
+                            ? context.l10n.yes.capitalize()
+                            : context.l10n.no.capitalize()}',
+                    tone: widget.token.isUtility
+                        ? SyriusBadgeTone.warning
+                        : SyriusBadgeTone.neutral,
+                  ),
+                  const Spacer(),
+                  SyriusGradientButton(
+                    key: const Key('token_flags_update_button'),
+                    label: context.l10n.update,
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    isLoading: widget.isLoading,
+                    onPressed: hasChanges && !widget.isLoading
+                        ? () => unawaited(_handleUpdatePressed())
+                        : null,
+                  ),
+                ],
               ),
-              const SizedBox(width: 24),
-              _buildFlagToggle(
-                tokens: tokens,
-                label: context.l10n.burnable,
-                value: _isBurnable,
-                enabled: !widget.isLoading,
-                onChanged: (bool next) => setState(() => _isBurnable = next),
-              ),
-              const SizedBox(width: 20),
-              SyriusStatusBadge(
-                label:
-                    '${context.l10n.utility}: '
-                    '${widget.token.isUtility
-                        ? context.l10n.yes.capitalize()
-                        : context.l10n.no.capitalize()}',
-                tone: widget.token.isUtility
-                    ? SyriusBadgeTone.warning
-                    : SyriusBadgeTone.neutral,
-              ),
-              const Spacer(),
-              SyriusGradientButton(
-                label: context.l10n.update,
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                isLoading: widget.isLoading,
-                onPressed: hasChanges && !widget.isLoading
-                    ? () => widget.onSubmit(
-                        isMintable: _isMintable,
-                        isBurnable: _isBurnable,
-                      )
-                    : null,
-              ),
+              if (!canToggleMintable) ...<Widget>[
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.lock_outline_rounded,
+                      size: 13,
+                      color: tokens.textMuted,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        context.l10n.mintingDisabledCannotBeReEnabled,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: tokens.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ] else if (!effectiveMintable) ...<Widget>[
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 13,
+                      color: tokens.warning,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        context.l10n.disablingMintingCannotBeUndone,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: tokens.warning,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -1948,11 +2036,13 @@ class _InlineFlagsFormState extends State<_InlineFlagsForm> {
     required bool value,
     required bool enabled,
     required ValueChanged<bool> onChanged,
+    Key? switchKey,
   }) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         Switch.adaptive(
+          key: switchKey,
           value: value,
           activeTrackColor: tokens.znnGreen,
           onChanged: enabled ? onChanged : null,
@@ -1960,7 +2050,10 @@ class _InlineFlagsFormState extends State<_InlineFlagsForm> {
         const SizedBox(width: 6),
         Text(
           label,
-          style: TextStyle(fontSize: 13, color: tokens.textPrimary),
+          style: TextStyle(
+            fontSize: 13,
+            color: enabled ? tokens.textPrimary : tokens.textMuted,
+          ),
         ),
       ],
     );

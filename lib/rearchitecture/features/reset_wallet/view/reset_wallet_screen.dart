@@ -8,6 +8,8 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/splash/splas
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Confirmation screen before permanently erasing wallet files, cache, and
@@ -15,7 +17,9 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 ///
 /// When a software keystore wallet is unlocked (e.g. entered from
 /// Settings -> Security -> Remove wallet, Screen 31), enforces a 3-word seed
-/// confirmation check before enabling the destructive Reset action.
+/// confirmation check before enabling the destructive Reset action. Fails
+/// closed if the seed cannot be loaded (falling back to wallet password
+/// verification when available, or keeping Reset disabled).
 class ResetWalletScreen extends StatelessWidget {
   /// Creates a [ResetWalletScreen].
   const ResetWalletScreen({
@@ -25,6 +29,8 @@ class ResetWalletScreen extends StatelessWidget {
     this._requireSeedCheck,
     this._loadSeedWords,
     this._seedCheckIndexes,
+    this._walletPath,
+    this._verifyFallbackPassword,
   });
 
   final ResetWalletCubit? _cubit;
@@ -32,6 +38,8 @@ class ResetWalletScreen extends StatelessWidget {
   final bool? _requireSeedCheck;
   final Future<List<String>?> Function()? _loadSeedWords;
   final List<int>? _seedCheckIndexes;
+  final String? _walletPath;
+  final Future<bool> Function(String password)? _verifyFallbackPassword;
 
   @override
   Widget build(BuildContext context) {
@@ -41,6 +49,8 @@ class ResetWalletScreen extends StatelessWidget {
       requireSeedCheck: _requireSeedCheck,
       loadSeedWords: _loadSeedWords,
       seedCheckIndexes: _seedCheckIndexes,
+      walletPath: _walletPath,
+      verifyFallbackPassword: _verifyFallbackPassword,
     );
     if (injected != null) {
       return BlocProvider<ResetWalletCubit>.value(value: injected, child: view);
@@ -59,12 +69,16 @@ class _View extends StatefulWidget {
     this._requireSeedCheck,
     this._loadSeedWords,
     this._seedCheckIndexes,
+    this._walletPath,
+    this._verifyFallbackPassword,
   });
 
   final VoidCallback? _onNavigateToResetSplash;
   final bool? _requireSeedCheck;
   final Future<List<String>?> Function()? _loadSeedWords;
   final List<int>? _seedCheckIndexes;
+  final String? _walletPath;
+  final Future<bool> Function(String password)? _verifyFallbackPassword;
 
   @override
   State<_View> createState() => _ViewState();
@@ -75,7 +89,20 @@ class _ViewState extends State<_View> {
   List<int> _checkIndexes = const <int>[];
   final Map<int, TextEditingController> _wordControllers =
       <int, TextEditingController>{};
+  final TextEditingController _fallbackPasswordController =
+      TextEditingController();
   bool _loadingSeed = false;
+  bool _seedLoadFailed = false;
+  bool _verifyingFallbackPassword = false;
+  String? _fallbackPasswordError;
+
+  String? get _effectiveWalletPath {
+    final String? path = widget._walletPath ?? kWalletPath;
+    return path != null && path.isNotEmpty ? path : null;
+  }
+
+  bool get _hasPasswordFallback =>
+      widget._verifyFallbackPassword != null || _effectiveWalletPath != null;
 
   bool get _shouldRequireSeedCheck {
     final bool? explicit = widget._requireSeedCheck;
@@ -94,7 +121,10 @@ class _ViewState extends State<_View> {
   }
 
   Future<void> _initSeedCheck() async {
-    setState(() => _loadingSeed = true);
+    setState(() {
+      _loadingSeed = true;
+      _seedLoadFailed = false;
+    });
     try {
       final List<String>? words = widget._loadSeedWords != null
           ? await widget._loadSeedWords!()
@@ -106,10 +136,19 @@ class _ViewState extends State<_View> {
         setState(() {
           _loadingSeed = false;
           _seedWords = null;
+          _seedLoadFailed = true;
         });
         return;
       }
       final List<int> indexes = _pickCheckIndexes(words.length);
+      if (indexes.isEmpty) {
+        setState(() {
+          _loadingSeed = false;
+          _seedWords = null;
+          _seedLoadFailed = true;
+        });
+        return;
+      }
       for (final int idx in indexes) {
         _wordControllers[idx] = TextEditingController();
       }
@@ -117,6 +156,7 @@ class _ViewState extends State<_View> {
         _seedWords = words;
         _checkIndexes = indexes;
         _loadingSeed = false;
+        _seedLoadFailed = false;
       });
     } on Object catch (_) {
       if (!mounted) {
@@ -125,6 +165,7 @@ class _ViewState extends State<_View> {
       setState(() {
         _loadingSeed = false;
         _seedWords = null;
+        _seedLoadFailed = true;
       });
     }
   }
@@ -161,14 +202,20 @@ class _ViewState extends State<_View> {
     return picks;
   }
 
-  bool get _isSeedCheckSatisfied {
-    if (_loadingSeed) {
-      return false;
-    }
-    final List<String>? words = _seedWords;
-    if (words == null || _checkIndexes.isEmpty) {
+  bool get _isVerificationReady {
+    if (!_shouldRequireSeedCheck) {
       return true;
     }
+    if (_loadingSeed || _verifyingFallbackPassword) {
+      return false;
+    }
+    if (_seedLoadFailed || _seedWords == null || _checkIndexes.isEmpty) {
+      // Fail closed: never allow reset when seed loading failed unless the
+      // user supplies a password to verify via fallback.
+      return _hasPasswordFallback &&
+          _fallbackPasswordController.text.isNotEmpty;
+    }
+    final List<String> words = _seedWords!;
     for (final int idx in _checkIndexes) {
       final String entered =
           _wordControllers[idx]?.text.trim().toLowerCase() ?? '';
@@ -179,11 +226,61 @@ class _ViewState extends State<_View> {
     return true;
   }
 
+  Future<void> _onResetPressed(BuildContext context) async {
+    if (!_isVerificationReady) {
+      return;
+    }
+    if (_shouldRequireSeedCheck &&
+        (_seedLoadFailed || _seedWords == null || _checkIndexes.isEmpty)) {
+      if (!_hasPasswordFallback) {
+        return;
+      }
+      setState(() {
+        _verifyingFallbackPassword = true;
+        _fallbackPasswordError = null;
+      });
+      bool verified = false;
+      try {
+        final String password = _fallbackPasswordController.text;
+        if (widget._verifyFallbackPassword != null) {
+          verified = await widget._verifyFallbackPassword!(password);
+        } else {
+          final WalletFile opened = await WalletUtils.decryptWalletFile(
+            _effectiveWalletPath!,
+            password,
+          );
+          await opened.close();
+          verified = true;
+        }
+      } on Object catch (_) {
+        verified = false;
+      }
+      if (!mounted) {
+        return;
+      }
+      if (!verified) {
+        setState(() {
+          _verifyingFallbackPassword = false;
+          _fallbackPasswordError = context.l10n.incorrectPassword;
+        });
+        return;
+      }
+      setState(() {
+        _verifyingFallbackPassword = false;
+      });
+    }
+    if (!context.mounted) {
+      return;
+    }
+    unawaited(context.read<ResetWalletCubit>().confirmReset());
+  }
+
   @override
   void dispose() {
     for (final TextEditingController controller in _wordControllers.values) {
       controller.dispose();
     }
+    _fallbackPasswordController.dispose();
     super.dispose();
   }
 
@@ -210,8 +307,9 @@ class _ViewState extends State<_View> {
             }
           },
           builder: (BuildContext context, ResetWalletState state) {
-            final bool isResetting = state is ResetWalletInProgress;
-            final bool canReset = !isResetting && _isSeedCheckSatisfied;
+            final bool isResetting =
+                state is ResetWalletInProgress || _verifyingFallbackPassword;
+            final bool canReset = !isResetting && _isVerificationReady;
 
             return Center(
               child: SingleChildScrollView(
@@ -293,6 +391,10 @@ class _ViewState extends State<_View> {
                             _checkIndexes.isNotEmpty) ...<Widget>[
                           const SizedBox(height: 18),
                           _buildSeedCheckSection(context, tokens),
+                        ] else if (_shouldRequireSeedCheck &&
+                            _seedLoadFailed) ...<Widget>[
+                          const SizedBox(height: 18),
+                          _buildFallbackVerificationSection(context, tokens),
                         ],
                         const SizedBox(height: 22),
                         Row(
@@ -310,13 +412,7 @@ class _ViewState extends State<_View> {
                               destructive: true,
                               isLoading: isResetting,
                               onPressed: canReset
-                                  ? () {
-                                      unawaited(
-                                        context
-                                            .read<ResetWalletCubit>()
-                                            .confirmReset(),
-                                      );
-                                    }
+                                  ? () => unawaited(_onResetPressed(context))
                                   : null,
                             ),
                           ],
@@ -330,6 +426,42 @@ class _ViewState extends State<_View> {
           },
         ),
       ),
+    );
+  }
+
+  Widget _buildFallbackVerificationSection(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    if (!_hasPasswordFallback) {
+      return Text(
+        context.l10n.unableToVerifySeedPhrase,
+        style: TextStyle(fontSize: 13, color: tokens.error),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          context.l10n.enterPasswordToAccessWallet,
+          style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+        ),
+        const SizedBox(height: 10),
+        PasswordInputField(
+          key: const Key('reset_fallback_password_field'),
+          controller: _fallbackPasswordController,
+          expand: true,
+          hasError: _fallbackPasswordError != null,
+          hintText: context.l10n.password,
+          errorText: _fallbackPasswordError,
+          onChanged: (_) {
+            setState(() {
+              _fallbackPasswordError = null;
+            });
+          },
+          onSubmitted: (_) => unawaited(_onResetPressed(context)),
+        ),
+      ],
     );
   }
 

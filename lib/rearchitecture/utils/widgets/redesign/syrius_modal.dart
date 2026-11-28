@@ -436,7 +436,7 @@ class _SyriusPasswordConfirmBodyState
     if (!ok) {
       setState(() {
         _verifying = false;
-        _errorText = widget.wrongPasswordText ?? 'Incorrect password';
+        _errorText = widget.wrongPasswordText ?? context.l10n.incorrectPassword;
       });
       _passwordController.clear();
       return;
@@ -481,7 +481,7 @@ class _SyriusPasswordConfirmBodyState
         child: Text(
           widget.secondStepDescription ??
               widget.description ??
-              'This action cannot be undone. Confirm once more to proceed.',
+              context.l10n.actionCannotBeUndoneConfirmOnceMore,
           style: TextStyle(
             fontSize: 13.5,
             height: 1.45,

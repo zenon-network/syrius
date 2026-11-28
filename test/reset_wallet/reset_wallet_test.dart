@@ -151,5 +151,96 @@ void main() {
         expect(navigated, isTrue);
       },
     );
+
+    testWidgets(
+      'fails closed when seed loading throws and no password fallback exists',
+      (WidgetTester tester) async {
+        bool navigated = false;
+        final ResetWalletCubit cubit = ResetWalletCubit(
+          closeEmbeddedNode: () async {},
+          dismissLastNotification: () {},
+        );
+        addTearDown(cubit.close);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ResetWalletScreen(
+              cubit: cubit,
+              requireSeedCheck: true,
+              walletPath: '',
+              loadSeedWords: () =>
+                  Future<List<String>?>.error(StateError('keystore closed')),
+              onNavigateToResetSplash: () => navigated = true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final SyriusPillButton resetBtn = tester.widget<SyriusPillButton>(
+          find.byKey(const Key('reset_wallet_confirm_button')),
+        );
+        expect(resetBtn.onPressed, isNull);
+        expect(find.text('Unable to verify seed phrase.'), findsOneWidget);
+        expect(navigated, isFalse);
+      },
+    );
+
+    testWidgets(
+      'falls back to password verification when seed loading returns null',
+      (WidgetTester tester) async {
+        bool navigated = false;
+        final ResetWalletCubit cubit = ResetWalletCubit(
+          closeEmbeddedNode: () async {},
+          dismissLastNotification: () {},
+        );
+        addTearDown(cubit.close);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ResetWalletScreen(
+              cubit: cubit,
+              requireSeedCheck: true,
+              loadSeedWords: () async => null,
+              verifyFallbackPassword: (String password) async =>
+                  password == 'CorrectPass1!',
+              onNavigateToResetSplash: () => navigated = true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        SyriusPillButton resetBtn() => tester.widget<SyriusPillButton>(
+          find.byKey(const Key('reset_wallet_confirm_button')),
+        );
+
+        // Disabled until password entered.
+        expect(resetBtn().onPressed, isNull);
+
+        final Finder passwordField = find.descendant(
+          of: find.byKey(const Key('reset_fallback_password_field')),
+          matching: find.byType(TextFormField),
+        );
+        await tester.enterText(passwordField, 'WrongPass');
+        await tester.pump();
+        expect(resetBtn().onPressed, isNotNull);
+
+        await tester.tap(find.byKey(const Key('reset_wallet_confirm_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('Incorrect password'), findsOneWidget);
+        expect(navigated, isFalse);
+
+        await tester.enterText(passwordField, 'CorrectPass1!');
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('reset_wallet_confirm_button')));
+        await tester.pumpAndSettle();
+        expect(navigated, isTrue);
+      },
+    );
   });
 }

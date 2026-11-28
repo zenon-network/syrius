@@ -142,7 +142,7 @@ law pillar_sees_all_statuses:
 # Law 16: Non-pillar sees ALL project statuses (Voting, Active, Paid, Closed,
 # Completed) regardless of ownership, while NEVER being allowed to submit a
 # vote on any status.
-law non_pillar_visibility_exact:
+law non_pillar_all_statuses_visible_no_vote:
   for +status: M.ProjectStatus
   for +is_owner: Bool
   {Bool.and(

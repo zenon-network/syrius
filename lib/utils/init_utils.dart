@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/auto_receive_tx.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/legacy_htlc_swaps_migrator.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
@@ -55,14 +56,8 @@ class InitUtils {
       await sharedPrefsService!.checkIfBoxIsOpen();
     }
 
-    if (sharedPrefsService!.get(kNumUnlockFailedAttemptsKey) == null) {
-      await sharedPrefsService!.put(
-        kNumUnlockFailedAttemptsKey,
-        0,
-      );
-    }
-    kNumFailedUnlockAttempts = sharedPrefsService!.get(
-      kNumUnlockFailedAttemptsKey,
+    await WalletUtils.migrateLegacyFailedUnlockAttempts(
+      activeWalletPath: kWalletPath,
     );
   }
 
@@ -73,8 +68,7 @@ class InitUtils {
     );
     kAutoEraseWalletEnabled = sharedPrefsService!.get(
       kAutoEraseEnabledKey,
-      defaultValue:
-          (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault) > 0,
+      defaultValue: (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault) > 0,
     );
   }
 
@@ -84,19 +78,87 @@ class InitUtils {
         defaultValue: kAutoLockWalletDefaultIntervalMinutes,
       );
 
-  /// Initializes addresses, WebSocket connectivity, and encrypted swap storage
-  /// after the wallet has been decrypted with [cipherKey].
+  /// Idempotently tears down the active unlocked wallet session: snapshots the
+  /// active wallet's addresses/labels, stops [HtlcSwapSyncService], closes the
+  /// SQLCipher swap database, clears pending auto-receive hashes, cancels
+  /// WebSocket listeners/timers, and optionally closes [kWalletFile].
+  static Future<void> teardownWalletSession({
+    bool closeWalletFile = true,
+    bool preserveAddressesSnapshot = true,
+    @visibleForTesting Future<void> Function()? snapshotAddresses,
+    @visibleForTesting Future<void> Function()? stopHtlcSwapSync,
+    @visibleForTesting Future<void> Function()? closeHtlcSwapStorage,
+    @visibleForTesting void Function()? clearAutoReceivePool,
+    @visibleForTesting Future<void> Function()? resetWebSocketSession,
+    @visibleForTesting Future<void> Function()? closeActiveWalletFile,
+  }) async {
+    kWalletInitCompleted = false;
+
+    if (preserveAddressesSnapshot) {
+      try {
+        await (snapshotAddresses ??
+            ZenonAddressUtils.snapshotActiveWalletAddresses)();
+      } on Object catch (_) {}
+    }
+
+    try {
+      if (stopHtlcSwapSync != null) {
+        await stopHtlcSwapSync();
+      } else if (sl.isRegistered<HtlcSwapSyncService>()) {
+        await sl<HtlcSwapSyncService>().stop();
+      }
+    } on Object catch (_) {}
+
+    try {
+      if (closeHtlcSwapStorage != null) {
+        await closeHtlcSwapStorage();
+      } else if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+        await sl<HtlcSwapLocalStorageApi>().close();
+      }
+    } on Object catch (_) {}
+
+    try {
+      if (clearAutoReceivePool != null) {
+        clearAutoReceivePool();
+      } else if (sl.isRegistered<AutoReceiveTxWorker>()) {
+        final AutoReceiveTxWorker worker = sl<AutoReceiveTxWorker>();
+        if (worker.pool.isNotEmpty) {
+          worker.clearPool();
+        }
+      }
+    } on Object catch (_) {}
+
+    try {
+      await (resetWebSocketSession ?? NodeUtils.resetWebSocketSession)();
+    } on Object catch (_) {}
+
+    if (closeWalletFile) {
+      try {
+        await (closeActiveWalletFile ??
+            (() => WalletUtils.setWalletFile(null)))();
+      } on Object catch (_) {}
+    }
+  }
+
+  /// Initializes addresses, WebSocket connectivity, and per-wallet encrypted
+  /// swap storage after the wallet has been decrypted with [cipherKey].
   static Future<void> initWalletAfterDecryption(List<int> cipherKey) async {
+    await teardownWalletSession(closeWalletFile: false);
     await ZenonAddressUtils.setAddresses(kWalletFile);
     await ZenonAddressUtils.setAddressLabels();
     await ZenonAddressUtils.setDefaultAddress();
     if (sl.isRegistered<IWeb3WalletService>()) {
       sl<IWeb3WalletService>().registerAccountsIfNeeded();
     }
+    await NodeUtils.ensureSelectedNodeStarted();
     await NodeUtils.initWebSocketClient();
-    await sl<HtlcSwapLocalStorageApi>().open(cipherKey);
+    final String walletBaseAddress = WalletUtils.baseAddress.toString();
+    await sl<HtlcSwapLocalStorageApi>().open(
+      cipherKey,
+      walletId: walletBaseAddress,
+    );
     await sl<LegacyHtlcSwapsMigrator>().migrateIfNeeded(
-      walletBaseAddress: WalletUtils.baseAddress.toString(),
+      walletBaseAddress: walletBaseAddress,
       encryptionKey: cipherKey,
     );
     await _setWalletVersion();
@@ -113,8 +175,6 @@ class InitUtils {
   static Future<void> _openRecipientBox() =>
       Hive.openBox<dynamic>(kRecipientAddressBox);
 
-  static Future<void> _setWalletVersion() => sharedPrefsService!.put(
-    kWalletVersionKey,
-    kWalletVersion,
-  );
+  static Future<void> _setWalletVersion() =>
+      sharedPrefsService!.put(kWalletVersionKey, kWalletVersion);
 }

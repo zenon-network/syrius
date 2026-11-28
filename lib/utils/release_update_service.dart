@@ -4,7 +4,6 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
-import 'package:version/version.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 
 /// Metadata describing the latest upstream GitHub release for a repository.
@@ -27,7 +26,7 @@ class ReleaseInfo {
   /// Raw GitHub release tag (e.g. `v0.3.0`).
   final String tagName;
 
-  /// Cleaned semantic version string (e.g. `0.3.0`).
+  /// Cleaned semantic version string (e.g. `0.3.0` or `0.3.0-rc1`).
   final String version;
 
   /// Direct browser URL for the release page.
@@ -77,6 +76,8 @@ class ReleaseUpdateService extends ChangeNotifier {
 
   /// Upstream GitHub repository for the `go-zenon` embedded node.
   static const String kGoZenonRepo = 'zenon-network/go-zenon';
+
+  static const Duration _kDefaultRequestTimeout = Duration(seconds: 10);
 
   final ReleaseFetcher _fetcher;
   final String _currentSyriusVersion;
@@ -214,8 +215,8 @@ class ReleaseUpdateService extends ChangeNotifier {
     }
   }
 
-  /// Compares [remoteVersion] against [localVersion] using semantic versioning
-  /// (`v`-prefix and pre-release tags normalized cleanly).
+  /// Compares [remoteVersion] against [localVersion] using SemVer 2.0.0 rules,
+  /// including pre-release ordering (`0.3.0-rc1 < 0.3.0-rc2 < 0.3.0`).
   static bool isRemoteVersionNewer({
     required String remoteVersion,
     required String? localVersion,
@@ -223,43 +224,20 @@ class ReleaseUpdateService extends ChangeNotifier {
     if (localVersion == null || localVersion.trim().isEmpty) {
       return false;
     }
-    final Version? remote = _tryParseVersion(remoteVersion);
-    final Version? local = _tryParseVersion(localVersion);
+    final _ParsedSemVer? remote = _ParsedSemVer.tryParse(remoteVersion);
+    final _ParsedSemVer? local = _ParsedSemVer.tryParse(localVersion);
     if (remote == null || local == null) {
       return false;
     }
-    return remote > local;
+    return remote.compareTo(local) > 0;
   }
 
-  static Version? _tryParseVersion(String raw) {
-    final String cleaned = normalizeVersionString(raw);
-    if (cleaned.isEmpty) {
-      return null;
-    }
-    try {
-      return Version.parse(cleaned);
-    } on FormatException {
-      return null;
-    }
-  }
-
-  /// Strips leading `v`/`V` and trailing non-semver metadata so tags like
-  /// `v0.0.10-alphanet` parse cleanly as `0.0.10`.
+  /// Strips leading `v`/`V` and `+build` metadata while preserving any
+  /// `-prerelease` identifier (e.g. `v0.3.0-rc1` -> `0.3.0-rc1`,
+  /// `v0.0.10-alphanet` -> `0.0.10-alphanet`, `v1.2` -> `1.2.0`).
   static String normalizeVersionString(String raw) {
-    String s = raw.trim();
-    if (s.startsWith('v') || s.startsWith('V')) {
-      s = s.substring(1);
-    }
-    final Match? match = RegExp(r'^(\d+\.\d+(?:\.\d+)?)').firstMatch(s);
-    if (match == null) {
-      return '';
-    }
-    final String core = match.group(1)!;
-    final List<String> parts = core.split('.');
-    if (parts.length == 2) {
-      return '${parts[0]}.${parts[1]}.0';
-    }
-    return core;
+    final _ParsedSemVer? parsed = _ParsedSemVer.tryParse(raw);
+    return parsed?.normalized ?? '';
   }
 
   @override
@@ -269,24 +247,39 @@ class ReleaseUpdateService extends ChangeNotifier {
     super.dispose();
   }
 
-  static Future<ReleaseInfo?> _defaultGitHubFetcher(String repo) async {
-    final HttpClient client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
+  static Future<ReleaseInfo?> _defaultGitHubFetcher(String repo) {
+    final Uri uri = Uri.parse(
+      'https://api.github.com/repos/$repo/releases/latest',
+    );
+    return fetchFromUri(uri, repo: repo);
+  }
+
+  /// Fetches and parses a GitHub latest-release JSON response from [uri] with
+  /// bounded connect, header, and body-read timeouts.
+  @visibleForTesting
+  static Future<ReleaseInfo?> fetchFromUri(
+    Uri uri, {
+    required String repo,
+    Duration timeout = _kDefaultRequestTimeout,
+  }) async {
+    final HttpClient client = HttpClient()..connectionTimeout = timeout;
     try {
-      final Uri uri = Uri.parse(
-        'https://api.github.com/repos/$repo/releases/latest',
-      );
-      final HttpClientRequest request = await client.getUrl(uri);
+      final HttpClientRequest request = await client
+          .getUrl(uri)
+          .timeout(timeout);
       request.headers
         ..set(HttpHeaders.acceptHeader, 'application/vnd.github+json')
         ..set(HttpHeaders.userAgentHeader, 'syrius-wallet/$kWalletVersion');
       final HttpClientResponse response = await request.close().timeout(
-        const Duration(seconds: 10),
+        timeout,
       );
       if (response.statusCode != HttpStatus.ok) {
         return null;
       }
-      final String body = await response.transform(utf8.decoder).join();
+      final String body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(timeout);
       final dynamic decoded = jsonDecode(body);
       if (decoded is! Map<String, dynamic>) {
         return null;
@@ -317,5 +310,119 @@ class ReleaseUpdateService extends ChangeNotifier {
     } finally {
       client.close(force: true);
     }
+  }
+}
+
+class _ParsedSemVer implements Comparable<_ParsedSemVer> {
+  const _ParsedSemVer({
+    required this.major,
+    required this.minor,
+    required this.patch,
+    required this.preReleaseRaw,
+    required this.preReleaseTokens,
+  });
+
+  final int major;
+  final int minor;
+  final int patch;
+  final String? preReleaseRaw;
+  final List<Object> preReleaseTokens;
+
+  String get normalized => preReleaseRaw != null && preReleaseRaw!.isNotEmpty
+      ? '$major.$minor.$patch-$preReleaseRaw'
+      : '$major.$minor.$patch';
+
+  static _ParsedSemVer? tryParse(String raw) {
+    String s = raw.trim();
+    if (s.startsWith('v') || s.startsWith('V')) {
+      s = s.substring(1);
+    }
+    // Strip build metadata (+...) per SemVer 2.0.0.
+    final int plusIndex = s.indexOf('+');
+    if (plusIndex >= 0) {
+      s = s.substring(0, plusIndex);
+    }
+    final Match? match = RegExp(
+      r'^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?$',
+    ).firstMatch(s);
+    if (match == null) {
+      return null;
+    }
+    final int? major = int.tryParse(match.group(1)!);
+    final int? minor = int.tryParse(match.group(2)!);
+    final int? patch = match.group(3) != null
+        ? int.tryParse(match.group(3)!)
+        : 0;
+    if (major == null || minor == null || patch == null) {
+      return null;
+    }
+    final String? preRaw = match.group(4);
+    final List<Object> tokens = <Object>[];
+    if (preRaw != null && preRaw.isNotEmpty) {
+      for (final String part in preRaw.split('.')) {
+        // Split letter/digit boundaries (e.g. `rc10` -> `rc`, 10) so
+        // `0.3.0-rc2 < 0.3.0-rc10` compares numerically.
+        for (final Match tok in RegExp(r'\d+|[A-Za-z-]+').allMatches(part)) {
+          final String piece = tok.group(0)!;
+          final int? numVal = int.tryParse(piece);
+          tokens.add(numVal ?? piece.toLowerCase());
+        }
+      }
+    }
+    return _ParsedSemVer(
+      major: major,
+      minor: minor,
+      patch: patch,
+      preReleaseRaw: preRaw,
+      preReleaseTokens: tokens,
+    );
+  }
+
+  @override
+  int compareTo(_ParsedSemVer other) {
+    if (major != other.major) {
+      return major.compareTo(other.major);
+    }
+    if (minor != other.minor) {
+      return minor.compareTo(other.minor);
+    }
+    if (patch != other.patch) {
+      return patch.compareTo(other.patch);
+    }
+    final bool thisPre = preReleaseTokens.isNotEmpty;
+    final bool otherPre = other.preReleaseTokens.isNotEmpty;
+    if (!thisPre && !otherPre) {
+      return 0;
+    }
+    if (!thisPre && otherPre) {
+      // Stable release has higher precedence than a pre-release.
+      return 1;
+    }
+    if (thisPre && !otherPre) {
+      return -1;
+    }
+    final int minLen =
+        preReleaseTokens.length < other.preReleaseTokens.length
+        ? preReleaseTokens.length
+        : other.preReleaseTokens.length;
+    for (int i = 0; i < minLen; i++) {
+      final Object a = preReleaseTokens[i];
+      final Object b = other.preReleaseTokens[i];
+      if (a is int && b is int) {
+        if (a != b) {
+          return a.compareTo(b);
+        }
+      } else if (a is int && b is String) {
+        return -1;
+      } else if (a is String && b is int) {
+        return 1;
+      } else {
+        final int cmp = a.toString().compareTo(b.toString());
+        if (cmp != 0) {
+          return cmp;
+        }
+      }
+    }
+    return preReleaseTokens.length.compareTo(other.preReleaseTokens.length);
   }
 }

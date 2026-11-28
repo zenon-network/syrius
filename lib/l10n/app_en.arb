@@ -79,7 +79,6 @@
   "all": "All",
   "allAddresses": "All addresses",
   "allDonatedFundsGoToAccelerator": "All donated funds go directly into the Accelerator address",
-  "allLabel": "All",
   "allWalletDataErasedPermanently": "All your wallet data will be erased permanently. Make sure you have a backup of your mnemonic or Seed Vault & Seed Vault Key before you proceed with erasing the wallet",
   "alphanetChainIdentifier": "Alphanet chain identifier",
   "alreadyVoted": "Already voted",
@@ -103,6 +102,7 @@
       }
     }
   },
+  "auto": "Auto",
   "autoEraseLimitChanged": "Auto-erase attempts limit successfully changed",
   "autoEraseLimitNowAttempts": "The auto-erase limit has now {attempts} attempt(s)",
   "@autoEraseLimitNowAttempts": {
@@ -113,7 +113,6 @@
     }
   },
   "autoEraseWallet": "Auto-erase wallet",
-  "autoLabel": "Auto",
   "autoLockWallet": "Auto-lock wallet",
   "autoReceive": "Auto-receive",
   "autoReceiveOff": "Auto-receive off",
@@ -179,6 +178,7 @@
     }
   },
   "budget": "Budget",
+  "build": "Build",
   "burn": "Burn",
   "burnTokenIssueFee": "You will need to burn {amount} {symbol} to issue a token",
   "burnable": "Burnable",
@@ -239,6 +239,14 @@
     }
   },
   "chainIdentifierPreventsReplayAttacks": "The chain identifier is used in transaction signing to prevent replay attacks",
+  "chainNumber": "Chain {id}",
+  "@chainNumber": {
+    "placeholders": {
+      "id": {
+        "type": "int"
+      }
+    }
+  },
   "change": "Change",
   "changePassword": "Change password",
   "changeWalletPassword": "Change wallet password",
@@ -606,7 +614,18 @@
   "details": "Details",
   "device": "Device",
   "deviceNotConnectedTryAgain": "Not connected, please connect the device and try again.",
+  "disableMinting": "Disable minting",
+  "disableMintingForSymbolPermanent": "Disabling minting for {symbol} is permanent and cannot be undone. Once disabled, minting cannot be re-enabled on-chain.",
+  "@disableMintingForSymbolPermanent": {
+    "placeholders": {
+      "symbol": {
+        "type": "String"
+      }
+    }
+  },
+  "disableMintingPermanently": "Disable minting permanently?",
   "disabled": "disabled",
+  "disablingMintingCannotBeUndone": "Disabling minting is permanent and cannot be undone.",
   "disassemble": "DISASSEMBLE",
   "disassemblePillarPermanentlyRevokes": "Disassemble Pillar \"{name}\"? This permanently revokes the Pillar and unlocks the 15,000 ZNN collateral. Burned QSR is not returned.",
   "@disassemblePillarPermanentlyRevokes": {
@@ -1010,6 +1029,7 @@
   "joinsProducersWithinAFewMomentums": "It joins the producers within a few momentums.",
   "keepLedgerUnlockedZenonAppOpen": "Keep your Ledger unlocked with the Zenon app open.",
   "keptOnThisComputerUntilTheyJoin": "Kept on this computer until they join",
+  "keystoreDoesNotContainRecoveryPhrase": "This keystore file does not contain a recovery phrase.",
   "labelAlreadyExists": "Label already exists",
   "labelAlreadyExistsInDatabase": "Label {label} already exists in the database",
   "@labelAlreadyExistsInDatabase": {
@@ -1155,6 +1175,8 @@
   "mint": "Mint",
   "mintable": "Mintable",
   "mintableToken": "Mintable token",
+  "mintingDisabledCannotBeReEnabled": "Minting is disabled and cannot be re-enabled.",
+  "mintingDisabledForThisToken": "Minting is disabled for this token.",
   "minutesAgo": "{count} min ago",
   "@minutesAgo": {
     "placeholders": {
@@ -1372,21 +1394,30 @@
   },
   "ofInactivity": "Of inactivity",
   "off": "Off",
-  "offLabel": "Off",
   "offReceiveEachTransactionByHand": "Off: receive each transaction by hand",
   "offline": "Offline",
   "ok": "OK",
   "oldest": "Oldest",
   "oldestSwapDeletedWhenFull": "The oldest swap entry will be deleted when a new swap is started.",
+  "on": "On",
   "onByDefaultWalletDeletedAfterLimit": "On by default. The wallet file is deleted after the limit. Back up the seed first.",
   "onClose": "On close",
-  "onLabel": "On",
   "onScreenQrScanner": "On-screen QR Scanner",
   "oneBlockWithOptionalMessage": "One account block with optional UTF-8 message",
   "oneWalletEveryAddress": "One wallet, every address you will need.",
   "onlyAccepted": "Only accepted",
   "onlyMacOsSupported": "Only macOS is supported at the moment",
   "open": "open",
+  "openDataFolder": "Open data folder",
+  "openReleasePage": "Open release page",
+  "openSettingsAppsToConnect": "Open Settings · Apps to connect to {uri}",
+  "@openSettingsAppsToConnect": {
+    "placeholders": {
+      "uri": {
+        "type": "String"
+      }
+    }
+  },
   "openWallet": "Open wallet",
   "options": "Options",
   "originals": "Originals",
@@ -2088,6 +2119,7 @@
   "unableToAddDepositAddressToWallet": "Unable to add the deposit address to your wallet addresses. Generate additional addresses in Settings and try again.",
   "unableToRetrieveTokenInformation": "Unable to retrieve token information.",
   "unableToVerifyDepositCreationTime": "Unable to verify the deposit creation time.",
+  "unableToVerifySeedPhrase": "Unable to verify seed phrase.",
   "unavailable": "Unavailable",
   "uncheckToDisableAutoReceiver": "Uncheck to disable the auto-receiver and receive transactions manually",
   "undelegate": "UNDELEGATE",
@@ -2248,6 +2280,7 @@
   "walletAppearanceAndThemeSettings": "Wallet appearance and theme settings",
   "walletConnect": "WalletConnect",
   "walletConnectLink": "WalletConnect Link",
+  "walletConnectLinkDetected": "WalletConnect link detected",
   "walletConnectPairingDescription": "A pairing refers to the initial process of establishing a secure connection between a wallet and the dApp. Once the pairing is complete, a session is established, which allows the dApp to communicate with the wallet securely over the Internet",
   "walletConnectPairingList": "WalletConnect Pairing List",
   "walletConnectSessionDescription": "A session refers to a live connection between a user's wallet and a dApp. A session allows the dApp to communicate with the wallet securely over the Internet",
@@ -2266,15 +2299,18 @@
   "walletResetFailed": "Wallet reset failed",
   "walletSuccessfullyCreated": "The wallet has been successfully created",
   "walletsOnThisComputer": "Wallets on this computer",
+  "webApp": "Web app",
   "webApps": "Web apps",
   "websites": "Websites",
   "weight": "Weight",
   "welcome": "Welcome",
   "welcomeBack": "Welcome Back",
   "whatChanged": "What changed",
+  "whereTheTokenIsDescribed": "Where the token is described.",
   "willSecurelyStoreSeedVault": "I will securely store the Seed Vault & Seed Vault Key",
   "withdraw": "Withdraw",
   "withdrawQsr": "Withdraw QSR",
+  "wordDoesNotMatchTryAgain": "That word does not match. Try again.",
   "wordNumber": "Word {number}",
   "@wordNumber": {
     "placeholders": {

@@ -12,6 +12,7 @@ class SendTransactionInitiate extends SendTransactionEvent {
     required this.amount,
     required this.token,
     this.data,
+    this.inFlightTrackerId,
   });
 
   /// The address from which the payment is sent.
@@ -29,6 +30,11 @@ class SendTransactionInitiate extends SendTransactionEvent {
   /// The token being transferred.
   final Token token;
 
+  /// Optional [InFlightTxTracker] entry ID updated directly by
+  /// [SendTransactionBloc] upon broadcast or failure so navigating away mid-PoW
+  /// never strands the tracker.
+  final String? inFlightTrackerId;
+
   @override
   List<Object?> get props => <Object?>[
     fromAddress,
@@ -36,6 +42,7 @@ class SendTransactionInitiate extends SendTransactionEvent {
     amount,
     token,
     data,
+    inFlightTrackerId,
   ];
 }
 
@@ -46,6 +53,7 @@ class SendTransactionInitiateFromBlock extends SendTransactionEvent {
     required this.block,
     required this.fromAddress,
     required this.reasonForGeneratingPlasma,
+    this.inFlightTrackerId,
   });
 
   /// The account block template representing the transfer.
@@ -58,6 +66,10 @@ class SendTransactionInitiateFromBlock extends SendTransactionEvent {
   /// notification.
   final String reasonForGeneratingPlasma;
 
+  /// Optional [InFlightTxTracker] entry ID updated directly by
+  /// [SendTransactionBloc] upon broadcast or failure.
+  final String? inFlightTrackerId;
+
   @override
-  List<Object?> get props => <Object?>[block, fromAddress];
+  List<Object?> get props => <Object?>[block, fromAddress, inFlightTrackerId];
 }

@@ -13,7 +13,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
-import 'package:reown_walletkit/reown_walletkit.dart' hide Address;
+import 'package:reown_walletkit/reown_walletkit.dart' hide Address, Wallet;
 import 'package:screen_capturer/screen_capturer.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';

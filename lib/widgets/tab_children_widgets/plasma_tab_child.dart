@@ -19,7 +19,14 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// (Screens 21–22).
 class PlasmaTabChild extends StatefulWidget {
   /// Creates a [PlasmaTabChild].
-  const PlasmaTabChild({super.key});
+  const PlasmaTabChild({
+    @visibleForTesting this.cancelPlasmaBlocBuilder,
+    super.key,
+  });
+
+  /// Optional test hook to override [CancelPlasmaBloc] creation.
+  @visibleForTesting
+  final CancelPlasmaBloc Function()? cancelPlasmaBlocBuilder;
 
   @override
   State<PlasmaTabChild> createState() => _PlasmaTabChildState();
@@ -38,6 +45,8 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
   final Set<Hash> _collapsingFusionIds = <Hash>{};
   bool _fusing = false;
   bool _batchCancelling = false;
+  StreamSubscription<CancelPlasmaState>? _batchCancelSub;
+  Completer<CancelPlasmaState?>? _batchCancelCompleter;
   Timer? _unlockRefreshTimer;
   int? _scheduledUnlockHeight;
   String? _lastSelectedAddress;
@@ -52,6 +61,13 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
   @override
   void dispose() {
     _unlockRefreshTimer?.cancel();
+    unawaited(_batchCancelSub?.cancel());
+    _batchCancelSub = null;
+    final Completer<CancelPlasmaState?>? completer = _batchCancelCompleter;
+    _batchCancelCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(null);
+    }
     _amountController.dispose();
     _beneficiaryController.dispose();
     super.dispose();
@@ -121,11 +137,13 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
           ),
         ),
         BlocProvider<CancelPlasmaBloc>(
-          create: (_) => CancelPlasmaBloc(
-            accountBlockUtils: AccountBlockUtils(),
-            zenon: zenon!,
-            zenonAddressUtils: ZenonAddressUtils(),
-          ),
+          create: (_) =>
+              widget.cancelPlasmaBlocBuilder?.call() ??
+              CancelPlasmaBloc(
+                accountBlockUtils: AccountBlockUtils(),
+                zenon: zenon!,
+                zenonAddressUtils: ZenonAddressUtils(),
+              ),
         ),
       ],
       child: Builder(builder: _buildView),
@@ -323,34 +341,46 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                                   mainAxisAlignment:
                                       MainAxisAlignment.spaceBetween,
                                   children: <Widget>[
-                                    Text.rich(
-                                      TextSpan(
-                                        children: <InlineSpan>[
-                                          TextSpan(
-                                            text: '${context.l10n.fused} ',
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              color: tokens.textSecondary,
+                                    Flexible(
+                                      child: Text.rich(
+                                        TextSpan(
+                                          children: <InlineSpan>[
+                                            TextSpan(
+                                              text: '${context.l10n.fused} ',
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                color: tokens.textSecondary,
+                                              ),
                                             ),
-                                          ),
-                                          TextSpan(
-                                            text:
-                                                '${_formatRaw(
-                                                  fusedQsr,
-                                                  kQsrCoin.decimals,
-                                                )} QSR',
-                                            style: tokens.monoStyle(
-                                              color: tokens.textPrimary,
+                                            TextSpan(
+                                              text:
+                                                  '${_formatRaw(
+                                                    fusedQsr,
+                                                    kQsrCoin.decimals,
+                                                  )} QSR',
+                                              style: tokens.monoStyle(
+                                                color: tokens.textPrimary,
+                                              ),
                                             ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
-                                    Text(
-                                      'About $sendsEst sends',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: tokens.textSecondary,
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        context.l10n.enoughForAboutSends(
+                                          sendsEst,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        textAlign: TextAlign.end,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: tokens.textSecondary,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -1046,7 +1076,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                   style: tokens.microLabelStyle(),
                 ),
               ),
-              const SizedBox(width: 90),
+              const SizedBox(width: 112),
             ],
           ),
         ),
@@ -1110,6 +1140,9 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                             SizedBox(
                               width: 34,
                               child: _buildRowCheckbox(
+                                checkboxKey: Key(
+                                  'plasma_fusion_checkbox_${entry.id}',
+                                ),
                                 tokens: tokens,
                                 value: selected,
                                 enabled: revocable && !_batchCancelling,
@@ -1196,7 +1229,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                               ),
                             ),
                             SizedBox(
-                              width: 90,
+                              width: 112,
                               child: Align(
                                 alignment: Alignment.centerRight,
                                 child: revocable
@@ -1230,10 +1263,12 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     required bool value,
     required bool enabled,
     required ValueChanged<bool> onChanged,
+    Key? checkboxKey,
   }) {
     return Align(
       alignment: Alignment.centerLeft,
       child: InkWell(
+        key: checkboxKey,
         onTap: enabled ? () => onChanged(!value) : null,
         borderRadius: BorderRadius.circular(4),
         mouseCursor: enabled
@@ -1280,6 +1315,39 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     });
   }
 
+  Future<CancelPlasmaState?> _awaitNextCancelResult(
+    CancelPlasmaBloc cancelBloc,
+  ) {
+    final Completer<CancelPlasmaState?> completer =
+        Completer<CancelPlasmaState?>();
+    _batchCancelCompleter = completer;
+
+    void finish(CancelPlasmaState? state) {
+      final StreamSubscription<CancelPlasmaState>? sub = _batchCancelSub;
+      _batchCancelSub = null;
+      if (sub != null) {
+        unawaited(sub.cancel());
+      }
+      if (identical(_batchCancelCompleter, completer)) {
+        _batchCancelCompleter = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(state);
+      }
+    }
+
+    _batchCancelSub = cancelBloc.stream.listen(
+      (CancelPlasmaState s) {
+        if (s is CancelPlasmaDone || s is CancelPlasmaFailure) {
+          finish(s);
+        }
+      },
+      onError: (Object _, StackTrace _) => finish(null),
+      onDone: () => finish(null),
+    );
+    return completer.future;
+  }
+
   Future<void> _cancelSelectedFusions(BuildContext context) async {
     if (_batchCancelling || _selectedFusionIds.isEmpty) {
       return;
@@ -1287,7 +1355,6 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     final List<Hash> hashes = _selectedFusionIds.toList();
     final int totalRequested = hashes.length;
     final CancelPlasmaBloc cancelBloc = context.read<CancelPlasmaBloc>();
-    final String errorTitle = context.l10n.plasmaFusingError;
     int succeededCount = 0;
     int failedCount = 0;
     SyriusException? firstFailure;
@@ -1295,13 +1362,19 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     setState(() => _batchCancelling = true);
     try {
       for (final Hash id in hashes) {
-        final Future<CancelPlasmaState> resultFuture = cancelBloc.stream
-            .firstWhere(
-              (CancelPlasmaState s) =>
-                  s is CancelPlasmaDone || s is CancelPlasmaFailure,
-            );
+        if (!mounted || cancelBloc.isClosed) {
+          break;
+        }
+        final Future<CancelPlasmaState?> resultFuture =
+            _awaitNextCancelResult(cancelBloc);
+        if (cancelBloc.isClosed) {
+          break;
+        }
         cancelBloc.add(CancelPlasmaRequested(plasmaHash: id));
-        final CancelPlasmaState result = await resultFuture;
+        final CancelPlasmaState? result = await resultFuture;
+        if (result == null) {
+          break;
+        }
         if (result is CancelPlasmaDone) {
           succeededCount++;
           if (mounted) {
@@ -1332,11 +1405,14 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
           mounted &&
           context.mounted &&
           sl.isRegistered<NotificationsBloc>()) {
+        final String successSummary = context.l10n.cancelledFusesCount(
+          succeededCount,
+        );
         await sl.get<NotificationsBloc>().addNotification(
           WalletNotification(
-            title: context.l10n.cancelledFusesCount(succeededCount),
+            title: successSummary,
             timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: errorTitle,
+            details: successSummary,
             type: NotificationType.confirm,
           ),
         );
@@ -1350,6 +1426,11 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
         setState(_collapsingFusionIds.clear);
       }
     } finally {
+      final StreamSubscription<CancelPlasmaState>? sub = _batchCancelSub;
+      _batchCancelSub = null;
+      if (sub != null) {
+        unawaited(sub.cancel());
+      }
       if (mounted) {
         setState(() => _batchCancelling = false);
       }

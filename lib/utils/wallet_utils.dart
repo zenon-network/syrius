@@ -5,8 +5,11 @@ import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -138,10 +141,12 @@ class WalletUtils {
   }
 
   /// Discovers valid encrypted wallet files in [walletDirectory] (defaulting
-  /// to [znnDefaultWalletDirectory]) and peeks their unencrypted metadata.
+  /// to [znnDefaultWalletDirectory]) asynchronously and peeks their
+  /// unencrypted metadata with bounded reads.
   static Future<List<WalletFileMetadata>> discoverWallets({
     Directory? walletDirectory,
     String? activeWalletPath,
+    bool includeActiveWalletPath = true,
   }) async {
     final Directory dir = walletDirectory ?? znnDefaultWalletDirectory;
     final List<WalletFileMetadata> discovered = <WalletFileMetadata>[];
@@ -161,27 +166,27 @@ class WalletUtils {
     }
 
     if (dir.existsSync()) {
-      List<FileSystemEntity> entities;
       try {
-        entities = dir.listSync();
+        await for (final FileSystemEntity entity in dir.list()) {
+          if (entity is! File) {
+            continue;
+          }
+          final String name = p.basename(entity.path);
+          if (name.startsWith('.') || name.contains('.tmp.')) {
+            continue;
+          }
+          await inspectPath(entity.path);
+        }
       } on Object catch (_) {
-        entities = const <FileSystemEntity>[];
-      }
-      for (final FileSystemEntity entity in entities) {
-        if (entity is! File) {
-          continue;
-        }
-        final String name = p.basename(entity.path);
-        if (name.startsWith('.') || name.contains('.tmp.')) {
-          continue;
-        }
-        await inspectPath(entity.path);
+        // Ignore directory listing errors and fall back to active wallet.
       }
     }
 
-    final String? active = activeWalletPath ?? kWalletPath;
-    if (active != null && active.isNotEmpty) {
-      await inspectPath(active);
+    if (includeActiveWalletPath) {
+      final String? active = activeWalletPath ?? kWalletPath;
+      if (active != null && active.isNotEmpty) {
+        await inspectPath(active);
+      }
     }
 
     discovered.sort((WalletFileMetadata a, WalletFileMetadata b) {
@@ -190,23 +195,29 @@ class WalletUtils {
     return discovered;
   }
 
-  /// Switches the active wallet path to [walletPath] and persists it.
+  /// Switches the active wallet path to [walletPath] and persists it without
+  /// wiping cached addresses or labels (those swap only after decrypting the
+  /// newly chosen wallet).
   static Future<void> selectWalletPath(
     String walletPath, {
+    @visibleForTesting Future<void> Function()? teardownSession,
     @visibleForTesting Future<void> Function(String? path)? storeWalletPath,
   }) async {
-    final bool changed = kWalletPath != walletPath;
+    final String normalizedNext = p.normalize(walletPath);
+    final String? normalizedCurrent = kWalletPath != null
+        ? p.normalize(kWalletPath!)
+        : null;
+    final bool changed = normalizedCurrent != normalizedNext;
     if (changed) {
-      await setWalletFile(null);
-      kWalletInitCompleted = false;
-      await clearCachedWalletAddresses();
+      await (teardownSession ?? InitUtils.teardownWalletSession)();
     }
     kWalletPath = walletPath;
     await (storeWalletPath ?? _storeWalletPath)(walletPath);
+    kNumFailedUnlockAttempts = getFailedUnlockAttemptsForWallet(walletPath);
   }
 
-  /// Clears cached derived addresses and default-address preference so the
-  /// newly created or selected wallet derives its own addresses on init.
+  /// Clears cached derived addresses and default-address preference so a
+  /// freshly created wallet derives its own addresses on init.
   static Future<void> clearCachedWalletAddresses() async {
     kSelectedAddress = null;
     kDefaultAddressList = <String?>[];
@@ -230,20 +241,44 @@ class WalletUtils {
     } on Object catch (_) {}
   }
 
-  /// Returns the failed unlock attempt count recorded for [walletPath],
-  /// falling back to the legacy global counter for the primary wallet.
-  static int getFailedUnlockAttemptsForWallet(String? walletPath) {
-    final String? key = _perWalletFailedAttemptsKey(walletPath);
-    if (key != null && sharedPrefsService != null) {
-      final Object? stored = sharedPrefsService!.get(key);
-      if (stored is int) {
-        return stored;
-      }
+  /// One-time migration moving the legacy global [kNumUnlockFailedAttemptsKey]
+  /// counter into the per-wallet key for [activeWalletPath] and clearing the
+  /// global key so other wallets never inherit another wallet's failed counts.
+  static Future<void> migrateLegacyFailedUnlockAttempts({
+    String? activeWalletPath,
+  }) async {
+    if (sharedPrefsService == null) {
+      return;
     }
-    return kNumFailedUnlockAttempts ?? 0;
+    final String? targetPath = activeWalletPath ?? kWalletPath;
+    final Object? legacyValue = sharedPrefsService!.get(
+      kNumUnlockFailedAttemptsKey,
+    );
+    if (legacyValue is int) {
+      final String? perWalletKey = _perWalletFailedAttemptsKey(targetPath);
+      if (perWalletKey != null &&
+          sharedPrefsService!.get(perWalletKey) == null &&
+          legacyValue > 0) {
+        await sharedPrefsService!.put(perWalletKey, legacyValue);
+      }
+      await sharedPrefsService!.put(kNumUnlockFailedAttemptsKey, null);
+    }
+    kNumFailedUnlockAttempts = getFailedUnlockAttemptsForWallet(targetPath);
   }
 
-  /// Persists the failed unlock attempt count [numAttempts] for [walletPath].
+  /// Returns the failed unlock attempt count recorded exclusively for
+  /// [walletPath], returning `0` when no per-wallet entry exists.
+  static int getFailedUnlockAttemptsForWallet(String? walletPath) {
+    final String? key = _perWalletFailedAttemptsKey(walletPath);
+    if (key == null || sharedPrefsService == null) {
+      return 0;
+    }
+    final Object? stored = sharedPrefsService!.get(key);
+    return stored is int ? stored : 0;
+  }
+
+  /// Persists the failed unlock attempt count [numAttempts] exclusively for
+  /// [walletPath] (never writing to the retired global counter).
   static Future<void> saveFailedUnlockAttemptsForWallet(
     String? walletPath,
     int numAttempts,
@@ -252,10 +287,74 @@ class WalletUtils {
     if (sharedPrefsService == null) {
       return;
     }
-    await sharedPrefsService!.put(kNumUnlockFailedAttemptsKey, numAttempts);
     final String? key = _perWalletFailedAttemptsKey(walletPath);
     if (key != null) {
       await sharedPrefsService!.put(key, numAttempts);
+    }
+  }
+
+  /// Clears the persisted per-wallet failed unlock attempt counter for
+  /// [walletPath].
+  static Future<void> clearFailedUnlockAttemptsForWallet(
+    String? walletPath,
+  ) async {
+    final String? key = _perWalletFailedAttemptsKey(walletPath);
+    if (key != null && sharedPrefsService != null) {
+      await sharedPrefsService!.put(key, null);
+    }
+    if (walletPath != null &&
+        kWalletPath != null &&
+        p.normalize(walletPath) == p.normalize(kWalletPath!)) {
+      kNumFailedUnlockAttempts = 0;
+    }
+  }
+
+  /// Removes all local per-wallet state associated with a deleted wallet at
+  /// [walletPath] (and optional [baseAddress]): its per-wallet SQLCipher swap
+  /// database, its per-wallet derived addresses/labels snapshot, and its
+  /// per-wallet failed unlock attempt counter.
+  ///
+  /// Pass [baseAddress] peeked before deleting the keystore file so cleanup
+  /// still completes after the file is removed from disk.
+  static Future<void> cleanupRemovedWalletData(
+    String walletPath, {
+    String? baseAddress,
+  }) async {
+    String? resolvedBaseAddress = baseAddress;
+    if (resolvedBaseAddress == null || resolvedBaseAddress.isEmpty) {
+      resolvedBaseAddress = (await WalletFile.peekMetadata(
+        walletPath,
+      ))?.baseAddress;
+    }
+    if (resolvedBaseAddress != null && resolvedBaseAddress.isNotEmpty) {
+      if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+        await sl<HtlcSwapLocalStorageApi>().deleteDatabaseForWallet(
+          resolvedBaseAddress,
+        );
+      }
+      await ZenonAddressUtils.deletePerWalletAddressData(resolvedBaseAddress);
+    }
+    await clearFailedUnlockAttemptsForWallet(walletPath);
+  }
+
+  /// Moves any persisted per-wallet failed unlock attempt counter when a
+  /// wallet file is renamed from [oldPath] to [newPath].
+  static Future<void> migrateFailedUnlockAttemptsOnRename(
+    String oldPath,
+    String newPath,
+  ) async {
+    if (sharedPrefsService == null) {
+      return;
+    }
+    final String? oldKey = _perWalletFailedAttemptsKey(oldPath);
+    final String? newKey = _perWalletFailedAttemptsKey(newPath);
+    if (oldKey == null || newKey == null || oldKey == newKey) {
+      return;
+    }
+    final Object? existing = sharedPrefsService!.get(oldKey);
+    if (existing is int) {
+      await sharedPrefsService!.put(newKey, existing);
+      await sharedPrefsService!.put(oldKey, null);
     }
   }
 

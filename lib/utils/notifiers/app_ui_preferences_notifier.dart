@@ -336,11 +336,58 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     return hashes != null && hashes.contains(hash);
   }
 
+  /// Returns whether the baseline seen-zap set for [address] has been
+  /// initialized (so historical zaps on freshly imported wallets are seeded
+  /// silently instead of triggering celebration modals).
+  bool hasInitializedSeenZapsFor(String address) =>
+      _seenZapHashes.containsKey(address.trim());
+
   /// Returns an unmodifiable view of seen zap hashes for [address].
   Set<String> seenZapHashesFor(String address) {
     return Set<String>.unmodifiable(
       _seenZapHashes[address] ?? const <String>{},
     );
+  }
+
+  /// Silently establishes the initial seen-zap baseline for [address] (even
+  /// when [hashes] is empty) so historical zaps are never celebrated.
+  Future<bool> seedSeenZapHashes(
+    String address,
+    Iterable<String> hashes,
+  ) async {
+    final String addr = address.trim();
+    if (addr.isEmpty) {
+      return false;
+    }
+    if (_seenZapHashes.containsKey(addr)) {
+      return await markZapHashesSeen(addr, hashes);
+    }
+    final List<String> clean = hashes
+        .map((String h) => h.trim())
+        .where((String h) => h.isNotEmpty)
+        .toList();
+    final List<String> trimmed = clean.length > _kMaxSeenZapsPerAddress
+        ? clean.sublist(clean.length - _kMaxSeenZapsPerAddress)
+        : clean;
+    final Map<String, Set<String>> updated = <String, Set<String>>{
+      for (final MapEntry<String, Set<String>> e in _seenZapHashes.entries)
+        e.key: Set<String>.of(e.value),
+      addr: trimmed.toSet(),
+    };
+    final Map<String, List<String>> serialized = <String, List<String>>{
+      for (final MapEntry<String, Set<String>> e in updated.entries)
+        e.key: e.value.toList(),
+    };
+    if (!await _persistMap(
+      key: kSeenZapHashesKey,
+      value: serialized,
+      errorTitle: 'Failed to save seen zaps',
+    )) {
+      return false;
+    }
+    _seenZapHashes = updated;
+    notifyListeners();
+    return true;
   }
 
   /// Marks [hash] as seen for [address] so the celebration burst and modal

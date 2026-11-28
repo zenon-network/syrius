@@ -43,11 +43,13 @@ class PendingApprovalItem {
   /// Optional creation timestamp in epoch milliseconds.
   final int? timestampMs;
 
-  /// Called when the user presses `Approve`.
-  final Future<void> Function() onApprove;
+  /// Called when the user presses `Approve`. Returns `true` only if the
+  /// underlying request was actually answered/resolved and can be removed.
+  final Future<bool> Function() onApprove;
 
-  /// Called when the user presses `Decline`.
-  final Future<void> Function() onDecline;
+  /// Called when the user presses `Decline`. Returns `true` only if the
+  /// underlying request was actually declined/resolved and can be removed.
+  final Future<bool> Function() onDecline;
 }
 
 /// Frosted right slide-over Notification Drawer matching Screen 04
@@ -59,6 +61,7 @@ class SyriusNotificationDrawer extends StatelessWidget {
     required this.onClose,
     this.pendingApprovals,
     this.onOpenAppsSettings,
+    this.repository,
     super.key,
   });
 
@@ -73,12 +76,17 @@ class SyriusNotificationDrawer extends StatelessWidget {
   /// request.
   final VoidCallback? onOpenAppsSettings;
 
+  /// Optional notifications repository override (defaults to
+  /// [HiveNotificationsRepository]).
+  final NotificationsRepository? repository;
+
   @override
   Widget build(BuildContext context) {
     return BlocProvider<NotificationsListBloc>(
       create: (_) =>
-          NotificationsListBloc(repository: const HiveNotificationsRepository())
-            ..add(const NotificationsListStarted()),
+          NotificationsListBloc(
+            repository: repository ?? const HiveNotificationsRepository(),
+          )..add(const NotificationsListStarted()),
       child: _DrawerBody(
         onClose: onClose,
         pendingApprovals: pendingApprovals,
@@ -107,7 +115,7 @@ class _DrawerBodyState extends State<_DrawerBody> {
   final Set<String> _handledApprovalIds = <String>{};
   final Set<String> _busyApprovalIds = <String>{};
 
-  List<PendingApprovalItem> _resolvePendingApprovals() {
+  List<PendingApprovalItem> _resolvePendingApprovals(BuildContext context) {
     if (widget.pendingApprovals != null) {
       return widget.pendingApprovals!
           .where((PendingApprovalItem e) => !_handledApprovalIds.contains(e.id))
@@ -118,48 +126,60 @@ class _DrawerBodyState extends State<_DrawerBody> {
     }
     try {
       final IWeb3WalletService wc = sl<IWeb3WalletService>();
-      final Map<String, SessionRequest> pending = wc
-          .getPendingSessionRequests();
-      if (pending.isEmpty) {
-        return const <PendingApprovalItem>[];
-      }
-      final Map<String, SessionData> sessions = wc.getActiveSessions();
       final List<PendingApprovalItem> out = <PendingApprovalItem>[];
-      for (final MapEntry<String, SessionRequest> entry in pending.entries) {
-        if (_handledApprovalIds.contains(entry.key)) {
+
+      final Map<String, ProposalData> pendingProposals = wc
+          .getPendingSessionProposals();
+      for (final MapEntry<String, ProposalData> entry
+          in pendingProposals.entries) {
+        final String itemId = 'proposal_${entry.key}';
+        if (_handledApprovalIds.contains(itemId)) {
           continue;
         }
-        final SessionRequest req = entry.value;
-        final SessionData? session = sessions[req.topic];
-        final String peerName = session?.peer.metadata.name ?? 'Web app';
-        final String method = req.method;
+        final ProposalData proposal = entry.value;
+        final String peerName = proposal.proposer.metadata.name.trim().isEmpty
+            ? context.l10n.webApp
+            : proposal.proposer.metadata.name.trim();
+        final String peerUrl = proposal.proposer.metadata.url.trim();
         out.add(
           PendingApprovalItem(
-            id: entry.key,
+            id: itemId,
             source: peerName,
-            description: method,
-            onApprove: () async {
-              widget.onClose();
-              widget.onOpenAppsSettings?.call();
-            },
-            onDecline: () async {
-              try {
-                await wc.getWeb3Wallet().respondSessionRequest(
-                  topic: req.topic,
-                  response: JsonRpcResponse<dynamic>(
-                    id: req.id,
-                    error: const JsonRpcError(
-                      code: 4001,
-                      message: 'User rejected request',
-                    ),
-                  ),
-                );
-              } on Object {
-                // Ignore if already expired.
-              }
-            },
+            description: peerUrl.isNotEmpty
+                ? peerUrl
+                : context.l10n.walletConnect,
+            onApprove: () => wc.reviewPendingSessionProposal(entry.key),
+            onDecline: () => wc.declinePendingSessionProposal(entry.key),
           ),
         );
+      }
+
+      final Map<String, SessionRequest> pendingRequests = wc
+          .getPendingSessionRequests();
+      if (pendingRequests.isNotEmpty) {
+        final Map<String, SessionData> sessions = wc.getActiveSessions();
+        for (final MapEntry<String, SessionRequest> entry
+            in pendingRequests.entries) {
+          final String itemId = 'request_${entry.key}';
+          if (_handledApprovalIds.contains(itemId)) {
+            continue;
+          }
+          final SessionRequest req = entry.value;
+          final SessionData? session = sessions[req.topic];
+          final String peerName =
+              (session?.peer.metadata.name ?? '').trim().isEmpty
+              ? context.l10n.webApp
+              : session!.peer.metadata.name.trim();
+          out.add(
+            PendingApprovalItem(
+              id: itemId,
+              source: peerName,
+              description: req.method,
+              onApprove: () => wc.reviewPendingSessionRequest(entry.key),
+              onDecline: () => wc.declinePendingSessionRequest(entry.key),
+            ),
+          );
+        }
       }
       return out;
     } on Object {
@@ -294,7 +314,9 @@ class _DrawerBodyState extends State<_DrawerBody> {
     SyriusThemeTokens tokens,
     List<StoredWalletNotification> items,
   ) {
-    final List<PendingApprovalItem> approvals = _resolvePendingApprovals();
+    final List<PendingApprovalItem> approvals = _resolvePendingApprovals(
+      context,
+    );
     if (items.isEmpty && approvals.isEmpty) {
       return SyriusEmptyState(message: context.l10n.noNotifications);
     }
@@ -429,17 +451,18 @@ class _DrawerBodyState extends State<_DrawerBody> {
     required bool approve,
   }) async {
     setState(() => _busyApprovalIds.add(item.id));
+    bool resolved = false;
     try {
-      if (approve) {
-        await item.onApprove();
-      } else {
-        await item.onDecline();
-      }
+      resolved = approve ? await item.onApprove() : await item.onDecline();
+    } on Object {
+      resolved = false;
     } finally {
       if (mounted) {
         setState(() {
           _busyApprovalIds.remove(item.id);
-          _handledApprovalIds.add(item.id);
+          if (resolved) {
+            _handledApprovalIds.add(item.id);
+          }
         });
       }
     }

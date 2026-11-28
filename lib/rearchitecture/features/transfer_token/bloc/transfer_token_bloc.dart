@@ -63,6 +63,17 @@ class TransferTokenBloc extends Bloc<TransferTokenEvent, TransferTokenState> {
     try {
       emit(const TransferTokenLoading());
 
+      if (!event.token.isMintable && event.isMintable) {
+        emit(
+          TransferTokenFailure(
+            exception: SyriusException(
+              'Mintable cannot be re-enabled once disabled.',
+            ),
+          ),
+        );
+        return;
+      }
+
       final AccountBlockTemplate transactionParams = _zenon.embedded.token
           .updateToken(
             event.token.tokenStandard,

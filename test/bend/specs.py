@@ -4114,7 +4114,7 @@ DART_FAULTS: tuple[DartFault, ...] = (
         new="}) => unixTime > expirationTime;",
         test_file="test/bend_conformance/p2p_htlc_conformance_test.dart",
     ),
-    # accelerator (3 real Dart source faults)
+    # accelerator (4 real Dart source faults)
     DartFault(
         name="accelerator_negative_donation_leg",
         domain="accelerator",
@@ -4141,6 +4141,32 @@ DART_FAULTS: tuple[DartFault, ...] = (
         source_path="lib/rearchitecture/features/accelerator_projects/utils/accelerator_lifecycle_utils.dart",
         old="    project.status == AcceleratorProjectStatus.active &&",
         new="    project.status == AcceleratorProjectStatus.voting &&",
+        test_file="test/bend_conformance/accelerator_conformance_test.dart",
+    ),
+    DartFault(
+        name="accelerator_non_pillar_hides_voting_projects",
+        domain="accelerator",
+        source_path="lib/rearchitecture/features/accelerator_projects/bloc/project_list_bloc.dart",
+        old=(
+            "      List<Project> results = trimmedQuery.isNotEmpty\n"
+            "          ? _filterBySearchKeyword(allProjects, trimmedQuery)\n"
+            "          : List<Project>.from(allProjects);"
+        ),
+        new=(
+            "      List<Project> results = trimmedQuery.isNotEmpty\n"
+            "          ? _filterBySearchKeyword(allProjects, trimmedQuery)\n"
+            "          : List<Project>.from(allProjects);\n"
+            "      if (pillarInfo == null) {\n"
+            "        final List<String> walletAddrs = _walletAddressesProvider();\n"
+            "        results = results\n"
+            "            .where(\n"
+            "              (Project p) =>\n"
+            "                  p.status == AcceleratorProjectStatus.active ||\n"
+            "                  walletAddrs.contains(p.owner.toString()),\n"
+            "            )\n"
+            "            .toList();\n"
+            "      }"
+        ),
         test_file="test/bend_conformance/accelerator_conformance_test.dart",
     ),
 )

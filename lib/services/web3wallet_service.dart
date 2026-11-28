@@ -3772,6 +3772,102 @@ class Web3WalletService extends IWeb3WalletService {
     return _safeGetPendingRequests();
   }
 
+  @override
+  Map<String, ProposalData> getPendingSessionProposals() {
+    if (_wcClient == null) {
+      return const <String, ProposalData>{};
+    }
+    try {
+      return _wcClient!.getPendingSessionProposals();
+    } on Object {
+      return const <String, ProposalData>{};
+    }
+  }
+
+  @override
+  Future<bool> reviewPendingSessionRequest(String requestId) async {
+    if (_wcClient == null || _isDisposed) {
+      return false;
+    }
+    final SessionRequest? req = _safeGetPendingRequests()[requestId];
+    if (req == null) {
+      return true;
+    }
+    await _processSessionRequest(
+      id: req.id,
+      topic: req.topic,
+      chainId: req.chainId,
+      method: req.method,
+      params: req.params,
+      verifyContext: req.verifyContext,
+      sourceLabel: 'notifications drawer',
+    );
+    return !_safeGetPendingRequests().containsKey(requestId);
+  }
+
+  @override
+  Future<bool> declinePendingSessionRequest(String requestId) async {
+    if (_wcClient == null || _isDisposed) {
+      return false;
+    }
+    final SessionRequest? req = _safeGetPendingRequests()[requestId];
+    if (req == null) {
+      return true;
+    }
+    final ReownCoreError rejected = Errors.getSdkError(Errors.USER_REJECTED);
+    final JsonRpcResponse<dynamic> response = JsonRpcResponse<dynamic>(
+      id: req.id,
+      error: JsonRpcError(code: rejected.code, message: rejected.message),
+    );
+    await _deliverSessionResponse(
+      topic: req.topic,
+      requestId: req.id,
+      method: req.method,
+      response: response,
+      sourceLabel: 'notifications drawer decline',
+    );
+    return !_safeGetPendingRequests().containsKey(requestId);
+  }
+
+  @override
+  Future<bool> reviewPendingSessionProposal(String proposalId) async {
+    if (_wcClient == null || _isDisposed) {
+      return false;
+    }
+    final ProposalData? proposal = getPendingSessionProposals()[proposalId];
+    if (proposal == null) {
+      return true;
+    }
+    await _onSessionProposal(SessionProposalEvent(proposal.id, proposal));
+    return !getPendingSessionProposals().containsKey(proposalId);
+  }
+
+  @override
+  Future<bool> declinePendingSessionProposal(String proposalId) async {
+    if (_wcClient == null || _isDisposed) {
+      return false;
+    }
+    final ProposalData? proposal = getPendingSessionProposals()[proposalId];
+    if (proposal == null) {
+      return true;
+    }
+    try {
+      await _wcClient!.rejectSession(
+        id: proposal.id,
+        reason: Errors.getSdkError(Errors.USER_REJECTED).toSignError(),
+      );
+      _approvedProposalIds.add(proposal.id);
+      _reloadStores();
+    } on Object catch (e, s) {
+      _logger.warning(
+        'Failed rejecting WalletConnect proposal ${proposal.id}',
+        e,
+        s,
+      );
+    }
+    return !getPendingSessionProposals().containsKey(proposalId);
+  }
+
   void _subscribeListeners() {
     _wcClient!.core.relayClient.onRelayClientConnect.subscribe(
       _onRelayClientConnect,

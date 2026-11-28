@@ -346,12 +346,6 @@ abstract class AppLocalizations {
   /// **'All donated funds go directly into the Accelerator address'**
   String get allDonatedFundsGoToAccelerator;
 
-  /// No description provided for @allLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'All'**
-  String get allLabel;
-
   /// No description provided for @allWalletDataErasedPermanently.
   ///
   /// In en, this message translates to:
@@ -436,6 +430,12 @@ abstract class AppLocalizations {
   /// **'{count} attempts left'**
   String attemptsLeft(int count);
 
+  /// No description provided for @auto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto'**
+  String get auto;
+
   /// No description provided for @autoEraseLimitChanged.
   ///
   /// In en, this message translates to:
@@ -453,12 +453,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Auto-erase wallet'**
   String get autoEraseWallet;
-
-  /// No description provided for @autoLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Auto'**
-  String get autoLabel;
 
   /// No description provided for @autoLockWallet.
   ///
@@ -622,6 +616,12 @@ abstract class AppLocalizations {
   /// **'Budget'**
   String get budget;
 
+  /// No description provided for @build.
+  ///
+  /// In en, this message translates to:
+  /// **'Build'**
+  String get build;
+
   /// No description provided for @burn.
   ///
   /// In en, this message translates to:
@@ -759,6 +759,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The chain identifier is used in transaction signing to prevent replay attacks'**
   String get chainIdentifierPreventsReplayAttacks;
+
+  /// No description provided for @chainNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain {id}'**
+  String chainNumber(int id);
 
   /// No description provided for @change.
   ///
@@ -1762,11 +1768,35 @@ abstract class AppLocalizations {
   /// **'Not connected, please connect the device and try again.'**
   String get deviceNotConnectedTryAgain;
 
+  /// No description provided for @disableMinting.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable minting'**
+  String get disableMinting;
+
+  /// No description provided for @disableMintingForSymbolPermanent.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabling minting for {symbol} is permanent and cannot be undone. Once disabled, minting cannot be re-enabled on-chain.'**
+  String disableMintingForSymbolPermanent(String symbol);
+
+  /// No description provided for @disableMintingPermanently.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable minting permanently?'**
+  String get disableMintingPermanently;
+
   /// No description provided for @disabled.
   ///
   /// In en, this message translates to:
   /// **'disabled'**
   String get disabled;
+
+  /// No description provided for @disablingMintingCannotBeUndone.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabling minting is permanent and cannot be undone.'**
+  String get disablingMintingCannotBeUndone;
 
   /// No description provided for @disassemble.
   ///
@@ -3190,6 +3220,12 @@ abstract class AppLocalizations {
   /// **'Kept on this computer until they join'**
   String get keptOnThisComputerUntilTheyJoin;
 
+  /// No description provided for @keystoreDoesNotContainRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'This keystore file does not contain a recovery phrase.'**
+  String get keystoreDoesNotContainRecoveryPhrase;
+
   /// No description provided for @labelAlreadyExists.
   ///
   /// In en, this message translates to:
@@ -3561,6 +3597,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Mintable token'**
   String get mintableToken;
+
+  /// No description provided for @mintingDisabledCannotBeReEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Minting is disabled and cannot be re-enabled.'**
+  String get mintingDisabledCannotBeReEnabled;
+
+  /// No description provided for @mintingDisabledForThisToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Minting is disabled for this token.'**
+  String get mintingDisabledForThisToken;
 
   /// No description provided for @minutesAgo.
   ///
@@ -4112,12 +4160,6 @@ abstract class AppLocalizations {
   /// **'Off'**
   String get off;
 
-  /// No description provided for @offLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Off'**
-  String get offLabel;
-
   /// No description provided for @offReceiveEachTransactionByHand.
   ///
   /// In en, this message translates to:
@@ -4148,6 +4190,12 @@ abstract class AppLocalizations {
   /// **'The oldest swap entry will be deleted when a new swap is started.'**
   String get oldestSwapDeletedWhenFull;
 
+  /// No description provided for @on.
+  ///
+  /// In en, this message translates to:
+  /// **'On'**
+  String get on;
+
   /// No description provided for @onByDefaultWalletDeletedAfterLimit.
   ///
   /// In en, this message translates to:
@@ -4159,12 +4207,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'On close'**
   String get onClose;
-
-  /// No description provided for @onLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'On'**
-  String get onLabel;
 
   /// No description provided for @onScreenQrScanner.
   ///
@@ -4201,6 +4243,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'open'**
   String get open;
+
+  /// No description provided for @openDataFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open data folder'**
+  String get openDataFolder;
+
+  /// No description provided for @openReleasePage.
+  ///
+  /// In en, this message translates to:
+  /// **'Open release page'**
+  String get openReleasePage;
+
+  /// No description provided for @openSettingsAppsToConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Settings · Apps to connect to {uri}'**
+  String openSettingsAppsToConnect(String uri);
 
   /// No description provided for @openWallet.
   ///
@@ -6838,6 +6898,12 @@ abstract class AppLocalizations {
   /// **'Unable to verify the deposit creation time.'**
   String get unableToVerifyDepositCreationTime;
 
+  /// No description provided for @unableToVerifySeedPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to verify seed phrase.'**
+  String get unableToVerifySeedPhrase;
+
   /// No description provided for @unavailable.
   ///
   /// In en, this message translates to:
@@ -7300,6 +7366,12 @@ abstract class AppLocalizations {
   /// **'WalletConnect Link'**
   String get walletConnectLink;
 
+  /// No description provided for @walletConnectLinkDetected.
+  ///
+  /// In en, this message translates to:
+  /// **'WalletConnect link detected'**
+  String get walletConnectLinkDetected;
+
   /// No description provided for @walletConnectPairingDescription.
   ///
   /// In en, this message translates to:
@@ -7408,6 +7480,12 @@ abstract class AppLocalizations {
   /// **'Wallets on this computer'**
   String get walletsOnThisComputer;
 
+  /// No description provided for @webApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Web app'**
+  String get webApp;
+
   /// No description provided for @webApps.
   ///
   /// In en, this message translates to:
@@ -7444,6 +7522,12 @@ abstract class AppLocalizations {
   /// **'What changed'**
   String get whatChanged;
 
+  /// No description provided for @whereTheTokenIsDescribed.
+  ///
+  /// In en, this message translates to:
+  /// **'Where the token is described.'**
+  String get whereTheTokenIsDescribed;
+
   /// No description provided for @willSecurelyStoreSeedVault.
   ///
   /// In en, this message translates to:
@@ -7461,6 +7545,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Withdraw QSR'**
   String get withdrawQsr;
+
+  /// No description provided for @wordDoesNotMatchTryAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'That word does not match. Try again.'**
+  String get wordDoesNotMatchTryAgain;
 
   /// No description provided for @wordNumber.
   ///

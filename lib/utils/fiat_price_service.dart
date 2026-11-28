@@ -46,9 +46,18 @@ class FiatPriceService extends ChangeNotifier {
   }) : _fetcher = fetcher ?? _defaultCoinGeckoFetcher,
        _now = now ?? DateTime.now;
 
+  /// Exact CoinGecko ID for Zenon Network (ZNN).
+  ///
+  /// Ambiguous IDs (`zenon`, `quasar`, `quasar-2`) are intentionally NOT
+  /// queried because `quasar-2` maps to Cosmos Quasar rather than Zenon QSR;
+  /// returning `null` for QSR is preferable to displaying an unrelated coin's
+  /// price.
+  static const String kCoinGeckoZnnId = 'zenon-2';
+
   static const String _kCoinGeckoEndpoint =
       'https://api.coingecko.com/api/v3/simple/price'
-      '?ids=zenon-2,zenon,quasar-2,quasar&vs_currencies=usd';
+      '?ids=$kCoinGeckoZnnId&vs_currencies=usd';
+  static const Duration _kDefaultRequestTimeout = Duration(seconds: 10);
   static final NumberFormat _usdStandardFormat = NumberFormat('#,##0.00');
   static final NumberFormat _usdSubDollarFormat = NumberFormat('#,##0.0000');
 
@@ -76,6 +85,13 @@ class FiatPriceService extends ChangeNotifier {
 
   /// Whether at least one cached coin price is available.
   bool get hasPrices => _snapshot?.hasAnyPrice ?? false;
+
+  /// Whether background price polling is currently active.
+  bool get isPolling => _pollTimer != null;
+
+  /// Number of mounted UI consumers requesting active price polling.
+  @visibleForTesting
+  int get activeConsumerCount => _activeConsumers;
 
   /// Increments the on-screen consumer count and starts 60 s polling when the
   /// first consumer attaches.
@@ -284,39 +300,42 @@ class FiatPriceService extends ChangeNotifier {
     super.dispose();
   }
 
-  static Future<FiatPriceSnapshot?> _defaultCoinGeckoFetcher() async {
-    final HttpClient client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
+  static Future<FiatPriceSnapshot?> _defaultCoinGeckoFetcher() =>
+      fetchFromUri(Uri.parse(_kCoinGeckoEndpoint));
+
+  /// Fetches and parses a CoinGecko simple-price JSON response from [uri] with
+  /// bounded connect, header, and body-read timeouts.
+  @visibleForTesting
+  static Future<FiatPriceSnapshot?> fetchFromUri(
+    Uri uri, {
+    Duration timeout = _kDefaultRequestTimeout,
+  }) async {
+    final HttpClient client = HttpClient()..connectionTimeout = timeout;
     try {
-      final HttpClientRequest request = await client.getUrl(
-        Uri.parse(_kCoinGeckoEndpoint),
-      );
+      final HttpClientRequest request = await client
+          .getUrl(uri)
+          .timeout(timeout);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final HttpClientResponse response = await request.close().timeout(
-        const Duration(seconds: 10),
+        timeout,
       );
       if (response.statusCode != HttpStatus.ok) {
         return null;
       }
-      final String body = await response.transform(utf8.decoder).join();
+      final String body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(timeout);
       final dynamic decoded = jsonDecode(body);
       if (decoded is! Map<String, dynamic>) {
         return null;
       }
-      final double? znn = _extractUsd(decoded, const <String>[
-        'zenon-2',
-        'zenon',
-      ]);
-      final double? qsr = _extractUsd(decoded, const <String>[
-        'quasar-2',
-        'quasar',
-      ]);
-      if (znn == null && qsr == null) {
+      final double? znn = _extractUsd(decoded, kCoinGeckoZnnId);
+      if (znn == null) {
         return null;
       }
       return FiatPriceSnapshot(
         znnUsd: znn,
-        qsrUsd: qsr,
         updatedAt: DateTime.now(),
       );
     } finally {
@@ -324,14 +343,12 @@ class FiatPriceService extends ChangeNotifier {
     }
   }
 
-  static double? _extractUsd(Map<String, dynamic> map, List<String> keys) {
-    for (final String key in keys) {
-      final dynamic entry = map[key];
-      if (entry is Map && entry['usd'] is num) {
-        final double val = (entry['usd'] as num).toDouble();
-        if (val.isFinite && val >= 0) {
-          return val;
-        }
+  static double? _extractUsd(Map<String, dynamic> map, String coinId) {
+    final dynamic entry = map[coinId];
+    if (entry is Map && entry['usd'] is num) {
+      final double val = (entry['usd'] as num).toDouble();
+      if (val.isFinite && val >= 0) {
+        return val;
       }
     }
     return null;

@@ -157,9 +157,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'All donated funds go directly into the Accelerator address';
 
   @override
-  String get allLabel => 'All';
-
-  @override
   String get allWalletDataErasedPermanently =>
       'All your wallet data will be erased permanently. Make sure you have a backup of your mnemonic or Seed Vault & Seed Vault Key before you proceed with erasing the wallet';
 
@@ -208,6 +205,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get auto => 'Auto';
+
+  @override
   String get autoEraseLimitChanged =>
       'Auto-erase attempts limit successfully changed';
 
@@ -218,9 +218,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get autoEraseWallet => 'Auto-erase wallet';
-
-  @override
-  String get autoLabel => 'Auto';
 
   @override
   String get autoLockWallet => 'Auto-lock wallet';
@@ -319,6 +316,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get budget => 'Budget';
 
   @override
+  String get build => 'Build';
+
+  @override
   String get burn => 'Burn';
 
   @override
@@ -413,6 +413,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get chainIdentifierPreventsReplayAttacks =>
       'The chain identifier is used in transaction signing to prevent replay attacks';
+
+  @override
+  String chainNumber(int id) {
+    return 'Chain $id';
+  }
 
   @override
   String get change => 'Change';
@@ -1014,7 +1019,22 @@ class AppLocalizationsEn extends AppLocalizations {
       'Not connected, please connect the device and try again.';
 
   @override
+  String get disableMinting => 'Disable minting';
+
+  @override
+  String disableMintingForSymbolPermanent(String symbol) {
+    return 'Disabling minting for $symbol is permanent and cannot be undone. Once disabled, minting cannot be re-enabled on-chain.';
+  }
+
+  @override
+  String get disableMintingPermanently => 'Disable minting permanently?';
+
+  @override
   String get disabled => 'disabled';
+
+  @override
+  String get disablingMintingCannotBeUndone =>
+      'Disabling minting is permanent and cannot be undone.';
 
   @override
   String get disassemble => 'DISASSEMBLE';
@@ -1869,6 +1889,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Kept on this computer until they join';
 
   @override
+  String get keystoreDoesNotContainRecoveryPhrase =>
+      'This keystore file does not contain a recovery phrase.';
+
+  @override
   String get labelAlreadyExists => 'Label already exists';
 
   @override
@@ -2090,6 +2114,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get mintableToken => 'Mintable token';
+
+  @override
+  String get mintingDisabledCannotBeReEnabled =>
+      'Minting is disabled and cannot be re-enabled.';
+
+  @override
+  String get mintingDisabledForThisToken =>
+      'Minting is disabled for this token.';
 
   @override
   String minutesAgo(int count) {
@@ -2418,9 +2450,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get off => 'Off';
 
   @override
-  String get offLabel => 'Off';
-
-  @override
   String get offReceiveEachTransactionByHand =>
       'Off: receive each transaction by hand';
 
@@ -2438,14 +2467,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'The oldest swap entry will be deleted when a new swap is started.';
 
   @override
+  String get on => 'On';
+
+  @override
   String get onByDefaultWalletDeletedAfterLimit =>
       'On by default. The wallet file is deleted after the limit. Back up the seed first.';
 
   @override
   String get onClose => 'On close';
-
-  @override
-  String get onLabel => 'On';
 
   @override
   String get onScreenQrScanner => 'On-screen QR Scanner';
@@ -2466,6 +2495,17 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get open => 'open';
+
+  @override
+  String get openDataFolder => 'Open data folder';
+
+  @override
+  String get openReleasePage => 'Open release page';
+
+  @override
+  String openSettingsAppsToConnect(String uri) {
+    return 'Open Settings · Apps to connect to $uri';
+  }
 
   @override
   String get openWallet => 'Open wallet';
@@ -4004,6 +4044,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Unable to verify the deposit creation time.';
 
   @override
+  String get unableToVerifySeedPhrase => 'Unable to verify seed phrase.';
+
+  @override
   String get unavailable => 'Unavailable';
 
   @override
@@ -4269,6 +4312,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get walletConnectLink => 'WalletConnect Link';
 
   @override
+  String get walletConnectLinkDetected => 'WalletConnect link detected';
+
+  @override
   String get walletConnectPairingDescription =>
       'A pairing refers to the initial process of establishing a secure connection between a wallet and the dApp. Once the pairing is complete, a session is established, which allows the dApp to communicate with the wallet securely over the Internet';
 
@@ -4331,6 +4377,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get walletsOnThisComputer => 'Wallets on this computer';
 
   @override
+  String get webApp => 'Web app';
+
+  @override
   String get webApps => 'Web apps';
 
   @override
@@ -4349,6 +4398,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get whatChanged => 'What changed';
 
   @override
+  String get whereTheTokenIsDescribed => 'Where the token is described.';
+
+  @override
   String get willSecurelyStoreSeedVault =>
       'I will securely store the Seed Vault & Seed Vault Key';
 
@@ -4357,6 +4409,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get withdrawQsr => 'Withdraw QSR';
+
+  @override
+  String get wordDoesNotMatchTryAgain => 'That word does not match. Try again.';
 
   @override
   String wordNumber(int number) {

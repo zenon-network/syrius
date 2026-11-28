@@ -284,9 +284,20 @@ class _ViewState extends State<_View> {
         return;
       }
 
-      mnemonic = await walletFile.access<String>(
-        (Wallet wallet) => Future<String>.value((wallet as KeyStore).mnemonic!),
+      mnemonic = await walletFile.access<String?>(
+        (Wallet wallet) => Future<String?>.value((wallet as KeyStore).mnemonic),
       );
+      if (mnemonic == null || mnemonic.trim().isEmpty) {
+        if (!context.mounted) {
+          return;
+        }
+        setState(() {
+          _isExtractingMnemonic = false;
+          _passwordErrorText =
+              context.l10n.keystoreDoesNotContainRecoveryPhrase;
+        });
+        return;
+      }
     } on Object catch (error) {
       if (!mounted) {
         return;

@@ -51,7 +51,6 @@ class CreateKeyStoreScreen extends StatelessWidget {
 
     return BlocProvider<KeyStoreFileBloc>(
       create: (_) {
-        _ensureDefaultNodeSynchronously();
         return KeyStoreFileBloc()..add(
           KeyStoreFileCreateRequested(
             mnemonic: _seed,
@@ -62,16 +61,6 @@ class CreateKeyStoreScreen extends StatelessWidget {
       },
       child: view,
     );
-  }
-
-  static void _ensureDefaultNodeSynchronously() {
-    kCurrentNode ??= kEmbeddedNode;
-    try {
-      if (sharedPrefsService != null &&
-          sharedPrefsService!.get(kSelectedNodeKey) == null) {
-        unawaited(sharedPrefsService!.put(kSelectedNodeKey, kEmbeddedNode));
-      }
-    } on Object catch (_) {}
   }
 }
 

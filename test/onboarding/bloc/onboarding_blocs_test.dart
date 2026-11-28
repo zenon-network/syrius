@@ -132,6 +132,72 @@ void main() {
     );
 
     blocTest<KeyStoreFileBloc, KeyStoreFileState>(
+      'rejects invalid (.hidden, .., .tmp.) and duplicate wallet names before '
+      'writing (C1)',
+      build: () {
+        bool creatorCalled = false;
+        return KeyStoreFileBloc(
+            createNamedKeyStoreWalletFile:
+                (String mnemonic, String password, {String? name}) async {
+                  creatorCalled = true;
+                },
+            walletNameExists: (String name) async =>
+                name.toLowerCase() == 'main',
+            initWalletAfterDecryption: (_) async {},
+            getWalletFile: () => walletFile,
+          )
+          ..stream.listen((_) {
+            expect(creatorCalled, isFalse);
+          });
+      },
+      act: (KeyStoreFileBloc bloc) async {
+        bloc.add(
+          const KeyStoreFileCreateRequested(
+            mnemonic: 'seed words',
+            password: 'StrongPass1!',
+            walletName: '.hidden',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(
+          const KeyStoreFileCreateRequested(
+            mnemonic: 'seed words',
+            password: 'StrongPass1!',
+            walletName: 'wallet.tmp.1',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(
+          const KeyStoreFileCreateRequested(
+            mnemonic: 'seed words',
+            password: 'StrongPass1!',
+            walletName: 'MAIN',
+          ),
+        );
+      },
+      expect: () => <Matcher>[
+        isA<KeyStoreFileLoading>(),
+        isA<KeyStoreFileFailure>().having(
+          (KeyStoreFileFailure s) => s.error.toString(),
+          'error',
+          contains('invalid characters'),
+        ),
+        isA<KeyStoreFileLoading>(),
+        isA<KeyStoreFileFailure>().having(
+          (KeyStoreFileFailure s) => s.error.toString(),
+          'error',
+          contains('invalid characters'),
+        ),
+        isA<KeyStoreFileLoading>(),
+        isA<KeyStoreFileFailure>().having(
+          (KeyStoreFileFailure s) => s.error.toString(),
+          'error',
+          contains('already exists'),
+        ),
+      ],
+    );
+
+    blocTest<KeyStoreFileBloc, KeyStoreFileState>(
       'emits [loading, failure] when wallet file is not a KeyStoreWalletFile',
       build: () => KeyStoreFileBloc(
         createKeyStoreWalletFile: (_, _) async {},

@@ -412,5 +412,97 @@ void main() {
       expect(kWalletPath, isNull);
       expect(File(tempWalletPath).existsSync(), isFalse);
     });
+
+    blocTest<SplashBloc, SplashState>(
+      'resetWallet in multi-wallet setup removes only the active wallet, '
+      'preserves shared boxes, selects a remaining wallet, and routes to Lock '
+      '(SplashDestination.home) (M2)',
+      setUp: () {
+        walletPath = '/tmp/wallets/WalletA';
+        selectedNode = kEmbeddedNode;
+      },
+      build: () => SplashBloc(
+        setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
+        clearLastNotification: () async => callLog.add('clearLastNotification'),
+        stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
+        clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
+        closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
+        closeHive: () async => callLog.add('closeHive'),
+        deleteCacheBox: (String boxName) async =>
+            callLog.add('deleteCacheBox:$boxName'),
+        deleteWeb3Cache: () async => callLog.add('deleteWeb3Cache'),
+        deleteHtlcDatabase: () async => callLog.add('deleteHtlcDatabase'),
+        deleteLegacyHtlcBoxes: () async => callLog.add('deleteLegacyHtlcBoxes'),
+        deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
+        closeAndDeleteWalletFile: () async {
+          callLog.add('closeAndDeleteWalletFile');
+          walletPath = null;
+        },
+        discoverRemainingWallets: (String deleting) async {
+          expect(deleting, '/tmp/wallets/WalletA');
+          return const <WalletFileMetadata>[
+            WalletFileMetadata(
+              walletPath: '/tmp/wallets/WalletB',
+              displayName: 'WalletB',
+              walletType: keyStoreWalletType,
+              baseAddress: 'z1qzmzssx28dc0fmvlca05hyxk2kgkgu7n0cj8pl',
+            ),
+          ];
+        },
+        peekWalletBaseAddress: (String p) async {
+          expect(p, '/tmp/wallets/WalletA');
+          return 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+        },
+        deleteSingleWalletHtlcDatabase: (String baseAddr) async =>
+            callLog.add('deleteSingleWalletHtlcDatabase:$baseAddr'),
+        deleteSingleWalletAddresses: (String baseAddr) async =>
+            callLog.add('deleteSingleWalletAddresses:$baseAddr'),
+        clearSingleWalletFailedAttempts: (String p) async =>
+            callLog.add('clearSingleWalletFailedAttempts:$p'),
+        selectRemainingWallet: (String nextPath) async {
+          callLog.add('selectRemainingWallet:$nextPath');
+          walletPath = nextPath;
+        },
+        getWalletPath: () => walletPath,
+        getSelectedNode: () => selectedNode,
+        exitApp: () => callLog.add('exitApp'),
+      ),
+      act: (SplashBloc bloc) => bloc.add(
+        SplashStarted(
+          flow: SplashFlow.resetWallet,
+          initApp: () async => callLog.add('initApp'),
+        ),
+      ),
+      expect: () => const <SplashState>[
+        SplashInProgress(),
+        SplashNavigateTo(SplashDestination.home),
+      ],
+      verify: (_) {
+        const String addrA = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+        expect(walletPath, '/tmp/wallets/WalletB');
+        expect(callLog, <String>[
+          'setWalletInitIncomplete',
+          'clearLastNotification',
+          'stopWebSocketClient',
+          'clearAutoReceivePool',
+          'stopHtlcSwapSync',
+          'closeHtlcSwapStorage',
+          'closeAndDeleteWalletFile',
+          'deleteSingleWalletHtlcDatabase:$addrA',
+          'deleteSingleWalletAddresses:$addrA',
+          'clearSingleWalletFailedAttempts:/tmp/wallets/WalletA',
+          'selectRemainingWallet:/tmp/wallets/WalletB',
+          'initApp',
+        ]);
+        expect(callLog, isNot(contains('deleteKeyStoreBox')));
+        expect(callLog, isNot(contains('deleteHtlcDatabase')));
+        expect(
+          callLog,
+          isNot(contains('deleteCacheBox:$kRecipientAddressBox')),
+        );
+        expect(callLog, isNot(contains('deleteCacheBox:$kSharedPrefsBox')));
+      },
+    );
   });
 }

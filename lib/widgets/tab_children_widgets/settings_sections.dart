@@ -1,19 +1,19 @@
 part of 'settings_tab_child.dart';
 
-String _formatRelativeAge(int timestampMs) {
+String _formatRelativeAge(BuildContext context, int timestampMs) {
   final Duration diff = DateTime.now().difference(
     DateTime.fromMillisecondsSinceEpoch(timestampMs),
   );
   if (diff.isNegative || diff.inMinutes < 1) {
-    return '1 min';
+    return context.l10n.minutesCount(1);
   }
   if (diff.inMinutes < 60) {
-    return '${diff.inMinutes} min';
+    return context.l10n.minutesCount(diff.inMinutes);
   }
   if (diff.inHours < 24) {
-    return '${diff.inHours} h';
+    return context.l10n.hoursCount(diff.inHours);
   }
-  return '${diff.inDays} d';
+  return context.l10n.daysShortCount(diff.inDays);
 }
 
 /// Shared collapsible card section used across Settings panes.
@@ -70,35 +70,57 @@ class _SettingsCollapsibleCardState extends State<_SettingsCollapsibleCard> {
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
               child: Row(
                 children: <Widget>[
-                  Text(
-                    widget.title,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: tokens.textPrimary,
+                  Flexible(
+                    flex: 3,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            widget.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (widget.count != null) ...<Widget>[
+                          const SizedBox(width: 8),
+                          Text(
+                            '${widget.count}',
+                            style: tokens.monoStyle(
+                              fontSize: 12.5,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  if (widget.count != null) ...<Widget>[
-                    const SizedBox(width: 8),
-                    Text(
-                      '${widget.count}',
-                      style: tokens.monoStyle(
-                        fontSize: 12.5,
-                        color: tokens.textMuted,
-                      ),
-                    ),
-                  ],
-                  const Spacer(),
                   if (widget.trailingSummary != null) ...<Widget>[
-                    Text(
-                      widget.trailingSummary!,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: widget.trailingSummaryColor ?? tokens.textMuted,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          widget.trailingSummary!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color:
+                                widget.trailingSummaryColor ?? tokens.textMuted,
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
-                  ],
+                  ] else
+                    const Spacer(),
                   Icon(
                     expanded
                         ? Icons.keyboard_arrow_down
@@ -469,113 +491,129 @@ class _AddressesSettingsPane extends StatelessWidget {
                           SettingsAddressesDefaultChanged(address: addr),
                         );
                       },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 11,
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            SyriusRadioDot(selected: selected),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Row(
+                      child: LayoutBuilder(
+                        builder: (BuildContext context, BoxConstraints box) {
+                          final bool compact = box.maxWidth < 600;
+                          final double balWidth = compact ? 84 : 120;
+                          final double balGap = compact ? 8 : 16;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 11,
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                SyriusRadioDot(selected: selected),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: <Widget>[
-                                      Flexible(
-                                        child: Text(
-                                          label,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w500,
-                                            color: tokens.textPrimary,
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: <Widget>[
+                                          Text(
+                                            label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w500,
+                                              color: tokens.textPrimary,
+                                            ),
                                           ),
+                                          if (hasCustomLabel)
+                                            Text(
+                                              defaultName,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: tokens.textMuted,
+                                              ),
+                                            ),
+                                          if (selected)
+                                            SyriusStatusBadge(
+                                              label: context.l10n.selected,
+                                              tone: SyriusBadgeTone.success,
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        addr,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: tokens.monoStyle(
+                                          fontSize: 11.5,
+                                          color: tokens.textMuted,
                                         ),
                                       ),
-                                      if (hasCustomLabel) ...<Widget>[
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          defaultName,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: tokens.textMuted,
-                                          ),
-                                        ),
-                                      ],
-                                      if (selected) ...<Widget>[
-                                        const SizedBox(width: 8),
-                                        SyriusStatusBadge(
-                                          label: context.l10n.selected,
-                                          tone: SyriusBadgeTone.success,
-                                        ),
-                                      ],
                                     ],
                                   ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    addr,
+                                ),
+                                SizedBox(width: balGap),
+                                SizedBox(
+                                  width: balWidth,
+                                  child: Text(
+                                    '$znnVal ${kZnnCoin.symbol}',
+                                    maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.right,
                                     style: tokens.monoStyle(
-                                      fontSize: 11.5,
-                                      color: tokens.textMuted,
+                                      fontWeight: FontWeight.w500,
+                                      color: tokens.textPrimary,
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 16),
-                            SizedBox(
-                              width: 120,
-                              child: Text(
-                                '$znnVal ${kZnnCoin.symbol}',
-                                textAlign: TextAlign.right,
-                                style: tokens.monoStyle(
-                                  fontWeight: FontWeight.w500,
-                                  color: tokens.textPrimary,
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 16),
-                            SizedBox(
-                              width: 120,
-                              child: Text(
-                                '$qsrVal ${kQsrCoin.symbol}',
-                                textAlign: TextAlign.right,
-                                style: tokens.monoStyle(
-                                  color: tokens.textSecondary,
+                                SizedBox(width: balGap),
+                                SizedBox(
+                                  width: balWidth,
+                                  child: Text(
+                                    '$qsrVal ${kQsrCoin.symbol}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.right,
+                                    style: tokens.monoStyle(
+                                      color: tokens.textSecondary,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            IconButton(
-                              tooltip: context.l10n.edit,
-                              iconSize: 15,
-                              splashRadius: 16,
-                              color: tokens.textMuted,
-                              onPressed: () => unawaited(
-                                _showEditLabelDialog(
-                                  context,
-                                  address: addr,
-                                  currentLabel: label,
-                                  existingLabels: state.addressLabels,
+                                SizedBox(width: compact ? 4 : 12),
+                                IconButton(
+                                  tooltip: context.l10n.edit,
+                                  iconSize: 15,
+                                  splashRadius: 16,
+                                  color: tokens.textMuted,
+                                  onPressed: () => unawaited(
+                                    _showEditLabelDialog(
+                                      context,
+                                      address: addr,
+                                      currentLabel: label,
+                                      existingLabels: state.addressLabels,
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.edit_outlined),
                                 ),
-                              ),
-                              icon: const Icon(Icons.edit_outlined),
+                                IconButton(
+                                  tooltip: context.l10n.copyAddress,
+                                  iconSize: 15,
+                                  splashRadius: 16,
+                                  color: tokens.textMuted,
+                                  onPressed: () =>
+                                      ClipboardUtils.copyToClipboard(
+                                        addr,
+                                        context,
+                                      ),
+                                  icon: const Icon(Icons.copy_rounded),
+                                ),
+                              ],
                             ),
-                            IconButton(
-                              tooltip: context.l10n.copyAddress,
-                              iconSize: 15,
-                              splashRadius: 16,
-                              color: tokens.textMuted,
-                              onPressed: () =>
-                                  ClipboardUtils.copyToClipboard(addr, context),
-                              icon: const Icon(Icons.copy_rounded),
-                            ),
-                          ],
-                        ),
+                          );
+                        },
                       ),
                     );
                   },
@@ -650,7 +688,9 @@ class _AddressesSettingsPane extends StatelessWidget {
                     .elementAt(index);
                 final int? lastUsedMs = uiPrefs.lastUsedTimestampFor(entry.key);
                 final String lastUsedText = lastUsedMs != null
-                    ? context.l10n.lastSentAgo(_formatRelativeAge(lastUsedMs))
+                    ? context.l10n.lastSentAgo(
+                        _formatRelativeAge(context, lastUsedMs),
+                      )
                     : '—';
                 return Padding(
                   padding: const EdgeInsets.symmetric(
@@ -882,6 +922,9 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
 
   void _triggerProbes(List<String> nodes) {
     _lastProbedNodes = List<String>.from(nodes);
+    if (WidgetsBinding.instance is! WidgetsFlutterBinding) {
+      return;
+    }
     final int gen = ++_probeGeneration;
     for (final String node in nodes) {
       unawaited(_probeSingleNode(node, gen));
@@ -1238,6 +1281,9 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                 context,
                 tokens,
                 bloc: bloc,
+                isUsingEmbeddedNode:
+                    nodeState.confirmedNode == kEmbeddedNode &&
+                    !isNodeDisconnected,
                 releaseUpdates: releaseUpdates,
               ),
               const SizedBox(height: 12),
@@ -1430,7 +1476,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                 ),
                 const SizedBox(width: 14),
                 Text(
-                  'Chain ${nodeState.clientChainId}',
+                  context.l10n.chainNumber(nodeState.clientChainId),
                   style: tokens.monoStyle(
                     fontSize: 11.5,
                     color: tokens.textSecondary,
@@ -1558,7 +1604,9 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
             SizedBox(
               width: 78,
               child: Text(
-                reportedChainId != null ? 'Chain $reportedChainId' : '—',
+                reportedChainId != null
+                    ? context.l10n.chainNumber(reportedChainId)
+                    : '—',
                 style: tokens.monoStyle(
                   fontSize: 12,
                   color: chainMismatch ? tokens.warning : tokens.textSecondary,
@@ -1647,11 +1695,13 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     BuildContext context,
     SyriusThemeTokens tokens, {
     required NodeManagementBloc bloc,
+    required bool isUsingEmbeddedNode,
     required ReleaseUpdateService? releaseUpdates,
   }) {
     return BlocBuilder<AboutBloc, AboutState>(
       builder: (_, AboutState aboutState) {
-        final String? detectedVer = aboutState is AboutPopulated
+        final String? detectedVer =
+            isUsingEmbeddedNode && aboutState is AboutPopulated
             ? aboutState.nodeInfo.processInfo?.version
             : null;
         if (detectedVer != null &&
@@ -1843,7 +1893,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                               runSpacing: 8,
                               children: <Widget>[
                                 SyriusGradientButton(
-                                  label: context.l10n.installRestartNode,
+                                  label: context.l10n.openReleasePage,
                                   height: 32,
                                   fontSize: 12.5,
                                   padding: const EdgeInsets.symmetric(
@@ -1862,7 +1912,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                                   ),
                                 ),
                                 SyriusGhostButton(
-                                  label: context.l10n.installFromFile,
+                                  label: context.l10n.openDataFolder,
                                   onPressed: () =>
                                       unawaited(OpenFilex.open(dataPath)),
                                 ),
@@ -1952,7 +2002,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                       ),
               ),
               SyriusPillButton(
-                label: 'Chain 1',
+                label: context.l10n.chainNumber(1),
                 compact: true,
                 highlighted: nodeState.clientChainId == 1,
                 onPressed:
@@ -1962,7 +2012,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                     : () => _applyChainId(context, bloc, nodeState, 1),
               ),
               SyriusPillButton(
-                label: 'Chain 3',
+                label: context.l10n.chainNumber(3),
                 compact: true,
                 highlighted: nodeState.clientChainId == 3,
                 onPressed:
@@ -2231,31 +2281,46 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
     super.dispose();
   }
 
-  int _nearestLockPreset(int minutes) {
-    if (minutes <= 0) {
-      return 0;
+  List<SyriusSegmentOption<int>> _buildLockOptions(
+    BuildContext context,
+    int activeMinutes,
+  ) {
+    final int normalized = activeMinutes <= 0 ? 0 : activeMinutes;
+    final List<int> positiveValues = <int>[5, 15, 60];
+    if (normalized > 0 && !positiveValues.contains(normalized)) {
+      positiveValues
+        ..add(normalized)
+        ..sort();
     }
-    if (minutes <= 7) {
-      return 5;
-    }
-    if (minutes <= 30) {
-      return 15;
-    }
-    return 60;
+    return <SyriusSegmentOption<int>>[
+      for (final int m in positiveValues)
+        SyriusSegmentOption<int>(
+          value: m,
+          label: m % 60 == 0
+              ? context.l10n.hoursCount(m ~/ 60)
+              : context.l10n.minutesCount(m),
+        ),
+      SyriusSegmentOption<int>(value: 0, label: context.l10n.onClose),
+    ];
   }
 
-  int _nearestErasePreset(double attempts) {
-    final int rounded = attempts.round();
-    if (rounded <= 0) {
-      return 0;
+  List<SyriusSegmentOption<int>> _buildEraseOptions(
+    BuildContext context,
+    double activeAttempts,
+  ) {
+    final int rounded = activeAttempts.round();
+    final int normalized = rounded <= 0 ? 0 : rounded;
+    final List<int> positiveValues = <int>[3, 5, 10];
+    if (normalized > 0 && !positiveValues.contains(normalized)) {
+      positiveValues
+        ..add(normalized)
+        ..sort();
     }
-    if (rounded <= 4) {
-      return 3;
-    }
-    if (rounded <= 7) {
-      return 5;
-    }
-    return 10;
+    return <SyriusSegmentOption<int>>[
+      SyriusSegmentOption<int>(value: 0, label: context.l10n.off),
+      for (final int attempts in positiveValues)
+        SyriusSegmentOption<int>(value: attempts, label: '$attempts'),
+    ];
   }
 
   String _biometricsTitle(BuildContext context) {
@@ -2370,7 +2435,9 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                       title: context.l10n.lockAfter,
                       subtitle: context.l10n.ofInactivity,
                       trailing: SyriusSegmentedControl<int>(
-                        selected: _nearestLockPreset(state.autoLockMinutes),
+                        selected: state.autoLockMinutes <= 0
+                            ? 0
+                            : state.autoLockMinutes,
                         enabled: !state.isConfirmingAutoLock,
                         onChanged: (int minutes) {
                           secBloc
@@ -2385,24 +2452,10 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                               ),
                             );
                         },
-                        options: <SyriusSegmentOption<int>>[
-                          const SyriusSegmentOption<int>(
-                            value: 5,
-                            label: '5 min',
-                          ),
-                          const SyriusSegmentOption<int>(
-                            value: 15,
-                            label: '15 min',
-                          ),
-                          const SyriusSegmentOption<int>(
-                            value: 60,
-                            label: '1 h',
-                          ),
-                          SyriusSegmentOption<int>(
-                            value: 0,
-                            label: context.l10n.onClose,
-                          ),
-                        ],
+                        options: _buildLockOptions(
+                          context,
+                          state.autoLockMinutes,
+                        ),
                       ),
                     ),
                     Divider(height: 1, color: tokens.border),
@@ -2419,7 +2472,9 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                       title: context.l10n.removeWalletAfterWrongPasswords,
                       subtitle: context.l10n.onByDefaultWalletDeletedAfterLimit,
                       trailing: SyriusSegmentedControl<int>(
-                        selected: _nearestErasePreset(state.autoEraseAttempts),
+                        selected: state.autoEraseAttempts.round() <= 0
+                            ? 0
+                            : state.autoEraseAttempts.round(),
                         enabled: !state.isConfirmingAutoErase,
                         onChanged: (int attempts) {
                           final double val = attempts.toDouble();
@@ -2442,18 +2497,10 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                               ),
                             );
                         },
-                        options: <SyriusSegmentOption<int>>[
-                          SyriusSegmentOption<int>(
-                            value: 0,
-                            label: context.l10n.off,
-                          ),
-                          const SyriusSegmentOption<int>(value: 3, label: '3'),
-                          const SyriusSegmentOption<int>(value: 5, label: '5'),
-                          const SyriusSegmentOption<int>(
-                            value: 10,
-                            label: '10',
-                          ),
-                        ],
+                        options: _buildEraseOptions(
+                          context,
+                          state.autoEraseAttempts,
+                        ),
                       ),
                     ),
                     Divider(height: 1, color: tokens.border),
@@ -3076,6 +3123,7 @@ class _WalletSettingsPane extends StatefulWidget {
 
 class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
   List<WalletFileMetadata> _wallets = const <WalletFileMetadata>[];
+  bool _isAddingWallet = false;
 
   @override
   void initState() {
@@ -3109,48 +3157,103 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
     WalletFileMetadata meta,
   ) async {
     final String errorTitle = context.l10n.errorRemovingWalletFile;
-    final bool? confirmed = await showSyriusBlurredDialog<bool>(
+    String? verifiedBaseAddress = meta.baseAddress;
+    final bool confirmed = await showSyriusPasswordConfirmDialog(
       context: context,
-      maxWidth: 420,
-      builder: (BuildContext ctx) {
-        final SyriusThemeTokens tokens = ctx.syriusTheme;
-        return SyriusModalShell(
-          title: ctx.l10n.removeName(meta.displayName),
-          leadingIcon: Icons.warning_amber_rounded,
-          leadingIconColor: tokens.error,
-          actions: <Widget>[
-            SyriusPillButton(
-              label: ctx.l10n.cancel,
-              onPressed: () => Navigator.of(ctx).pop(false),
-            ),
-            SyriusPillButton(
-              label: ctx.l10n.removeWallet,
-              destructive: true,
-              onPressed: () => Navigator.of(ctx).pop(true),
-            ),
-          ],
-          child: Text(
-            ctx.l10n.deletesEncryptedWalletFileFromComputer,
-            style: TextStyle(
-              fontSize: 13,
-              color: tokens.textSecondary,
-              height: 1.45,
-            ),
-          ),
-        );
+      title: context.l10n.removeName(meta.displayName),
+      description: context.l10n.deletesEncryptedWalletFileFromComputer,
+      confirmLabel: context.l10n.removeWallet,
+      passwordHint: context.l10n.password,
+      wrongPasswordText: context.l10n.incorrectPassword,
+      verifyPassword: (String password) async {
+        WalletFile? decrypted;
+        try {
+          decrypted = await WalletUtils.decryptWalletFile(
+            meta.walletPath,
+            password,
+          );
+          if ((verifiedBaseAddress == null || verifiedBaseAddress!.isEmpty) &&
+              !decrypted.isHardwareWallet) {
+            try {
+              verifiedBaseAddress = await decrypted.access<String>(
+                (Wallet wallet) async =>
+                    (await (await wallet.getAccount()).getAddress()).toString(),
+              );
+            } on Object catch (_) {}
+          }
+          return true;
+        } on Object catch (_) {
+          return false;
+        } finally {
+          if (decrypted != null) {
+            try {
+              await decrypted.close();
+            } on Object catch (_) {}
+          }
+        }
       },
     );
-    if (confirmed != true) {
+    if (!confirmed) {
       return;
     }
     try {
+      final String? baseAddress =
+          verifiedBaseAddress ??
+          (await WalletFile.peekMetadata(meta.walletPath))?.baseAddress;
       final File file = File(meta.walletPath);
       if (file.existsSync()) {
         await file.delete();
       }
+      await WalletUtils.cleanupRemovedWalletData(
+        meta.walletPath,
+        baseAddress: baseAddress,
+      );
       await _refreshWallets();
     } on Object catch (e) {
       await NotificationUtils.sendNotificationError(e, errorTitle);
+    }
+  }
+
+  Future<void> _onAddWalletPressed(BuildContext context) async {
+    if (_isAddingWallet) {
+      return;
+    }
+    final NavigatorState nav = Navigator.of(context, rootNavigator: true);
+    setState(() => _isAddingWallet = true);
+    try {
+      await InitUtils.teardownWalletSession();
+      if (!mounted) {
+        return;
+      }
+      // Replace the active unlocked shell with a locked MainAppContainer
+      // (kWalletInitCompleted is now false) beneath AccessWalletScreen so
+      // navigating back from onboarding lands on the lock screen cleanly.
+      nav
+        ..pushNamedAndRemoveUntil(MainAppContainer.route, (_) => false)
+        ..pushNamed(AccessWalletScreen.route);
+    } finally {
+      if (mounted) {
+        setState(() => _isAddingWallet = false);
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteCache(BuildContext context) async {
+    final bool? confirmed = await showSyriusConfirmDialog(
+      context: context,
+      title: context.l10n.deleteCache,
+      description:
+          '${context.l10n.nodeDataAndNotificationsLabelsStay}\n\n'
+          '${context.l10n.deleteWalletCacheAndCloseApp}',
+      confirmLabel: context.l10n.delete,
+      destructive: true,
+      leadingIcon: Icons.warning_amber_rounded,
+    );
+    if (confirmed == true && context.mounted) {
+      NavigationUtils.pushReplacement(
+        context,
+        const SplashScreen(deleteCacheFlow: true),
+      );
     }
   }
 
@@ -3243,42 +3346,7 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
                     ),
                   ),
                   Divider(height: 1, color: tokens.border),
-                  _SettingsRow(
-                    title: context.l10n.modes,
-                    subtitle: context.l10n.autoShownWhenSelectedAddressOwnsOne,
-                    trailing: Flexible(
-                      flex: 0,
-                      child: Wrap(
-                        spacing: 12,
-                        runSpacing: 8,
-                        alignment: WrapAlignment.end,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[
-                          _buildModeChipGroup(
-                            context,
-                            tokens,
-                            label: context.l10n.pillar,
-                            value: uiPrefs.pillarMode,
-                            onChanged: uiPrefs.setPillarMode,
-                          ),
-                          _buildModeChipGroup(
-                            context,
-                            tokens,
-                            label: context.l10n.sentinel,
-                            value: uiPrefs.sentinelMode,
-                            onChanged: uiPrefs.setSentinelMode,
-                          ),
-                          _buildModeChipGroup(
-                            context,
-                            tokens,
-                            label: context.l10n.sporks,
-                            value: uiPrefs.sporksMode,
-                            onChanged: uiPrefs.setSporksMode,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+                  _buildModesRow(context, tokens, uiPrefs),
                   Divider(height: 1, color: tokens.border),
                   _SettingsRow(
                     title: context.l10n.deleteCache,
@@ -3286,12 +3354,7 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
                     trailing: SyriusPillButton(
                       label: context.l10n.delete,
                       compact: true,
-                      onPressed: () {
-                        NavigationUtils.pushReplacement(
-                          context,
-                          const SplashScreen(deleteCacheFlow: true),
-                        );
-                      },
+                      onPressed: () => unawaited(_confirmDeleteCache(context)),
                     ),
                   ),
                 ],
@@ -3423,12 +3486,10 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
                       label: context.l10n.addAWallet,
                       icon: Icons.add,
                       compact: true,
-                      onPressed: () {
-                        NavigationUtils.push(
-                          context,
-                          const AccessWalletScreen(),
-                        );
-                      },
+                      isLoading: _isAddingWallet,
+                      onPressed: _isAddingWallet
+                          ? null
+                          : () => unawaited(_onAddWalletPressed(context)),
                     ),
                   ),
                 ],
@@ -3437,6 +3498,94 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildModesRow(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AppUiPreferencesNotifier uiPrefs,
+  ) {
+    final Widget labelColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          context.l10n.modes,
+          style: TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+            color: tokens.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          context.l10n.autoShownWhenSelectedAddressOwnsOne,
+          style: TextStyle(fontSize: 12, color: tokens.textMuted, height: 1.35),
+        ),
+      ],
+    );
+
+    Widget buildWrap(WrapAlignment alignment) => Wrap(
+      spacing: 12,
+      runSpacing: 8,
+      alignment: alignment,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        _buildModeChipGroup(
+          context,
+          tokens,
+          label: context.l10n.pillar,
+          value: uiPrefs.pillarMode,
+          onChanged: uiPrefs.setPillarMode,
+        ),
+        _buildModeChipGroup(
+          context,
+          tokens,
+          label: context.l10n.sentinel,
+          value: uiPrefs.sentinelMode,
+          onChanged: uiPrefs.setSentinelMode,
+        ),
+        _buildModeChipGroup(
+          context,
+          tokens,
+          label: context.l10n.sporks,
+          value: uiPrefs.sporksMode,
+          onChanged: uiPrefs.setSporksMode,
+        ),
+      ],
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          if (constraints.maxWidth < 680) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                labelColumn,
+                const SizedBox(height: 10),
+                buildWrap(WrapAlignment.start),
+              ],
+            );
+          }
+          return Row(
+            children: <Widget>[
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 260),
+                child: labelColumn,
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: buildWrap(WrapAlignment.end),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -3462,11 +3611,11 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
           options: <SyriusSegmentOption<FeatureDisplayMode>>[
             SyriusSegmentOption<FeatureDisplayMode>(
               value: FeatureDisplayMode.auto,
-              label: context.l10n.autoLabel,
+              label: context.l10n.auto,
             ),
             SyriusSegmentOption<FeatureDisplayMode>(
               value: FeatureDisplayMode.on,
-              label: context.l10n.onLabel,
+              label: context.l10n.on,
             ),
             SyriusSegmentOption<FeatureDisplayMode>(
               value: FeatureDisplayMode.off,
@@ -4090,10 +4239,16 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
 
     return BlocBuilder<AboutBloc, AboutState>(
       builder: (BuildContext context, AboutState aboutState) {
+        final bool isUsingEmbeddedNode = context.select(
+          (NodeManagementBloc b) =>
+              b.state.confirmedNode == kEmbeddedNode && !b.state.isDisconnected,
+        );
         final AboutNodeInfo nodeInfo = aboutState is AboutPopulated
             ? aboutState.nodeInfo
             : const AboutNodeInfo();
-        final String? detectedVer = nodeInfo.processInfo?.version;
+        final String? detectedVer = isUsingEmbeddedNode
+            ? nodeInfo.processInfo?.version
+            : null;
         if (detectedVer != null &&
             releaseUpdates != null &&
             releaseUpdates.currentEmbeddedNodeVersion != detectedVer) {
@@ -4108,7 +4263,7 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
         final Widget summaryCard = _buildSummaryCard(
           context,
           tokens,
-          nodeInfo: nodeInfo,
+          embeddedNodeVersion: detectedVer,
           shortCommit: shortCommit,
           releaseUpdates: releaseUpdates,
         );
@@ -4165,7 +4320,7 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
   Widget _buildSummaryCard(
     BuildContext context,
     SyriusThemeTokens tokens, {
-    required AboutNodeInfo nodeInfo,
+    required String? embeddedNodeVersion,
     required String shortCommit,
     required ReleaseUpdateService? releaseUpdates,
   }) {
@@ -4176,69 +4331,88 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
 
     return SyriusCard(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-      child: Row(
-        children: <Widget>[
-          const SyriusMetricBlock(label: 'Syrius', value: kWalletVersion),
-          const SizedBox(width: 28),
-          SyriusMetricBlock(
-            label: context.l10n.embeddedNode,
-            value: nodeInfo.processInfo?.version ?? '—',
-          ),
-          const SizedBox(width: 28),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text('BUILD', style: tokens.microLabelStyle()),
-              const SizedBox(height: 6),
-              Text(
-                '$shortCommit · $gitCommitDate',
-                style: tokens.monoStyle(
-                  fontSize: 12.5,
-                  color: tokens.textSecondary,
+      child: SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 16,
+          runSpacing: 12,
+          children: <Widget>[
+            Wrap(
+              spacing: 24,
+              runSpacing: 10,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                const SyriusMetricBlock(label: 'Syrius', value: kWalletVersion),
+                SyriusMetricBlock(
+                  label: context.l10n.embeddedNode,
+                  value: embeddedNodeVersion ?? '—',
                 ),
-              ),
-            ],
-          ),
-          const Spacer(),
-          if (hasUpdate) ...<Widget>[
-            SyriusStatusBadge(
-              label: context.l10n.versionIsOut(syriusRel.version),
-              tone: SyriusBadgeTone.release,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      context.l10n.build.toUpperCase(),
+                      style: tokens.microLabelStyle(),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '$shortCommit · $gitCommitDate',
+                      style: tokens.monoStyle(
+                        fontSize: 12.5,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
-            const SizedBox(width: 10),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                if (hasUpdate)
+                  SyriusStatusBadge(
+                    label: context.l10n.versionIsOut(syriusRel.version),
+                    tone: SyriusBadgeTone.release,
+                  ),
+                SyriusPillButton(
+                  label: context.l10n.whatChanged,
+                  compact: true,
+                  onPressed: () => unawaited(
+                    NavigationUtils.openUrl(
+                      syriusRel?.htmlUrl ?? kGithubReleasesLink,
+                    ),
+                  ),
+                ),
+                if (hasUpdate)
+                  SyriusGradientButton(
+                    label: context.l10n.downloadAndVerify,
+                    icon: Icons.download_outlined,
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    onPressed: () =>
+                        unawaited(NavigationUtils.openUrl(syriusRel.htmlUrl)),
+                  )
+                else
+                  SyriusGradientButton(
+                    label: context.l10n.checkUpdate,
+                    icon: Icons.refresh_rounded,
+                    height: 36,
+                    isLoading: isChecking,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    onPressed: releaseUpdates != null
+                        ? () => unawaited(releaseUpdates.checkNow(force: true))
+                        : () => unawaited(
+                            NavigationUtils.openUrl(kGithubReleasesLink),
+                          ),
+                  ),
+              ],
+            ),
           ],
-          SyriusPillButton(
-            label: context.l10n.whatChanged,
-            compact: true,
-            onPressed: () => unawaited(
-              NavigationUtils.openUrl(
-                syriusRel?.htmlUrl ?? kGithubReleasesLink,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          if (hasUpdate)
-            SyriusGradientButton(
-              label: context.l10n.downloadAndVerify,
-              icon: Icons.download_outlined,
-              height: 36,
-              padding: const EdgeInsets.symmetric(horizontal: 18),
-              onPressed: () =>
-                  unawaited(NavigationUtils.openUrl(syriusRel.htmlUrl)),
-            )
-          else
-            SyriusGradientButton(
-              label: context.l10n.checkUpdate,
-              icon: Icons.refresh_rounded,
-              height: 36,
-              isLoading: isChecking,
-              padding: const EdgeInsets.symmetric(horizontal: 18),
-              onPressed: releaseUpdates != null
-                  ? () => unawaited(releaseUpdates.checkNow(force: true))
-                  : () =>
-                        unawaited(NavigationUtils.openUrl(kGithubReleasesLink)),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -4993,10 +5167,7 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
     if (trimmed.isEmpty) {
       return context.l10n.walletNameCannotBeEmpty;
     }
-    if (trimmed.contains('/') ||
-        trimmed.contains(r'\') ||
-        trimmed == '.' ||
-        trimmed == '..') {
+    if (WalletFile.validateWalletNameSyntax(trimmed) != null) {
       return context.l10n.walletNameInvalidCharacters;
     }
     return null;
@@ -5011,13 +5182,27 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
     }
     final String dir = p.dirname(widget.meta.walletPath);
     final String ext = p.extension(widget.meta.walletPath);
-    final String targetPath = p.join(dir, '$trimmed$ext');
+    final String targetName = '$trimmed$ext';
+    final String targetPath = p.join(dir, targetName);
     if (p.equals(targetPath, widget.meta.walletPath)) {
       Navigator.of(context).pop(false);
       return;
     }
-    if (File(targetPath).existsSync()) {
-      setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+    final bool sameCaseInsensitive =
+        p.basename(widget.meta.walletPath).toLowerCase() ==
+        targetName.toLowerCase();
+    if (!sameCaseInsensitive &&
+        (File(targetPath).existsSync() ||
+            await WalletFile.walletNameExistsCaseInsensitive(
+              targetName,
+              walletDirectory: Directory(dir),
+            ))) {
+      if (mounted) {
+        setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+      }
+      return;
+    }
+    if (!mounted) {
       return;
     }
     setState(() {
@@ -5026,6 +5211,10 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
     });
     try {
       await File(widget.meta.walletPath).rename(targetPath);
+      await WalletUtils.migrateFailedUnlockAttemptsOnRename(
+        widget.meta.walletPath,
+        targetPath,
+      );
       if (mounted) {
         Navigator.of(context).pop(true);
       }

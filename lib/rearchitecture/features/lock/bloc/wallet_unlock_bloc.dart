@@ -78,8 +78,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
            ),
          ),
        ) {
-    on<WalletUnlockSubmitted>(_onUnlockSubmitted, transformer: droppable());
-    on<WalletUnlockWalletSelected>(_onWalletSelected, transformer: droppable());
+    on<WalletUnlockEvent>(_onEvent, transformer: droppable());
   }
 
   final Future<void> Function(String password) _afterUnlockCallback;
@@ -97,6 +96,18 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final void Function() _onFetchBalances;
   final Future<void> Function(Object error, String title)
   _sendErrorNotification;
+
+  Future<void> _onEvent(
+    WalletUnlockEvent event,
+    Emitter<WalletUnlockState> emit,
+  ) async {
+    switch (event) {
+      case WalletUnlockSubmitted():
+        await _onUnlockSubmitted(event, emit);
+      case WalletUnlockWalletSelected():
+        await _onWalletSelected(event, emit);
+    }
+  }
 
   Future<void> _onWalletSelected(
     WalletUnlockWalletSelected event,

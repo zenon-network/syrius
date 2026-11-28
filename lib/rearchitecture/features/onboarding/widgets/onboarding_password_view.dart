@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lottie/lottie.dart';
+import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Shared reskinned password creation form used by new, import, and hardware
 /// wallet onboarding flows.
@@ -19,6 +23,8 @@ class OnboardingPasswordView extends StatefulWidget {
     this._currentStep,
     this._showWalletNameField = false,
     this._initialWalletName,
+    this._walletDirectory,
+    this._existingWalletNames,
     this._onConfirmedWithName,
     this._headerSpacing = 20,
     this._progressBarSpacing = 14,
@@ -33,6 +39,8 @@ class OnboardingPasswordView extends StatefulWidget {
   final int? _currentStep;
   final bool _showWalletNameField;
   final String? _initialWalletName;
+  final Directory? _walletDirectory;
+  final List<String>? _existingWalletNames;
   final void Function(String password, String? walletName)?
   _onConfirmedWithName;
   final double _headerSpacing;
@@ -51,6 +59,8 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
 
   final GlobalKey<FormState> _passwordKey = GlobalKey<FormState>();
   final GlobalKey<FormState> _confirmPasswordKey = GlobalKey<FormState>();
+  final Set<String> _existingWalletNamesLower = <String>{};
+  WalletNameValidationError? _submitWalletNameError;
 
   @override
   void initState() {
@@ -59,9 +69,40 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
     if (initialName != null && initialName.isNotEmpty) {
       _walletNameController.text = initialName;
     }
+    if (widget._existingWalletNames != null) {
+      for (final String name in widget._existingWalletNames!) {
+        _existingWalletNamesLower.add(name.trim().toLowerCase());
+      }
+    } else if (widget._showWalletNameField) {
+      unawaited(_loadExistingWalletNames());
+    }
     // Preload the Wallet Ready map Lottie during the password step (Screen 46
     // spec note) so the ready screen renders without a first-frame decode jank.
     unawaited(_preloadMapAnimation());
+  }
+
+  Future<void> _loadExistingWalletNames() async {
+    try {
+      final Directory dir =
+          widget._walletDirectory ?? znnDefaultWalletDirectory;
+      if (!dir.existsSync()) {
+        return;
+      }
+      final Set<String> names = <String>{};
+      await for (final FileSystemEntity entity in dir.list()) {
+        names.add(p.basename(entity.path).toLowerCase());
+      }
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _existingWalletNamesLower
+          ..clear()
+          ..addAll(names);
+      });
+    } on Object catch (_) {
+      // Ignore directory read errors during background preload.
+    }
   }
 
   Future<void> _preloadMapAnimation() async {
@@ -113,7 +154,7 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final List<String> steps = _resolvedSteps(context);
     final int currentStep = _resolvedCurrentStep(steps);
-    final bool canContinue = _arePasswordsValid();
+    final bool canContinue = _arePasswordsValid() && _isWalletNameValid();
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
@@ -222,6 +263,7 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
   }
 
   Widget _buildWalletNameField(BuildContext context, SyriusThemeTokens tokens) {
+    final String? errorText = _walletNameErrorText(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -233,6 +275,11 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
         TextField(
           key: const Key('onboarding_wallet_name_field'),
           controller: _walletNameController,
+          onChanged: (_) {
+            setState(() {
+              _submitWalletNameError = null;
+            });
+          },
           inputFormatters: <TextInputFormatter>[
             FilteringTextInputFormatter.deny(RegExp(r'[/\\:*?"<>|]')),
             LengthLimitingTextInputFormatter(40),
@@ -240,6 +287,7 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
           style: TextStyle(fontSize: 14, color: tokens.textPrimary),
           decoration: InputDecoration(
             hintText: context.l10n.mainOptional,
+            errorText: errorText,
             contentPadding: const EdgeInsets.symmetric(
               horizontal: 14,
               vertical: 12,
@@ -249,6 +297,37 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
       ],
     );
   }
+
+  WalletNameValidationError? _currentWalletNameError() {
+    if (!widget._showWalletNameField) {
+      return null;
+    }
+    final String trimmed = _walletNameController.text.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    final WalletNameValidationError? syntax =
+        WalletFile.validateWalletNameSyntax(trimmed);
+    if (syntax != null) {
+      return syntax;
+    }
+    if (_existingWalletNamesLower.contains(trimmed.toLowerCase())) {
+      return WalletNameValidationError.alreadyExists;
+    }
+    return _submitWalletNameError;
+  }
+
+  String? _walletNameErrorText(BuildContext context) {
+    return switch (_currentWalletNameError()) {
+      WalletNameValidationError.invalidCharacters =>
+        context.l10n.walletNameInvalidCharacters,
+      WalletNameValidationError.alreadyExists =>
+        context.l10n.walletNameAlreadyExists,
+      null => null,
+    };
+  }
+
+  bool _isWalletNameValid() => _currentWalletNameError() == null;
 
   Widget _buildPasswordFields(BuildContext context, SyriusThemeTokens tokens) {
     return Column(
@@ -337,11 +416,36 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
   }
 
   void _submitIfValid() {
-    if (!_arePasswordsValid()) {
+    unawaited(_submitIfValidAsync());
+  }
+
+  Future<void> _submitIfValidAsync() async {
+    if (!_arePasswordsValid() || !_isWalletNameValid()) {
       return;
     }
     final String rawName = _walletNameController.text.trim();
     final String? walletName = rawName.isEmpty ? null : rawName;
+    if (widget._showWalletNameField &&
+        walletName != null &&
+        widget._existingWalletNames == null) {
+      final WalletNameValidationError? liveError =
+          await WalletFile.validateNewWalletName(
+            walletName,
+            walletDirectory: widget._walletDirectory,
+          );
+      if (!mounted) {
+        return;
+      }
+      if (liveError != null) {
+        setState(() {
+          _submitWalletNameError = liveError;
+          if (liveError == WalletNameValidationError.alreadyExists) {
+            _existingWalletNamesLower.add(walletName.toLowerCase());
+          }
+        });
+        return;
+      }
+    }
     final void Function(String, String?)? withName =
         widget._onConfirmedWithName;
     if (withName != null) {

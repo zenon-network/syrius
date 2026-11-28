@@ -6,6 +6,7 @@ import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
@@ -15,7 +16,8 @@ import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 part 'splash_event.dart';
 part 'splash_state.dart';
 
-/// BLoC orchestrating app startup, cache deletion, and full wallet reset flows.
+/// BLoC orchestrating app startup, cache deletion, and multi-wallet aware
+/// wallet reset flows.
 class SplashBloc extends Bloc<SplashEvent, SplashState> {
   /// Creates a [SplashBloc].
   SplashBloc({
@@ -32,6 +34,13 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function()? deleteLegacyHtlcBoxes,
     Future<void> Function()? deleteKeyStoreBox,
     Future<void> Function()? closeAndDeleteWalletFile,
+    Future<List<WalletFileMetadata>> Function(String deletingWalletPath)?
+    discoverRemainingWallets,
+    Future<String?> Function(String walletPath)? peekWalletBaseAddress,
+    Future<void> Function(String baseAddress)? deleteSingleWalletHtlcDatabase,
+    Future<void> Function(String baseAddress)? deleteSingleWalletAddresses,
+    Future<void> Function(String walletPath)? clearSingleWalletFailedAttempts,
+    Future<void> Function(String walletPath)? selectRemainingWallet,
     String? Function()? getWalletPath,
     String? Function()? getSelectedNode,
     void Function()? exitApp,
@@ -55,6 +64,23 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _deleteKeyStoreBox = deleteKeyStoreBox ?? _defaultDeleteKeyStoreBox,
        _closeAndDeleteWalletFile =
            closeAndDeleteWalletFile ?? _defaultCloseAndDeleteWalletFile,
+       _discoverRemainingWallets =
+           discoverRemainingWallets ??
+           (closeAndDeleteWalletFile == null && deleteCacheBox == null
+               ? _defaultDiscoverRemainingWallets
+               : _noRemainingWallets),
+       _peekWalletBaseAddress =
+           peekWalletBaseAddress ?? _defaultPeekWalletBaseAddress,
+       _deleteSingleWalletHtlcDatabase =
+           deleteSingleWalletHtlcDatabase ??
+           _defaultDeleteSingleWalletHtlcDatabase,
+       _deleteSingleWalletAddresses =
+           deleteSingleWalletAddresses ?? _defaultDeleteSingleWalletAddresses,
+       _clearSingleWalletFailedAttempts =
+           clearSingleWalletFailedAttempts ??
+           WalletUtils.clearFailedUnlockAttemptsForWallet,
+       _selectRemainingWallet =
+           selectRemainingWallet ?? _defaultSelectRemainingWallet,
        _getWalletPath = getWalletPath ?? _defaultGetWalletPath,
        _getSelectedNode = getSelectedNode ?? _defaultGetSelectedNode,
        _exitApp = exitApp ?? _defaultExitApp,
@@ -75,6 +101,15 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _deleteLegacyHtlcBoxes;
   final Future<void> Function() _deleteKeyStoreBox;
   final Future<void> Function() _closeAndDeleteWalletFile;
+  final Future<List<WalletFileMetadata>> Function(String deletingWalletPath)
+  _discoverRemainingWallets;
+  final Future<String?> Function(String walletPath) _peekWalletBaseAddress;
+  final Future<void> Function(String baseAddress)
+  _deleteSingleWalletHtlcDatabase;
+  final Future<void> Function(String baseAddress) _deleteSingleWalletAddresses;
+  final Future<void> Function(String walletPath)
+  _clearSingleWalletFailedAttempts;
+  final Future<void> Function(String walletPath) _selectRemainingWallet;
   final String? Function() _getWalletPath;
   final String? Function() _getSelectedNode;
   final void Function() _exitApp;
@@ -140,11 +175,41 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     _stopWebSocketClient();
     _clearAutoReceivePool();
     onClearingChanged(isClearing: true);
-    await _deleteCache();
-    await _deleteHtlcSwapsData();
-    await _deleteWalletFile();
+
+    final String? deletingPath = _getWalletPath();
+    final List<WalletFileMetadata> remainingWallets = deletingPath != null
+        ? await _discoverRemainingWallets(deletingPath)
+        : const <WalletFileMetadata>[];
+
+    if (deletingPath != null && remainingWallets.isNotEmpty) {
+      await _deleteSingleWalletOnly(
+        deletingPath: deletingPath,
+        nextWalletPath: remainingWallets.first.walletPath,
+      );
+    } else {
+      await _deleteCache();
+      await _deleteHtlcSwapsData();
+      await _deleteWalletFile();
+    }
+
     onClearingChanged(isClearing: false);
     await initApp();
+  }
+
+  Future<void> _deleteSingleWalletOnly({
+    required String deletingPath,
+    required String nextWalletPath,
+  }) async {
+    await _stopHtlcSwapSync();
+    await _closeHtlcSwapStorage();
+    final String? baseAddress = await _peekWalletBaseAddress(deletingPath);
+    await _closeAndDeleteWalletFile();
+    if (baseAddress != null && baseAddress.isNotEmpty) {
+      await _deleteSingleWalletHtlcDatabase(baseAddress);
+      await _deleteSingleWalletAddresses(baseAddress);
+    }
+    await _clearSingleWalletFailedAttempts(deletingPath);
+    await _selectRemainingWallet(nextWalletPath);
   }
 
   Future<void> _deleteHtlcSwapsData() async {
@@ -237,6 +302,45 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       kWalletPath = null;
     }
   }
+
+  static Future<List<WalletFileMetadata>> _noRemainingWallets(
+    String deletingWalletPath,
+  ) async => const <WalletFileMetadata>[];
+
+  static Future<List<WalletFileMetadata>> _defaultDiscoverRemainingWallets(
+    String deletingWalletPath,
+  ) async {
+    final String normalizedDeleting = p.normalize(deletingWalletPath);
+    final List<WalletFileMetadata> discovered =
+        await WalletUtils.discoverWallets(includeActiveWalletPath: false);
+    return discovered
+        .where(
+          (WalletFileMetadata meta) =>
+              p.normalize(meta.walletPath) != normalizedDeleting,
+        )
+        .toList();
+  }
+
+  static Future<String?> _defaultPeekWalletBaseAddress(
+    String walletPath,
+  ) async {
+    final WalletFileMetadata? meta = await WalletFile.peekMetadata(walletPath);
+    return meta?.baseAddress;
+  }
+
+  static Future<void> _defaultDeleteSingleWalletHtlcDatabase(
+    String baseAddress,
+  ) async {
+    if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+      await sl<HtlcSwapLocalStorageApi>().deleteDatabaseForWallet(baseAddress);
+    }
+  }
+
+  static Future<void> _defaultDeleteSingleWalletAddresses(String baseAddress) =>
+      ZenonAddressUtils.deletePerWalletAddressData(baseAddress);
+
+  static Future<void> _defaultSelectRemainingWallet(String nextWalletPath) =>
+      WalletUtils.selectWalletPath(nextWalletPath);
 
   static String? _defaultGetWalletPath() => kWalletPath;
 

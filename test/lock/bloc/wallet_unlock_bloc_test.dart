@@ -534,5 +534,51 @@ void main() {
         expect(walletPath, '/tmp/second-wallet');
       },
     );
+
+    test('serializes/drops unlock while wallet switch is in flight (M1 race '
+        'guard) and vice versa', () async {
+      final Completer<void> switchCompleter = Completer<void>();
+      int decryptCalls = 0;
+      String? decryptedPath;
+
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        getWalletPath: () => walletPath,
+        selectWalletPath: (String nextPath) async {
+          await switchCompleter.future;
+          walletPath = nextPath;
+        },
+        decryptWallet: (String path, String password) async {
+          decryptCalls += 1;
+          decryptedPath = path;
+          return walletFile;
+        },
+        initWalletAfterDecryption: (_) async {},
+        setWalletFile: (_) {},
+        isWalletInitCompleted: () => true,
+        getNumFailedAttempts: () => 0,
+        saveNumFailedAttempts: (_) async {},
+        getAutoEraseWalletLimit: () => 3,
+      );
+      addTearDown(bloc.close);
+
+      bloc
+        ..add(const WalletUnlockWalletSelected(walletPath: '/tmp/wallet-b'))
+        ..add(buildEvent('MyPass123!'));
+
+      await Future<void>.delayed(Duration.zero);
+      switchCompleter.complete();
+      await expectLater(
+        bloc.stream,
+        emitsThrough(const WalletUnlockState(remainingAttempts: 3, nonce: 1)),
+      );
+
+      // Unlock submitted during the switch must be dropped rather than
+      // decrypting the stale wallet path.
+      expect(walletPath, '/tmp/wallet-b');
+      expect(decryptCalls, 0);
+      expect(decryptedPath, isNull);
+    });
   });
 }

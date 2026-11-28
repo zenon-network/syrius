@@ -31,7 +31,9 @@ class _TransferTabChildState extends State<TransferTabChild> {
 
   TransferMode _mode = TransferMode.send;
   ShellNavigationController? _navController;
+  AppUiPreferencesNotifier? _uiPrefsNotifier;
   FiatPriceService? _fiatService;
+  bool _fiatPollingAcquired = false;
   int _lastHandledNonce = -1;
 
   // Send state
@@ -108,12 +110,19 @@ class _TransferTabChildState extends State<TransferTabChild> {
     if (_senderAddress.isEmpty && kSelectedAddress != null) {
       _senderAddress = kSelectedAddress!;
     }
+    final AppUiPreferencesNotifier? uiPrefs =
+        _tryReadProvider<AppUiPreferencesNotifier>(context);
+    if (!identical(uiPrefs, _uiPrefsNotifier)) {
+      _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+      _uiPrefsNotifier = uiPrefs;
+      _uiPrefsNotifier?.addListener(_syncFiatPolling);
+    }
     final FiatPriceService? fiat = _tryReadProvider<FiatPriceService>(context);
     if (!identical(fiat, _fiatService)) {
-      _fiatService?.releasePolling();
+      _releaseFiatPolling();
       _fiatService = fiat;
-      _fiatService?.acquirePolling();
     }
+    _syncFiatPolling();
     final ShellNavigationController? nav =
         _tryReadProvider<ShellNavigationController>(context);
     if (!identical(nav, _navController)) {
@@ -121,6 +130,24 @@ class _TransferTabChildState extends State<TransferTabChild> {
       _navController = nav;
       _navController?.transferRequest.addListener(_onTransferRequest);
       _onTransferRequest();
+    }
+  }
+
+  void _syncFiatPolling() {
+    final bool shouldPoll =
+        _fiatService != null && (_uiPrefsNotifier?.showFiatValues ?? false);
+    if (shouldPoll && !_fiatPollingAcquired) {
+      _fiatService!.acquirePolling();
+      _fiatPollingAcquired = true;
+    } else if (!shouldPoll && _fiatPollingAcquired) {
+      _releaseFiatPolling();
+    }
+  }
+
+  void _releaseFiatPolling() {
+    if (_fiatPollingAcquired) {
+      _fiatService?.releasePolling();
+      _fiatPollingAcquired = false;
     }
   }
 
@@ -158,7 +185,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
   @override
   void dispose() {
     _copyFeedbackTimer?.cancel();
-    _fiatService?.releasePolling();
+    _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+    _releaseFiatPolling();
     _navController?.transferRequest.removeListener(_onTransferRequest);
     _recipientController.dispose();
     _amountController.dispose();
@@ -496,7 +524,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
 
     final _LookalikeMatch? lookalike = _lookalikeDismissed
         ? null
-        : _detectLookalikeAddress(recipient, uiPrefs);
+        : _detectLookalikeAddress(context, recipient, uiPrefs);
 
     final bool valid =
         accountInfo != null &&
@@ -1182,6 +1210,13 @@ class _TransferTabChildState extends State<TransferTabChild> {
       recipientLabel: knownLabel,
     );
 
+    _navController?.pendingSend = PendingSendRecord(
+      amount: amountText,
+      recipient: toAddress,
+      sender: fromAddress,
+      symbol: token.symbol,
+      trackerId: trackerId,
+    );
     setState(() {
       _isSending = true;
       _pendingSendSummary = _PendingSendSummary(
@@ -1198,6 +1233,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
         fromAddress: fromAddress,
         toAddress: toAddress,
         token: token,
+        inFlightTrackerId: trackerId,
       ),
     );
   }
@@ -2112,6 +2148,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
             block: block,
             fromAddress: fromAddress,
             reasonForGeneratingPlasma: zapReason,
+            inFlightTrackerId: trackId,
           ),
         );
         final SendTransactionState result = await resultFuture;
@@ -2484,6 +2521,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
     if (summary == null) {
       return;
     }
+    final bool rootHandles = _navController?.rootHandlesSendCompletion ?? false;
     final InFlightTxTracker? tracker = _tryReadProvider<InFlightTxTracker>(
       context,
     );
@@ -2493,32 +2531,36 @@ class _TransferTabChildState extends State<TransferTabChild> {
       }
     } else if (state.status == SendTransactionStatus.success) {
       _pendingSendSummary = null;
-      final AppUiPreferencesNotifier? uiPrefs =
-          _tryReadProvider<AppUiPreferencesNotifier>(context);
-      unawaited(uiPrefs?.recordRecipientUsed(summary.recipient));
-      final String recipientLabel = ZenonAddressUtils.getLabel(
-        summary.recipient,
-      );
-      final String senderLabel = ZenonAddressUtils.getLabel(summary.sender);
-      if (state.data != null) {
-        if (summary.trackerId != null) {
-          tracker?.markBroadcast(summary.trackerId!, hash: state.data!.hash);
-        }
-        unawaited(
-          sl.get<NotificationsBloc>().addNotification(
-            WalletNotification(
-              title: context.l10n.sentDetails(
-                summary.amount,
-                recipientLabel,
-                senderLabel,
-                summary.symbol,
-              ),
-              timestamp: DateTime.now().millisecondsSinceEpoch,
-              details: context.l10n.hashValue(state.data!.hash.toString()),
-              type: NotificationType.paymentSent,
-            ),
-          ),
+      if (!rootHandles) {
+        final AppUiPreferencesNotifier? uiPrefs =
+            _tryReadProvider<AppUiPreferencesNotifier>(context);
+        unawaited(uiPrefs?.recordRecipientUsed(summary.recipient));
+        final String recipientLabel = ZenonAddressUtils.getLabel(
+          summary.recipient,
         );
+        final String senderLabel = ZenonAddressUtils.getLabel(summary.sender);
+        if (state.data != null) {
+          if (summary.trackerId != null) {
+            tracker?.markBroadcast(summary.trackerId!, hash: state.data!.hash);
+          }
+          if (sl.isRegistered<NotificationsBloc>()) {
+            unawaited(
+              sl.get<NotificationsBloc>().addNotification(
+                WalletNotification(
+                  title: context.l10n.sentDetails(
+                    summary.amount,
+                    recipientLabel,
+                    senderLabel,
+                    summary.symbol,
+                  ),
+                  timestamp: DateTime.now().millisecondsSinceEpoch,
+                  details: context.l10n.hashValue(state.data!.hash.toString()),
+                  type: NotificationType.paymentSent,
+                ),
+              ),
+            );
+          }
+        }
       }
       setState(() {
         _isSending = false;
@@ -2531,26 +2573,29 @@ class _TransferTabChildState extends State<TransferTabChild> {
       });
     } else if (state.status == SendTransactionStatus.failure) {
       _pendingSendSummary = null;
-      if (summary.trackerId != null) {
-        tracker?.markFailed(summary.trackerId!, error: state.error);
+      if (!rootHandles) {
+        if (summary.trackerId != null) {
+          tracker?.markFailed(summary.trackerId!, error: state.error);
+        }
+        if (state.error != null) {
+          unawaited(
+            NotificationUtils.sendNotificationError(
+              state.error!,
+              context.l10n.couldNotSend(
+                summary.amount,
+                ZenonAddressUtils.getLabel(summary.recipient),
+                summary.symbol,
+              ),
+            ),
+          );
+        }
       }
       setState(() => _isSending = false);
-      if (state.error != null) {
-        unawaited(
-          NotificationUtils.sendNotificationError(
-            state.error!,
-            context.l10n.couldNotSend(
-              summary.amount,
-              ZenonAddressUtils.getLabel(summary.recipient),
-              summary.symbol,
-            ),
-          ),
-        );
-      }
     }
   }
 
   _LookalikeMatch? _detectLookalikeAddress(
+    BuildContext context,
     String typed,
     AppUiPreferencesNotifier uiPrefs,
   ) {
@@ -2561,6 +2606,42 @@ class _TransferTabChildState extends State<TransferTabChild> {
       ...kAddressLabelMap,
       ...uiPrefs.contacts,
     };
+    for (final String recent in uiPrefs.recentRecipientAddresses(limit: 50)) {
+      if (recent.length >= 16) {
+        known.putIfAbsent(recent, () => _shorten(recent));
+      }
+    }
+    final LatestTransactionsBloc? txBloc =
+        _tryReadProvider<LatestTransactionsBloc>(context);
+    final List<AccountBlock> history =
+        txBloc?.state.data ?? const <AccountBlock>[];
+    for (final AccountBlock block in history) {
+      final bool isReceive = BlockUtils.isReceiveBlock(block.blockType);
+      final AccountBlock info = (isReceive && block.pairedAccountBlock != null)
+          ? block.pairedAccountBlock!
+          : block;
+      final Address counterparty = isReceive ? info.address : info.toAddress;
+      if (counterparty == emptyAddress ||
+          counterparty.isEmbedded() ||
+          embeddedContractAddresses.contains(counterparty)) {
+        continue;
+      }
+      // Exclude dust-only incoming senders so address-poisoning dust never
+      // pollutes the trusted known set.
+      if (isReceive) {
+        final int decimals = info.token?.decimals ?? kZnnCoin.decimals;
+        final BigInt dustCeiling = decimals >= 2
+            ? BigInt.from(10).pow(decimals - 2)
+            : BigInt.one;
+        if (info.amount <= dustCeiling) {
+          continue;
+        }
+      }
+      final String cp = counterparty.toString();
+      if (cp.length >= 16) {
+        known.putIfAbsent(cp, () => _shorten(cp));
+      }
+    }
     final String prefix = typed.substring(0, 6);
     final String suffix = typed.substring(typed.length - 4);
     for (final MapEntry<String, String> entry in known.entries) {

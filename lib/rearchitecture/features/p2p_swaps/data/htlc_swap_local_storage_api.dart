@@ -7,62 +7,206 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/da
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-/// Provides encrypted local storage for HTLC swap data.
+/// Provides encrypted local storage for HTLC swap data, isolated per wallet
+/// when opened with a wallet identifier.
 class HtlcSwapLocalStorageApi {
-  /// Creates storage backed by [databaseFile] or the default cache database.
-  HtlcSwapLocalStorageApi({File? databaseFile})
-    : _storageFile =
+  /// Creates storage backed by a fixed [databaseFile] (used in tests) or
+  /// per-wallet database files inside [cacheDirectory] (defaulting to
+  /// `znnDefaultPaths.cache`).
+  HtlcSwapLocalStorageApi({File? databaseFile, Directory? cacheDirectory})
+    : _fixedDatabaseFile = databaseFile,
+      _cacheDirectory = cacheDirectory,
+      _storageFile =
           databaseFile ??
-          File(path.join(znnDefaultPaths.cache.path, kHtlcSwapsDatabase));
+          File(
+            path.join(
+              (cacheDirectory ?? znnDefaultPaths.cache).path,
+              kHtlcSwapsDatabase,
+            ),
+          );
 
-  final File _storageFile;
+  /// Computes the per-wallet SQLCipher database file path for [walletId]
+  /// (typically the wallet's base address).
+  static File databaseFileForWallet(
+    String walletId, {
+    Directory? cacheDirectory,
+  }) {
+    final String safeId = walletId.trim().toLowerCase().replaceAll(
+      RegExp('[^a-z0-9_-]'),
+      '_',
+    );
+    final Directory dir = cacheDirectory ?? znnDefaultPaths.cache;
+    return File(path.join(dir.path, 'htlc_swaps_$safeId.sqlite'));
+  }
+
+  final File? _fixedDatabaseFile;
+  final Directory? _cacheDirectory;
   final Mutex _mutex = Mutex();
 
+  File _storageFile;
   HtlcSwapsDatabase? _connection;
+
+  /// Currently targeted SQLite database file.
+  File get currentStorageFile => _storageFile;
+
+  File get _legacyDatabaseFile => File(
+    path.join(
+      (_cacheDirectory ?? znnDefaultPaths.cache).path,
+      kHtlcSwapsDatabase,
+    ),
+  );
 
   File get _rekeyBackupFile => File('${_storageFile.path}.rekey-backup');
 
-  /// Opens the database with [encryptionKey], recovering a rekey backup if
-  /// needed.
-  Future<void> open(List<int> encryptionKey) => _mutex.protect(() async {
-    if (_connection != null) {
-      return;
-    }
+  /// Opens the database for [walletId] (or the fixed/legacy database when
+  /// omitted) with [encryptionKey], migrating a legacy single-wallet database
+  /// when it decrypts cleanly with [encryptionKey] and closing any previously
+  /// open database for another wallet first.
+  Future<void> open(List<int> encryptionKey, {String? walletId}) =>
+      _mutex.protect(() async {
+        final File targetFile = _resolveTargetFile(walletId);
+        final bool sameTarget =
+            path.normalize(_storageFile.path) ==
+            path.normalize(targetFile.path);
+        if (_connection != null && sameTarget) {
+          return;
+        }
+        if (_connection != null) {
+          await _closeConnection();
+        }
+        _storageFile = targetFile;
 
-    await _storageFile.parent.create(recursive: true);
-    try {
-      _connection = await _openConnection(_storageFile, encryptionKey);
-    } catch (_) {
-      if (!_rekeyBackupFile.existsSync()) {
-        rethrow;
-      }
+        await _storageFile.parent.create(recursive: true);
+        if (_fixedDatabaseFile == null &&
+            walletId != null &&
+            walletId.trim().isNotEmpty) {
+          await _migrateLegacySingleDatabaseIfOwned(encryptionKey);
+        }
 
-      final HtlcSwapsDatabase backupConnection = await _openConnection(
-        _rekeyBackupFile,
-        encryptionKey,
-      );
-      await backupConnection.close();
-      await _deleteSqliteFiles(_storageFile);
-      await _rekeyBackupFile.rename(_storageFile.path);
-      _connection = await _openConnection(_storageFile, encryptionKey);
-    }
+        try {
+          _connection = await _openConnection(_storageFile, encryptionKey);
+        } catch (_) {
+          if (!_rekeyBackupFile.existsSync()) {
+            rethrow;
+          }
 
-    try {
-      await _deleteSqliteFiles(_rekeyBackupFile);
-    } on FileSystemException {
-      // A valid primary database makes a stale encrypted backup disposable.
-    }
-  });
+          final HtlcSwapsDatabase backupConnection = await _openConnection(
+            _rekeyBackupFile,
+            encryptionKey,
+          );
+          await backupConnection.close();
+          await _deleteSqliteFiles(_storageFile);
+          await _rekeyBackupFile.rename(_storageFile.path);
+          _connection = await _openConnection(_storageFile, encryptionKey);
+        }
+
+        try {
+          await _deleteSqliteFiles(_rekeyBackupFile);
+        } on FileSystemException {
+          // A valid primary database makes a stale encrypted backup disposable.
+        }
+      });
 
   /// Closes the database connection.
   Future<void> close() => _mutex.protect(_closeConnection);
 
-  /// Closes and deletes the database and any rekey backup.
+  /// Closes (if active) and deletes ONLY the per-wallet swap database for
+  /// [walletId] without disturbing other wallets' swap databases.
+  Future<void> deleteDatabaseForWallet(String walletId) =>
+      _mutex.protect(() async {
+        final File targetFile =
+            _fixedDatabaseFile ??
+            databaseFileForWallet(walletId, cacheDirectory: _cacheDirectory);
+        if (_connection != null &&
+            path.normalize(_storageFile.path) ==
+                path.normalize(targetFile.path)) {
+          await _closeConnection();
+        }
+        await _deleteSqliteFiles(targetFile);
+        await _deleteSqliteFiles(File('${targetFile.path}.rekey-backup'));
+      });
+
+  /// Closes and deletes the swap database(s) and any rekey backups (used for a
+  /// full reset when no wallets remain on disk).
   Future<void> deleteDatabase() => _mutex.protect(() async {
     await _closeConnection();
     await _deleteSqliteFiles(_storageFile);
     await _deleteSqliteFiles(_rekeyBackupFile);
+    if (_fixedDatabaseFile == null) {
+      await _deleteSqliteFiles(_legacyDatabaseFile);
+      await _deleteSqliteFiles(
+        File('${_legacyDatabaseFile.path}.rekey-backup'),
+      );
+      final Directory dir = _cacheDirectory ?? znnDefaultPaths.cache;
+      if (dir.existsSync()) {
+        for (final FileSystemEntity entity in dir.listSync()) {
+          if (entity is! File) {
+            continue;
+          }
+          final String name = path.basename(entity.path).toLowerCase();
+          if (name.startsWith('htlc_swaps_') && name.contains('.sqlite')) {
+            try {
+              await entity.delete();
+            } on FileSystemException {
+              // Best-effort cleanup of orphaned per-wallet swap databases.
+            }
+          }
+        }
+      }
+    }
   });
+
+  File _resolveTargetFile(String? walletId) {
+    final File? fixed = _fixedDatabaseFile;
+    if (fixed != null) {
+      return fixed;
+    }
+    if (walletId != null && walletId.trim().isNotEmpty) {
+      return databaseFileForWallet(walletId, cacheDirectory: _cacheDirectory);
+    }
+    return _legacyDatabaseFile;
+  }
+
+  Future<void> _migrateLegacySingleDatabaseIfOwned(
+    List<int> encryptionKey,
+  ) async {
+    if (_storageFile.existsSync() || !_legacyDatabaseFile.existsSync()) {
+      return;
+    }
+    if (path.normalize(_storageFile.path) ==
+        path.normalize(_legacyDatabaseFile.path)) {
+      return;
+    }
+    try {
+      final HtlcSwapsDatabase legacyConnection = await _openConnection(
+        _legacyDatabaseFile,
+        encryptionKey,
+      );
+      try {
+        await legacyConnection.customStatement(
+          'PRAGMA wal_checkpoint(TRUNCATE);',
+        );
+      } finally {
+        await legacyConnection.close();
+      }
+    } on Object catch (_) {
+      // Legacy DB belongs to another wallet (different encryption key) — keep
+      // it untouched for that wallet and open a clean DB for this wallet.
+      return;
+    }
+
+    await _legacyDatabaseFile.rename(_storageFile.path);
+    for (final String suffix in <String>['-wal', '-shm']) {
+      final File sidecar = File('${_legacyDatabaseFile.path}$suffix');
+      if (sidecar.existsSync()) {
+        await sidecar.delete();
+      }
+    }
+    final File legacyBackup = File('${_legacyDatabaseFile.path}.rekey-backup');
+    if (legacyBackup.existsSync()) {
+      await legacyBackup.rename(_rekeyBackupFile.path);
+    }
+  }
 
   /// Re-encrypts the database while retaining a rollback backup.
   Future<void> beginRekey({
@@ -130,9 +274,8 @@ class HtlcSwapLocalStorageApi {
       );
 
   /// Returns the swap identified by [id], if one exists.
-  Future<HtlcSwapEntry?> readSwapEntryById(String id) => _withDao(
-    (HtlcSwapsDao dao) => dao.readSwapEntryById(id),
-  );
+  Future<HtlcSwapEntry?> readSwapEntryById(String id) =>
+      _withDao((HtlcSwapsDao dao) => dao.readSwapEntryById(id));
 
   /// Returns the last scanned HTLC block height for [chainId].
   Future<int> readLastCheckedHtlcBlockHeight(int chainId) => _withDao(
@@ -188,18 +331,13 @@ class HtlcSwapLocalStorageApi {
       _withDao((HtlcSwapsDao dao) => dao.deleteSwapEntry(swapId));
 
   /// Deletes swaps on [chainId] whose state is included in [states].
-  Future<void> deleteSwapEntriesByState(
-    int chainId,
-    List<String> states,
-  ) => _withDao(
-    (HtlcSwapsDao dao) => dao.deleteSwapEntriesByState(chainId, states),
-  );
+  Future<void> deleteSwapEntriesByState(int chainId, List<String> states) =>
+      _withDao(
+        (HtlcSwapsDao dao) => dao.deleteSwapEntriesByState(chainId, states),
+      );
 
-  Future<T> _withDao<T>(
-    Future<T> Function(HtlcSwapsDao dao) operation,
-  ) => _mutex.protect(
-    () => operation(_requireConnection().htlcSwapsDao),
-  );
+  Future<T> _withDao<T>(Future<T> Function(HtlcSwapsDao dao) operation) =>
+      _mutex.protect(() => operation(_requireConnection().htlcSwapsDao));
 
   HtlcSwapsDatabase _requireConnection() {
     return _connection ??

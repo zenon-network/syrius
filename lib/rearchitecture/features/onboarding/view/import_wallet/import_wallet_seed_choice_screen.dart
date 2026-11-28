@@ -36,6 +36,7 @@ class _ViewState extends State<_View> {
       .trim()
       .split(RegExp(r'\s+'))
       .where((String w) => w.isNotEmpty)
+      .map((String w) => w.toLowerCase())
       .toList();
 
   @override

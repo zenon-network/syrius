@@ -1,28 +1,166 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:layout/layout.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_controls.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_modal.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_surface.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
+import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/fiat_price_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/in_flight_tx_tracker.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notifiers/default_address_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/release_update_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zap_message_codec.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/dialogs.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+import '../helpers/hydrated_bloc.dart';
+
+class _MockZenon extends Mock implements Zenon {}
+
+class _MockWsClient extends Mock implements WsClient {}
+
+class _MockLedgerApi extends Mock implements LedgerApi {}
+
+class _MockEmbeddedApi extends Mock implements EmbeddedApi {}
+
+class _MockPillarApi extends Mock implements PillarApi {}
+
+class _MockSentinelApi extends Mock implements SentinelApi {}
+
+class _MockStakeApi extends Mock implements StakeApi {}
+
+class _MockLatestTransactionsBloc
+    extends MockBloc<InfiniteListEvent, InfiniteListState<AccountBlock>>
+    implements LatestTransactionsBloc {}
+
+class _MockPendingTransactionsBloc
+    extends MockBloc<InfiniteListEvent, InfiniteListState<AccountBlock>>
+    implements PendingTransactionsBloc {}
+
+class _MockSendTransactionBloc
+    extends MockBloc<SendTransactionEvent, SendTransactionState>
+    implements SendTransactionBloc {}
+
+class _MockAccountBlockUtils extends Mock implements AccountBlockUtils {}
+
+class _MockZenonAddressUtils extends Mock implements ZenonAddressUtils {}
+
+class _FakeAddress extends Fake implements Address {}
+
+class _FakeAccountBlockTemplate extends Fake implements AccountBlockTemplate {}
+
+class _AllowLocalHttpOverrides extends HttpOverrides {}
+
+class _EmptyNotificationsRepository implements NotificationsRepository {
+  @override
+  Future<List<StoredWalletNotification>> loadNotifications({
+    int limit = kNotificationsResultLimit,
+  }) async => const <StoredWalletNotification>[];
+
+  @override
+  Future<void> addNotification(
+    WalletNotification notification, {
+    int maxEntries = kNotificationsEntriesLimit,
+  }) async {}
+
+  @override
+  Future<void> deleteNotification(dynamic key) async {}
+
+  @override
+  Future<void> clearAllNotifications() async {}
+
+  @override
+  Stream<void> watchChanges() => const Stream<void>.empty();
+}
+
 Widget _wrapApp(Widget child, {ThemeData? theme}) {
-  return MaterialApp(
-    theme: theme ?? AppTheme.darkTheme,
-    localizationsDelegates: AppLocalizations.localizationsDelegates,
-    supportedLocales: AppLocalizations.supportedLocales,
-    home: Scaffold(body: child),
+  return Layout(
+    child: MaterialApp(
+      theme: theme ?? AppTheme.darkTheme,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(body: child),
+    ),
   );
 }
 
+AccountBlock _buildIncomingZapBlock({
+  required String hashHex,
+  required String fromAddress,
+  required String toAddress,
+  required String message,
+}) {
+  final String dataBase64 = base64Encode(ZapMessageCodec.encode(message));
+  final Map<String, dynamic> pairedSend = <String, dynamic>{
+    'version': 1,
+    'chainIdentifier': 1,
+    'blockType': 2,
+    'hash': hashHex,
+    'previousHash': emptyHash.toString(),
+    'height': 1,
+    'momentumAcknowledged': <String, dynamic>{
+      'hash': emptyHash.toString(),
+      'height': 3281900,
+    },
+    'address': fromAddress,
+    'toAddress': toAddress,
+    'amount': '100000000',
+    'tokenStandard': znnTokenStandard,
+    'fromBlockHash': emptyHash.toString(),
+    'descendantBlocks': const <dynamic>[],
+    'data': dataBase64,
+    'fusedPlasma': 21000,
+    'difficulty': 0,
+    'nonce': '0000000000000000',
+    'basePlasma': 21000,
+    'usedPlasma': 21000,
+    'changesHash': emptyHash.toString(),
+    'publicKey': '',
+    'signature': '',
+    'token': kZnnCoin.toJson(),
+    'confirmationDetail': <String, dynamic>{
+      'numConfirmations': 2,
+      'momentumHeight': 3281900,
+      'momentumHash': emptyHash.toString(),
+      'momentumTimestamp':
+          DateTime.now().millisecondsSinceEpoch ~/ 1000 - 60,
+    },
+  };
+  return AccountBlock.fromJson(<String, dynamic>{
+    ...pairedSend,
+    'blockType': 3,
+    'address': toAddress,
+    'toAddress': emptyAddress.toString(),
+    'pairedAccountBlock': pairedSend,
+  });
+}
+
 void main() {
+  initHydratedStorage();
+
+  setUpAll(() {
+    registerFallbackValue(_FakeAddress());
+    registerFallbackValue(_FakeAccountBlockTemplate());
+  });
+
   group('ZapMessageCodec', () {
     test('encodes and decodes canonical 7a617001 UTF-8 payloads', () {
       final List<int> encoded = ZapMessageCodec.encode(
@@ -54,6 +192,34 @@ void main() {
       final List<int> encoded = ZapMessageCodec.encode(emojis);
       expect(encoded.length, 4 + 140);
       expect(ZapMessageCodec.decode(encoded)!.message, truncated);
+    });
+
+    test(
+      'enforces strict 140-byte max on decode and strips spoofing chars',
+      () {
+      final List<int> oversizedMagic = <int>[
+        ...kZapMagicPrefix,
+        ...List<int>.filled(kZapMaxMessageBytes + 1, 0x61),
+      ];
+      expect(ZapMessageCodec.decode(oversizedMagic), isNull);
+
+      final List<int> oversizedLegacy = List<int>.filled(
+        kZapMaxMessageBytes + 1,
+        0x61,
+      );
+      expect(ZapMessageCodec.decode(oversizedLegacy), isNull);
+
+      // Bidi overrides/isolates, zero-width chars, and C1 controls are
+      // stripped cleanly so senders cannot spoof display text.
+      const String spoofed =
+          'Hello\u202E\u2066\u200B\u200F\uFEFF\u0085\u009F world';
+      final List<int> rawMagic = <int>[
+        ...kZapMagicPrefix,
+        ...utf8.encode(spoofed),
+      ];
+      final ZapDecodeResult? decoded = ZapMessageCodec.decode(rawMagic);
+      expect(decoded, isNotNull);
+      expect(decoded!.message, 'Hello world');
     });
 
     test('decodes legacy printable UTF-8 and rejects binary ABI payloads', () {
@@ -124,9 +290,70 @@ void main() {
         '≈ ••••',
       );
     });
+
+    test(
+      'fetchFromUri uses only zenon-2 (ignores ambiguous IDs) and times out '
+      'stalled HTTP bodies',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final HttpServer server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/prices') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode(const <String, dynamic>{
+                  'zenon-2': <String, num>{'usd': 0.75},
+                  'zenon': <String, num>{'usd': 999},
+                  'quasar-2': <String, num>{'usd': 12.34},
+                  'quasar': <String, num>{'usd': 56.78},
+                }),
+              );
+            await req.response.close();
+          } else if (req.uri.path == '/stall') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write('{"zenon-2":');
+            await req.response.flush();
+            // Intentionally never close so body read stalls.
+          }
+        });
+
+        final Uri priceUri = Uri.parse(
+          'http://${server.address.address}:${server.port}/prices',
+        );
+        final FiatPriceSnapshot? snap = await FiatPriceService.fetchFromUri(
+          priceUri,
+        );
+        expect(snap, isNotNull);
+        expect(snap!.znnUsd, 0.75);
+        expect(snap.qsrUsd, isNull);
+
+        final Uri stallUri = Uri.parse(
+          'http://${server.address.address}:${server.port}/stall',
+        );
+        final FiatPriceService service = FiatPriceService(
+          fetcher: () => FiatPriceService.fetchFromUri(
+            stallUri,
+            timeout: const Duration(milliseconds: 120),
+          ),
+        );
+        addTearDown(service.dispose);
+
+        await service.refresh(force: true);
+        expect(service.isFetching, isFalse);
+        expect(service.hasPrices, isFalse);
+      }, _AllowLocalHttpOverrides()),
+    );
   });
 
-  group('InFlightTxTracker', () {
+  group('InFlightTxTracker & root SendTransactionBloc tracking', () {
     test('tracks broadcast block until momentum confirmation', () async {
       final Hash hash = Hash.parse(
         '0000000000000000000000000000000000000000000000000000000000000001',
@@ -203,9 +430,168 @@ void main() {
       expect(callbackTx, isNotNull);
       expect(callbackTx!.momentumHeight, 3281880);
     });
+
+    test('expires stalled sending entries after sendingTimeout', () async {
+      DateTime clock = DateTime(2026, 11, 28, 12);
+      final InFlightTxTracker tracker = InFlightTxTracker(
+        pollInterval: const Duration(hours: 1),
+        now: () => clock,
+        blockFetcher: (_) async => null,
+      );
+      addTearDown(tracker.dispose);
+
+      tracker.trackSending(
+        fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+        label: 'Sending 1 ZNN',
+      );
+      expect(tracker.hasActive, isTrue);
+
+      clock = clock.add(const Duration(minutes: 4));
+      await tracker.pollNow();
+      expect(tracker.hasActive, isTrue);
+
+      clock = clock.add(const Duration(minutes: 2));
+      await tracker.pollNow();
+      expect(tracker.hasActive, isFalse);
+    });
+
+    test(
+      'SendTransactionBloc updates InFlightTxTracker directly on broadcast '
+      'and failure even without a mounted TransferTabChild',
+      () async {
+        const String from = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
+        const String to = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        final Hash publishedHash = Hash.parse(
+          '0000000000000000000000000000000000000000000000000000000000000077',
+        );
+
+        final _MockAccountBlockUtils mockBlockUtils = _MockAccountBlockUtils();
+        final _MockZenonAddressUtils mockAddrUtils = _MockZenonAddressUtils();
+        when(mockAddrUtils.refreshBalance).thenReturn(null);
+
+        final AccountBlockTemplate publishedBlock = AccountBlockTemplate.send(
+          Address.parse(to),
+          kZnnCoin.tokenStandard,
+          BigInt.from(100000000),
+        )..hash = publishedHash;
+
+        final InFlightTxTracker tracker = InFlightTxTracker(
+          pollInterval: const Duration(hours: 1),
+          blockFetcher: (_) async => null,
+        );
+        addTearDown(tracker.dispose);
+
+        final SendTransactionBloc bloc = SendTransactionBloc(
+          accountBlockUtilsHelper: mockBlockUtils,
+          zenonAddressUtils: mockAddrUtils,
+          inFlightTxTracker: tracker,
+        );
+        addTearDown(bloc.close);
+
+        when(
+          () => mockBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            address: any(named: 'address'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenAnswer((_) async => publishedBlock);
+
+        final String okId = tracker.trackSending(
+          fromAddress: from,
+          label: 'Sending 1 ZNN',
+        );
+        bloc.add(
+          SendTransactionInitiate(
+            fromAddress: from,
+            toAddress: to,
+            amount: BigInt.from(100000000),
+            token: kZnnCoin,
+            inFlightTrackerId: okId,
+          ),
+        );
+        await bloc.stream.firstWhere(
+          (SendTransactionState s) => s.status == SendTransactionStatus.success,
+        );
+        expect(
+          tracker.findById(okId)?.status,
+          InFlightTxStatus.waitingMomentum,
+        );
+        expect(tracker.findById(okId)?.hash, publishedHash);
+
+        when(
+          () => mockBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            address: any(named: 'address'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenThrow(SyriusException('PoW failed'));
+
+        final String failId = tracker.trackSending(
+          fromAddress: from,
+          label: 'Sending 2 ZNN',
+        );
+        bloc.add(
+          SendTransactionInitiate(
+            fromAddress: from,
+            toAddress: to,
+            amount: BigInt.from(200000000),
+            token: kZnnCoin,
+            inFlightTrackerId: failId,
+          ),
+        );
+        await bloc.stream.firstWhere(
+          (SendTransactionState s) => s.status == SendTransactionStatus.failure,
+        );
+        expect(tracker.findById(failId), isNull);
+      },
+    );
   });
 
   group('ReleaseUpdateService', () {
+    test('compares pre-release semver versions accurately', () {
+      expect(
+        ReleaseUpdateService.normalizeVersionString('v0.3.0-rc1'),
+        '0.3.0-rc1',
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0',
+          localVersion: '0.3.0-rc1',
+        ),
+        isTrue,
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0-rc1',
+          localVersion: '0.3.0',
+        ),
+        isFalse,
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0-rc2',
+          localVersion: '0.3.0-rc1',
+        ),
+        isTrue,
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0-rc10',
+          localVersion: '0.3.0-rc2',
+        ),
+        isTrue,
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: 'v0.0.10-alphanet',
+          localVersion: '0.0.10-alphanet',
+        ),
+        isFalse,
+      );
+    });
+
     test('detects newer semver releases and survives offline errors', () async {
       final ReleaseUpdateService service = ReleaseUpdateService(
         currentSyriusVersion: '0.2.5',
@@ -223,7 +609,7 @@ void main() {
           return const ReleaseInfo(
             repo: ReleaseUpdateService.kGoZenonRepo,
             tagName: 'v0.0.10-alphanet',
-            version: '0.0.10',
+            version: '0.0.10-alphanet',
             htmlUrl:
                 'https://github.com/zenon-network/go-zenon/releases/v0.0.10-alphanet',
             isNewer: false,
@@ -236,11 +622,46 @@ void main() {
       expect(service.hasSyriusUpdate, isTrue);
       expect(service.syriusRelease?.version, '0.3.0');
       expect(service.hasEmbeddedNodeUpdate, isTrue);
-      expect(service.embeddedNodeRelease?.version, '0.0.10');
+      expect(service.embeddedNodeRelease?.version, '0.0.10-alphanet');
 
       service.setCurrentEmbeddedNodeVersion('v0.0.10-alphanet');
       expect(service.hasEmbeddedNodeUpdate, isFalse);
     });
+
+    test(
+      'times out stalled HTTP response bodies without sticking',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final HttpServer server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write('{"tag_name":');
+          await req.response.flush();
+        });
+
+        final Uri stallUri = Uri.parse(
+          'http://${server.address.address}:${server.port}/latest',
+        );
+        final ReleaseUpdateService service = ReleaseUpdateService(
+          fetcher: (String repo) => ReleaseUpdateService.fetchFromUri(
+            stallUri,
+            repo: repo,
+            timeout: const Duration(milliseconds: 120),
+          ),
+        );
+        addTearDown(service.dispose);
+
+        await service.checkNow(force: true);
+        expect(service.isChecking, isFalse);
+        expect(service.hasSyriusUpdate, isFalse);
+      }, _AllowLocalHttpOverrides()),
+    );
   });
 
   group('AppUiPreferencesNotifier extensions', () {
@@ -250,7 +671,11 @@ void main() {
       const String alice = 'z1qr4pm3x9ue2a6kz0t2g8s3x5c7q1wl4r9d2a';
       const String bob = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
 
+      expect(prefs.hasInitializedSeenZapsFor(addr), isFalse);
       expect(prefs.hasSeenZapHash(addr, 'hash1'), isFalse);
+      await prefs.seedSeenZapHashes(addr, const <String>[]);
+      expect(prefs.hasInitializedSeenZapsFor(addr), isTrue);
+
       await prefs.markZapHashSeen(addr, 'hash1');
       expect(prefs.hasSeenZapHash(addr, 'hash1'), isTrue);
 
@@ -259,6 +684,448 @@ void main() {
       expect(prefs.recentRecipientAddresses(), <String>[bob, alice]);
       expect(prefs.lastUsedTimestampFor(alice), 1000);
     });
+  });
+
+  group('Phase 4 Shell, Home & Transfer regression fixes', () {
+    testWidgets(
+      'DashboardTabChild gates CoinGecko polling on showFiatValues and seeds '
+      'historical zaps silently before celebrating live arrivals',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 950);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
+        const String sender = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+
+        final Zenon? prevZenon = app.zenon;
+        final String? prevSelected = kSelectedAddress;
+        final List<String?> prevList = List<String?>.from(kDefaultAddressList);
+        final Map<String, String> prevLabels = Map<String, String>.from(
+          kAddressLabelMap,
+        );
+        addTearDown(() {
+          app.zenon = prevZenon;
+          kSelectedAddress = prevSelected;
+          kDefaultAddressList = prevList;
+          kAddressLabelMap = prevLabels;
+        });
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        final _MockEmbeddedApi mockEmbedded = _MockEmbeddedApi();
+        final _MockPillarApi mockPillar = _MockPillarApi();
+        final _MockSentinelApi mockSentinel = _MockSentinelApi();
+        final _MockStakeApi mockStake = _MockStakeApi();
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        when(() => mockZenon.embedded).thenReturn(mockEmbedded);
+        when(() => mockEmbedded.pillar).thenReturn(mockPillar);
+        when(() => mockEmbedded.sentinel).thenReturn(mockSentinel);
+        when(() => mockEmbedded.stake).thenReturn(mockStake);
+        when(
+          () => mockWs.restartedStream,
+        ).thenAnswer((_) => const Stream<bool>.empty());
+        when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer(
+          (_) async => AccountInfo(
+            address: selfAddress,
+            blockCount: 1,
+            balanceInfoList: <BalanceInfoListItem>[
+              BalanceInfoListItem(
+                token: kZnnCoin,
+                balance: BigInt.from(10) * BigInt.from(10).pow(coinDecimals),
+              ),
+            ],
+          ),
+        );
+        final UncollectedReward zero = UncollectedReward.fromJson(
+          const <String, dynamic>{
+            'address': selfAddress,
+            'znnAmount': '0',
+            'qsrAmount': '0',
+          },
+        );
+        when(
+          () => mockPillar.getUncollectedReward(any()),
+        ).thenAnswer((_) async => zero);
+        when(
+          () => mockSentinel.getUncollectedReward(any()),
+        ).thenAnswer((_) async => zero);
+        when(
+          () => mockStake.getUncollectedReward(any()),
+        ).thenAnswer((_) async => zero);
+
+        app.zenon = mockZenon;
+        kSelectedAddress = selfAddress;
+        kDefaultAddressList = <String?>[selfAddress];
+        kAddressLabelMap = <String, String>{selfAddress: 'Address 1'};
+
+        final AccountBlock historicalZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000a1',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Old historical zap',
+        );
+        final AccountBlock liveZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000b2',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Brand new live zap',
+        );
+
+        final StreamController<InfiniteListState<AccountBlock>> txStream =
+            StreamController<InfiniteListState<AccountBlock>>.broadcast();
+        addTearDown(txStream.close);
+        final InfiniteListState<AccountBlock> initialState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[historicalZap],
+              hasReachedMax: true,
+            );
+        final _MockLatestTransactionsBloc latestBloc =
+            _MockLatestTransactionsBloc();
+        when(() => latestBloc.state).thenReturn(initialState);
+        when(
+          () => latestBloc.isLoadingMoreListenable,
+        ).thenReturn(ValueNotifier<bool>(false));
+        whenListen<InfiniteListState<AccountBlock>>(
+          latestBloc,
+          txStream.stream,
+          initialState: initialState,
+        );
+
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        const InfiniteListState<AccountBlock> emptyPending =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[],
+              hasReachedMax: true,
+            );
+        when(() => pendingBloc.state).thenReturn(emptyPending);
+        whenListen<InfiniteListState<AccountBlock>>(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: emptyPending,
+        );
+
+        final MultipleBalanceBloc balanceBloc = MultipleBalanceBloc(
+          zenon: mockZenon,
+        )..add(const MultipleBalanceFetch(addresses: <String>[selfAddress]));
+        addTearDown(balanceBloc.close);
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        final SelectedAddressNotifier addrNotifier = SelectedAddressNotifier();
+        final FiatPriceService fiatService = FiatPriceService(
+          fetcher: () async => FiatPriceSnapshot(
+            znnUsd: 1,
+            updatedAt: DateTime(2026, 11, 28, 12),
+          ),
+        );
+        addTearDown(() {
+          uiPrefs.dispose();
+          addrNotifier.dispose();
+        });
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              ChangeNotifierProvider<SelectedAddressNotifier>.value(
+                value: addrNotifier,
+              ),
+              ChangeNotifierProvider<FiatPriceService>.value(
+                value: fiatService,
+              ),
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+              BlocProvider<LatestTransactionsBloc>.value(value: latestBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+            ],
+            child: _wrapApp(const DashboardTabChild()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // M8: polling active when showFiatValues == true, stops when false.
+        expect(fiatService.activeConsumerCount, 1);
+        expect(fiatService.isPolling, isTrue);
+
+        uiPrefs.showFiatValues = false;
+        await tester.pumpAndSettle();
+        expect(fiatService.activeConsumerCount, 0);
+        expect(fiatService.isPolling, isFalse);
+
+        uiPrefs.showFiatValues = true;
+        await tester.pumpAndSettle();
+        expect(fiatService.activeConsumerCount, 1);
+        expect(fiatService.isPolling, isTrue);
+
+        // Historical zap was seeded silently — no celebration modal popped!
+        expect(find.text('Old historical zap'), findsNothing);
+        expect(
+          uiPrefs.hasSeenZapHash(selfAddress, historicalZap.hash.toString()),
+          isTrue,
+        );
+
+        // New live zap arriving after baseline DOES open the Zap modal.
+        final InfiniteListState<AccountBlock> nextState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[liveZap, historicalZap],
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(nextState);
+        txStream.add(nextState);
+        await tester.pumpAndSettle();
+        expect(find.text('Brand new live zap'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        fiatService.dispose();
+      },
+    );
+
+    testWidgets(
+      'TransferTabChild gates fiat polling on showFiatValues and warns on '
+      'look-alike of an unlabeled recent recipient',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 920);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
+        final Zenon? prevZenon = app.zenon;
+        final String? prevSelected = kSelectedAddress;
+        final List<String?> prevList = List<String?>.from(kDefaultAddressList);
+        final Map<String, String> prevLabels = Map<String, String>.from(
+          kAddressLabelMap,
+        );
+        addTearDown(() {
+          app.zenon = prevZenon;
+          kSelectedAddress = prevSelected;
+          kDefaultAddressList = prevList;
+          kAddressLabelMap = prevLabels;
+        });
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        when(
+          () => mockWs.restartedStream,
+        ).thenAnswer((_) => const Stream<bool>.empty());
+        when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer(
+          (_) async => AccountInfo(
+            address: selfAddress,
+            blockCount: 1,
+            balanceInfoList: <BalanceInfoListItem>[
+              BalanceInfoListItem(
+                token: kZnnCoin,
+                balance: BigInt.from(100) * BigInt.from(10).pow(coinDecimals),
+              ),
+            ],
+          ),
+        );
+
+        app.zenon = mockZenon;
+        kSelectedAddress = selfAddress;
+        kDefaultAddressList = <String?>[selfAddress];
+        kAddressLabelMap = <String, String>{selfAddress: 'Address 1'};
+
+        final MultipleBalanceBloc balanceBloc = MultipleBalanceBloc(
+          zenon: mockZenon,
+        )..add(const MultipleBalanceFetch(addresses: <String>[selfAddress]));
+        addTearDown(balanceBloc.close);
+
+        final _MockSendTransactionBloc sendBloc = _MockSendTransactionBloc();
+        when(() => sendBloc.state).thenReturn(const SendTransactionState());
+        whenListen<SendTransactionState>(
+          sendBloc,
+          const Stream<SendTransactionState>.empty(),
+          initialState: const SendTransactionState(),
+        );
+
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        const InfiniteListState<AccountBlock> emptyPending =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[],
+              hasReachedMax: true,
+            );
+        when(() => pendingBloc.state).thenReturn(emptyPending);
+        whenListen<InfiniteListState<AccountBlock>>(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: emptyPending,
+        );
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        // Record an unlabeled recent recipient sharing prefix (6) & suffix (4)
+        // with a valid Zenon address.
+        const String typedLookalike =
+            'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String recentAddr =
+            'z1qqjn000000000000000000000000000000sww7';
+        await uiPrefs.recordRecipientUsed(recentAddr, timestampMs: 1700000000);
+
+        final FiatPriceService fiatService = FiatPriceService(
+          fetcher: () async => FiatPriceSnapshot(
+            znnUsd: 1,
+            updatedAt: DateTime(2026, 11, 28, 12),
+          ),
+        );
+        addTearDown(uiPrefs.dispose);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              ChangeNotifierProvider<FiatPriceService>.value(
+                value: fiatService,
+              ),
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+              BlocProvider<SendTransactionBloc>.value(value: sendBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+            ],
+            child: _wrapApp(const TransferTabChild()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // M8: dynamic fiat polling gating on TransferTabChild.
+        expect(fiatService.activeConsumerCount, 1);
+        uiPrefs.showFiatValues = false;
+        await tester.pumpAndSettle();
+        expect(fiatService.activeConsumerCount, 0);
+        expect(fiatService.isPolling, isFalse);
+
+        // Look-alike against unlabeled recent recipient triggers warning!
+        await tester.enterText(
+          find.byKey(const Key('send_recipient_field')),
+          typedLookalike,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Same first and last characters'),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        fiatService.dispose();
+      },
+    );
+
+    testWidgets(
+      'SyriusNotificationDrawer keeps pending approval visible if unanswered '
+      'and removes it only when resolved',
+      (WidgetTester tester) async {
+        bool allowResolve = false;
+        final PendingApprovalItem item = PendingApprovalItem(
+          id: 'req_1',
+          source: 'bridge.zenon.foo',
+          description: 'znn_send',
+          onApprove: () async => allowResolve,
+          onDecline: () async => true,
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SyriusNotificationDrawer(
+              onClose: () {},
+              repository: _EmptyNotificationsRepository(),
+              pendingApprovals: <PendingApprovalItem>[item],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('bridge.zenon.foo'), findsOneWidget);
+
+        // First Approve returns false -> row MUST stay visible!
+        await tester.tap(find.text('Approve'));
+        await tester.pumpAndSettle();
+        expect(find.text('bridge.zenon.foo'), findsOneWidget);
+
+        // Once Approve returns true -> row is removed.
+        allowResolve = true;
+        await tester.tap(find.text('Approve'));
+        await tester.pumpAndSettle();
+        expect(find.text('bridge.zenon.foo'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'SyriusNavigationRail and QuickNav use Cmd hints on macOS and Ctrl on '
+      'Windows/Linux',
+      (WidgetTester tester) async {
+        try {
+          debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+
+          List<QuickNavCommand> macCommands = <QuickNavCommand>[];
+          await tester.pumpWidget(
+            _wrapApp(
+              Builder(
+                builder: (BuildContext context) {
+                  macCommands = buildDefaultQuickNavCommands(
+                    context: context,
+                    contacts: const <String, String>{},
+                  );
+                  return SyriusNavigationRail(
+                    activeTab: Tabs.dashboard,
+                    isExpanded: false,
+                    hasUnreadNotifications: false,
+                    isNotificationsOpen: false,
+                    onToggleExpanded: () {},
+                    onTabSelected: (_) {},
+                    onNotificationsPressed: () {},
+                    onLockPressed: () {},
+                  );
+                },
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(macCommands.first.shortcutHint, 'Cmd 1');
+          expect(
+            macCommands
+                .firstWhere((QuickNavCommand c) => c.id == 'action_lock')
+                .shortcutHint,
+            'Cmd L',
+          );
+
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          List<QuickNavCommand> linuxCommands = <QuickNavCommand>[];
+          await tester.pumpWidget(
+            _wrapApp(
+              Builder(
+                builder: (BuildContext context) {
+                  linuxCommands = buildDefaultQuickNavCommands(
+                    context: context,
+                    contacts: const <String, String>{},
+                  );
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(linuxCommands.first.shortcutHint, 'Ctrl 1');
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
   });
 
   group('Foundation design kit widgets & dialogs', () {

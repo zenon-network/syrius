@@ -141,7 +141,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     final String? path = _selectedWalletPath ?? kWalletPath;
     if (path != null && path.isNotEmpty) {
       final String base = p.basenameWithoutExtension(path);
-      return base.isNotEmpty ? base : p.basename(path);
+      final String raw = base.isNotEmpty ? base : p.basename(path);
+      return WalletFileMetadata.formatDisplayName(raw);
     }
     return context.l10n.main;
   }
@@ -414,7 +415,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                   ),
                 ),
               ),
-              if (shortAddr.isNotEmpty) ...<Widget>[
+              if (shortAddr.isNotEmpty && shortAddr != walletLabel) ...<Widget>[
                 const SizedBox(width: 8),
                 Text(
                   shortAddr,
@@ -551,7 +552,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                 ),
               ),
             ),
-            if (shortAddr.isNotEmpty) ...<Widget>[
+            if (shortAddr.isNotEmpty &&
+                shortAddr != wallet.displayName) ...<Widget>[
               const SizedBox(width: 8),
               Text(
                 shortAddr,

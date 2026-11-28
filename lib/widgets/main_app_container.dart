@@ -197,6 +197,7 @@ class _MainAppContainerState extends State<MainAppContainer>
     ClipboardUtils.toggleClipboardWatcherStatus();
 
     _initTabController();
+    _shellNavigation.rootHandlesSendCompletion = true;
     _shellNavigation.transferRequest.addListener(
       _onTransferNavigationRequested,
     );
@@ -230,13 +231,23 @@ class _MainAppContainerState extends State<MainAppContainer>
       final String heightStr = _momentumFormat.format(
         confirmed.momentumHeight,
       );
-      final String recipientPart =
+      final String recipientLabel =
           (confirmed.recipientLabel ?? '').isNotEmpty
-          ? ' to ${confirmed.recipientLabel}'
-          : '';
+          ? confirmed.recipientLabel!
+          : (confirmed.recipientAddress != null &&
+                    confirmed.recipientAddress!.isNotEmpty
+                ? ZenonAddressUtils.getLabel(confirmed.recipientAddress!)
+                : '');
       final String headline =
-          confirmed.amountDisplay != null && confirmed.symbol != null
-          ? 'Sent ${confirmed.amountDisplay} ${confirmed.symbol}$recipientPart'
+          confirmed.amountDisplay != null &&
+              confirmed.symbol != null &&
+              recipientLabel.isNotEmpty
+          ? context.l10n.sentDetails(
+              confirmed.amountDisplay!,
+              recipientLabel,
+              ZenonAddressUtils.getLabel(confirmed.fromAddress),
+              confirmed.symbol!,
+            )
           : confirmed.label;
       unawaited(
         sl<NotificationsBloc>().addNotification(
@@ -251,12 +262,97 @@ class _MainAppContainerState extends State<MainAppContainer>
     }
   }
 
+  void _onRootSendStateChanged(
+    BuildContext context,
+    AppUiPreferencesNotifier uiPrefs,
+    SendTransactionState state,
+  ) {
+    if (state.status == SendTransactionStatus.success) {
+      final PendingSendRecord? summary = _shellNavigation.takePendingSend();
+      final AccountBlockTemplate? block = state.data;
+      if (summary == null && block == null) {
+        return;
+      }
+      final String recipient =
+          summary?.recipient ?? block?.toAddress.toString() ?? '';
+      if (recipient.isNotEmpty) {
+        unawaited(uiPrefs.recordRecipientUsed(recipient));
+      }
+      if (block != null && sl.isRegistered<InFlightTxTracker>()) {
+        final InFlightTxTracker tracker = sl<InFlightTxTracker>();
+        final String? trackerId =
+            summary?.trackerId ??
+            tracker
+                .findActiveSending(
+                  fromAddress: summary?.sender ?? (kSelectedAddress ?? ''),
+                  recipientAddress: recipient.isNotEmpty ? recipient : null,
+                )
+                ?.id;
+        if (trackerId != null) {
+          tracker.markBroadcast(trackerId, hash: block.hash);
+        }
+      }
+      if (block != null &&
+          sl.isRegistered<NotificationsBloc>() &&
+          summary != null) {
+        unawaited(
+          sl<NotificationsBloc>().addNotification(
+            WalletNotification(
+              title: context.l10n.sentDetails(
+                summary.amount,
+                ZenonAddressUtils.getLabel(summary.recipient),
+                ZenonAddressUtils.getLabel(summary.sender),
+                summary.symbol,
+              ),
+              timestamp: DateTime.now().millisecondsSinceEpoch,
+              details: context.l10n.hashValue(block.hash.toString()),
+              type: NotificationType.paymentSent,
+            ),
+          ),
+        );
+      }
+    } else if (state.status == SendTransactionStatus.failure) {
+      final PendingSendRecord? summary = _shellNavigation.takePendingSend();
+      if (summary == null) {
+        return;
+      }
+      if (sl.isRegistered<InFlightTxTracker>()) {
+        final InFlightTxTracker tracker = sl<InFlightTxTracker>();
+        final String? trackerId =
+            summary.trackerId ??
+            tracker
+                .findActiveSending(
+                  fromAddress: summary.sender,
+                  recipientAddress: summary.recipient,
+                )
+                ?.id;
+        if (trackerId != null) {
+          tracker.markFailed(trackerId, error: state.error);
+        }
+      }
+      if (state.error != null) {
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            state.error!,
+            context.l10n.couldNotSend(
+              summary.amount,
+              ZenonAddressUtils.getLabel(summary.recipient),
+              summary.symbol,
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   bool _hasPendingApprovals() {
     if (!sl.isRegistered<IWeb3WalletService>()) {
       return false;
     }
     try {
-      return sl<IWeb3WalletService>().getPendingSessionRequests().isNotEmpty;
+      final IWeb3WalletService wc = sl<IWeb3WalletService>();
+      return wc.getPendingSessionRequests().isNotEmpty ||
+          wc.getPendingSessionProposals().isNotEmpty;
     } on Object {
       return false;
     }
@@ -304,13 +400,22 @@ class _MainAppContainerState extends State<MainAppContainer>
                   textScalingNotifier.getTextScaleFactor(context),
                 ),
               ),
-              child: CallbackShortcuts(
-                bindings: _buildKeyboardShortcuts(context, uiPrefs),
-                child: Focus(
-                  autofocus: true,
-                  child: Scaffold(
-                    backgroundColor: context.syriusTheme.shellBackground,
-                    body: _buildShellBody(context, uiPrefs),
+              child: BlocListener<SendTransactionBloc, SendTransactionState>(
+                listenWhen:
+                    (SendTransactionState prev, SendTransactionState curr) =>
+                        prev.status != curr.status ||
+                        prev.data?.hash != curr.data?.hash,
+                listener:
+                    (BuildContext ctx, SendTransactionState sendState) =>
+                        _onRootSendStateChanged(ctx, uiPrefs, sendState),
+                child: CallbackShortcuts(
+                  bindings: _buildKeyboardShortcuts(context, uiPrefs),
+                  child: Focus(
+                    autofocus: true,
+                    child: Scaffold(
+                      backgroundColor: context.syriusTheme.shellBackground,
+                      body: _buildShellBody(context, uiPrefs),
+                    ),
                   ),
                 ),
               ),
@@ -623,7 +728,9 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _onNavigateToLock() async {
-    _shellNavigation.clearTransferRequest();
+    _shellNavigation
+      ..clearTransferRequest()
+      ..clearPendingSend();
     _shellNavigation.dashboardAllAddressesFilter.value = false;
     if (sl.isRegistered<InFlightTxTracker>()) {
       sl<InFlightTxTracker>().clear();
@@ -1203,15 +1310,20 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   Future<void> _updateWalletConnectUri(String text) async {
     kLastWalletConnectUriNotifier.value = text;
-    if (!_isWalletLocked()) {
+    if (!_isWalletLocked() && mounted) {
+      final String title = context.l10n.walletConnectLinkDetected;
+      final String details = context.l10n.openSettingsAppsToConnect(text);
       await sl<NotificationsBloc>().addNotification(
         WalletNotification(
-          title: 'WalletConnect link detected',
+          title: title,
           timestamp: DateTime.now().millisecondsSinceEpoch,
-          details: 'Open Settings · Apps to connect to $text',
+          details: details,
           type: NotificationType.copiedToClipboard,
         ),
       );
+      if (!mounted) {
+        return;
+      }
       _shellNavigation.requestSettingsSection(SettingsSection.apps);
       _navigateTo(Tabs.settings);
     }

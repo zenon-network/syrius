@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_vector_icons/flutter_vector_icons.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
@@ -48,6 +49,9 @@ class SyriusNavigationRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final String mod = defaultTargetPlatform == TargetPlatform.macOS
+        ? 'Cmd'
+        : 'Ctrl';
     final bool isNodesSelected =
         activeTab == Tabs.pillars || activeTab == Tabs.sentinels;
     final bool isSettingsSelected =
@@ -69,7 +73,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.home_outlined,
             activeIcon: Icons.home_rounded,
             label: context.l10n.home,
-            shortcutHint: 'Ctrl 1',
+            shortcutHint: '$mod 1',
             selected: activeTab == Tabs.dashboard && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.dashboard),
@@ -78,7 +82,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.send_outlined,
             activeIcon: Icons.send_rounded,
             label: context.l10n.transfer,
-            shortcutHint: 'Ctrl 2',
+            shortcutHint: '$mod 2',
             selected: activeTab == Tabs.transfer && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.transfer),
@@ -87,7 +91,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: MaterialCommunityIcons.chart_donut,
             activeIcon: MaterialCommunityIcons.chart_donut,
             label: context.l10n.staking,
-            shortcutHint: 'Ctrl 3',
+            shortcutHint: '$mod 3',
             selected: activeTab == Tabs.staking && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.staking),
@@ -96,7 +100,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.layers_outlined,
             activeIcon: Icons.layers_rounded,
             label: context.l10n.nodes,
-            shortcutHint: 'Ctrl 4',
+            shortcutHint: '$mod 4',
             selected: isNodesSelected && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.pillars),
@@ -105,7 +109,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.bolt_outlined,
             activeIcon: Icons.bolt_rounded,
             label: context.l10n.plasma,
-            shortcutHint: 'Ctrl 5',
+            shortcutHint: '$mod 5',
             selected: activeTab == Tabs.plasma && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.plasma),
@@ -114,7 +118,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.adjust_outlined,
             activeIcon: Icons.adjust_rounded,
             label: context.l10n.tokens,
-            shortcutHint: 'Ctrl 6',
+            shortcutHint: '$mod 6',
             selected: activeTab == Tabs.tokens && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.tokens),
@@ -123,7 +127,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.swap_horiz_rounded,
             activeIcon: Icons.swap_horiz_rounded,
             label: context.l10n.swap,
-            shortcutHint: 'Ctrl 7',
+            shortcutHint: '$mod 7',
             selected: activeTab == Tabs.p2pSwap && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.p2pSwap),
@@ -132,7 +136,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: MaterialCommunityIcons.rocket_outline,
             activeIcon: MaterialCommunityIcons.rocket,
             label: context.l10n.accelerator,
-            shortcutHint: 'Ctrl 8',
+            shortcutHint: '$mod 8',
             selected: activeTab == Tabs.accelerator && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.accelerator),
@@ -152,7 +156,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.settings_outlined,
             activeIcon: Icons.settings_rounded,
             label: context.l10n.settings,
-            shortcutHint: 'Ctrl ,',
+            shortcutHint: '$mod ,',
             selected: isSettingsSelected && !isNotificationsOpen,
             expanded: isExpanded,
             onTap: () => onTabSelected(Tabs.settings),
@@ -161,7 +165,7 @@ class SyriusNavigationRail extends StatelessWidget {
             icon: Icons.lock_outline_rounded,
             activeIcon: Icons.lock_rounded,
             label: context.l10n.lock,
-            shortcutHint: 'Ctrl L',
+            shortcutHint: '$mod L',
             selected: activeTab == Tabs.lock,
             expanded: isExpanded,
             onTap: onLockPressed,

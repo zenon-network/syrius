@@ -25,6 +25,8 @@ void main() {
 
   setUpAll(() {
     registerFallbackValue(AccountBlockTemplate(blockType: 1));
+    registerFallbackValue(znnZts);
+    registerFallbackValue(emptyAddress);
   });
 
   group('TransferTokenBloc', () {
@@ -171,6 +173,95 @@ void main() {
       'updates token flags keeping current owner on UpdateTokenFlagsRequested',
       setUp: () {
         when(() => token.owner).thenReturn(newOwnerAddress);
+        when(
+          () => tokenApi.updateToken(
+            znnZts,
+            newOwnerAddress,
+            false,
+            true,
+          ),
+        ).thenReturn(transactionParams);
+        when(
+          () => accountBlockUtils.createAccountBlock(
+            transactionParams,
+            'update token flags',
+            waitForRequiredPlasma: true,
+          ),
+        ).thenAnswer((_) async => response);
+      },
+      build: () => bloc,
+      act: (TransferTokenBloc bloc) => bloc.add(
+        UpdateTokenFlagsRequested(
+          token: token,
+          isMintable: false,
+          isBurnable: true,
+        ),
+      ),
+      verify: (_) {
+        verify(
+          () => tokenApi.updateToken(
+            znnZts,
+            newOwnerAddress,
+            false,
+            true,
+          ),
+        ).called(1);
+        verify(
+          () => accountBlockUtils.createAccountBlock(
+            transactionParams,
+            'update token flags',
+            waitForRequiredPlasma: true,
+          ),
+        ).called(1);
+      },
+      expect: () => <TransferTokenState>[
+        const TransferTokenLoading(),
+        TransferTokenDone(accountBlock: response),
+      ],
+    );
+
+    blocTest<TransferTokenBloc, TransferTokenState>(
+      'rejects re-enabling isMintable when token is not mintable',
+      setUp: () {
+        when(() => token.owner).thenReturn(newOwnerAddress);
+        when(() => token.isMintable).thenReturn(false);
+        when(() => token.isBurnable).thenReturn(false);
+      },
+      build: () => bloc,
+      act: (TransferTokenBloc bloc) => bloc.add(
+        UpdateTokenFlagsRequested(
+          token: token,
+          isMintable: true,
+          isBurnable: false,
+        ),
+      ),
+      verify: (_) {
+        verifyNever(() => tokenApi.updateToken(any(), any(), any(), any()));
+        verifyNever(
+          () => accountBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        );
+      },
+      expect: () => <Matcher>[
+        isA<TransferTokenLoading>(),
+        isA<TransferTokenFailure>().having(
+          (TransferTokenFailure state) => state.exception,
+          'exception',
+          isA<SyriusException>(),
+        ),
+      ],
+    );
+
+    blocTest<TransferTokenBloc, TransferTokenState>(
+      'allows updating isBurnable on a non-mintable token when isMintable '
+      'stays false',
+      setUp: () {
+        when(() => token.owner).thenReturn(newOwnerAddress);
+        when(() => token.isMintable).thenReturn(false);
+        when(() => token.isBurnable).thenReturn(false);
         when(
           () => tokenApi.updateToken(
             znnZts,

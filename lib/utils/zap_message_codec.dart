@@ -71,7 +71,9 @@ class ZapMessageCodec {
   /// Passing an empty message still returns [kZapMagicPrefix] so paired QSR
   /// blocks remain identifiable as Zap blocks on the receiving wallet.
   static List<int> encode(String message) {
-    final String normalized = truncateToMaxBytes(message.trim());
+    final String normalized = truncateToMaxBytes(
+      _sanitizePlainText(message),
+    );
     if (normalized.isEmpty) {
       return List<int>.of(kZapMagicPrefix);
     }
@@ -95,8 +97,9 @@ class ZapMessageCodec {
   static bool isZapData(List<int> data, {bool allowLegacyUtf8 = true}) =>
       decode(data, allowLegacyUtf8: allowLegacyUtf8) != null;
 
-  /// Decodes [data] as a Zap payload, returning `null` if it is empty, binary
-  /// ABI call data, or invalid UTF-8.
+  /// Decodes [data] as a Zap payload, returning `null` if it is empty, exceeds
+  /// [kZapMaxMessageBytes] UTF-8 bytes, contains binary ABI call data, or is
+  /// invalid UTF-8.
   static ZapDecodeResult? decode(
     List<int> data, {
     bool allowLegacyUtf8 = true,
@@ -110,7 +113,7 @@ class ZapMessageCodec {
       if (payload.isEmpty) {
         return const ZapDecodeResult(message: '', hasMagicPrefix: true);
       }
-      if (payload.length > kZapMaxMessageBytes * 2) {
+      if (payload.length > kZapMaxMessageBytes) {
         return null;
       }
       try {
@@ -122,7 +125,7 @@ class ZapMessageCodec {
       }
     }
 
-    if (!allowLegacyUtf8 || data.length > 200) {
+    if (!allowLegacyUtf8 || data.length > kZapMaxMessageBytes) {
       return null;
     }
 
@@ -137,8 +140,12 @@ class ZapMessageCodec {
       if (!printable) {
         return null;
       }
+      final String sanitized = _sanitizePlainText(decoded);
+      if (sanitized.isEmpty) {
+        return null;
+      }
       return ZapDecodeResult(
-        message: _sanitizePlainText(decoded),
+        message: sanitized,
         hasMagicPrefix: false,
       );
     } on Object {
@@ -146,12 +153,44 @@ class ZapMessageCodec {
     }
   }
 
+  static bool _isForbiddenControlOrFormatRune(int rune) {
+    // C0 controls (handled separately for whitespace) & DEL.
+    if (rune < 0x20 || rune == 0x7F) {
+      return true;
+    }
+    // C1 control characters (U+0080–U+009F).
+    if (rune >= 0x0080 && rune <= 0x009F) {
+      return true;
+    }
+    // Arabic Letter Mark (U+061C).
+    if (rune == 0x061C) {
+      return true;
+    }
+    // Zero-width space / joiners (U+200B–U+200D) and LRM / RLM (U+200E–U+200F).
+    if (rune >= 0x200B && rune <= 0x200F) {
+      return true;
+    }
+    // Bidi embedding / override characters (U+202A–U+202E).
+    if (rune >= 0x202A && rune <= 0x202E) {
+      return true;
+    }
+    // Word joiner (U+2060) and bidi isolate controls (U+2066–U+2069).
+    if (rune == 0x2060 || (rune >= 0x2066 && rune <= 0x2069)) {
+      return true;
+    }
+    // Zero-width no-break space / BOM (U+FEFF).
+    if (rune == 0xFEFF) {
+      return true;
+    }
+    return false;
+  }
+
   static String _sanitizePlainText(String raw) {
     final StringBuffer out = StringBuffer();
     for (final int rune in raw.runes) {
       if (rune == 10 || rune == 13 || rune == 9) {
         out.write(' ');
-      } else if (rune >= 32 && rune != 127) {
+      } else if (!_isForbiddenControlOrFormatRune(rune)) {
         out.writeCharCode(rune);
       }
     }

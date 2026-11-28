@@ -123,6 +123,7 @@ class InFlightTxTracker extends ChangeNotifier {
     AccountBlockByHashFetcher? blockFetcher,
     this._pollInterval = const Duration(seconds: 3),
     this._maxWatchDuration = const Duration(minutes: 5),
+    this._sendingTimeout = const Duration(minutes: 5),
     DateTime Function()? now,
     this.onAnyConfirmed,
   }) : _blockFetcher = blockFetcher ?? _defaultBlockFetcher,
@@ -131,6 +132,7 @@ class InFlightTxTracker extends ChangeNotifier {
   final AccountBlockByHashFetcher _blockFetcher;
   final Duration _pollInterval;
   final Duration _maxWatchDuration;
+  final Duration _sendingTimeout;
   final DateTime Function() _now;
 
   /// Optional global callback fired whenever any tracked block confirms in a
@@ -163,6 +165,40 @@ class InFlightTxTracker extends ChangeNotifier {
     );
   }
 
+  /// Looks up a currently tracked transaction by [id], or `null` if absent.
+  InFlightTx? findById(String? id) {
+    if (id == null || id.isEmpty) {
+      return null;
+    }
+    for (final InFlightTx tx in _items) {
+      if (tx.id == id) {
+        return tx;
+      }
+    }
+    return null;
+  }
+
+  /// Finds the oldest currently [InFlightTxStatus.sending] entry matching
+  /// [fromAddress] (and optionally [recipientAddress]), or `null` if none.
+  InFlightTx? findActiveSending({
+    required String fromAddress,
+    String? recipientAddress,
+  }) {
+    for (final InFlightTx tx in _items) {
+      if (tx.status != InFlightTxStatus.sending ||
+          tx.fromAddress != fromAddress) {
+        continue;
+      }
+      if (recipientAddress != null &&
+          tx.recipientAddress != null &&
+          tx.recipientAddress != recipientAddress) {
+        continue;
+      }
+      return tx;
+    }
+    return null;
+  }
+
   /// Whether at least one outgoing block is currently in flight.
   bool get hasActive => _items.any((InFlightTx tx) => tx.isActive);
 
@@ -177,7 +213,8 @@ class InFlightTxTracker extends ChangeNotifier {
   }
 
   /// Registers a transaction as currently broadcasting and returns its
-  /// tracker ID.
+  /// tracker ID. Starts safety timeout polling so stalled sends cannot stick
+  /// indefinitely.
   String trackSending({
     required String fromAddress,
     required String label,
@@ -201,6 +238,7 @@ class InFlightTxTracker extends ChangeNotifier {
       ),
     );
     notifyListeners();
+    _ensurePolling();
     return id;
   }
 
@@ -294,28 +332,19 @@ class InFlightTxTracker extends ChangeNotifier {
   }
 
   void _stopPollingIfIdle() {
-    final bool hasWaiting = _items.any(
-      (InFlightTx tx) =>
-          tx.status == InFlightTxStatus.waitingMomentum && tx.hash != null,
-    );
-    if (!hasWaiting) {
+    if (!hasActive) {
       _pollTimer?.cancel();
       _pollTimer = null;
     }
   }
 
-  /// Polls all waiting transactions once for momentum confirmation.
+  /// Polls all active transactions once: expires stalled `sending` entries past
+  /// [_sendingTimeout] and polls `waitingMomentum` entries for confirmation.
   Future<void> pollNow() async {
     if (_disposed || _polling) {
       return;
     }
-    final List<InFlightTx> waiting = _items
-        .where(
-          (InFlightTx tx) =>
-              tx.status == InFlightTxStatus.waitingMomentum && tx.hash != null,
-        )
-        .toList();
-    if (waiting.isEmpty) {
+    if (!hasActive) {
       _stopPollingIfIdle();
       return;
     }
@@ -325,6 +354,30 @@ class InFlightTxTracker extends ChangeNotifier {
     final List<InFlightTx> confirmedBatch = <InFlightTx>[];
     try {
       final DateTime now = _now();
+
+      // Expire stalled sending entries so a lost/unmounted send never sticks.
+      final int beforeSending = _items.length;
+      _items.removeWhere((InFlightTx tx) {
+        final bool expired =
+            tx.status == InFlightTxStatus.sending &&
+            now.difference(tx.createdAt) >= _sendingTimeout;
+        if (expired) {
+          _confirmCallbacks.remove(tx.id);
+        }
+        return expired;
+      });
+      if (_items.length != beforeSending) {
+        changed = true;
+      }
+
+      final List<InFlightTx> waiting = _items
+          .where(
+            (InFlightTx tx) =>
+                tx.status == InFlightTxStatus.waitingMomentum &&
+                tx.hash != null,
+          )
+          .toList();
+
       for (final InFlightTx tx in waiting) {
         if (_disposed) {
           break;

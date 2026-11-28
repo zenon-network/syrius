@@ -72,7 +72,7 @@
     "model_only_laws_total": 107,
     "normative_target_laws": 8,
     "model_faults": 22,
-    "dart_faults": 34
+    "dart_faults": 35
   },
   "areas": [
     {
@@ -1432,7 +1432,7 @@
         "accelerator.clamped_bar_3_conserved",
         "accelerator.quorum_progress_bar_conserved",
         "accelerator.pillar_sees_all_statuses",
-        "accelerator.non_pillar_visibility_exact",
+        "accelerator.non_pillar_all_statuses_visible_no_vote",
         "accelerator.losing_pillar_strips_voting_tags",
         "accelerator.filter_tags_strict_and_conjunction",
         "accelerator.donation_rejects_negative_legs",
@@ -1464,6 +1464,7 @@
         "lib/rearchitecture/features/create_project_stepper/bloc/create_project_bloc.dart",
         "lib/rearchitecture/features/create_phase_stepper/bloc/create_phase_bloc.dart",
         "lib/rearchitecture/features/accelerator_projects/bloc/vote_project_bloc.dart",
+        "lib/rearchitecture/features/accelerator_projects/bloc/project_list_bloc.dart",
         "lib/rearchitecture/features/accelerator_projects/utils/accelerator_lifecycle_utils.dart"
       ],
       "evidence": [

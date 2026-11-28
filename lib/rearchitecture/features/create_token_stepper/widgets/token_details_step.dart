@@ -190,7 +190,7 @@ class _TokenDetailsStepState extends State<TokenDetailsStep> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Where the token is described.',
+              context.l10n.whereTheTokenIsDescribed,
               style: TextStyle(fontSize: 12, color: tokens.textMuted),
             ),
             const SizedBox(height: 22),
