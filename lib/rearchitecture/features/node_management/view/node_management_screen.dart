@@ -99,31 +99,34 @@ class _ViewState extends State<_View> {
         child: BlocConsumer<NodeManagementBloc, NodeManagementState>(
           listener: _syncLoadingButtons,
           builder: (BuildContext context, NodeManagementState state) {
-            return Container(
-              padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 50),
-              child: ListView(
-                shrinkWrap: true,
-                children: <Widget>[
-                  const NotificationWidget(),
-                  Text(
-                    context.l10n.nodeManagement,
-                    style: Theme.of(context).textTheme.headlineLarge,
-                    textAlign: TextAlign.center,
-                  ),
-                  kVerticalSpacing,
-                  Text(
-                    platformCapabilities.supportsEmbeddedNode
-                        ? context.l10n.embeddedNodeSyncExplanation
-                        : context.l10n.selectRemoteNodeExplanation,
-                    style: Theme.of(context).textTheme.headlineSmall,
-                    textAlign: TextAlign.center,
-                  ),
-                  SizedBox(height: kVerticalSpacing.height! * 2),
-                  Row(
-                    children: <Widget>[
-                      const Expanded(child: SizedBox()),
-                      Expanded(
-                        flex: 2,
+            final bool isCompact = MediaQuery.sizeOf(context).width < 720;
+            return SafeArea(
+              child: Container(
+                padding: EdgeInsets.symmetric(
+                  vertical: isCompact ? 20 : 30,
+                  horizontal: isCompact ? 16 : 50,
+                ),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: <Widget>[
+                    const NotificationWidget(),
+                    Text(
+                      context.l10n.nodeManagement,
+                      style: Theme.of(context).textTheme.headlineLarge,
+                      textAlign: TextAlign.center,
+                    ),
+                    kVerticalSpacing,
+                    Text(
+                      platformCapabilities.supportsEmbeddedNode
+                          ? context.l10n.embeddedNodeSyncExplanation
+                          : context.l10n.selectRemoteNodeExplanation,
+                      style: Theme.of(context).textTheme.headlineSmall,
+                      textAlign: TextAlign.center,
+                    ),
+                    SizedBox(height: kVerticalSpacing.height! * 2),
+                    Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 640),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
@@ -149,10 +152,9 @@ class _ViewState extends State<_View> {
                           ],
                         ),
                       ),
-                      const Expanded(child: SizedBox()),
-                    ],
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
             );
           },

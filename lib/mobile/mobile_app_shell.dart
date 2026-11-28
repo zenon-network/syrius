@@ -1,0 +1,448 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:intl/intl.dart';
+import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/mobile_qr_parser.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_activity_tab.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_earn_tab.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_node_management_screen.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_qr_scanner_screen.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_receive_sheet.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_send_sheet.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_settings_tab.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_wallet_connect_screen.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_wallet_tab.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+/// Touch-first mobile shell adapting the Syrius desktop redesign
+/// (`https://syrius.zenon.foo/`) to compact phone viewports while consuming
+/// the exact same BLoCs and [SyriusThemeTokens].
+class MobileAppShell extends StatefulWidget {
+  /// Creates a [MobileAppShell].
+  const MobileAppShell({
+    required this.network,
+    required this.onLockPressed,
+    required this.onRefreshRequested,
+    required this.onChangeAutoLockTime,
+    this.initialTabIndex = 0,
+    this.mobileAuthService,
+    this.mobilePrivacyScreenService,
+    this.onShareText,
+    super.key,
+  });
+
+  /// Active chain/network context (Zenon in v1.0; multi-chain ready).
+  final WalletNetwork network;
+
+  /// Invoked when the user taps the Lock action in the top bar.
+  final VoidCallback onLockPressed;
+
+  /// Invoked on pull-to-refresh inside wallet & activity tabs.
+  final Future<void> Function() onRefreshRequested;
+
+  /// Invoked after updating the auto-lock interval in Settings.
+  final Future<void> Function() onChangeAutoLockTime;
+
+  /// Initial selected bottom navigation index (`0`..`3`).
+  final int initialTabIndex;
+
+  /// Optional auth service override for widget testing.
+  final MobileAuthService? mobileAuthService;
+
+  /// Optional privacy screen service override for widget testing.
+  final MobilePrivacyScreenService? mobilePrivacyScreenService;
+
+  /// Optional share text override for widget testing.
+  final Future<void> Function(String text)? onShareText;
+
+  @override
+  State<MobileAppShell> createState() => _MobileAppShellState();
+}
+
+class _MobileAppShellState extends State<MobileAppShell> {
+  static final NumberFormat _intFormat = NumberFormat.decimalPattern();
+  late int _currentIndex = widget.initialTabIndex.clamp(0, 3);
+  MobileEarnSection _earnSection = MobileEarnSection.staking;
+
+  @override
+  void initState() {
+    super.initState();
+    kLastWalletConnectUriNotifier.addListener(_onIncomingWalletConnectUri);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _onIncomingWalletConnectUri();
+    });
+  }
+
+  @override
+  void dispose() {
+    kLastWalletConnectUriNotifier.removeListener(_onIncomingWalletConnectUri);
+    super.dispose();
+  }
+
+  void _onIncomingWalletConnectUri() {
+    final String? uri = kLastWalletConnectUriNotifier.value;
+    if (!mounted || uri == null || uri.isEmpty) {
+      return;
+    }
+    kLastWalletConnectUriNotifier.value = null;
+    NavigationUtils.push(context, MobileWalletConnectScreen(initialUri: uri));
+  }
+
+  void _openSend({
+    String? initialRecipient,
+    String? initialTokenStandard,
+    BigInt? initialAmount,
+  }) {
+    NavigationUtils.push(
+      context,
+      MobileSendScreen(
+        network: widget.network,
+        initialRecipient: initialRecipient,
+        initialTokenStandard: initialTokenStandard,
+        initialAmount: initialAmount,
+      ),
+    );
+  }
+
+  void _openReceive() {
+    final String address =
+        kSelectedAddress ??
+        kDefaultAddressList.whereType<String>().firstOrNull ??
+        '';
+    if (address.isEmpty) {
+      return;
+    }
+    unawaited(
+      showMobileReceiveSheet(
+        context: context,
+        address: address,
+        addressLabel: ZenonAddressUtils.getLabel(address),
+        onShareText: widget.onShareText,
+      ),
+    );
+  }
+
+  Future<void> _openQrScanner() async {
+    final MobileQrScanResult? result = await Navigator.of(context)
+        .push<MobileQrScanResult>(
+          MaterialPageRoute<MobileQrScanResult>(
+            builder: (_) => const MobileQrScannerScreen(),
+          ),
+        );
+    if (!mounted || result == null) {
+      return;
+    }
+    switch (result) {
+      case MobileQrWalletConnect(:final String uri):
+        NavigationUtils.push(
+          context,
+          MobileWalletConnectScreen(initialUri: uri),
+        );
+      case MobileQrPayment(
+        :final String address,
+        :final String? tokenStandard,
+        :final BigInt? amount,
+      ):
+        _openSend(
+          initialRecipient: address,
+          initialTokenStandard: tokenStandard,
+          initialAmount: amount,
+        );
+    }
+  }
+
+  void _openEarnPlasma() {
+    setState(() {
+      _earnSection = MobileEarnSection.plasma;
+      _currentIndex = 2;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return Scaffold(
+      backgroundColor: tokens.shellBackground,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            _buildTopBar(context, tokens),
+            _buildPowBanner(context, tokens),
+            Expanded(
+              child: switch (_currentIndex) {
+                0 => MobileWalletTab(
+                  network: widget.network,
+                  onSendPressed: _openSend,
+                  onReceivePressed: _openReceive,
+                  onScanQrPressed: () => unawaited(_openQrScanner()),
+                  onPlasmaPressed: _openEarnPlasma,
+                  onRefreshRequested: widget.onRefreshRequested,
+                ),
+                1 => MobileActivityTab(
+                  network: widget.network,
+                  onRefreshRequested: widget.onRefreshRequested,
+                ),
+                2 => MobileEarnTab(
+                  network: widget.network,
+                  initialSection: _earnSection,
+                ),
+                _ => MobileSettingsTab(
+                  network: widget.network,
+                  onChangeAutoLockTime: widget.onChangeAutoLockTime,
+                  mobileAuthService: widget.mobileAuthService,
+                  mobilePrivacyScreenService: widget.mobilePrivacyScreenService,
+                ),
+              },
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: _buildBottomNavBar(context, tokens),
+    );
+  }
+
+  Widget _buildTopBar(BuildContext context, SyriusThemeTokens tokens) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: tokens.shellBackground,
+        border: Border(bottom: BorderSide(color: tokens.border)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Text(
+            'S Y R I U S',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 3.2,
+              color: tokens.textMuted,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _buildNodeTelemetryPill(context, tokens),
+            ),
+          ),
+          IconButton(
+            key: const Key('mobile_shell_lock_button'),
+            visualDensity: VisualDensity.compact,
+            iconSize: 20,
+            color: tokens.textSecondary,
+            tooltip: context.l10n.lock,
+            onPressed: widget.onLockPressed,
+            icon: const Icon(Icons.lock_outline_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNodeTelemetryPill(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    final NodeSyncStatusCubit? syncCubit = _tryReadSyncCubit(context);
+    if (syncCubit == null) {
+      return _nodeChip(
+        context,
+        tokens,
+        label: widget.network.chainKind.displayName,
+        tone: SyriusBadgeTone.neutral,
+      );
+    }
+
+    return BlocBuilder<NodeSyncStatusCubit, NodeSyncStatusState>(
+      bloc: syncCubit,
+      builder: (BuildContext context, NodeSyncStatusState state) {
+        final SyncInfo? info = state.data?.second;
+        final SyncState syncState = info?.state ?? SyncState.unknown;
+        final int height = info?.currentHeight ?? 0;
+        final SyriusBadgeTone tone = switch (state.status) {
+          TimerStatus.failure => SyriusBadgeTone.error,
+          TimerStatus.success when syncState == SyncState.syncDone =>
+            SyriusBadgeTone.success,
+          TimerStatus.success when syncState == SyncState.syncing =>
+            SyriusBadgeTone.warning,
+          TimerStatus.success when height > 0 => SyriusBadgeTone.success,
+          _ => SyriusBadgeTone.neutral,
+        };
+        final String label = height > 0
+            ? '#${_intFormat.format(height)}'
+            : widget.network.chainKind.displayName;
+        return _nodeChip(context, tokens, label: label, tone: tone);
+      },
+    );
+  }
+
+  Widget _nodeChip(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required String label,
+    required SyriusBadgeTone tone,
+  }) {
+    return InkWell(
+      key: const Key('mobile_node_telemetry_pill'),
+      borderRadius: BorderRadius.circular(999),
+      onTap: () =>
+          NavigationUtils.push(context, const MobileNodeManagementScreen()),
+      child: SyriusStatusBadge(label: label, tone: tone, leadingDot: true),
+    );
+  }
+
+  NodeSyncStatusCubit? _tryReadSyncCubit(BuildContext context) {
+    try {
+      return context.read<NodeSyncStatusCubit>();
+    } on Object {
+      return null;
+    }
+  }
+
+  Widget _buildPowBanner(BuildContext context, SyriusThemeTokens tokens) {
+    if (!sl.isRegistered<PowGeneratingStatusBloc>()) {
+      return const SizedBox.shrink();
+    }
+    final PowGeneratingStatusBloc powBloc = sl<PowGeneratingStatusBloc>();
+    return BlocBuilder<PowGeneratingStatusBloc, PowGeneratingStatusState>(
+      bloc: powBloc,
+      builder: (BuildContext context, PowGeneratingStatusState state) {
+        if (!state.isGenerating) {
+          return const SizedBox.shrink();
+        }
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          color: tokens.infoSurface,
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.bolt_rounded, size: 15, color: tokens.infoForeground),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  context.l10n.generatingPlasma,
+                  overflow: TextOverflow.ellipsis,
+                  style: tokens.monoStyle(
+                    fontSize: 11.5,
+                    color: tokens.infoForeground,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildBottomNavBar(BuildContext context, SyriusThemeTokens tokens) {
+    final List<({IconData icon, IconData activeIcon, String label, Key key})>
+    items = <({IconData icon, IconData activeIcon, String label, Key key})>[
+      (
+        icon: Icons.home_outlined,
+        activeIcon: Icons.home_rounded,
+        label: context.l10n.wallet,
+        key: const Key('mobile_nav_wallet'),
+      ),
+      (
+        icon: Icons.receipt_long_outlined,
+        activeIcon: Icons.receipt_long_rounded,
+        label: context.l10n.activity,
+        key: const Key('mobile_nav_activity'),
+      ),
+      (
+        icon: Icons.bolt_outlined,
+        activeIcon: Icons.bolt_rounded,
+        label: context.l10n.earn,
+        key: const Key('mobile_nav_earn'),
+      ),
+      (
+        icon: Icons.settings_outlined,
+        activeIcon: Icons.settings_rounded,
+        label: context.l10n.settings,
+        key: const Key('mobile_nav_settings'),
+      ),
+    ];
+
+    return Container(
+      decoration: BoxDecoration(
+        color: tokens.surface,
+        border: Border(top: BorderSide(color: tokens.border)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          child: Row(
+            children: <Widget>[
+              for (int i = 0; i < items.length; i++)
+                Expanded(
+                  child: _buildNavDestination(
+                    tokens,
+                    key: items[i].key,
+                    icon: _currentIndex == i
+                        ? items[i].activeIcon
+                        : items[i].icon,
+                    label: items[i].label,
+                    selected: _currentIndex == i,
+                    onTap: () => setState(() => _currentIndex = i),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNavDestination(
+    SyriusThemeTokens tokens, {
+    required Key key,
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final Color fg = selected ? tokens.znnGreen : tokens.textSecondary;
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        decoration: BoxDecoration(
+          color: selected ? tokens.railActiveSurface : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          border: selected ? Border.all(color: tokens.border) : null,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, size: 20, color: fg),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: fg,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

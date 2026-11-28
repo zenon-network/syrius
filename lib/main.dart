@@ -18,6 +18,7 @@ import 'package:path/path.dart' as path;
 import 'package:provider/provider.dart';
 import 'package:retry/retry.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/hive/hive_registrar.g.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
@@ -234,6 +235,7 @@ void setup({
   HostWindowService? hostWindowService,
   MobileAuthService? mobileAuthService,
   MobilePrivacyScreenService? mobilePrivacyScreenService,
+  WalletVault? walletVault,
 }) {
   final PlatformCapabilities resolvedCapabilities =
       capabilities ?? RuntimePlatformCapabilities.current();
@@ -259,6 +261,9 @@ void setup({
       mobilePrivacyScreenService ??
           MobilePrivacyScreenService(capabilities: resolvedCapabilities),
     );
+  }
+  if (!sl.isRegistered<WalletVault>()) {
+    sl.registerSingleton<WalletVault>(walletVault ?? DefaultWalletVault());
   }
   sl.registerSingleton<Zenon>(Zenon());
   zenon = sl<Zenon>();

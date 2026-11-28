@@ -250,6 +250,12 @@ abstract class AppLocalizations {
   /// **'Address is already saved in contacts'**
   String get addressAlreadyInContacts;
 
+  /// No description provided for @addressCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Address copied'**
+  String get addressCopied;
+
   /// No description provided for @addressLabel.
   ///
   /// In en, this message translates to:
@@ -1714,6 +1720,12 @@ abstract class AppLocalizations {
   /// **'Each project can be comprised of one or more phases. Each phase needs to be voted. Phases can be updated by the owner of the project to reflect current progress of the project.'**
   String get eachProjectComprisedOfPhases;
 
+  /// No description provided for @earn.
+  ///
+  /// In en, this message translates to:
+  /// **'Earn'**
+  String get earn;
+
   /// No description provided for @edit.
   ///
   /// In en, this message translates to:
@@ -1827,6 +1839,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter the password to access the wallet'**
   String get enterPasswordToAccessWallet;
+
+  /// No description provided for @enterPasswordToEnableBiometrics.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your wallet password to enable biometric unlock'**
+  String get enterPasswordToEnableBiometrics;
 
   /// No description provided for @enterPublicKey.
   ///
@@ -3226,6 +3244,12 @@ abstract class AppLocalizations {
   /// **'Needs you'**
   String get needsYou;
 
+  /// No description provided for @network.
+  ///
+  /// In en, this message translates to:
+  /// **'Network'**
+  String get network;
+
   /// No description provided for @newOwnerAddress.
   ///
   /// In en, this message translates to:
@@ -3268,11 +3292,23 @@ abstract class AppLocalizations {
   /// **'No account blocks available'**
   String get noAccountBlocksAvailable;
 
+  /// No description provided for @noActivePairings.
+  ///
+  /// In en, this message translates to:
+  /// **'No active pairings'**
+  String get noActivePairings;
+
   /// No description provided for @noActiveProjects.
   ///
   /// In en, this message translates to:
   /// **'No active projects'**
   String get noActiveProjects;
+
+  /// No description provided for @noActiveSessions.
+  ///
+  /// In en, this message translates to:
+  /// **'No active sessions'**
+  String get noActiveSessions;
 
   /// No description provided for @noActiveStakingEntries.
   ///
@@ -3285,6 +3321,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No delegation stats available'**
   String get noDelegationStatsAvailable;
+
+  /// No description provided for @noFusedPlasmaEntries.
+  ///
+  /// In en, this message translates to:
+  /// **'No fused Plasma entries'**
+  String get noFusedPlasmaEntries;
 
   /// No description provided for @noItemsFound.
   ///
@@ -3321,6 +3363,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No peers found'**
   String get noPeersFound;
+
+  /// No description provided for @noPendingTransactions.
+  ///
+  /// In en, this message translates to:
+  /// **'No pending transactions'**
+  String get noPendingTransactions;
 
   /// No description provided for @noProjectsFound.
   ///
@@ -3363,6 +3411,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No tokens yet'**
   String get noTokensYet;
+
+  /// No description provided for @noTransactionsYet.
+  ///
+  /// In en, this message translates to:
+  /// **'No transactions yet'**
+  String get noTransactionsYet;
 
   /// No description provided for @noVotesCount.
   ///
@@ -3487,6 +3541,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not connected to the network'**
   String get notConnectedToNetwork;
+
+  /// No description provided for @notDelegated.
+  ///
+  /// In en, this message translates to:
+  /// **'Not delegated'**
+  String get notDelegated;
 
   /// No description provided for @notEnoughMomentums.
   ///
@@ -3752,6 +3812,18 @@ abstract class AppLocalizations {
   /// **'Paid'**
   String get paid;
 
+  /// No description provided for @pair.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair'**
+  String get pair;
+
+  /// No description provided for @pairWithDapp.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair with dApp'**
+  String get pairWithDapp;
+
   /// No description provided for @pairingFailed.
   ///
   /// In en, this message translates to:
@@ -3787,6 +3859,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Passwords do not match'**
   String get passwordsDoNotMatch;
+
+  /// No description provided for @paste.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste'**
+  String get paste;
 
   /// No description provided for @pasteFromClipboard.
   ///
@@ -4310,6 +4388,12 @@ abstract class AppLocalizations {
   /// **'Receive'**
   String get receive;
 
+  /// No description provided for @receiveAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Receive address'**
+  String get receiveAddress;
+
   /// No description provided for @receiveSwappedFundsToAddress.
   ///
   /// In en, this message translates to:
@@ -4585,6 +4669,12 @@ abstract class AppLocalizations {
   /// **'Scan QR'**
   String get scanQr;
 
+  /// No description provided for @scanAddressOrWalletConnectQr.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan a Zenon address or WalletConnect QR code'**
+  String get scanAddressOrWalletConnectQr;
+
   /// No description provided for @scanWalletConnectQrFromDapp.
   ///
   /// In en, this message translates to:
@@ -4723,11 +4813,23 @@ abstract class AppLocalizations {
   /// **'Seed Vault Key'**
   String get seedVaultKey;
 
+  /// No description provided for @selectAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Select address'**
+  String get selectAddress;
+
   /// No description provided for @selectDefaultAddressForOperations.
   ///
   /// In en, this message translates to:
   /// **'Select the default address that will be used throughout the wallet for any network operation'**
   String get selectDefaultAddressForOperations;
+
+  /// No description provided for @selectDuration.
+  ///
+  /// In en, this message translates to:
+  /// **'Select duration'**
+  String get selectDuration;
 
   /// No description provided for @selectOptionToAccessWallet.
   ///
@@ -4920,6 +5022,12 @@ abstract class AppLocalizations {
   /// **'Settings'**
   String get settings;
 
+  /// No description provided for @share.
+  ///
+  /// In en, this message translates to:
+  /// **'Share'**
+  String get share;
+
   /// No description provided for @shareDepositIdWithCounterparty.
   ///
   /// In en, this message translates to:
@@ -4937,6 +5045,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show'**
   String get show;
+
+  /// No description provided for @showBalances.
+  ///
+  /// In en, this message translates to:
+  /// **'Show balances'**
+  String get showBalances;
 
   /// No description provided for @showDetails.
   ///
@@ -5377,6 +5491,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Synced'**
   String get synced;
+
+  /// No description provided for @syncing.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing'**
+  String get syncing;
 
   /// No description provided for @syriusCachePath.
   ///
@@ -5820,6 +5940,12 @@ abstract class AppLocalizations {
   /// **'{count} votes in total'**
   String totalVotesCount(int count);
 
+  /// No description provided for @transactionDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Transaction details'**
+  String get transactionDetails;
+
   /// No description provided for @transactionError.
   ///
   /// In en, this message translates to:
@@ -5939,6 +6065,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Uncheck to disable the auto-receiver and receive transactions manually'**
   String get uncheckToDisableAutoReceiver;
+
+  /// No description provided for @uncollectedRewards.
+  ///
+  /// In en, this message translates to:
+  /// **'Uncollected rewards'**
+  String get uncollectedRewards;
 
   /// No description provided for @undelegate.
   ///

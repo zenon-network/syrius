@@ -11,7 +11,9 @@ import 'package:logging/logging.dart';
 import 'package:nested/nested.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/mobile.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -363,6 +365,19 @@ class _MainAppContainerState extends State<MainAppContainer>
       return LockTabChild(_mainLockCallback, _afterAppInitCallback);
     }
 
+    if (_capabilities.isMobile) {
+      return MobileAppShell(
+        network: WalletNetwork.zenon(
+          rpcUrl: kCurrentNode ?? '',
+          chainIdentifier: kNodeChainId ?? getChainIdentifier(),
+          explorerUrl: uiPrefs.selectedExplorer,
+        ),
+        onLockPressed: _lockNow,
+        onRefreshRequested: _refreshCurrentDataAsync,
+        onChangeAutoLockTime: _onChangeAutoLockTime,
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -501,6 +516,11 @@ class _MainAppContainerState extends State<MainAppContainer>
     }
     unawaited(_onNavigateToLock());
     _navigateTo(Tabs.lock);
+  }
+
+  Future<void> _refreshCurrentDataAsync() async {
+    await NodeUtils.reconnectWebSocketIfNeeded();
+    _refreshCurrentData();
   }
 
   void _refreshCurrentData() {

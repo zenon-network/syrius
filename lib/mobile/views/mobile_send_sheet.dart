@@ -1,0 +1,606 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/mobile_qr_parser.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_qr_scanner_screen.dart';
+import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+/// Touch-first mobile Send screen adapting the Syrius redesign Transfer card
+/// (Screens 07–12) to a compact vertical layout.
+class MobileSendScreen extends StatefulWidget {
+  /// Creates a [MobileSendScreen].
+  const MobileSendScreen({
+    required this.network,
+    this.initialRecipient,
+    this.initialTokenStandard,
+    this.initialAmount,
+    super.key,
+  });
+
+  /// Active network context for this send flow.
+  final WalletNetwork network;
+
+  /// Optional pre-filled recipient address (for example from QR scan).
+  final String? initialRecipient;
+
+  /// Optional pre-selected token standard from a payment request QR.
+  final String? initialTokenStandard;
+
+  /// Optional pre-filled atomic amount from a payment request QR.
+  final BigInt? initialAmount;
+
+  @override
+  State<MobileSendScreen> createState() => _MobileSendScreenState();
+}
+
+class _MobileSendScreenState extends State<MobileSendScreen> {
+  final TextEditingController _recipientController = TextEditingController();
+  final TextEditingController _amountController = TextEditingController();
+  late String _selectedSender;
+  Token _selectedToken = kZnnCoin;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedSender =
+        kSelectedAddress ??
+        kDefaultAddressList.whereType<String>().firstOrNull ??
+        '';
+    if (widget.initialRecipient != null) {
+      _recipientController.text = widget.initialRecipient!;
+    }
+    if (widget.initialTokenStandard == qsrTokenStandard) {
+      _selectedToken = kQsrCoin;
+    }
+    if (widget.initialAmount != null && widget.initialAmount! > BigInt.zero) {
+      _amountController.text = widget.initialAmount!.addDecimals(
+        _selectedToken.decimals,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _recipientController.dispose();
+    _amountController.dispose();
+    super.dispose();
+  }
+
+  List<Token> _tokensForAccount(AccountInfo? info) {
+    final Map<String, Token> tokens = <String, Token>{
+      kZnnCoin.tokenStandard.toString(): kZnnCoin,
+      kQsrCoin.tokenStandard.toString(): kQsrCoin,
+    };
+    final List<BalanceInfoListItem> items =
+        info?.balanceInfoList ?? <BalanceInfoListItem>[];
+    for (final BalanceInfoListItem item in items) {
+      final Token? token = item.token;
+      if (token != null && (item.balance ?? BigInt.zero) > BigInt.zero) {
+        tokens[token.tokenStandard.toString()] = token;
+      }
+    }
+    return tokens.values.toList(growable: false);
+  }
+
+  Future<void> _pasteRecipient() async {
+    final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
+    final String? text = data?.text?.trim();
+    if (text == null || text.isEmpty || !mounted) {
+      return;
+    }
+    setState(() {
+      _recipientController.text = text;
+    });
+  }
+
+  Future<void> _scanRecipientQr(BuildContext context) async {
+    final MobileQrScanResult? result = await Navigator.of(context)
+        .push<MobileQrScanResult>(
+          MaterialPageRoute<MobileQrScanResult>(
+            builder: (_) => const MobileQrScannerScreen(),
+          ),
+        );
+    if (!mounted || result == null) {
+      return;
+    }
+    if (result is MobileQrPayment) {
+      setState(() {
+        _recipientController.text = result.address;
+        if (result.tokenStandard == qsrTokenStandard) {
+          _selectedToken = kQsrCoin;
+        } else if (result.tokenStandard == znnTokenStandard) {
+          _selectedToken = kZnnCoin;
+        }
+        if (result.amount != null) {
+          _amountController.text = result.amount!.addDecimals(
+            _selectedToken.decimals,
+          );
+        }
+      });
+    }
+  }
+
+  Future<void> _confirmAndSend(
+    BuildContext context,
+    Token token,
+    BigInt availableBalance,
+  ) async {
+    final String recipient = _recipientController.text.trim();
+    final String amountText = _amountController.text.trim();
+    final String? recipientError = InputValidators.checkAddress(
+      recipient,
+      l10n: context.l10n,
+    );
+    final String? amountError = InputValidators.correctValue(
+      amountText,
+      availableBalance,
+      token.decimals,
+      BigInt.zero,
+      l10n: context.l10n,
+    );
+    if (recipientError != null || amountError != null) {
+      return;
+    }
+
+    final bool? confirmed = await showDialogWithNoAndYesOptions(
+      context: context,
+      isBarrierDismissible: false,
+      title: context.l10n.send,
+      description: context.l10n.areYouSureTranfer(
+        amountText,
+        ZenonAddressUtils.getLabel(recipient),
+        token.symbol,
+      ),
+    );
+    if (!context.mounted || !(confirmed ?? false)) {
+      return;
+    }
+
+    context.read<SendTransactionBloc>().add(
+      SendTransactionInitiate(
+        fromAddress: _selectedSender,
+        toAddress: recipient,
+        amount: amountText.extractDecimals(token.decimals),
+        token: token,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return Scaffold(
+      backgroundColor: tokens.shellBackground,
+      appBar: AppBar(
+        backgroundColor: tokens.shellBackground,
+        elevation: 0,
+        title: Text(
+          context.l10n.send,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: tokens.textPrimary,
+          ),
+        ),
+        actions: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Center(
+              child: SyriusStatusBadge(
+                label: widget.network.chainKind.displayName,
+              ),
+            ),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: BlocConsumer<SendTransactionBloc, SendTransactionState>(
+          listenWhen:
+              (SendTransactionState previous, SendTransactionState current) =>
+                  previous.status != current.status,
+          listener: (BuildContext context, SendTransactionState state) {
+            if (state.status == SendTransactionStatus.success) {
+              if (sl.isRegistered<NotificationsBloc>() && state.data != null) {
+                unawaited(
+                  sl<NotificationsBloc>().addNotification(
+                    WalletNotification(
+                      title: context.l10n.sent,
+                      details: context.l10n.hashValue(
+                        state.data!.hash.toString(),
+                      ),
+                      timestamp: DateTime.now().millisecondsSinceEpoch,
+                      type: NotificationType.paymentSent,
+                    ),
+                  ),
+                );
+              }
+              _amountController.clear();
+              _recipientController.clear();
+              if (Navigator.of(context).canPop()) {
+                Navigator.of(context).pop(true);
+              }
+            } else if (state.status == SendTransactionStatus.failure &&
+                state.error != null) {
+              unawaited(
+                NotificationUtils.sendNotificationError(
+                  state.error!,
+                  context.l10n.sendTransaction,
+                ),
+              );
+            }
+          },
+          builder: (BuildContext context, SendTransactionState sendState) {
+            final bool isSending =
+                sendState.status == SendTransactionStatus.loading;
+            return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
+              builder:
+                  (BuildContext context, MultipleBalanceState balanceState) {
+                    final Map<String, AccountInfo> balances =
+                        balanceState.data ?? <String, AccountInfo>{};
+                    final List<String> addresses = kDefaultAddressList
+                        .whereType<String>()
+                        .where((String a) => a.isNotEmpty)
+                        .toList(growable: false);
+                    if (_selectedSender.isEmpty && addresses.isNotEmpty) {
+                      _selectedSender = addresses.first;
+                    }
+                    final AccountInfo? accountInfo = balances[_selectedSender];
+                    final List<Token> availableTokens = _tokensForAccount(
+                      accountInfo,
+                    );
+                    final Token selectedToken = availableTokens.firstWhere(
+                      (Token t) =>
+                          t.tokenStandard == _selectedToken.tokenStandard,
+                      orElse: () => availableTokens.first,
+                    );
+                    final BigInt availableBalance =
+                        accountInfo?.getBalance(selectedToken.tokenStandard) ??
+                        BigInt.zero;
+
+                    final String? recipientError =
+                        _recipientController.text.isNotEmpty
+                        ? InputValidators.checkAddress(
+                            _recipientController.text.trim(),
+                            l10n: context.l10n,
+                          )
+                        : null;
+                    final String? amountError =
+                        _amountController.text.isNotEmpty
+                        ? InputValidators.correctValue(
+                            _amountController.text.trim(),
+                            availableBalance,
+                            selectedToken.decimals,
+                            BigInt.zero,
+                            l10n: context.l10n,
+                          )
+                        : null;
+                    final bool canSubmit =
+                        !isSending &&
+                        _selectedSender.isNotEmpty &&
+                        _recipientController.text.trim().isNotEmpty &&
+                        _amountController.text.trim().isNotEmpty &&
+                        recipientError == null &&
+                        amountError == null;
+
+                    return SingleChildScrollView(
+                      padding: const EdgeInsets.all(14),
+                      child: SyriusCard(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            _buildSenderSelector(context, tokens, addresses),
+                            const SizedBox(height: 16),
+                            _buildTokenSelector(
+                              context,
+                              tokens,
+                              availableTokens,
+                              selectedToken,
+                              availableBalance,
+                            ),
+                            const SizedBox(height: 16),
+                            _buildRecipientField(
+                              context,
+                              tokens,
+                              recipientError,
+                            ),
+                            const SizedBox(height: 16),
+                            _buildAmountField(
+                              context,
+                              tokens,
+                              selectedToken,
+                              availableBalance,
+                              amountError,
+                            ),
+                            const SizedBox(height: 22),
+                            SyriusGradientButton(
+                              key: const Key('mobile_send_submit_button'),
+                              label: context.l10n.send,
+                              icon: Icons.arrow_upward_rounded,
+                              height: 46,
+                              expanded: true,
+                              isLoading: isSending,
+                              onPressed: canSubmit
+                                  ? () => unawaited(
+                                      _confirmAndSend(
+                                        context,
+                                        selectedToken,
+                                        availableBalance,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  InputDecoration _fieldDecoration(
+    SyriusThemeTokens tokens, {
+    String? hintText,
+    String? errorText,
+    Widget? suffixIcon,
+  }) {
+    return InputDecoration(
+      filled: true,
+      fillColor: tokens.surfaceElevated,
+      hintText: hintText,
+      errorText: errorText,
+      suffixIcon: suffixIcon,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: tokens.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: tokens.borderStrong),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: tokens.error),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: tokens.error),
+      ),
+    );
+  }
+
+  Widget _buildSenderSelector(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    List<String> addresses,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(context.l10n.from.toUpperCase(), style: tokens.microLabelStyle()),
+        const SizedBox(height: 6),
+        DropdownButtonFormField<String>(
+          initialValue: addresses.contains(_selectedSender)
+              ? _selectedSender
+              : null,
+          isExpanded: true,
+          dropdownColor: tokens.surfaceElevated,
+          decoration: _fieldDecoration(tokens),
+          items: addresses
+              .map(
+                (String addr) => DropdownMenuItem<String>(
+                  value: addr,
+                  child: Text(
+                    ZenonAddressUtils.getLabel(addr),
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: tokens.textPrimary, fontSize: 13.5),
+                  ),
+                ),
+              )
+              .toList(growable: false),
+          onChanged: (String? value) {
+            if (value == null) {
+              return;
+            }
+            setState(() {
+              _selectedSender = value;
+            });
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTokenSelector(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    List<Token> availableTokens,
+    Token selectedToken,
+    BigInt availableBalance,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            Text(
+              context.l10n.asset.toUpperCase(),
+              style: tokens.microLabelStyle(),
+            ),
+            Flexible(
+              child: Text(
+                '${context.l10n.available}: '
+                '${availableBalance.addDecimals(selectedToken.decimals)} '
+                '${selectedToken.symbol}',
+                overflow: TextOverflow.ellipsis,
+                style: tokens.monoStyle(
+                  fontSize: 12,
+                  color: tokens.textSecondary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        DropdownButtonFormField<TokenStandard>(
+          initialValue: selectedToken.tokenStandard,
+          isExpanded: true,
+          dropdownColor: tokens.surfaceElevated,
+          decoration: _fieldDecoration(tokens),
+          items: availableTokens
+              .map(
+                (Token token) => DropdownMenuItem<TokenStandard>(
+                  value: token.tokenStandard,
+                  child: Row(
+                    children: <Widget>[
+                      SyriusTokenAvatar(symbol: token.symbol, size: 22),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${token.symbol} (${token.name})',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+              .toList(growable: false),
+          onChanged: (TokenStandard? value) {
+            if (value == null) {
+              return;
+            }
+            final Token next = availableTokens.firstWhere(
+              (Token t) => t.tokenStandard == value,
+              orElse: () => selectedToken,
+            );
+            setState(() {
+              _selectedToken = next;
+            });
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRecipientField(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    String? errorText,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          context.l10n.recipientAddress.toUpperCase(),
+          style: tokens.microLabelStyle(),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          key: const Key('mobile_send_recipient_field'),
+          controller: _recipientController,
+          style: tokens.monoStyle(color: tokens.textPrimary),
+          onChanged: (_) => setState(() {}),
+          decoration: _fieldDecoration(
+            tokens,
+            hintText: context.l10n.enterAddress,
+            errorText: errorText,
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                IconButton(
+                  tooltip: context.l10n.paste,
+                  color: tokens.textSecondary,
+                  onPressed: () => unawaited(_pasteRecipient()),
+                  icon: const Icon(Icons.content_paste_rounded, size: 19),
+                ),
+                if (platformCapabilities.supportsCameraQrScanner)
+                  IconButton(
+                    tooltip: context.l10n.scanQr,
+                    color: tokens.znnGreen,
+                    onPressed: () => unawaited(_scanRecipientQr(context)),
+                    icon: const Icon(Icons.qr_code_scanner_rounded, size: 19),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAmountField(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    Token selectedToken,
+    BigInt availableBalance,
+    String? errorText,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          context.l10n.amount.toUpperCase(),
+          style: tokens.microLabelStyle(),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          key: const Key('mobile_send_amount_field'),
+          controller: _amountController,
+          style: tokens.monoStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            color: tokens.textPrimary,
+          ),
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          onChanged: (_) => setState(() {}),
+          inputFormatters: FormatUtils.getAmountTextInputFormatters(
+            _amountController.text,
+          ),
+          decoration: _fieldDecoration(
+            tokens,
+            hintText: context.l10n.inputAmountToSend,
+            errorText: errorText,
+            suffixIcon: Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: SyriusGhostButton(
+                label: context.l10n.max.toUpperCase(),
+                color: tokens.znnGreen,
+                onPressed: availableBalance > BigInt.zero
+                    ? () {
+                        setState(() {
+                          _amountController.text = availableBalance.addDecimals(
+                            selectedToken.decimals,
+                          );
+                        });
+                      }
+                    : null,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

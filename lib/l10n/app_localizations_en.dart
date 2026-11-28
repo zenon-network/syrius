@@ -95,6 +95,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addressAlreadyInContacts => 'Address is already saved in contacts';
 
   @override
+  String get addressCopied => 'Address copied';
+
+  @override
   String get addressLabel => 'Address label';
 
   @override
@@ -965,6 +968,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Each project can be comprised of one or more phases. Each phase needs to be voted. Phases can be updated by the owner of the project to reflect current progress of the project.';
 
   @override
+  String get earn => 'Earn';
+
+  @override
   String get edit => 'Edit';
 
   @override
@@ -1027,6 +1033,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get enterPasswordToAccessWallet =>
       'Enter the password to access the wallet';
+
+  @override
+  String get enterPasswordToEnableBiometrics =>
+      'Enter your wallet password to enable biometric unlock';
 
   @override
   String get enterPublicKey => 'Enter public key';
@@ -1846,6 +1856,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get needsYou => 'Needs you';
 
   @override
+  String get network => 'Network';
+
+  @override
   String get newOwnerAddress => 'New owner address';
 
   @override
@@ -1867,13 +1880,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noAccountBlocksAvailable => 'No account blocks available';
 
   @override
+  String get noActivePairings => 'No active pairings';
+
+  @override
   String get noActiveProjects => 'No active projects';
+
+  @override
+  String get noActiveSessions => 'No active sessions';
 
   @override
   String get noActiveStakingEntries => 'No active staking entries';
 
   @override
   String get noDelegationStatsAvailable => 'No delegation stats available';
+
+  @override
+  String get noFusedPlasmaEntries => 'No fused Plasma entries';
 
   @override
   String get noItemsFound => 'No items founds';
@@ -1892,6 +1914,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get noPeersFound => 'No peers found';
+
+  @override
+  String get noPendingTransactions => 'No pending transactions';
 
   @override
   String get noProjectsFound => 'No projects found';
@@ -1913,6 +1938,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get noTokensYet => 'No tokens yet';
+
+  @override
+  String get noTransactionsYet => 'No transactions yet';
 
   @override
   String noVotesCount(int count) {
@@ -1985,6 +2013,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get notConnectedToNetwork => 'Not connected to the network';
+
+  @override
+  String get notDelegated => 'Not delegated';
 
   @override
   String get notEnoughMomentums => 'Not enough momentums';
@@ -2137,6 +2168,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get paid => 'Paid';
 
   @override
+  String get pair => 'Pair';
+
+  @override
+  String get pairWithDapp => 'Pair with dApp';
+
+  @override
   String get pairingFailed => 'Pairing failed';
 
   @override
@@ -2154,6 +2191,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get passwordsDoNotMatch => 'Passwords do not match';
+
+  @override
+  String get paste => 'Paste';
 
   @override
   String get pasteFromClipboard => 'Paste from clipboard';
@@ -2444,6 +2484,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get receive => 'Receive';
 
   @override
+  String get receiveAddress => 'Receive address';
+
+  @override
   String get receiveSwappedFundsToAddress =>
       'You will receive the swapped funds to this address.';
 
@@ -2598,6 +2641,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get scanQr => 'Scan QR';
 
   @override
+  String get scanAddressOrWalletConnectQr =>
+      'Scan a Zenon address or WalletConnect QR code';
+
+  @override
   String get scanWalletConnectQrFromDapp =>
       'Scan the WalletConnect QR from the dApp';
 
@@ -2681,8 +2728,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get seedVaultKey => 'Seed Vault Key';
 
   @override
+  String get selectAddress => 'Select address';
+
+  @override
   String get selectDefaultAddressForOperations =>
       'Select the default address that will be used throughout the wallet for any network operation';
+
+  @override
+  String get selectDuration => 'Select duration';
 
   @override
   String get selectOptionToAccessWallet =>
@@ -2795,6 +2848,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settings => 'Settings';
 
   @override
+  String get share => 'Share';
+
+  @override
   String get shareDepositIdWithCounterparty =>
       'Send your deposit ID to the counterparty via a messaging service so that they can join the swap.';
 
@@ -2803,6 +2859,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get show => 'Show';
+
+  @override
+  String get showBalances => 'Show balances';
 
   @override
   String get showDetails => 'Show details';
@@ -3058,6 +3117,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get synced => 'Synced';
+
+  @override
+  String get syncing => 'Syncing';
 
   @override
   String get syriusCachePath => 'Syrius cache path';
@@ -3318,6 +3380,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get transactionDetails => 'Transaction details';
+
+  @override
   String get transactionError => 'Error while receiving transaction';
 
   @override
@@ -3391,6 +3456,9 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get uncheckToDisableAutoReceiver =>
       'Uncheck to disable the auto-receiver and receive transactions manually';
+
+  @override
+  String get uncollectedRewards => 'Uncollected rewards';
 
   @override
   String get undelegate => 'UNDELEGATE';

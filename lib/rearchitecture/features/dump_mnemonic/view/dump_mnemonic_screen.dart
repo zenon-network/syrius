@@ -68,52 +68,63 @@ class _ViewState extends State<_View> {
             _ => null,
           };
 
-          return Container(
-            padding: const EdgeInsets.symmetric(vertical: 30),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                Visibility(
-                  visible: seedWords == null,
-                  child: Text(
-                    context.l10n.enterWalletPasswordToDumpMnemonic,
-                    style: Theme.of(context).textTheme.headlineLarge,
-                  ),
-                ),
-                Visibility(
-                  visible: seedWords == null,
-                  child: PasswordInputField(
-                    controller: _passwordController,
-                    hintText: context.l10n.currentPassword,
-                    onSubmitted: (String value) {
-                      if (canSubmit) {
-                        _submit(context);
-                      }
-                    },
-                    onChanged: (String value) {
-                      if (passwordError != null) {
-                        context.read<DumpMnemonicBloc>().add(
-                          const DumpMnemonicErrorCleared(),
-                        );
-                      }
-                      setState(() {});
-                    },
-                    errorText: passwordError,
-                  ),
-                ),
-                if (seedWords != null)
-                  Expanded(
-                    child: Container(
-                      alignment: Alignment.center,
-                      child: SeedGrid(seedWords, enableSeedInputFields: false),
+          return SafeArea(
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 20),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Visibility(
+                    visible: seedWords == null,
+                    child: Text(
+                      context.l10n.enterWalletPasswordToDumpMnemonic,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.headlineLarge,
                     ),
                   ),
-                _buildActionButtons(
-                  context,
-                  seedWords: seedWords,
-                  canSubmit: canSubmit,
-                ),
-              ],
+                  Visibility(
+                    visible: seedWords == null,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 420),
+                      child: PasswordInputField(
+                        controller: _passwordController,
+                        hintText: context.l10n.currentPassword,
+                        onSubmitted: (String value) {
+                          if (canSubmit) {
+                            _submit(context);
+                          }
+                        },
+                        onChanged: (String value) {
+                          if (passwordError != null) {
+                            context.read<DumpMnemonicBloc>().add(
+                              const DumpMnemonicErrorCleared(),
+                            );
+                          }
+                          setState(() {});
+                        },
+                        errorText: passwordError,
+                      ),
+                    ),
+                  ),
+                  if (seedWords != null)
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Container(
+                          alignment: Alignment.center,
+                          child: SeedGrid(
+                            seedWords,
+                            enableSeedInputFields: false,
+                          ),
+                        ),
+                      ),
+                    ),
+                  _buildActionButtons(
+                    context,
+                    seedWords: seedWords,
+                    canSubmit: canSubmit,
+                  ),
+                ],
+              ),
             ),
           );
         },

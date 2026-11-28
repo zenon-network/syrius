@@ -1,0 +1,523 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:intl/intl.dart';
+import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+enum _MobileActivityFilter { all, sent, received, pending }
+
+/// Mobile adaptation of the Syrius desktop Activity card (Screens 01–06).
+class MobileActivityTab extends StatefulWidget {
+  /// Creates a [MobileActivityTab].
+  const MobileActivityTab({
+    required this.network,
+    required this.onRefreshRequested,
+    super.key,
+  });
+
+  /// Active network context (supplies explorer URL).
+  final WalletNetwork network;
+
+  /// Invoked on pull-to-refresh.
+  final Future<void> Function() onRefreshRequested;
+
+  @override
+  State<MobileActivityTab> createState() => _MobileActivityTabState();
+}
+
+class _MobileActivityTabState extends State<MobileActivityTab> {
+  static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
+  _MobileActivityFilter _filter = _MobileActivityFilter.all;
+  bool _allAddresses = false;
+
+  String _shorten(String value) {
+    if (value.length <= 14) {
+      return value;
+    }
+    return '${value.substring(0, 7)}…${value.substring(value.length - 5)}';
+  }
+
+  String _formatAmount(BigInt raw, int decimals, {required bool hidden}) {
+    if (hidden) {
+      return '••••';
+    }
+    final double value = double.tryParse(raw.addDecimals(decimals)) ?? 0;
+    return _amountFormat.format(value);
+  }
+
+  String _addressScopeLabel(BuildContext context) {
+    if (_allAddresses) {
+      return context.l10n.allAddresses;
+    }
+    final String selected = kSelectedAddress ?? '';
+    final String? customLabel = selected.isNotEmpty
+        ? kAddressLabelMap[selected]
+        : null;
+    if (customLabel != null && customLabel.isNotEmpty) {
+      return customLabel;
+    }
+    if (selected.isNotEmpty) {
+      return _shorten(selected);
+    }
+    return context.l10n.addressNumber(1);
+  }
+
+  void _toggleAddressScope(BuildContext context) {
+    setState(() {
+      _allAddresses = !_allAddresses;
+    });
+    final Address? queryAddress = _allAddresses
+        ? null
+        : (kSelectedAddress != null && kSelectedAddress!.isNotEmpty
+              ? Address.parse(kSelectedAddress!)
+              : null);
+    context.read<LatestTransactionsBloc>().add(
+      InfiniteListRefreshRequested(address: queryAddress),
+    );
+  }
+
+  Future<void> _showTransactionDetails(
+    BuildContext context,
+    AccountBlock txBlock, {
+    required bool isPending,
+  }) async {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isReceive = BlockUtils.isReceiveBlock(txBlock.blockType);
+    final AccountBlock info = (isReceive && txBlock.pairedAccountBlock != null)
+        ? txBlock.pairedAccountBlock!
+        : txBlock;
+    final String symbol = info.token?.symbol ?? kZnnCoin.symbol;
+    final int decimals = info.token?.decimals ?? kZnnCoin.decimals;
+    final String hash = info.hash.toString();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: tokens.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        side: BorderSide(color: tokens.border),
+      ),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: tokens.borderStrong,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: <Widget>[
+                    Text(
+                      context.l10n.transactionDetails,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                    const Spacer(),
+                    SyriusStatusBadge(
+                      label: isPending
+                          ? context.l10n.pending
+                          : (isReceive
+                                ? context.l10n.received
+                                : context.l10n.sent),
+                      tone: isPending
+                          ? SyriusBadgeTone.info
+                          : (isReceive
+                                ? SyriusBadgeTone.success
+                                : SyriusBadgeTone.neutral),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const SyriusDivider(),
+                const SizedBox(height: 12),
+                _buildDetailRow(
+                  tokens,
+                  label: context.l10n.amount,
+                  value: '${info.amount.addDecimals(decimals)} $symbol',
+                ),
+                const SizedBox(height: 10),
+                _buildDetailRow(
+                  tokens,
+                  label: context.l10n.from,
+                  value: info.address.toString(),
+                ),
+                const SizedBox(height: 10),
+                _buildDetailRow(
+                  tokens,
+                  label: context.l10n.to,
+                  value: info.toAddress.toString(),
+                ),
+                const SizedBox(height: 10),
+                _buildDetailRow(tokens, label: context.l10n.hash, value: hash),
+                const SizedBox(height: 18),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: SyriusPillButton(
+                        label: context.l10n.hash,
+                        icon: Icons.copy_rounded,
+                        height: 42,
+                        onPressed: () {
+                          unawaited(
+                            Clipboard.setData(ClipboardData(text: hash)),
+                          );
+                          Navigator.of(sheetContext).pop();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SyriusGradientButton(
+                        label: context.l10n.viewOnExplorer,
+                        icon: Icons.open_in_new_rounded,
+                        height: 42,
+                        expanded: true,
+                        onPressed: () {
+                          Navigator.of(sheetContext).pop();
+                          unawaited(
+                            NavigationUtils.openUrl(
+                              '${widget.network.explorerUrl}/transaction/$hash',
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildDetailRow(
+    SyriusThemeTokens tokens, {
+    required String label,
+    required String value,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(label.toUpperCase(), style: tokens.microLabelStyle()),
+        const SizedBox(height: 4),
+        SelectableText(
+          value,
+          style: tokens.monoStyle(fontSize: 12, color: tokens.textPrimary),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final AppUiPreferencesNotifier uiPrefs = context
+        .watch<AppUiPreferencesNotifier>();
+
+    return RefreshIndicator(
+      color: tokens.znnGreen,
+      onRefresh: widget.onRefreshRequested,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: SyriusCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Text(
+                          context.l10n.activity,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: SyriusPillButton(
+                              label: _addressScopeLabel(context),
+                              compact: true,
+                              trailingIcon: Icons.keyboard_arrow_down_rounded,
+                              onPressed: () => _toggleAddressScope(context),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SyriusSegmentedControl<_MobileActivityFilter>(
+                        compact: true,
+                        selected: _filter,
+                        onChanged: (_MobileActivityFilter next) {
+                          setState(() => _filter = next);
+                        },
+                        options: <SyriusSegmentOption<_MobileActivityFilter>>[
+                          SyriusSegmentOption<_MobileActivityFilter>(
+                            value: _MobileActivityFilter.all,
+                            label: context.l10n.all,
+                          ),
+                          SyriusSegmentOption<_MobileActivityFilter>(
+                            value: _MobileActivityFilter.received,
+                            label: context.l10n.received,
+                          ),
+                          SyriusSegmentOption<_MobileActivityFilter>(
+                            value: _MobileActivityFilter.sent,
+                            label: context.l10n.sent,
+                          ),
+                          SyriusSegmentOption<_MobileActivityFilter>(
+                            value: _MobileActivityFilter.pending,
+                            label: context.l10n.pending,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SyriusDivider(),
+              Expanded(
+                child: _filter == _MobileActivityFilter.pending
+                    ? _buildPendingList(context, tokens, uiPrefs)
+                    : _buildLatestList(context, tokens, uiPrefs),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPendingList(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AppUiPreferencesNotifier uiPrefs,
+  ) {
+    return BlocBuilder<
+      PendingTransactionsBloc,
+      InfiniteListState<AccountBlock>
+    >(
+      builder: (BuildContext context, InfiniteListState<AccountBlock> state) {
+        final List<AccountBlock> items = state.data ?? const <AccountBlock>[];
+        if (items.isEmpty) {
+          return ListView(
+            children: <Widget>[
+              const SizedBox(height: 64),
+              Center(
+                child: Text(
+                  context.l10n.noPendingTransactions,
+                  style: TextStyle(fontSize: 13, color: tokens.textMuted),
+                ),
+              ),
+            ],
+          );
+        }
+        return ListView.separated(
+          itemCount: items.length,
+          separatorBuilder: (_, _) => const SyriusDivider(),
+          itemBuilder: (BuildContext context, int index) {
+            return _buildTxRow(
+              context,
+              tokens,
+              uiPrefs,
+              items[index],
+              isPending: true,
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildLatestList(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AppUiPreferencesNotifier uiPrefs,
+  ) {
+    return BlocBuilder<LatestTransactionsBloc, InfiniteListState<AccountBlock>>(
+      builder: (BuildContext context, InfiniteListState<AccountBlock> state) {
+        final List<AccountBlock> allBlocks =
+            state.data ?? const <AccountBlock>[];
+        final List<AccountBlock> filtered = allBlocks
+            .where((AccountBlock block) {
+              final bool isReceive = BlockUtils.isReceiveBlock(block.blockType);
+              return switch (_filter) {
+                _MobileActivityFilter.all => true,
+                _MobileActivityFilter.received => isReceive,
+                _MobileActivityFilter.sent => !isReceive,
+                _MobileActivityFilter.pending => false,
+              };
+            })
+            .toList(growable: false);
+
+        if (state.status == InfiniteListStatus.initial && allBlocks.isEmpty) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (filtered.isEmpty) {
+          return ListView(
+            children: <Widget>[
+              const SizedBox(height: 64),
+              Center(
+                child: Text(
+                  context.l10n.noTransactionsYet,
+                  style: TextStyle(fontSize: 13, color: tokens.textMuted),
+                ),
+              ),
+            ],
+          );
+        }
+
+        return ListView.separated(
+          itemCount: filtered.length,
+          separatorBuilder: (_, _) => const SyriusDivider(),
+          itemBuilder: (BuildContext context, int index) {
+            return _buildTxRow(
+              context,
+              tokens,
+              uiPrefs,
+              filtered[index],
+              isPending: false,
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildTxRow(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AppUiPreferencesNotifier uiPrefs,
+    AccountBlock txBlock, {
+    required bool isPending,
+  }) {
+    final bool isReceive =
+        isPending || BlockUtils.isReceiveBlock(txBlock.blockType);
+    final AccountBlock info =
+        (!isPending && isReceive && txBlock.pairedAccountBlock != null)
+        ? txBlock.pairedAccountBlock!
+        : txBlock;
+    final String symbol = info.token?.symbol ?? kZnnCoin.symbol;
+    final int decimals = info.token?.decimals ?? kZnnCoin.decimals;
+    final Address counterparty = isReceive ? info.address : info.toAddress;
+    final String cpString = counterparty.toString();
+    final String label =
+        uiPrefs.contactLabelFor(cpString) ??
+        kAddressLabelMap[cpString] ??
+        _shorten(cpString);
+    final String sign = info.amount == BigInt.zero
+        ? ''
+        : (isReceive ? '+ ' : '- ');
+    final String formatted = _formatAmount(
+      info.amount,
+      decimals,
+      hidden: uiPrefs.hideBalances,
+    );
+    final String amountText = '$sign$formatted $symbol';
+
+    return InkWell(
+      onTap: () => unawaited(
+        _showTransactionDetails(context, txBlock, isPending: isPending),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: isPending
+                    ? tokens.infoSurface
+                    : (isReceive
+                          ? tokens.successSurface
+                          : tokens.surfaceElevated),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Icon(
+                isReceive
+                    ? Icons.arrow_downward_rounded
+                    : Icons.arrow_upward_rounded,
+                size: 16,
+                color: isPending
+                    ? tokens.infoForeground
+                    : (isReceive
+                          ? tokens.successForeground
+                          : tokens.textSecondary),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    isPending
+                        ? context.l10n.pending
+                        : (isReceive
+                              ? context.l10n.received
+                              : context.l10n.sent),
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: tokens.monoStyle(
+                      fontSize: 11.5,
+                      color: tokens.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              amountText,
+              style: tokens.monoStyle(
+                fontWeight: FontWeight.w600,
+                color: isReceive ? tokens.znnGreen : tokens.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
