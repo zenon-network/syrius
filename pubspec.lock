@@ -2198,12 +2198,10 @@ packages:
   znn_sdk_dart:
     dependency: "direct main"
     description:
-      path: "."
-      ref: "v1.1.0"
-      resolved-ref: "4ad394db64fe39b150f5cbe8a38829aca585bb03"
-      url: "https://github.com/zenon-network/znn_sdk_dart.git"
-    source: git
-    version: "1.1.0"
+      path: "/Users/user/Github/znn_sdk_dart"
+      relative: false
+    source: path
+    version: "1.2.0"
   zxing2:
     dependency: "direct main"
     description:

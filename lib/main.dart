@@ -15,14 +15,13 @@ import 'package:logging/logging.dart';
 import 'package:nested/nested.dart';
 import 'package:overlay_support/overlay_support.dart';
 import 'package:path/path.dart' as path;
-import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:retry/retry.dart';
-import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/hive/hive_registrar.g.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_chain.dart';
@@ -51,23 +50,35 @@ const String _znnDataDirectoryName = String.fromEnvironment(
 /// Global service locator used for dependency injection across the app.
 final GetIt sl = GetIt.instance;
 
-/// Plugin instance used to display native desktop notifications.
-final FlutterLocalNotificationsPlugin desktopNotificationsPlugin =
+/// Plugin instance used to display native local notifications.
+final FlutterLocalNotificationsPlugin localNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
+
+/// Backwards-compatible alias for [localNotificationsPlugin].
+FlutterLocalNotificationsPlugin get desktopNotificationsPlugin =>
+    localNotificationsPlugin;
 
 /// Root navigator key used for global navigation outside build contexts.
 final GlobalKey<NavigatorState> globalNavigatorKey =
     GlobalKey<NavigatorState>();
 
-TrayIcon? _trayIcon;
-
-/// Initializes platform-specific desktop notification settings.
-Future<void> initializeDesktopNotifications() async {
-  if (!isDesktopPlatform()) {
+/// Initializes platform-specific local notification settings for both desktop
+/// and mobile platforms.
+Future<void> initializeLocalNotifications({
+  PlatformCapabilities? capabilities,
+}) async {
+  final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+  if (!caps.isDesktop && !caps.isMobile) {
     return;
   }
 
   const InitializationSettings initializationSettings = InitializationSettings(
+    android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+    iOS: DarwinInitializationSettings(
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
+    ),
     macOS: DarwinInitializationSettings(
       requestAlertPermission: false,
       requestBadgePermission: false,
@@ -85,26 +96,40 @@ Future<void> initializeDesktopNotifications() async {
     ),
   );
 
-  await desktopNotificationsPlugin.initialize(
+  await localNotificationsPlugin.initialize(
     settings: initializationSettings,
   );
 }
 
+/// Backwards-compatible wrapper for [initializeLocalNotifications].
+Future<void> initializeDesktopNotifications() => initializeLocalNotifications();
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   Bloc.observer = CustomBlocObserver();
-  if (Platform.isWindows) {
+
+  final PlatformCapabilities capabilities =
+      RuntimePlatformCapabilities.current();
+  final HostWindowService hostWindowService =
+      capabilities.supportsWindowManagement
+      ? DesktopHostWindowService()
+      : const NoOpHostWindowService();
+
+  if (capabilities.isWindows) {
     registerProtocolHandler(kDeepLinkingUrlScheme);
   }
-  _configureZnnDataDirectories();
-  ensureDirectoriesExist();
 
-  final Directory hydratedStorageDirectory = _znnDataDirectoryName.isEmpty
-      ? await getTemporaryDirectory()
-      : Directory(path.join(znnDefaultCacheDirectory.path, 'hydrated_bloc'));
-  if (!hydratedStorageDirectory.existsSync()) {
-    hydratedStorageDirectory.createSync(recursive: true);
-  }
+  final ZnnPaths znnPaths = await configureAppZnnDataDirectories(
+    capabilities: capabilities,
+    customDirectoryName: _znnDataDirectoryName,
+  );
+
+  final Directory hydratedStorageDirectory =
+      await resolveHydratedStorageDirectory(
+        capabilities: capabilities,
+        paths: znnPaths,
+        customDirectoryName: _znnDataDirectoryName,
+      );
   // Init hydrated bloc storage
   HydratedBloc.storage = await HydratedStorage.build(
     storageDirectory: kIsWeb
@@ -113,11 +138,11 @@ Future<void> main() async {
   );
   Provider.debugCheckInvalidValueType = null;
 
-  Hive.init(znnDefaultPaths.cache.path);
+  Hive.init(znnPaths.cache.path);
 
   // Setup logger
   final Directory syriusLogDir = Directory(
-    path.join(znnDefaultCacheDirectory.path, 'log'),
+    path.join(znnPaths.cache.path, 'log'),
   );
   if (!syriusLogDir.existsSync()) {
     syriusLogDir.createSync(recursive: true);
@@ -144,14 +169,13 @@ Future<void> main() async {
     );
   });
 
-  await windowManager.ensureInitialized();
-  await windowManager.setPreventClose(true);
+  await hostWindowService.initialize();
 
   web3WalletService = Web3WalletService();
   web3WalletService!.create();
 
   // Setup services
-  setup();
+  setup(capabilities: capabilities, hostWindowService: hostWindowService);
 
   unawaited(
     retry(
@@ -161,10 +185,12 @@ Future<void> main() async {
     ),
   );
 
-  await initializeDesktopNotifications();
+  await initializeLocalNotifications(capabilities: capabilities);
 
-  // Setup tray manager
-  _setupTrayManager();
+  // Setup tray manager on desktop platforms
+  if (capabilities.supportsSystemTray) {
+    hostWindowService.setupTray();
+  }
 
   // Load default community nodes from assets
   await _loadDefaultCommunityNodes();
@@ -178,136 +204,11 @@ Future<void> main() async {
     await sharedPrefsService!.checkIfBoxIsOpen();
   }
 
-  unawaited(
-    windowManager.waitUntilReadyToShow().then((_) async {
-      await windowManager.setTitle('s y r i u s');
-      await windowManager.setMinimumSize(const Size(1200, 600));
-      await windowManager.show();
-
-      if (sharedPrefsService != null) {
-        final double? windowSizeWidth = sharedPrefsService!.get(
-          kWindowSizeWidthKey,
-        );
-        final double? windowSizeHeight = sharedPrefsService!.get(
-          kWindowSizeHeightKey,
-        );
-        if (windowSizeWidth != null &&
-            windowSizeWidth >= 1200 &&
-            windowSizeHeight != null &&
-            windowSizeHeight >= 600) {
-          await windowManager.setSize(Size(windowSizeWidth, windowSizeHeight));
-        } else {
-          await windowManager.setSize(const Size(1200, 600));
-        }
-
-        double? windowPositionX = sharedPrefsService!.get(kWindowPositionXKey);
-        double? windowPositionY = sharedPrefsService!.get(kWindowPositionYKey);
-        if (windowPositionX != null && windowPositionY != null) {
-          windowPositionX = windowPositionX >= 0 ? windowPositionX : 100;
-          windowPositionY = windowPositionY >= 0 ? windowPositionY : 100;
-          await windowManager.setPosition(
-            Offset(windowPositionX, windowPositionY),
-          );
-        }
-
-        final bool? windowMaximized = sharedPrefsService!.get(
-          kWindowMaximizedKey,
-        );
-        if (windowMaximized == true) {
-          await windowManager.maximize();
-        }
-      }
-    }),
-  );
+  unawaited(hostWindowService.configureInitialWindow(sharedPrefsService));
 
   runApp(
     const MyApp(),
   );
-}
-
-void _configureZnnDataDirectories() {
-  if (_znnDataDirectoryName.isEmpty) {
-    return;
-  }
-
-  final Directory root = Directory(
-    path.join(znnDefaultDirectory.parent.path, _znnDataDirectoryName),
-  );
-  znnDefaultPaths = ZnnPaths(
-    main: root,
-    wallet: Directory(path.join(root.path, 'wallet')),
-    cache: Directory(path.join(root.path, 'syrius')),
-  );
-  znnDefaultDirectory = znnDefaultPaths.main;
-  znnDefaultWalletDirectory = znnDefaultPaths.wallet;
-  znnDefaultCacheDirectory = znnDefaultPaths.cache;
-}
-
-void _setupTrayManager() {
-  final TrayIcon trayIcon =
-      TrayIcon.create() ?? (throw StateError('Unable to create the tray icon'));
-  _trayIcon = trayIcon;
-
-  final String iconPath = Platform.isWindows
-      ? 'assets/images/tray_app_icon.ico'
-      : 'assets/images/tray_app_icon.png';
-  trayIcon.icon =
-      ImageAsset.fromAsset(iconPath) ??
-      (throw StateError('Unable to load the tray icon'));
-  if (Platform.isMacOS) {
-    trayIcon.setTooltip('s y r i u s');
-  }
-
-  final Menu menu = Menu.create()!;
-  final MenuItem showWalletItem = MenuItem.createWithLabelAndType(
-    'Show wallet',
-    MenuItemType.normal,
-  )!;
-  final MenuItem hideWalletItem = MenuItem.createWithLabelAndType(
-    'Hide wallet',
-    MenuItemType.normal,
-  )!;
-  final MenuItem exitWalletItem = MenuItem.createWithLabelAndType(
-    'Exit wallet',
-    MenuItemType.normal,
-  )!;
-
-  showWalletItem.addListener((MenuEvent event) {
-    if (event is MenuItemClickedEvent) {
-      unawaited(windowManager.show());
-    }
-  });
-  hideWalletItem.addListener((MenuEvent event) {
-    if (event is MenuItemClickedEvent) {
-      unawaited(_minimizeWindow());
-    }
-  });
-  exitWalletItem.addListener((MenuEvent event) {
-    if (event is MenuItemClickedEvent) {
-      unawaited(windowManager.destroy());
-    }
-  });
-
-  menu
-    ..addItem(showWalletItem)
-    ..addItem(hideWalletItem)
-    ..addSeparator()
-    ..addItem(exitWalletItem);
-
-  trayIcon
-    ..addListener((TrayIconEvent event) {
-      if (event is TrayIconClickedEvent) {
-        trayIcon.openContextMenu();
-      }
-    })
-    ..setContextMenu(menu)
-    ..setVisible(true);
-}
-
-Future<void> _minimizeWindow() async {
-  if (!await windowManager.isMinimized()) {
-    await windowManager.minimize();
-  }
 }
 
 Future<void> _loadDefaultCommunityNodes() async {
@@ -328,7 +229,23 @@ Future<void> _loadDefaultCommunityNodes() async {
 
 /// Registers core services, repositories, and BLoCs in the [sl] service
 /// locator.
-void setup() {
+void setup({
+  PlatformCapabilities? capabilities,
+  HostWindowService? hostWindowService,
+}) {
+  final PlatformCapabilities resolvedCapabilities =
+      capabilities ?? RuntimePlatformCapabilities.current();
+  if (!sl.isRegistered<PlatformCapabilities>()) {
+    sl.registerSingleton<PlatformCapabilities>(resolvedCapabilities);
+  }
+  if (!sl.isRegistered<HostWindowService>()) {
+    sl.registerSingleton<HostWindowService>(
+      hostWindowService ??
+          (resolvedCapabilities.supportsWindowManagement
+              ? DesktopHostWindowService()
+              : const NoOpHostWindowService()),
+    );
+  }
   sl.registerSingleton<Zenon>(Zenon());
   zenon = sl<Zenon>();
   sl.registerSingleton<NodeSyncMonitor>(
@@ -460,10 +377,11 @@ class MyApp extends StatefulWidget {
 
 class _MyAppState extends State<MyApp> with WindowListener {
   final FocusNode _keyboardFocusNode = FocusNode();
+  late final HostWindowService _hostWindowService = resolveHostWindowService();
 
   @override
   void initState() {
-    windowManager.addListener(this);
+    _hostWindowService.addWindowListener(this);
     unawaited(initPlatformState());
     super.initState();
   }
@@ -588,33 +506,7 @@ class _MyAppState extends State<MyApp> with WindowListener {
 
   @override
   Future<void> onWindowClose() async {
-    final bool windowMaximized = await windowManager.isMaximized();
-    await sharedPrefsService!.put(
-      kWindowMaximizedKey,
-      windowMaximized,
-    );
-
-    if (!windowMaximized) {
-      final Size windowSize = await windowManager.getSize();
-      await sharedPrefsService!.put(
-        kWindowSizeWidthKey,
-        windowSize.width,
-      );
-      await sharedPrefsService!.put(
-        kWindowSizeHeightKey,
-        windowSize.height,
-      );
-
-      final Offset windowPosition = await windowManager.getPosition();
-      await sharedPrefsService!.put(
-        kWindowPositionXKey,
-        windowPosition.dx,
-      );
-      await sharedPrefsService!.put(
-        kWindowPositionYKey,
-        windowPosition.dy,
-      );
-    }
+    await _hostWindowService.persistWindowBounds(sharedPrefsService);
 
     sl<Zenon>().wsClient.stop();
     unawaited(
@@ -632,10 +524,10 @@ class _MyAppState extends State<MyApp> with WindowListener {
 
   @override
   void dispose() {
-    windowManager.removeListener(this);
+    _hostWindowService
+      ..removeWindowListener(this)
+      ..dispose();
     _keyboardFocusNode.dispose();
-    _trayIcon?.dispose();
-    _trayIcon = null;
     super.dispose();
   }
 }

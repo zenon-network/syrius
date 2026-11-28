@@ -97,6 +97,14 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
       '[L10N] unableToAddDepositAddressToWallet';
 
   @override
+  String get embeddedNodeNotSupportedOnMobile =>
+      '[L10N] embeddedNodeNotSupportedOnMobile';
+
+  @override
+  String get hardwareWalletsNotSupportedOnMobile =>
+      '[L10N] hardwareWalletsNotSupportedOnMobile';
+
+  @override
   String get somethingWentWrong => '[L10N] somethingWentWrong';
 
   @override

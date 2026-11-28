@@ -286,6 +286,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cameraQrScanner => 'Camera QR Scanner';
 
   @override
+  String get cameraQrScannerNotSupported =>
+      'Camera QR scanner is not supported on this platform';
+
+  @override
   String get cancel => 'Cancel';
 
   @override
@@ -956,6 +960,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get embeddedNode => 'Embedded node';
 
   @override
+  String get embeddedNodeNotSupportedOnMobile =>
+      'Embedded node is not supported on mobile';
+
+  @override
   String get embeddedNodeSyncExplanation =>
       'By default Syrius connects to its own built-in full node, which is called the Embedded Node. It may take up to 24 hours to fully sync the network via the embedded node. During this time, you cannot send or receive transactions.\n\nIf you want to get started right away, please connect to a community node.';
 
@@ -1385,6 +1393,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hardwareWallet => 'Hardware wallet';
+
+  @override
+  String get hardwareWalletsNotSupportedOnMobile =>
+      'Hardware wallets are not yet supported on mobile';
 
   @override
   String get hash => 'Hash';
@@ -2656,6 +2668,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Select an option to access your wallet';
 
   @override
+  String get selectRemoteNodeExplanation =>
+      'Connect to a remote Zenon node to synchronize your wallet with the Network of Momentum.';
+
+  @override
   String get selectRowsToCancelTogether => 'Select rows to cancel together';
 
   @override
@@ -3051,6 +3067,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get system => 'System';
+
+  @override
+  String get tapToSelectFile => 'Tap to select a file';
 
   @override
   String get textScaleChangeFailed => 'Text scale change failed';

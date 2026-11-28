@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:path/path.dart' as p;
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -370,10 +371,12 @@ class _ViewState extends State<_View> {
   }
 
   Widget _buildFooterStrip(BuildContext context, SyriusThemeTokens tokens) {
-    final String nodeLabel =
-        kCurrentNode == kEmbeddedNode || kCurrentNode == null
+    final String nodeLabel = kCurrentNode == kEmbeddedNode
         ? context.l10n.embeddedNode
-        : kCurrentNode!;
+        : (kCurrentNode ??
+              (platformCapabilities.supportsEmbeddedNode
+                  ? context.l10n.embeddedNode
+                  : context.l10n.node));
     return SyriusCard(
       borderRadius: 10,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),

@@ -78,6 +78,12 @@ enum SyriusErrorCode {
   /// Generating additional addresses did not populate the expected deposit
   /// address in the wallet address list.
   unableToAddDepositAddressToWallet,
+
+  /// Embedded full node operation was requested on a mobile platform.
+  embeddedNodeNotSupportedOnMobile,
+
+  /// A hardware wallet (Ledger) operation or file was opened on mobile.
+  hardwareWalletsNotSupportedOnMobile,
 }
 
 /// A [SyriusException] backed by a typed [SyriusErrorCode] so BLoCs and
@@ -222,6 +228,10 @@ class LocalizedSyriusException extends SyriusException {
         l10n.depositAddressNotInWalletAddresses,
       SyriusErrorCode.unableToAddDepositAddressToWallet =>
         l10n.unableToAddDepositAddressToWallet,
+      SyriusErrorCode.embeddedNodeNotSupportedOnMobile =>
+        l10n.embeddedNodeNotSupportedOnMobile,
+      SyriusErrorCode.hardwareWalletsNotSupportedOnMobile =>
+        l10n.hardwareWalletsNotSupportedOnMobile,
     };
   }
 

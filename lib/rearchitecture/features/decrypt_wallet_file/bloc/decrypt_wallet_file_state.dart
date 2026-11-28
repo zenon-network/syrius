@@ -20,6 +20,9 @@ enum DecryptWalletFileFailureReason {
   /// The keystore metadata declares an unsupported wallet type.
   unsupportedWalletType,
 
+  /// The keystore is a Ledger hardware wallet file opened on a mobile device.
+  hardwareWalletNotSupportedOnMobile,
+
   /// An unclassified failure occurred while reading or decrypting the file.
   unknown,
 }

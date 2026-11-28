@@ -5,11 +5,12 @@ import 'package:dotted_border/dotted_border.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_colors.dart';
 
 /// Allows the user to select a file either by clicking to browse or by
-/// dragging and dropping a file onto the widget.
+/// dragging and dropping a file onto the widget on desktop platforms.
 class SelectFileWidget extends StatefulWidget {
   /// Creates a [SelectFileWidget].
   const SelectFileWidget({
@@ -36,9 +37,63 @@ class SelectFileWidgetState extends State<SelectFileWidget> {
 
   @override
   Widget build(BuildContext context) {
+    final PlatformCapabilities caps = platformCapabilities;
     final Color defaultBorderColor =
         Theme.of(context).textTheme.headlineSmall?.color ??
         Theme.of(context).colorScheme.onSurface;
+
+    final Widget pickerBody = GestureDetector(
+      onTap: () => unawaited(_pickFile(context)),
+      child: FocusableActionDetector(
+        onShowHoverHighlight: (bool isHovered) {
+          setState(() {
+            _browseButtonHover = isHovered;
+          });
+        },
+        child: DottedBorder(
+          options: RoundedRectDottedBorderOptions(
+            color: _browseButtonHover
+                ? AppColors.znnColor
+                : defaultBorderColor,
+            strokeWidth: 2,
+            dashPattern: const <double>[8, 5],
+            radius: const Radius.circular(10),
+          ),
+          child: Container(
+            height: 100,
+            decoration: BoxDecoration(
+              color: _dragging
+                  ? Colors.blue.withValues(alpha: 0.4)
+                  : Theme.of(context).colorScheme.primary,
+              borderRadius: const BorderRadius.all(Radius.circular(10)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    _selectedFilePath ??
+                        (caps.supportsSystemFileDrop
+                            ? context.l10n.clickToBrowseOrDragAndDropFile
+                            : context.l10n.tapToSelectFile),
+                    maxLines: 2,
+                    style:
+                        widget._textStyle ??
+                        Theme.of(context).textTheme.headlineSmall,
+                    softWrap: true,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (!caps.supportsSystemFileDrop) {
+      return pickerBody;
+    }
 
     return DropTarget(
       onDragDone: (DropDoneDetails detail) {
@@ -66,59 +121,16 @@ class SelectFileWidgetState extends State<SelectFileWidget> {
           _dragging = false;
         });
       },
-      child: GestureDetector(
-        onTap: () => unawaited(_pickFile(context)),
-        child: FocusableActionDetector(
-          onShowHoverHighlight: (bool isHovered) {
-            setState(() {
-              _browseButtonHover = isHovered;
-            });
-          },
-          child: DottedBorder(
-            options: RoundedRectDottedBorderOptions(
-              color: _browseButtonHover
-                  ? AppColors.znnColor
-                  : defaultBorderColor,
-              strokeWidth: 2,
-              dashPattern: const <double>[8, 5],
-              radius: const Radius.circular(10),
-            ),
-            child: Container(
-              height: 100,
-              decoration: BoxDecoration(
-                color: _dragging
-                    ? Colors.blue.withValues(alpha: 0.4)
-                    : Theme.of(context).colorScheme.primary,
-                borderRadius: const BorderRadius.all(Radius.circular(10)),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      _selectedFilePath ??
-                          context.l10n.clickToBrowseOrDragAndDropFile,
-                      maxLines: 2,
-                      style:
-                          widget._textStyle ??
-                          Theme.of(context).textTheme.headlineSmall,
-                      softWrap: true,
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+      child: pickerBody,
     );
   }
 
   Future<void> _pickFile(BuildContext context) async {
+    final PlatformCapabilities caps = platformCapabilities;
     final String fileLabel = context.l10n.file;
-    final String initialDirectory =
-        (await getApplicationDocumentsDirectory()).path;
+    final String? initialDirectory = caps.isDesktop
+        ? (await getApplicationDocumentsDirectory()).path
+        : null;
     final XFile? selectedFile = await openFile(
       acceptedTypeGroups: <XTypeGroup>[
         XTypeGroup(

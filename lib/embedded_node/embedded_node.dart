@@ -7,6 +7,7 @@ import 'dart:ui';
 import 'package:ffi/ffi.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Exception thrown when the native `libznn` shared library cannot be found.
@@ -22,7 +23,13 @@ _RunNodeFunc? _runNodeFunction;
 /// Manages loading, running, and stopping the embedded Zenon node library.
 class EmbeddedNode {
   /// Locates and loads the native `libznn` dynamic library and its symbols.
-  static void initializeNodeLib() {
+  static void initializeNodeLib({PlatformCapabilities? capabilities}) {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (!caps.supportsEmbeddedNode) {
+      throw UnsupportedError(
+        'Embedded node is not supported on this platform.',
+      );
+    }
     final String insideSdk = path.join(
       'syrius',
       'lib',
@@ -93,6 +100,11 @@ class EmbeddedNode {
 
   /// Starts the embedded node inside an isolate and awaits a stop signal.
   static Future<void> runNode(List<String> args) async {
+    if (!platformCapabilities.supportsEmbeddedNode) {
+      throw UnsupportedError(
+        'Embedded node is not supported on this platform.',
+      );
+    }
     final ReceivePort commandsPort = ReceivePort();
     final SendPort sendPort = commandsPort.sendPort;
 

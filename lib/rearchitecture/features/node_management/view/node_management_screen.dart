@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_management/node_management.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -111,7 +112,9 @@ class _ViewState extends State<_View> {
                   ),
                   kVerticalSpacing,
                   Text(
-                    context.l10n.embeddedNodeSyncExplanation,
+                    platformCapabilities.supportsEmbeddedNode
+                        ? context.l10n.embeddedNodeSyncExplanation
+                        : context.l10n.selectRemoteNodeExplanation,
                     style: Theme.of(context).textTheme.headlineSmall,
                     textAlign: TextAlign.center,
                   ),

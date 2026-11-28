@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:layout/layout.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
@@ -11,18 +12,20 @@ class WalletConnectTabChild extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final PlatformCapabilities caps = platformCapabilities;
     return StandardFluidLayout(
       children: <FluidCell>[
-        FluidCell(
-          width: context.layout.value(
-            xl: kStaggeredNumOfColumns ~/ 3,
-            lg: kStaggeredNumOfColumns ~/ 3,
-            md: kStaggeredNumOfColumns ~/ 3,
-            sm: kStaggeredNumOfColumns ~/ 3,
-            xs: kStaggeredNumOfColumns ~/ 2,
+        if (caps.supportsScreenCapture)
+          FluidCell(
+            width: context.layout.value(
+              xl: kStaggeredNumOfColumns ~/ 3,
+              lg: kStaggeredNumOfColumns ~/ 3,
+              md: kStaggeredNumOfColumns ~/ 3,
+              sm: kStaggeredNumOfColumns ~/ 3,
+              xs: kStaggeredNumOfColumns ~/ 2,
+            ),
+            child: const WalletConnectQrCard(),
           ),
-          child: const WalletConnectQrCard(),
-        ),
         FluidCell(
           width: context.layout.value(
             xl: kStaggeredNumOfColumns ~/ 3,

@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:logging/logging.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/model/block_data.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/date_time_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -124,6 +125,9 @@ class HtlcSwapSyncService {
   }
 
   Future<void> _enableWakelockIfNeeded() async {
+    if (!platformCapabilities.isDesktop) {
+      return;
+    }
     if (await hasActiveIncomingSwaps()) {
       try {
         await WakelockPlus.enable();

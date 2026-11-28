@@ -2254,29 +2254,31 @@ class _WalletSettingsPane extends StatelessWidget {
                       },
                     ),
                   ),
-                  Divider(height: 1, color: tokens.border),
-                  _SettingsRow(
-                    title: context.l10n.launchAtStartup,
-                    trailing: Switch(
-                      value: state.launchAtStartup,
-                      onChanged: (bool enabled) {
-                        final String status = enabled
-                            ? context.l10n.enabled
-                            : context.l10n.disabled;
-                        bloc.add(
-                          SettingsWalletOptionsLaunchAtStartupToggled(
-                            enabled: enabled,
-                            notificationTitle: context.l10n
-                                .launchAtStartupStatus(status),
-                            notificationDetails: context.l10n
-                                .launchAtStartupPreferenceStatus(status),
-                            errorTitle:
-                                context.l10n.errorSettingLaunchAtStartup,
-                          ),
-                        );
-                      },
+                  if (platformCapabilities.supportsLaunchAtStartup) ...<Widget>[
+                    Divider(height: 1, color: tokens.border),
+                    _SettingsRow(
+                      title: context.l10n.launchAtStartup,
+                      trailing: Switch(
+                        value: state.launchAtStartup,
+                        onChanged: (bool enabled) {
+                          final String status = enabled
+                              ? context.l10n.enabled
+                              : context.l10n.disabled;
+                          bloc.add(
+                            SettingsWalletOptionsLaunchAtStartupToggled(
+                              enabled: enabled,
+                              notificationTitle: context.l10n
+                                  .launchAtStartupStatus(status),
+                              notificationDetails: context.l10n
+                                  .launchAtStartupPreferenceStatus(status),
+                              errorTitle:
+                                  context.l10n.errorSettingLaunchAtStartup,
+                            ),
+                          );
+                        },
+                      ),
                     ),
-                  ),
+                  ],
                   Divider(height: 1, color: tokens.border),
                   Padding(
                     padding: const EdgeInsets.symmetric(
@@ -2624,38 +2626,39 @@ class _AppsSettingsPane extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    BlocBuilder<
-                      SettingsWalletOptionsBloc,
-                      SettingsWalletOptionsState
-                    >(
-                      builder:
-                          (
-                            BuildContext context,
-                            SettingsWalletOptionsState wState,
-                          ) {
-                            return Row(
-                              children: <Widget>[
-                                Expanded(
-                                  child: Text(
-                                    context.l10n.enableClipboardWatcher,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: tokens.textSecondary,
+                    if (platformCapabilities.supportsClipboardWatcher)
+                      BlocBuilder<
+                        SettingsWalletOptionsBloc,
+                        SettingsWalletOptionsState
+                      >(
+                        builder:
+                            (
+                              BuildContext context,
+                              SettingsWalletOptionsState wState,
+                            ) {
+                              return Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Text(
+                                      context.l10n.enableClipboardWatcher,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: tokens.textSecondary,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                Switch(
-                                  value: wState.enableClipboardWatcher,
-                                  onChanged: (bool enabled) =>
-                                      _toggleClipboardWatcher(
-                                        context,
-                                        enabled: enabled,
-                                      ),
-                                ),
-                              ],
-                            );
-                          },
-                    ),
+                                  Switch(
+                                    value: wState.enableClipboardWatcher,
+                                    onChanged: (bool enabled) =>
+                                        _toggleClipboardWatcher(
+                                          context,
+                                          enabled: enabled,
+                                        ),
+                                  ),
+                                ],
+                              );
+                            },
+                      ),
                     if (pState.pairings.isNotEmpty) ...<Widget>[
                       Divider(height: 20, color: tokens.border),
                       for (final PairingInfo pairing in pState.pairings)

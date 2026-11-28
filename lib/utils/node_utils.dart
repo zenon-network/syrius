@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
@@ -7,10 +8,12 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/input_validators.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -18,6 +21,64 @@ int _kHeight = 0;
 
 /// Utilities for managing embedded and remote Zenon node connections.
 class NodeUtils {
+  /// Returns built-in default nodes permitted for the active platform.
+  ///
+  /// Mobile platforms exclude [kEmbeddedNode] and [kLocalhostDefaultNodeUrl]
+  /// from built-in defaults.
+  static List<String> defaultNodesForPlatform({
+    PlatformCapabilities? capabilities,
+  }) {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (!caps.supportsEmbeddedNode) {
+      return kDefaultNodes
+          .where(
+            (String node) =>
+                node != kEmbeddedNode && node != kLocalhostDefaultNodeUrl,
+          )
+          .toList(growable: false);
+    }
+    return List<String>.of(kDefaultNodes);
+  }
+
+  /// Resolves the first-run default node for the active platform.
+  ///
+  /// On desktop, returns [kEmbeddedNode]. On mobile, shuffles valid `wss://`
+  /// entries from [communityNodes] (defaulting to [kDefaultCommunityNodes]) and
+  /// returns the first match, falling back to any other valid non-embedded
+  /// community node or `null` if none are available.
+  static String? resolveDefaultNode({
+    PlatformCapabilities? capabilities,
+    List<String>? communityNodes,
+    Random? random,
+  }) {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (caps.supportsEmbeddedNode) {
+      return kEmbeddedNode;
+    }
+
+    final List<String> candidates = (communityNodes ?? kDefaultCommunityNodes)
+        .where(
+          (String node) =>
+              node != kEmbeddedNode &&
+              node != kLocalhostDefaultNodeUrl &&
+              InputValidators.node(node) == null,
+        )
+        .toList();
+
+    final List<String> secureNodes = candidates
+        .where((String node) => node.toLowerCase().startsWith('wss://'))
+        .toList();
+    if (secureNodes.isNotEmpty) {
+      secureNodes.shuffle(random);
+      return secureNodes.first;
+    }
+    if (candidates.isNotEmpty) {
+      candidates.shuffle(random);
+      return candidates.first;
+    }
+    return null;
+  }
+
   /// Attempts a single non-retrying WebSocket connection to [url].
   static Future<bool> establishConnectionToNode(String url) async {
     final bool connectionStatus = await zenon!.wsClient.initialize(
@@ -43,7 +104,15 @@ class NodeUtils {
   }
 
   /// Releases wake lock and stops the embedded full node if it is running.
-  static Future<void> closeEmbeddedNode() async {
+  static Future<void> closeEmbeddedNode({
+    PlatformCapabilities? capabilities,
+  }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (!caps.supportsEmbeddedNode) {
+      kEmbeddedNodeRunning = false;
+      return;
+    }
+
     // Release WakeLock
     if (await WakelockPlus.enabled) {
       unawaited(WakelockPlus.disable());
@@ -248,7 +317,8 @@ class NodeUtils {
       zenon!.subscribe.toAllAccountBlocks();
 
   /// Loads persisted user node URLs from Hive into [kDbNodes].
-  static Future<void> loadDbNodes() async {
+  static Future<void> loadDbNodes({PlatformCapabilities? capabilities}) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     if (!Hive.isBoxOpen(kNodesBox)) {
       await Hive.openBox<String>(kNodesBox);
     }
@@ -256,11 +326,16 @@ class NodeUtils {
     if (kDbNodes.isNotEmpty) {
       kDbNodes.clear();
     }
-    kDbNodes.addAll(nodesBox.values);
+    kDbNodes.addAll(
+      caps.supportsEmbeddedNode
+          ? nodesBox.values
+          : nodesBox.values.where((String node) => node != kEmbeddedNode),
+    );
     // Handle the case in which some default nodes were deleted
     // so they can't be found in the cache
     final String? currentNode = kCurrentNode;
     if (currentNode != null &&
+        (caps.supportsEmbeddedNode || currentNode != kEmbeddedNode) &&
         !kDefaultNodes.contains(currentNode) &&
         !kDbNodes.contains(currentNode)) {
       kDefaultNodes.add(currentNode);
@@ -268,9 +343,38 @@ class NodeUtils {
   }
 
   /// Restores the saved node selection into [kCurrentNode] and starts the
-  /// embedded full node when selected and not already reachable.
-  static Future<void> setNode() async {
+  /// embedded full node when selected and not already reachable on desktop.
+  ///
+  /// On mobile platforms, embedded node selection is rejected and first-run
+  /// startup defaults to a shuffled `wss://` community node without enabling
+  /// permanent wake locks.
+  static Future<void> setNode({
+    PlatformCapabilities? capabilities,
+    List<String>? communityNodes,
+    Random? random,
+  }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     final String? savedNode = sharedPrefsService!.get(kSelectedNodeKey);
+
+    if (!caps.supportsEmbeddedNode) {
+      if (savedNode == null ||
+          savedNode.isEmpty ||
+          savedNode == kEmbeddedNode) {
+        final String? mobileDefault = resolveDefaultNode(
+          capabilities: caps,
+          communityNodes: communityNodes,
+          random: random,
+        );
+        kCurrentNode = mobileDefault;
+        if (mobileDefault != null) {
+          await sharedPrefsService!.put(kSelectedNodeKey, mobileDefault);
+        }
+      } else {
+        kCurrentNode = savedNode;
+      }
+      return;
+    }
+
     kCurrentNode = savedNode;
 
     if (savedNode == kEmbeddedNode) {

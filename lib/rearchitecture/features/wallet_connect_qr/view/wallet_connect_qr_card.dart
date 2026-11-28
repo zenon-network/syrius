@@ -8,10 +8,10 @@ import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as path;
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:screen_capturer/screen_capturer.dart';
-import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/wallet_notification.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
@@ -28,6 +28,9 @@ class WalletConnectQrCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (!platformCapabilities.supportsScreenCapture) {
+      return const SizedBox.shrink();
+    }
     return BlocProvider<WalletConnectPairBloc>(
       create: (_) =>
           WalletConnectPairBloc(web3WalletService: sl<IWeb3WalletService>()),
@@ -143,7 +146,7 @@ class _ViewState extends State<_View> {
   }
 
   Future<void> _onScanPressed() async {
-    if (_isScanning) {
+    if (_isScanning || !platformCapabilities.supportsScreenCapture) {
       return;
     }
 
@@ -168,6 +171,7 @@ class _ViewState extends State<_View> {
   }
 
   Future<void> _captureAndDecodeQr() async {
+    final HostWindowService hostWindowService = resolveHostWindowService();
     File? imageFile;
     bool windowMinimized = false;
     bool windowRestored = false;
@@ -178,19 +182,19 @@ class _ViewState extends State<_View> {
       }
       windowRestored = true;
       try {
-        await windowManager.restore();
+        await hostWindowService.restore();
       } on Object {
         // Best-effort un-minimize (required on Windows and Linux).
       }
       try {
-        await windowManager.show();
+        await hostWindowService.show();
       } on Object {
         // Best-effort window reveal.
       }
     }
 
     try {
-      await windowManager.minimize();
+      await hostWindowService.minimize();
       windowMinimized = true;
 
       final Directory walletConnectDirectory = Directory(

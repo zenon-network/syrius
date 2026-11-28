@@ -9,6 +9,7 @@ import 'package:logging/logging.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/auto_receive_tx.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
@@ -23,6 +24,7 @@ class SettingsWalletOptionsBloc
   /// Creates a [SettingsWalletOptionsBloc].
   factory SettingsWalletOptionsBloc({
     SharedPrefsService? prefsService,
+    PlatformCapabilities? capabilities,
     Future<void> Function({required bool enabled})? configureLaunchAtStartup,
     Future<bool> Function()? requestMacOsNotificationPermissions,
     bool? isMacOs,
@@ -33,11 +35,14 @@ class SettingsWalletOptionsBloc
     Future<void> Function(Object error, String title)? reportError,
   }) {
     final SharedPrefsService prefs = prefsService ?? sharedPrefsService!;
+    final PlatformCapabilities resolvedCapabilities =
+        capabilities ?? platformCapabilities;
     return SettingsWalletOptionsBloc._(
       prefs: prefs,
+      capabilities: resolvedCapabilities,
       configureLaunchAtStartup: configureLaunchAtStartup,
       requestMacOsNotificationPermissions: requestMacOsNotificationPermissions,
-      isMacOs: isMacOs ?? Platform.isMacOS,
+      isMacOs: isMacOs ?? resolvedCapabilities.isMacOS,
       toggleClipboardWatcher: toggleClipboardWatcher,
       triggerAutoReceive: triggerAutoReceive,
       clearAutoReceivePool: clearAutoReceivePool,
@@ -71,6 +76,7 @@ class SettingsWalletOptionsBloc
 
   SettingsWalletOptionsBloc._({
     required this._prefs,
+    required this._capabilities,
     required this._isMacOs,
     required SettingsWalletOptionsState initialState,
     this._configureLaunchAtStartup,
@@ -92,6 +98,7 @@ class SettingsWalletOptionsBloc
   }
 
   final SharedPrefsService _prefs;
+  final PlatformCapabilities _capabilities;
   final bool _isMacOs;
   final Future<void> Function({required bool enabled})?
   _configureLaunchAtStartup;
@@ -133,8 +140,8 @@ class SettingsWalletOptionsBloc
     SettingsWalletOptionsDesktopNotificationsToggled event,
     Emitter<SettingsWalletOptionsState> emit,
   ) async {
-    if (event.enabled && _isMacOs) {
-      final bool permissionGranted = await _requestMacOsPermissions();
+    if (event.enabled && (_isMacOs || _capabilities.isMobile)) {
+      final bool permissionGranted = await _requestNotificationPermissions();
       if (!permissionGranted) {
         return;
       }
@@ -243,6 +250,9 @@ class SettingsWalletOptionsBloc
       await _configureLaunchAtStartup(enabled: enabled);
       return;
     }
+    if (!_capabilities.supportsLaunchAtStartup) {
+      return;
+    }
     final PackageInfo packageInfo = await PackageInfo.fromPlatform();
     launchAtStartup.setup(
       appName: packageInfo.appName,
@@ -255,12 +265,33 @@ class SettingsWalletOptionsBloc
     }
   }
 
-  Future<bool> _requestMacOsPermissions() async {
+  Future<bool> _requestNotificationPermissions() async {
     if (_requestMacOsNotificationPermissions != null) {
       return await _requestMacOsNotificationPermissions();
     }
+    if (_capabilities.isIOS) {
+      final IOSFlutterLocalNotificationsPlugin? plugin =
+          localNotificationsPlugin
+              .resolvePlatformSpecificImplementation<
+                IOSFlutterLocalNotificationsPlugin
+              >();
+      return await plugin?.requestPermissions(
+            alert: true,
+            badge: true,
+            sound: true,
+          ) ??
+          false;
+    }
+    if (_capabilities.isAndroid) {
+      final AndroidFlutterLocalNotificationsPlugin? plugin =
+          localNotificationsPlugin
+              .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin
+              >();
+      return await plugin?.requestNotificationsPermission() ?? true;
+    }
     final MacOSFlutterLocalNotificationsPlugin? plugin =
-        desktopNotificationsPlugin
+        localNotificationsPlugin
             .resolvePlatformSpecificImplementation<
               MacOSFlutterLocalNotificationsPlugin
             >();

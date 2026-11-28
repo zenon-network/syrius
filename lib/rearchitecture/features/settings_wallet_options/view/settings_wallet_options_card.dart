@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/reset_wallet/reset_wallet.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/settings_wallet_options/settings_wallet_options.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/splash/splash.dart';
@@ -117,14 +118,17 @@ class _View extends StatelessWidget {
     BuildContext context,
     SettingsWalletOptionsState state,
   ) {
+    final PlatformCapabilities caps = platformCapabilities;
     return Column(
       children: <Widget>[
-        _buildLaunchAtStartupRow(context, state.launchAtStartup),
+        if (caps.supportsLaunchAtStartup)
+          _buildLaunchAtStartupRow(context, state.launchAtStartup),
         _buildDesktopNotificationsRow(
           context,
           state.enableDesktopNotifications,
         ),
-        _buildClipboardWatcherRow(context, state.enableClipboardWatcher),
+        if (caps.supportsClipboardWatcher)
+          _buildClipboardWatcherRow(context, state.enableClipboardWatcher),
         _buildAutoReceiveRow(context, state.autoReceive),
       ],
     );

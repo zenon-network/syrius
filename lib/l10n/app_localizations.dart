@@ -574,6 +574,12 @@ abstract class AppLocalizations {
   /// **'Camera QR Scanner'**
   String get cameraQrScanner;
 
+  /// No description provided for @cameraQrScannerNotSupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Camera QR scanner is not supported on this platform'**
+  String get cameraQrScannerNotSupported;
+
   /// No description provided for @cancel.
   ///
   /// In en, this message translates to:
@@ -1702,6 +1708,12 @@ abstract class AppLocalizations {
   /// **'Embedded node'**
   String get embeddedNode;
 
+  /// No description provided for @embeddedNodeNotSupportedOnMobile.
+  ///
+  /// In en, this message translates to:
+  /// **'Embedded node is not supported on mobile'**
+  String get embeddedNodeNotSupportedOnMobile;
+
   /// No description provided for @embeddedNodeSyncExplanation.
   ///
   /// In en, this message translates to:
@@ -2439,6 +2451,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Hardware wallet'**
   String get hardwareWallet;
+
+  /// No description provided for @hardwareWalletsNotSupportedOnMobile.
+  ///
+  /// In en, this message translates to:
+  /// **'Hardware wallets are not yet supported on mobile'**
+  String get hardwareWalletsNotSupportedOnMobile;
 
   /// No description provided for @hash.
   ///
@@ -4681,6 +4699,12 @@ abstract class AppLocalizations {
   /// **'Select an option to access your wallet'**
   String get selectOptionToAccessWallet;
 
+  /// No description provided for @selectRemoteNodeExplanation.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to a remote Zenon node to synchronize your wallet with the Network of Momentum.'**
+  String get selectRemoteNodeExplanation;
+
   /// No description provided for @selectRowsToCancelTogether.
   ///
   /// In en, this message translates to:
@@ -5377,6 +5401,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'System'**
   String get system;
+
+  /// No description provided for @tapToSelectFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to select a file'**
+  String get tapToSelectFile;
 
   /// No description provided for @textScaleChangeFailed.
   ///

@@ -6,8 +6,10 @@ import 'package:equatable/equatable.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -15,10 +17,12 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 part 'export_wallet_event.dart';
 part 'export_wallet_state.dart';
 
-/// Exports an encrypted Seed Vault JSON file to a user-selected location.
+/// Exports an encrypted Seed Vault JSON file to a user-selected location on
+/// desktop or via the OS share sheet (`share_plus`) on mobile.
 class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
   /// Creates an [ExportWalletBloc].
   ExportWalletBloc({
+    PlatformCapabilities? capabilities,
     Future<String?> Function({required String suggestedName})? pickSavePath,
     Future<void> Function({
       required String seed,
@@ -26,16 +30,26 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
       required String filePath,
     })?
     saveKeyStore,
+    Future<ShareResult> Function({
+      required String filePath,
+      required String suggestedName,
+    })?
+    shareKeyStore,
+    Future<Directory> Function()? getTempDirectory,
     this._addNotification,
     this._reportError,
     DateTime Function()? now,
-  }) : _pickSavePath = pickSavePath ?? _defaultPickSavePath,
+  }) : _capabilities = capabilities ?? platformCapabilities,
+       _pickSavePath = pickSavePath ?? _defaultPickSavePath,
        _saveKeyStore = saveKeyStore ?? _defaultSaveKeyStore,
+       _shareKeyStore = shareKeyStore ?? _defaultShareKeyStore,
+       _getTempDirectory = getTempDirectory ?? getTemporaryDirectory,
        _now = now ?? DateTime.now,
        super(const ExportWalletInitial()) {
     on<ExportWalletRequested>(_onRequested);
   }
 
+  final PlatformCapabilities _capabilities;
   final Future<String?> Function({required String suggestedName}) _pickSavePath;
   final Future<void> Function({
     required String seed,
@@ -43,6 +57,12 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
     required String filePath,
   })
   _saveKeyStore;
+  final Future<ShareResult> Function({
+    required String filePath,
+    required String suggestedName,
+  })
+  _shareKeyStore;
+  final Future<Directory> Function() _getTempDirectory;
   final Future<void> Function(WalletNotification notification)?
   _addNotification;
   final Future<void> Function(Object error, String title)? _reportError;
@@ -81,6 +101,24 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
     );
   }
 
+  static Future<ShareResult> _defaultShareKeyStore({
+    required String filePath,
+    required String suggestedName,
+  }) async {
+    return await SharePlus.instance.share(
+      ShareParams(
+        files: <XFile>[
+          XFile(
+            filePath,
+            mimeType: 'application/json',
+            name: suggestedName,
+          ),
+        ],
+        subject: suggestedName,
+      ),
+    );
+  }
+
   FutureOr<void> _onRequested(
     ExportWalletRequested event,
     Emitter<ExportWalletState> emit,
@@ -93,6 +131,15 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
       );
       final String suggestedName =
           'zenon-syrius-wallet-backup-$formattedTimestamp.json';
+
+      if (!_capabilities.supportsDesktopSaveDialog) {
+        await _exportViaMobileShare(
+          event: event,
+          suggestedName: suggestedName,
+          emit: emit,
+        );
+        return;
+      }
 
       final String? selectedPath = await _pickSavePath(
         suggestedName: suggestedName,
@@ -129,6 +176,65 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
       addError(error, stackTrace);
       await _sendError(error, event.errorTitle);
       emit(ExportWalletFailure(error: error));
+    }
+  }
+
+  Future<void> _exportViaMobileShare({
+    required ExportWalletRequested event,
+    required String suggestedName,
+    required Emitter<ExportWalletState> emit,
+  }) async {
+    final Directory tempRoot = await _getTempDirectory();
+    final Directory exportDir = Directory(
+      path.join(tempRoot.path, 'syrius_export'),
+    );
+    if (!exportDir.existsSync()) {
+      exportDir.createSync(recursive: true);
+    }
+    final String tempPath = path.join(exportDir.path, suggestedName);
+
+    try {
+      await _saveKeyStore(
+        seed: event.seed,
+        password: event.password,
+        filePath: tempPath,
+      );
+
+      final ShareResult shareResult = await _shareKeyStore(
+        filePath: tempPath,
+        suggestedName: suggestedName,
+      );
+      if (shareResult.status == ShareResultStatus.dismissed) {
+        emit(const ExportWalletInitial());
+        return;
+      }
+
+      if (event.backupWalletFlow) {
+        await _sendNotification(
+          WalletNotification(
+            title: event.successTitle,
+            timestamp: _now().millisecondsSinceEpoch,
+            details: event.successDetailsBuilder(suggestedName),
+            type: NotificationType.paymentSent,
+          ),
+        );
+      }
+
+      emit(
+        ExportWalletSuccess(
+          savedPath: suggestedName,
+          backupWalletFlow: event.backupWalletFlow,
+        ),
+      );
+    } finally {
+      final File tempFile = File(tempPath);
+      if (tempFile.existsSync()) {
+        try {
+          tempFile.deleteSync();
+        } on Object {
+          // Best-effort cleanup of temporary exported keystore file.
+        }
+      }
     }
   }
 

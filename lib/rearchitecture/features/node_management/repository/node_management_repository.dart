@@ -6,9 +6,11 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/auto_receive_tx.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_repository.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -95,9 +97,15 @@ abstract interface class NodeManagementRepository {
 final class DefaultNodeManagementRepository
     implements NodeManagementRepository {
   /// Creates a [DefaultNodeManagementRepository].
-  DefaultNodeManagementRepository({this._prefsService});
+  DefaultNodeManagementRepository({
+    this._prefsService,
+    this._capabilities,
+  });
 
   final SharedPrefsService? _prefsService;
+  final PlatformCapabilities? _capabilities;
+
+  PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
 
   SharedPrefsService get _prefs => _prefsService ?? sharedPrefsService!;
 
@@ -107,20 +115,51 @@ final class DefaultNodeManagementRepository
   }
 
   @override
-  List<String> getAvailableNodes() => <String>{
-    ...kDefaultNodes,
-    ...kDefaultCommunityNodes,
-    ...kDbNodes,
-  }.toList(growable: false);
+  List<String> getAvailableNodes() {
+    final Iterable<String> defaults = NodeUtils.defaultNodesForPlatform(
+      capabilities: _caps,
+    );
+    final Iterable<String> customNodes = _caps.supportsEmbeddedNode
+        ? kDbNodes
+        : kDbNodes.where((String node) => node != kEmbeddedNode);
+    return <String>{
+      ...defaults,
+      ...kDefaultCommunityNodes.where(
+        (String node) => _caps.supportsEmbeddedNode || node != kEmbeddedNode,
+      ),
+      ...customNodes,
+    }.toList(growable: false);
+  }
 
   @override
-  bool isDefaultNode(String node) => kDefaultNodes.contains(node);
+  bool isDefaultNode(String node) =>
+      NodeUtils.defaultNodesForPlatform(capabilities: _caps).contains(node);
 
   @override
   bool isCommunityNode(String node) => kDefaultCommunityNodes.contains(node);
 
   @override
-  String getCurrentNode({required String fallback}) => kCurrentNode ?? fallback;
+  String getCurrentNode({required String fallback}) {
+    if (!_caps.supportsEmbeddedNode) {
+      if (kCurrentNode != null &&
+          kCurrentNode!.isNotEmpty &&
+          kCurrentNode != kEmbeddedNode) {
+        return kCurrentNode!;
+      }
+      final String? resolved = NodeUtils.resolveDefaultNode(
+        capabilities: _caps,
+      );
+      if (resolved != null) {
+        return resolved;
+      }
+      if (fallback != kEmbeddedNode && fallback.isNotEmpty) {
+        return fallback;
+      }
+      final List<String> available = getAvailableNodes();
+      return available.isNotEmpty ? available.first : '';
+    }
+    return kCurrentNode ?? fallback;
+  }
 
   @override
   int getClientChainId() =>
@@ -137,7 +176,13 @@ final class DefaultNodeManagementRepository
 
   @override
   Future<bool> connectToNode(String node) async {
-    if (!await WakelockPlus.enabled) {
+    if (!_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeNotSupportedOnMobile,
+      );
+    }
+
+    if (_caps.supportsEmbeddedNode && !await WakelockPlus.enabled) {
       await WakelockPlus.enable();
     }
 
@@ -161,8 +206,8 @@ final class DefaultNodeManagementRepository
           targetUrl,
         );
       }
-    } else if (isConnectionEstablished) {
-      await NodeUtils.closeEmbeddedNode();
+    } else if (_caps.supportsEmbeddedNode && isConnectionEstablished) {
+      await NodeUtils.closeEmbeddedNode(capabilities: _caps);
     }
     return isConnectionEstablished;
   }

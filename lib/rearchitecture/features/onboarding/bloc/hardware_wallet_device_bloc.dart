@@ -8,6 +8,7 @@ import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/wallet_notification.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
@@ -22,11 +23,15 @@ class HardwareWalletDeviceBloc
     extends Bloc<HardwareWalletDeviceEvent, HardwareWalletDeviceState> {
   /// Creates a [HardwareWalletDeviceBloc].
   HardwareWalletDeviceBloc({
+    PlatformCapabilities? capabilities,
     List<WalletManager>? walletManagers,
     Future<void> Function()? clearAddressesBox,
     Future<void> Function(WalletNotification notification)? sendNotification,
   }) : _walletManagers =
-           walletManagers ?? <WalletManager>[LedgerWalletManager()],
+           walletManagers ??
+           ((capabilities ?? platformCapabilities).supportsUsbHardwareWallet
+               ? <WalletManager>[LedgerWalletManager()]
+               : const <WalletManager>[]),
        _clearAddressesBox = clearAddressesBox ?? _defaultClearAddressesBox,
        _sendNotification = sendNotification ?? _defaultSendNotification,
        super(const HardwareWalletDeviceState()) {

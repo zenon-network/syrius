@@ -175,6 +175,8 @@ class _ViewState extends State<_View> {
         context.l10n.walletFileTooLarge,
       DecryptWalletFileFailureReason.unsupportedWalletType =>
         context.l10n.unsupportedWalletFileType,
+      DecryptWalletFileFailureReason.hardwareWalletNotSupportedOnMobile =>
+        context.l10n.hardwareWalletsNotSupportedOnMobile,
       DecryptWalletFileFailureReason.unknown =>
         state.isIncorrectPassword
             ? context.l10n.incorrectPassword

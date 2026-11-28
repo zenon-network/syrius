@@ -7,6 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_vector_icons/flutter_vector_icons.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
@@ -105,11 +106,11 @@ class _View extends StatelessWidget {
               size: 60,
             ),
           ),
-          if (Platform.isMacOS)
+          if (platformCapabilities.supportsCameraQrScanner)
             _buildScanButton(context: context, isLoading: isLoading)
           else
             Text(
-              context.l10n.onlyMacOsSupported,
+              context.l10n.cameraQrScannerNotSupported,
               style: Theme.of(context).textTheme.bodyLarge,
             ),
         ],
@@ -166,7 +167,9 @@ class _CameraScannerPage extends StatefulWidget {
 class _CameraScannerPageState extends State<_CameraScannerPage> {
   final Logger _logger = Logger('WalletConnectCameraCard');
   final AiBarcodeScannerController _controller = AiBarcodeScannerController(
-    facing: CameraFacing.front,
+    facing: platformCapabilities.isMobile
+        ? CameraFacing.back
+        : CameraFacing.front,
   );
   Timer? _errorPopTimer;
   bool _hasDetected = false;

@@ -4,10 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reown_core/relay_client/i_relay_client.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
-import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/wallet_notification.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/wallet_connect_metadata_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/desktop_signing_wallet_kit.dart';
@@ -4506,10 +4506,7 @@ class Web3WalletService extends IWeb3WalletService {
         return;
       }
 
-      if (!await windowManager.isFocused() ||
-          !await windowManager.isVisible()) {
-        await windowManager.show();
-      }
+      await resolveHostWindowService().showAndFocus();
       if (_wcClient == null || _isDisposed) {
         return;
       }
@@ -4850,9 +4847,7 @@ class Web3WalletService extends IWeb3WalletService {
 
     final int capturedResetGeneration = _resetGeneration;
 
-    if (!await windowManager.isFocused() || !await windowManager.isVisible()) {
-      await windowManager.show();
-    }
+    await resolveHostWindowService().showAndFocus();
 
     if (_isDisposed ||
         _wcClient == null ||

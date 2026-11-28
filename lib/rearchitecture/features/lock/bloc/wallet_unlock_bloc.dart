@@ -6,6 +6,7 @@ import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -181,6 +182,24 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
           ),
         );
       }
+    } on WalletFileReadException catch (error, stackTrace) {
+      addError(error, stackTrace);
+      final Object reportedError =
+          error.reason ==
+              WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile
+          ? LocalizedSyriusException(
+              SyriusErrorCode.hardwareWalletsNotSupportedOnMobile,
+            )
+          : error;
+      await _safeSendErrorNotification(reportedError, event.unlockFailedTitle);
+      emit(
+        WalletUnlockState(
+          status: WalletUnlockStatus.failure,
+          remainingAttempts: currentRemaining,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+        ),
+      );
     } on LedgerError catch (error, stackTrace) {
       addError(error, stackTrace);
       await _safeSendErrorNotification(

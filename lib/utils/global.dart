@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/functions/misc.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -81,10 +82,12 @@ final List<Tabs> kDisabledTabs = <Tabs>[
 ];
 
 /// Built-in default node options available before user customization.
-List<String> kDefaultNodes = <String>[
-  kEmbeddedNode,
-  kLocalhostDefaultNodeUrl,
-];
+List<String> kDefaultNodes = isDesktopPlatform()
+    ? <String>[
+        kEmbeddedNode,
+        kLocalhostDefaultNodeUrl,
+      ]
+    : <String>[];
 
 /// Community-supplied public RPC node URLs.
 List<String> kDefaultCommunityNodes = <String>[];

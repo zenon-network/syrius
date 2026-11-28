@@ -13,6 +13,7 @@ import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/blocs.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
@@ -167,8 +168,12 @@ class MainAppContainer extends StatefulWidget {
 class _MainAppContainerState extends State<MainAppContainer>
     with TickerProviderStateMixin, ClipboardListener, WindowListener {
   late StreamSubscription<WalletLockState> _lockBlockStreamSubscription;
-  late StreamSubscription<Uri> _incomingLinkSubscription;
+  StreamSubscription<Uri>? _incomingLinkSubscription;
   late LockBloc _lockBloc;
+  late final PlatformCapabilities _capabilities = platformCapabilities;
+  late final HostWindowService _hostWindowService = resolveHostWindowService(
+    capabilities: _capabilities,
+  );
 
   Timer? _navigateToLockTimer;
   TabController? _tabController;
@@ -185,10 +190,12 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   @override
   void initState() {
-    clipboardWatcher.addListener(this);
-    windowManager.addListener(this);
+    if (_capabilities.supportsClipboardWatcher) {
+      clipboardWatcher.addListener(this);
+    }
+    _hostWindowService.addWindowListener(this);
 
-    ClipboardUtils.toggleClipboardWatcherStatus();
+    ClipboardUtils.toggleClipboardWatcherStatus(capabilities: _capabilities);
 
     _initTabController();
     _shellNavigation.transferRequest.addListener(
@@ -200,7 +207,7 @@ class _MainAppContainerState extends State<MainAppContainer>
     }
     _initLockBlock();
     _handleIncomingLinks();
-    if (kIsWeb || Platform.isLinux) {
+    if (kIsWeb || _capabilities.isLinux || _capabilities.isMobile) {
       unawaited(_handleInitialUri());
     }
 
@@ -588,7 +595,10 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   @override
   void dispose() {
-    windowManager.removeListener(this);
+    if (_capabilities.supportsClipboardWatcher) {
+      clipboardWatcher.removeListener(this);
+    }
+    _hostWindowService.removeWindowListener(this);
     _shellNavigation.transferRequest.removeListener(
       _onTransferNavigationRequested,
     );
@@ -596,7 +606,9 @@ class _MainAppContainerState extends State<MainAppContainer>
     _shellNavigation.dispose();
     _navigateToLockTimer?.cancel();
     unawaited(_lockBlockStreamSubscription.cancel());
-    unawaited(_incomingLinkSubscription.cancel());
+    if (_incomingLinkSubscription != null) {
+      unawaited(_incomingLinkSubscription!.cancel());
+    }
     _tabController?.dispose();
     super.dispose();
   }
@@ -766,9 +778,7 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _handleIncomingUri(Uri uri) async {
-    if (!await windowManager.isFocused() || !await windowManager.isVisible()) {
-      await windowManager.show();
-    }
+    await _hostWindowService.showAndFocus();
 
     final String uriRaw = uri.toString();
 
