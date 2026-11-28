@@ -241,5 +241,19 @@ void main() {
         verify(() => mockLedgerApi.getAccountInfoByAddress(any())).called(2);
       },
     );
+
+    test('rejects out-of-range pageSize overrides at runtime', () {
+      expect(
+        () => AccountChainStatsBloc(zenon: mockZenon, pageSize: 0),
+        throwsRangeError,
+      );
+      expect(
+        () => AccountChainStatsBloc(
+          zenon: mockZenon,
+          pageSize: rpcMaxPageSize + 1,
+        ),
+        throwsRangeError,
+      );
+    });
   });
 }
