@@ -54,14 +54,19 @@ class _MainSentinelState extends State<CreateSentinelStepperView> {
   @override
   Widget build(BuildContext context) {
     return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
-      builder: (_, MultipleBalanceState state) => switch (state.status) {
-        MultipleBalanceStatus.failure => SyriusErrorWidget(state.error!),
-        MultipleBalanceStatus.initial => const SyriusLoadingWidget(),
-        MultipleBalanceStatus.loading => const SyriusLoadingWidget(),
-        MultipleBalanceStatus.success => _buildBody(
-          context,
-          state.data![_addressController.text]!,
-        ),
+      builder: (_, MultipleBalanceState state) {
+        final AccountInfo? accountInfo = state.data?[_addressController.text];
+        return switch (state.status) {
+          MultipleBalanceStatus.failure => SyriusErrorWidget(state.error!),
+          MultipleBalanceStatus.initial => const SyriusLoadingWidget(),
+          MultipleBalanceStatus.loading ||
+          MultipleBalanceStatus.success when accountInfo != null => _buildBody(
+            context,
+            accountInfo,
+          ),
+          MultipleBalanceStatus.loading ||
+          MultipleBalanceStatus.success => const SyriusLoadingWidget(),
+        };
       },
     );
   }

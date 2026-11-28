@@ -78,9 +78,9 @@ class SentinelWithdrawQsrBloc
         return;
       }
 
-      _zenonAddressUtils.refreshBalance();
-
       emit(const SentinelWithdrawQsrPopulated());
+
+      _zenonAddressUtils.refreshBalance();
     } on SyriusException catch (e, stackTrace) {
       addError(e, stackTrace);
       if (!isClosed) {

@@ -135,6 +135,8 @@ app.*.symbols
 /macos/libledger_ffi.dylib
 /macos/libpow_links.dylib
 /scratchpad/
+/.bend-work/
+test/bend/.scratch/
 
 # Docusaurus documentation website
 website/node_modules/

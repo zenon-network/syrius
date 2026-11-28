@@ -52,7 +52,12 @@ final class SettingsSecurityAutoEraseConfirmed extends SettingsSecurityEvent {
     required this.notificationTitle,
     required this.notificationDetails,
     required this.errorTitle,
+    this.attempts,
   });
+
+  /// Explicit failed-attempt limit (`0` for Off) bound to this confirmation,
+  /// avoiding drift if another selection arrives while queued.
+  final double? attempts;
 
   /// Localized notification title on success.
   final String notificationTitle;
@@ -65,6 +70,7 @@ final class SettingsSecurityAutoEraseConfirmed extends SettingsSecurityEvent {
 
   @override
   List<Object?> get props => <Object?>[
+    attempts,
     notificationTitle,
     notificationDetails,
     errorTitle,
