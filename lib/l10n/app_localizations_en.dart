@@ -4302,6 +4302,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get wallet => 'Wallet';
 
   @override
+  String walletAlreadyOnThisComputer(String walletName) {
+    return 'This wallet is already on this computer ($walletName).';
+  }
+
+  @override
   String get walletAppearanceAndThemeSettings =>
       'Wallet appearance and theme settings';
 

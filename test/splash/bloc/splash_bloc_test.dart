@@ -504,5 +504,75 @@ void main() {
         expect(callLog, isNot(contains('deleteCacheBox:$kSharedPrefsBox')));
       },
     );
+
+    blocTest<SplashBloc, SplashState>(
+      'resetWallet preserves per-wallet swap DB and addresses when another '
+      'remaining wallet shares the same baseAddress (Major 3 Probe 2)',
+      setUp: () {
+        walletPath = '/tmp/wallets/CopyOne';
+        selectedNode = kEmbeddedNode;
+      },
+      build: () => SplashBloc(
+        setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
+        clearLastNotification: () async => callLog.add('clearLastNotification'),
+        stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
+        clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
+        closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
+        closeAndDeleteWalletFile: () async {
+          callLog.add('closeAndDeleteWalletFile');
+          walletPath = null;
+        },
+        discoverRemainingWallets: (String deleting) async {
+          expect(deleting, '/tmp/wallets/CopyOne');
+          return const <WalletFileMetadata>[
+            WalletFileMetadata(
+              walletPath: '/tmp/wallets/CopyTwo',
+              displayName: 'CopyTwo',
+              walletType: keyStoreWalletType,
+              baseAddress: 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq',
+            ),
+          ];
+        },
+        peekWalletBaseAddress: (String p) async =>
+            'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq',
+        deleteSingleWalletHtlcDatabase: (String baseAddr) async =>
+            callLog.add('deleteSingleWalletHtlcDatabase:$baseAddr'),
+        deleteSingleWalletAddresses: (String baseAddr) async =>
+            callLog.add('deleteSingleWalletAddresses:$baseAddr'),
+        clearSingleWalletFailedAttempts: (String p) async =>
+            callLog.add('clearSingleWalletFailedAttempts:$p'),
+        selectRemainingWallet: (String nextPath) async {
+          callLog.add('selectRemainingWallet:$nextPath');
+          walletPath = nextPath;
+        },
+        getWalletPath: () => walletPath,
+        getSelectedNode: () => selectedNode,
+      ),
+      act: (SplashBloc bloc) => bloc.add(
+        SplashStarted(
+          flow: SplashFlow.resetWallet,
+          initApp: () async => callLog.add('initApp'),
+        ),
+      ),
+      expect: () => const <SplashState>[
+        SplashInProgress(),
+        SplashNavigateTo(SplashDestination.home),
+      ],
+      verify: (_) {
+        const String shared = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+        expect(walletPath, '/tmp/wallets/CopyTwo');
+        expect(
+          callLog,
+          isNot(contains('deleteSingleWalletHtlcDatabase:$shared')),
+        );
+        expect(callLog, isNot(contains('deleteSingleWalletAddresses:$shared')));
+        expect(
+          callLog,
+          contains('clearSingleWalletFailedAttempts:/tmp/wallets/CopyOne'),
+        );
+        expect(callLog, contains('selectRemainingWallet:/tmp/wallets/CopyTwo'));
+      },
+    );
   });
 }

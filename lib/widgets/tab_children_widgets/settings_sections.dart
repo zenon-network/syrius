@@ -1,5 +1,10 @@
 part of 'settings_tab_child.dart';
 
+/// Optional filesystem identity override used by tests to simulate a
+/// case-sensitive filesystem when verifying case-only wallet rename collisions.
+@visibleForTesting
+bool Function(String pathA, String pathB)? debugWalletRenameIdenticalCheck;
+
 String _formatRelativeAge(BuildContext context, int timestampMs) {
   final Duration diff = DateTime.now().difference(
     DateTime.fromMillisecondsSinceEpoch(timestampMs),
@@ -3156,6 +3161,12 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
     BuildContext context,
     WalletFileMetadata meta,
   ) async {
+    const int maxPasswordAttempts = 3;
+    int failedAttempts = 0;
+    final NavigatorState rootNavigator = Navigator.of(
+      context,
+      rootNavigator: true,
+    );
     final String errorTitle = context.l10n.errorRemovingWalletFile;
     String? verifiedBaseAddress = meta.baseAddress;
     final bool confirmed = await showSyriusPasswordConfirmDialog(
@@ -3166,6 +3177,9 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
       passwordHint: context.l10n.password,
       wrongPasswordText: context.l10n.incorrectPassword,
       verifyPassword: (String password) async {
+        if (failedAttempts >= maxPasswordAttempts) {
+          return false;
+        }
         WalletFile? decrypted;
         try {
           decrypted = await WalletUtils.decryptWalletFile(
@@ -3183,6 +3197,15 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
           }
           return true;
         } on Object catch (_) {
+          // Cap wrong guesses per modal open without triggering auto-erase
+          // (auto-erasing here would let an attacker delete a wallet by
+          // submitting wrong guesses).
+          failedAttempts++;
+          if (failedAttempts >= maxPasswordAttempts &&
+              mounted &&
+              rootNavigator.canPop()) {
+            rootNavigator.pop(false);
+          }
           return false;
         } finally {
           if (decrypted != null) {
@@ -5153,13 +5176,26 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
   @override
   void initState() {
     super.initState();
-    _nameCtrl = TextEditingController(text: widget.meta.displayName);
+    _nameCtrl = TextEditingController(text: p.basename(widget.meta.walletPath));
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
     super.dispose();
+  }
+
+  bool _isSameFile(String pathA, String pathB) {
+    final bool Function(String, String)? override =
+        debugWalletRenameIdenticalCheck;
+    if (override != null) {
+      return override(pathA, pathB);
+    }
+    try {
+      return FileSystemEntity.identicalSync(pathA, pathB);
+    } on FileSystemException {
+      return false;
+    }
   }
 
   String? _validateName(BuildContext context, String raw) {
@@ -5180,27 +5216,38 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
       setState(() => _errorText = err);
       return;
     }
-    final String dir = p.dirname(widget.meta.walletPath);
-    final String ext = p.extension(widget.meta.walletPath);
-    final String targetName = '$trimmed$ext';
+    final String oldPath = widget.meta.walletPath;
+    final String dir = p.dirname(oldPath);
+    final String targetName = trimmed;
     final String targetPath = p.join(dir, targetName);
-    if (p.equals(targetPath, widget.meta.walletPath)) {
+    if (p.normalize(targetPath) == p.normalize(oldPath)) {
       Navigator.of(context).pop(false);
       return;
     }
-    final bool sameCaseInsensitive =
-        p.basename(widget.meta.walletPath).toLowerCase() ==
-        targetName.toLowerCase();
-    if (!sameCaseInsensitive &&
-        (File(targetPath).existsSync() ||
-            await WalletFile.walletNameExistsCaseInsensitive(
-              targetName,
-              walletDirectory: Directory(dir),
-            ))) {
-      if (mounted) {
-        setState(() => _errorText = context.l10n.walletNameAlreadyExists);
-      }
+    // Reject if a distinct file/entry already exists at targetPath (including
+    // case-only renames like `main` -> `Main` on case-sensitive filesystems).
+    final bool targetExists =
+        FileSystemEntity.typeSync(targetPath) != FileSystemEntityType.notFound;
+    if (targetExists && !_isSameFile(oldPath, targetPath)) {
+      setState(() => _errorText = context.l10n.walletNameAlreadyExists);
       return;
+    }
+    final Directory walletDir = Directory(dir);
+    if (walletDir.existsSync()) {
+      final String targetLower = targetName.toLowerCase();
+      try {
+        await for (final FileSystemEntity entity in walletDir.list()) {
+          if (p.basename(entity.path).toLowerCase() == targetLower &&
+              !_isSameFile(oldPath, entity.path)) {
+            if (mounted) {
+              setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+            }
+            return;
+          }
+        }
+      } on FileSystemException {
+        // Proceed to rename if directory listing fails.
+      }
     }
     if (!mounted) {
       return;
@@ -5210,9 +5257,9 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
       _errorText = null;
     });
     try {
-      await File(widget.meta.walletPath).rename(targetPath);
+      await File(oldPath).rename(targetPath);
       await WalletUtils.migrateFailedUnlockAttemptsOnRename(
-        widget.meta.walletPath,
+        oldPath,
         targetPath,
       );
       if (mounted) {

@@ -507,7 +507,7 @@ void main() {
     );
 
     blocTest<WalletUnlockBloc, WalletUnlockState>(
-      'switches active wallet and recomputes attempts on '
+      'switches active wallet via switching status and recomputes attempts on '
       'WalletUnlockWalletSelected',
       setUp: () {
         failedAttempts = 2;
@@ -528,15 +528,21 @@ void main() {
         const WalletUnlockWalletSelected(walletPath: '/tmp/second-wallet'),
       ),
       expect: () => const <WalletUnlockState>[
-        WalletUnlockState(remainingAttempts: 3, nonce: 1),
+        WalletUnlockState(
+          status: WalletUnlockStatus.switching,
+          remainingAttempts: 1,
+          nonce: 1,
+        ),
+        WalletUnlockState(remainingAttempts: 3, nonce: 2),
       ],
-      verify: (_) {
+      verify: (WalletUnlockBloc bloc) {
         expect(walletPath, '/tmp/second-wallet');
+        expect(bloc.state.selectedWalletPath, '/tmp/second-wallet');
       },
     );
 
-    test('serializes/drops unlock while wallet switch is in flight (M1 race '
-        'guard) and vice versa', () async {
+    test('serializes/drops unlock while wallet switch is in flight (M1/Major 2 '
+        'Probe 3) and vice versa', () async {
       final Completer<void> switchCompleter = Completer<void>();
       int decryptCalls = 0;
       String? decryptedPath;
@@ -568,17 +574,162 @@ void main() {
         ..add(buildEvent('MyPass123!'));
 
       await Future<void>.delayed(Duration.zero);
+      expect(bloc.state.status, WalletUnlockStatus.switching);
+      expect(bloc.state.isBusy, isTrue);
+
       switchCompleter.complete();
       await expectLater(
         bloc.stream,
-        emitsThrough(const WalletUnlockState(remainingAttempts: 3, nonce: 1)),
+        emitsThrough(const WalletUnlockState(remainingAttempts: 3, nonce: 2)),
       );
 
       // Unlock submitted during the switch must be dropped rather than
       // decrypting the stale wallet path.
       expect(walletPath, '/tmp/wallet-b');
+      expect(bloc.state.selectedWalletPath, '/tmp/wallet-b');
       expect(decryptCalls, 0);
       expect(decryptedPath, isNull);
+    });
+
+    test('aborts WalletUnlockSubmitted when explicit walletPath does not match '
+        'active selectedWalletPath (Major 2 Probe 3)', () async {
+      int decryptCalls = 0;
+      int savedFailedAttempts = 0;
+      walletPath = '/tmp/wallet-b';
+
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        getWalletPath: () => walletPath,
+        decryptWallet: (String path, String password) async {
+          decryptCalls += 1;
+          throw IncorrectPasswordException();
+        },
+        initWalletAfterDecryption: (_) async {},
+        setWalletFile: (_) {},
+        isWalletInitCompleted: () => true,
+        getNumFailedAttempts: () => 0,
+        saveNumFailedAttempts: (int n) async => savedFailedAttempts = n,
+        getAutoEraseWalletLimit: () => 3,
+        sendErrorNotification: (_, _) async {},
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(
+        WalletUnlockSubmitted(
+          password: 'WalletAPassword!',
+          walletPath: '/tmp/wallet-a',
+          incorrectPasswordTitle: 'Incorrect password',
+          unlockFailedTitle: 'Unlock failed',
+          ledgerErrorTitleBuilder: (String d) => d,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(decryptCalls, 0);
+      expect(savedFailedAttempts, 0);
+      expect(bloc.state.status, WalletUnlockStatus.initial);
+      expect(bloc.state.selectedWalletPath, '/tmp/wallet-b');
+    });
+
+    test('drops wallet selection mid-decrypt and charges wrong-password attempt'
+        ' exclusively to submitted wallet (Major 2 Probe 3)', () async {
+      final Completer<WalletFile> decryptCompleter = Completer<WalletFile>();
+      int selectCalls = 0;
+      final List<String> decryptedPaths = <String>[];
+      walletPath = '/tmp/wallet-a';
+
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        getWalletPath: () => walletPath,
+        selectWalletPath: (String nextPath) async {
+          selectCalls += 1;
+          walletPath = nextPath;
+        },
+        decryptWallet: (String path, String password) {
+          decryptedPaths.add(path);
+          return decryptCompleter.future;
+        },
+        initWalletAfterDecryption: (_) async {},
+        setWalletFile: (_) {},
+        isWalletInitCompleted: () => true,
+        getNumFailedAttempts: () => failedAttempts,
+        saveNumFailedAttempts: (int n) async => failedAttempts = n,
+        getAutoEraseWalletLimit: () => 3,
+        sendErrorNotification: (_, _) async {},
+      );
+      addTearDown(bloc.close);
+
+      bloc
+        ..add(
+          WalletUnlockSubmitted(
+            password: 'wrong',
+            walletPath: '/tmp/wallet-a',
+            incorrectPasswordTitle: 'Incorrect password',
+            unlockFailedTitle: 'Unlock failed',
+            ledgerErrorTitleBuilder: (String d) => d,
+          ),
+        )
+        ..add(const WalletUnlockWalletSelected(walletPath: '/tmp/wallet-b'));
+
+      await Future<void>.delayed(Duration.zero);
+      expect(bloc.state.status, WalletUnlockStatus.decrypting);
+
+      decryptCompleter.completeError(IncorrectPasswordException());
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<WalletUnlockState>().having(
+            (WalletUnlockState s) => s.status,
+            'status',
+            WalletUnlockStatus.failure,
+          ),
+        ),
+      );
+
+      expect(selectCalls, 0);
+      expect(decryptedPaths, <String>['/tmp/wallet-a']);
+      expect(walletPath, '/tmp/wallet-a');
+      expect(bloc.state.selectedWalletPath, '/tmp/wallet-a');
+      expect(failedAttempts, 1);
+    });
+
+    test('triggers catchUpAutoReceiveAfterUnlock on re-unlock of an '
+        'already-initialized wallet (Major 4)', () async {
+      int catchUpCalls = 0;
+      walletInitCompleted = true;
+
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        decryptWallet: (_, _) async => walletFile,
+        initWalletAfterDecryption: (_) async {},
+        getWalletPath: () => walletPath,
+        setWalletFile: (_) {},
+        isWalletInitCompleted: () => true,
+        getNumFailedAttempts: () => 0,
+        saveNumFailedAttempts: (_) async {},
+        getAutoEraseWalletLimit: () => 3,
+        onFetchBalances: () {},
+        onCatchUpAutoReceive: () async => catchUpCalls += 1,
+        sendErrorNotification: (_, _) async {},
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(buildEvent('MyPass123!'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<WalletUnlockState>().having(
+            (WalletUnlockState s) => s.status,
+            'status',
+            WalletUnlockStatus.success,
+          ),
+        ),
+      );
+
+      expect(catchUpCalls, 1);
     });
   });
 }

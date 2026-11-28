@@ -111,6 +111,21 @@ void requestInitialTransactionsForAddress(String? selectedAddress) {
   }
 }
 
+/// Returns the platform-appropriate shortcut activator for toggling balance
+/// privacy (`Cmd+Shift+H` on macOS to avoid colliding with system `Cmd+H`
+/// Hide App in `MainMenu.xib`, and `Ctrl+H` on Windows/Linux).
+@visibleForTesting
+SingleActivator hideBalancesShortcutActivator() {
+  if (defaultTargetPlatform == TargetPlatform.macOS) {
+    return const SingleActivator(
+      LogicalKeyboardKey.keyH,
+      meta: true,
+      shift: true,
+    );
+  }
+  return const SingleActivator(LogicalKeyboardKey.keyH, control: true);
+}
+
 /// Builds the [MultiBlocProvider] list for [MainAppContainer].
 @visibleForTesting
 List<SingleChildWidget> buildMainAppContainerBlocProviders() =>
@@ -482,10 +497,7 @@ class _MainAppContainerState extends State<MainAppContainer>
       LogicalKeyboardKey.comma,
       () => _navigateFromShortcut(Tabs.settings),
     );
-    bindCtrlAndCmd(
-      LogicalKeyboardKey.keyH,
-      uiPrefs.toggleHideBalances,
-    );
+    bindings[hideBalancesShortcutActivator()] = uiPrefs.toggleHideBalances;
     bindCtrlAndCmd(LogicalKeyboardKey.keyL, _lockNow);
     bindCtrlAndCmd(LogicalKeyboardKey.keyR, _refreshCurrentData);
 

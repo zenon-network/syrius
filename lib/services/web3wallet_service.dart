@@ -3814,6 +3814,13 @@ class Web3WalletService extends IWeb3WalletService {
     if (req == null) {
       return true;
     }
+    // Never reject a request that is already in-flight (e.g. mid-PoW/signing)
+    // or already has a completed unsent response queued for retry.
+    if (_inFlightRequestIds.contains(req.id) ||
+        _pendingUnsentResponses.containsKey(req.id) ||
+        !_markRequestInFlight(req.id)) {
+      return false;
+    }
     final ReownCoreError rejected = Errors.getSdkError(Errors.USER_REJECTED);
     final JsonRpcResponse<dynamic> response = JsonRpcResponse<dynamic>(
       id: req.id,
@@ -3851,6 +3858,13 @@ class Web3WalletService extends IWeb3WalletService {
     if (proposal == null) {
       return true;
     }
+    // Never reject a proposal that is already being reviewed/approved in flight
+    // or already approved.
+    if (_proposalIdsInFlight.contains(proposal.id) ||
+        _approvedProposalIds.contains(proposal.id) ||
+        !_proposalIdsInFlight.add(proposal.id)) {
+      return false;
+    }
     try {
       await _wcClient!.rejectSession(
         id: proposal.id,
@@ -3864,6 +3878,8 @@ class Web3WalletService extends IWeb3WalletService {
         e,
         s,
       );
+    } finally {
+      _proposalIdsInFlight.remove(proposal.id);
     }
     return !getPendingSessionProposals().containsKey(proposalId);
   }
@@ -4945,56 +4961,63 @@ class Web3WalletService extends IWeb3WalletService {
     }
 
     final int capturedResetGeneration = _resetGeneration;
-
-    if (!await windowManager.isFocused() || !await windowManager.isVisible()) {
-      await windowManager.show();
-    }
-
-    if (_isDisposed ||
-        _wcClient == null ||
-        _resetGeneration != capturedResetGeneration ||
-        _isProposalBlockedByReset(pairingTopic: pairingTopic)) {
-      throw StateError(
-        'WalletConnect reset cleanup is in progress or pending; '
-        'cannot approve session proposal',
-      );
-    }
-
-    _logger.info('Approving session with negotiated namespaces: $namespaces');
-
-    final Completer<void> approveDone = Completer<void>();
-    _inFlightApproveCalls.add(approveDone.future);
-    late final ApproveResponse response;
+    final bool addedInFlight = _proposalIdsInFlight.add(id);
     try {
-      response = await _wcClient!.approveSession(
-        id: id,
-        namespaces: namespaces,
-      );
+      if (!await windowManager.isFocused() ||
+          !await windowManager.isVisible()) {
+        await windowManager.show();
+      }
+
+      if (_isDisposed ||
+          _wcClient == null ||
+          _resetGeneration != capturedResetGeneration ||
+          _isProposalBlockedByReset(pairingTopic: pairingTopic)) {
+        throw StateError(
+          'WalletConnect reset cleanup is in progress or pending; '
+          'cannot approve session proposal',
+        );
+      }
+
+      _logger.info('Approving session with negotiated namespaces: $namespaces');
+
+      final Completer<void> approveDone = Completer<void>();
+      _inFlightApproveCalls.add(approveDone.future);
+      late final ApproveResponse response;
+      try {
+        response = await _wcClient!.approveSession(
+          id: id,
+          namespaces: namespaces,
+        );
+      } finally {
+        _inFlightApproveCalls.remove(approveDone.future);
+        _timedOutInFlightApproveCalls.remove(approveDone.future);
+        approveDone.complete();
+      }
+
+      if (_isDisposed ||
+          _wcClient == null ||
+          _resetGeneration != capturedResetGeneration ||
+          _isProposalBlockedByReset(pairingTopic: pairingTopic)) {
+        throw StateError(
+          'WalletConnect reset ran while approving session; '
+          'approval was aborted',
+        );
+      }
+
+      if (response.topic.isNotEmpty) {
+        _markTopicSubscriptionInstanceActive(response.topic);
+      }
+      final String? approvedSessionTopic = response.session?.topic;
+      if (approvedSessionTopic != null && approvedSessionTopic.isNotEmpty) {
+        _markTopicSubscriptionInstanceActive(approvedSessionTopic);
+      }
+
+      return response;
     } finally {
-      _inFlightApproveCalls.remove(approveDone.future);
-      _timedOutInFlightApproveCalls.remove(approveDone.future);
-      approveDone.complete();
+      if (addedInFlight) {
+        _proposalIdsInFlight.remove(id);
+      }
     }
-
-    if (_isDisposed ||
-        _wcClient == null ||
-        _resetGeneration != capturedResetGeneration ||
-        _isProposalBlockedByReset(pairingTopic: pairingTopic)) {
-      throw StateError(
-        'WalletConnect reset ran while approving session; '
-        'approval was aborted',
-      );
-    }
-
-    if (response.topic.isNotEmpty) {
-      _markTopicSubscriptionInstanceActive(response.topic);
-    }
-    final String? approvedSessionTopic = response.session?.topic;
-    if (approvedSessionTopic != null && approvedSessionTopic.isNotEmpty) {
-      _markTopicSubscriptionInstanceActive(approvedSessionTopic);
-    }
-
-    return response;
   }
 
   List<String> _walletAccounts() {

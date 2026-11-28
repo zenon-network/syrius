@@ -129,26 +129,72 @@ abstract class WalletFile {
     r'[/\\:*?"<>|\x00-\x1F]',
   );
 
+  static final RegExp _windowsReservedDeviceName = RegExp(
+    r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$',
+    caseSensitive: false,
+  );
+
   /// Validates the syntax of a user-entered wallet filename.
   ///
   /// Returns `null` when [name] is empty (caller handles optional vs required)
   /// or syntactically safe; returns
   /// [WalletNameValidationError.invalidCharacters] for `.`, `..`, leading-dot
-  /// hidden names, names containing `.tmp.`, trailing dots, or OS-disallowed
-  /// filename characters.
+  /// hidden names, names containing `.tmp.`, trailing dots, Windows reserved
+  /// device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`),
+  /// or OS-disallowed filename characters.
   static WalletNameValidationError? validateWalletNameSyntax(String name) {
     final String trimmed = name.trim();
     if (trimmed.isEmpty) {
       return null;
     }
+    final String stem = trimmed.split('.').first;
     if (trimmed == '.' ||
         trimmed == '..' ||
         trimmed.startsWith('.') ||
         trimmed.endsWith('.') ||
         trimmed.toLowerCase().contains('.tmp.') ||
         _invalidWalletNameChars.hasMatch(trimmed) ||
+        _windowsReservedDeviceName.hasMatch(stem) ||
         path.basename(trimmed) != trimmed) {
       return WalletNameValidationError.invalidCharacters;
+    }
+    return null;
+  }
+
+  /// Scans [walletDirectory] (defaulting to [znnDefaultWalletDirectory]) for
+  /// an existing wallet file whose unencrypted metadata matches [baseAddress]
+  /// (case-insensitive).
+  static Future<WalletFileMetadata?> findExistingWalletWithBaseAddress(
+    String baseAddress, {
+    Directory? walletDirectory,
+  }) async {
+    final String normalizedTarget = baseAddress.trim().toLowerCase();
+    if (normalizedTarget.isEmpty) {
+      return null;
+    }
+    final Directory dir = walletDirectory ?? znnDefaultWalletDirectory;
+    if (!dir.existsSync()) {
+      return null;
+    }
+    try {
+      await for (final FileSystemEntity entity in dir.list()) {
+        if (entity is! File) {
+          continue;
+        }
+        final String fileName = path.basename(entity.path);
+        if (fileName.startsWith('.') || fileName.contains('.tmp.')) {
+          continue;
+        }
+        final WalletFileMetadata? meta = await peekMetadata(entity.path);
+        final String? existingAddress = meta?.baseAddress;
+        if (meta != null &&
+            existingAddress != null &&
+            existingAddress.trim().toLowerCase() == normalizedTarget) {
+          return meta;
+        }
+      }
+    } on FileSystemException {
+      return null;
     }
     return null;
   }
@@ -573,6 +619,18 @@ class KeyStoreWalletFile extends WalletFile {
         break;
     }
 
+    final WalletFileMetadata? existingWallet =
+        await WalletFile.findExistingWalletWithBaseAddress(
+          baseAddr.toString(),
+          walletDirectory: targetDir,
+        );
+    if (existingWallet != null) {
+      throw WalletException(
+        'This wallet is already on this computer '
+        '(${existingWallet.displayName})',
+      );
+    }
+
     final KeyStoreManager manager = walletDirectory != null
         ? KeyStoreManager(walletPath: targetDir)
         : keyStoreWalletManager;
@@ -724,6 +782,18 @@ class LedgerWalletFile extends WalletFile {
           throw WalletException('A wallet with that name already exists');
         case null:
           break;
+      }
+
+      final WalletFileMetadata? existingWallet =
+          await WalletFile.findExistingWalletWithBaseAddress(
+            baseAddress.toString(),
+            walletDirectory: targetDir,
+          );
+      if (existingWallet != null) {
+        throw WalletException(
+          'This wallet is already on this computer '
+          '(${existingWallet.displayName})',
+        );
       }
 
       final String resolvedName = effectiveName ?? baseAddress.toString();

@@ -166,8 +166,10 @@ class ZapMessageCodec {
     if (rune == 0x061C) {
       return true;
     }
-    // Zero-width space / joiners (U+200B–U+200D) and LRM / RLM (U+200E–U+200F).
-    if (rune >= 0x200B && rune <= 0x200F) {
+    // Zero-width space (U+200B) and LRM / RLM (U+200E–U+200F).
+    // Preserve U+200C (ZWNJ) and U+200D (ZWJ) so emoji ZWJ sequences and
+    // Indic/Arabic scripts render properly.
+    if (rune == 0x200B || rune == 0x200E || rune == 0x200F) {
       return true;
     }
     // Bidi embedding / override characters (U+202A–U+202E).

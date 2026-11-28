@@ -393,15 +393,23 @@ class ZenonAddressUtils {
   static void _initAddresses(Box<dynamic> addressesBox) =>
       kDefaultAddressList = List<String?>.from(addressesBox.values);
 
-  static void _initAddressLabels(Box<dynamic> box) =>
-      kAddressLabelMap = box.keys.toList().fold<Map<String, String>>(
-        <String, String>{},
-        (Map<String, String> previousValue, dynamic key) {
-          final Object? value = box.get(key);
-          if (key is String && value is String) {
-            previousValue[key] = value;
-          }
-          return previousValue;
-        },
-      );
+  static void _initAddressLabels(Box<dynamic> box) {
+    final Set<String> activeAddresses = kDefaultAddressList
+        .whereType<String>()
+        .where((String a) => a.isNotEmpty)
+        .toSet();
+    final bool filterToActive = activeAddresses.isNotEmpty;
+    kAddressLabelMap = box.keys.toList().fold<Map<String, String>>(
+      <String, String>{},
+      (Map<String, String> previousValue, dynamic key) {
+        final Object? value = box.get(key);
+        if (key is String &&
+            value is String &&
+            (!filterToActive || activeAddresses.contains(key))) {
+          previousValue[key] = value;
+        }
+        return previousValue;
+      },
+    );
+  }
 }

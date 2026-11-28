@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:layout/layout.dart';
@@ -107,7 +108,13 @@ AccountBlock _buildIncomingZapBlock({
   required String fromAddress,
   required String toAddress,
   required String message,
+  int height = 1,
+  int momentumHeight = 3281900,
+  int? momentumTimestampSec,
 }) {
+  final int tsSec =
+      momentumTimestampSec ??
+      (DateTime.now().millisecondsSinceEpoch ~/ 1000 - 60);
   final String dataBase64 = base64Encode(ZapMessageCodec.encode(message));
   final Map<String, dynamic> pairedSend = <String, dynamic>{
     'version': 1,
@@ -118,7 +125,7 @@ AccountBlock _buildIncomingZapBlock({
     'height': 1,
     'momentumAcknowledged': <String, dynamic>{
       'hash': emptyHash.toString(),
-      'height': 3281900,
+      'height': momentumHeight,
     },
     'address': fromAddress,
     'toAddress': toAddress,
@@ -138,19 +145,69 @@ AccountBlock _buildIncomingZapBlock({
     'token': kZnnCoin.toJson(),
     'confirmationDetail': <String, dynamic>{
       'numConfirmations': 2,
-      'momentumHeight': 3281900,
+      'momentumHeight': momentumHeight,
       'momentumHash': emptyHash.toString(),
-      'momentumTimestamp':
-          DateTime.now().millisecondsSinceEpoch ~/ 1000 - 60,
+      'momentumTimestamp': tsSec,
     },
   };
   return AccountBlock.fromJson(<String, dynamic>{
     ...pairedSend,
     'blockType': 3,
+    'height': height,
     'address': toAddress,
     'toAddress': emptyAddress.toString(),
     'pairedAccountBlock': pairedSend,
   });
+}
+
+AccountBlock _buildTransferBlock({
+  required String hashHex,
+  required int blockType,
+  required String address,
+  required String toAddress,
+  required String amountRaw,
+  int height = 1,
+  AccountBlock? pairedBlock,
+}) {
+  final int tsSec = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 60;
+  final Map<String, dynamic> raw = <String, dynamic>{
+    'version': 1,
+    'chainIdentifier': 1,
+    'blockType': blockType,
+    'hash': hashHex,
+    'previousHash': emptyHash.toString(),
+    'height': height,
+    'momentumAcknowledged': <String, dynamic>{
+      'hash': emptyHash.toString(),
+      'height': 3281900,
+    },
+    'address': address,
+    'toAddress': toAddress,
+    'amount': amountRaw,
+    'tokenStandard': znnTokenStandard,
+    'fromBlockHash': emptyHash.toString(),
+    'descendantBlocks': const <dynamic>[],
+    'data': '',
+    'fusedPlasma': 21000,
+    'difficulty': 0,
+    'nonce': '0000000000000000',
+    'basePlasma': 21000,
+    'usedPlasma': 21000,
+    'changesHash': emptyHash.toString(),
+    'publicKey': '',
+    'signature': '',
+    'token': kZnnCoin.toJson(),
+    'confirmationDetail': <String, dynamic>{
+      'numConfirmations': 2,
+      'momentumHeight': 3281900,
+      'momentumHash': emptyHash.toString(),
+      'momentumTimestamp': tsSec,
+    },
+  };
+  if (pairedBlock != null) {
+    raw['pairedAccountBlock'] = pairedBlock.toJson();
+  }
+  return AccountBlock.fromJson(raw);
 }
 
 void main() {
@@ -209,10 +266,12 @@ void main() {
       );
       expect(ZapMessageCodec.decode(oversizedLegacy), isNull);
 
-      // Bidi overrides/isolates, zero-width chars, and C1 controls are
-      // stripped cleanly so senders cannot spoof display text.
+      // Bidi overrides/isolates, zero-width space, BOM, and C1 controls are
+      // stripped cleanly so senders cannot spoof display text, while U+200C
+      // (ZWNJ) and U+200D (ZWJ) are preserved for emoji ZWJ sequences and
+      // Indic/Arabic scripts.
       const String spoofed =
-          'Hello\u202E\u2066\u200B\u200F\uFEFF\u0085\u009F world';
+          'Hello\u202E\u2066\u200B\u200F\u061C\u2060\uFEFF\u0085\u009F world';
       final List<int> rawMagic = <int>[
         ...kZapMagicPrefix,
         ...utf8.encode(spoofed),
@@ -220,6 +279,17 @@ void main() {
       final ZapDecodeResult? decoded = ZapMessageCodec.decode(rawMagic);
       expect(decoded, isNotNull);
       expect(decoded!.message, 'Hello world');
+
+      const String emojiAndZwnj = 'Hi \u{1F469}\u200D\u{1F680} می\u200Cخواهم';
+      final List<int> encodedZwj = ZapMessageCodec.encode(
+        '$emojiAndZwnj\u202E',
+      );
+      final ZapDecodeResult? decodedZwj = ZapMessageCodec.decode(encodedZwj);
+      expect(decodedZwj, isNotNull);
+      expect(decodedZwj!.message, emojiAndZwnj);
+      expect(decodedZwj.message.contains('\u200D'), isTrue);
+      expect(decodedZwj.message.contains('\u200C'), isTrue);
+      expect(decodedZwj.message.contains('\u202E'), isFalse);
     });
 
     test('decodes legacy printable UTF-8 and rejects binary ABI payloads', () {
@@ -673,8 +743,35 @@ void main() {
 
       expect(prefs.hasInitializedSeenZapsFor(addr), isFalse);
       expect(prefs.hasSeenZapHash(addr, 'hash1'), isFalse);
-      await prefs.seedSeenZapHashes(addr, const <String>[]);
+      await prefs.seedSeenZapHashes(
+        addr,
+        const <String>[],
+        baselineHeight: 10,
+        baselineTimestampMs: 1700000000000,
+      );
       expect(prefs.hasInitializedSeenZapsFor(addr), isTrue);
+      expect(prefs.zapBaselineHeightFor(addr), 10);
+      expect(prefs.zapBaselineTimestampMsFor(addr), 1700000000000);
+      expect(
+        prefs.isAtOrBelowZapBaseline(addr, blockHeight: 5),
+        isTrue,
+      );
+      expect(
+        prefs.isAtOrBelowZapBaseline(addr, blockHeight: 10),
+        isTrue,
+      );
+      expect(
+        prefs.isAtOrBelowZapBaseline(addr, blockHeight: 11),
+        isFalse,
+      );
+      expect(
+        prefs.isAtOrBelowZapBaseline(
+          addr,
+          blockHeight: 0,
+          timestampMs: 1699999999000,
+        ),
+        isTrue,
+      );
 
       await prefs.markZapHashSeen(addr, 'hash1');
       expect(prefs.hasSeenZapHash(addr, 'hash1'), isTrue);
@@ -761,6 +858,7 @@ void main() {
         kDefaultAddressList = <String?>[selfAddress];
         kAddressLabelMap = <String, String>{selfAddress: 'Address 1'};
 
+        final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         final AccountBlock historicalZap = _buildIncomingZapBlock(
           hashHex:
               '00000000000000000000000000000000'
@@ -768,6 +866,19 @@ void main() {
           fromAddress: sender,
           toAddress: selfAddress,
           message: 'Old historical zap',
+          height: 10,
+          momentumTimestampSec: nowSec - 600,
+        );
+        final AccountBlock page2HistoricalZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000a0',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Page 2 old historical zap',
+          height: 3,
+          momentumHeight: 3281000,
+          momentumTimestampSec: nowSec - 86400,
         );
         final AccountBlock liveZap = _buildIncomingZapBlock(
           hashHex:
@@ -776,6 +887,9 @@ void main() {
           fromAddress: sender,
           toAddress: selfAddress,
           message: 'Brand new live zap',
+          height: 11,
+          momentumHeight: 3281910,
+          momentumTimestampSec: nowSec - 10,
         );
 
         final StreamController<InfiniteListState<AccountBlock>> txStream =
@@ -873,12 +987,27 @@ void main() {
           uiPrefs.hasSeenZapHash(selfAddress, historicalZap.hash.toString()),
           isTrue,
         );
+        expect(uiPrefs.zapBaselineHeightFor(selfAddress), 10);
 
-        // New live zap arriving after baseline DOES open the Zap modal.
+        // Minor g: loading page 2 containing an older historical zap below the
+        // baseline watermark (height 3 <= 10) MUST NOT celebrate it as new!
+        final InfiniteListState<AccountBlock> page2State =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[historicalZap, page2HistoricalZap],
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(page2State);
+        txStream.add(page2State);
+        await tester.pumpAndSettle();
+        expect(find.text('Page 2 old historical zap'), findsNothing);
+
+        // New live zap arriving above baseline watermark (height 11 > 10) DOES
+        // open the Zap modal.
         final InfiniteListState<AccountBlock> nextState =
             InfiniteListState<AccountBlock>(
               status: InfiniteListStatus.success,
-              data: <AccountBlock>[liveZap, historicalZap],
+              data: <AccountBlock>[liveZap, historicalZap, page2HistoricalZap],
               hasReachedMax: true,
             );
         when(() => latestBloc.state).thenReturn(nextState);
@@ -1026,6 +1155,244 @@ void main() {
     );
 
     testWidgets(
+      'TransferTabChild Major 1: incoming 0.011 ZNN attacker never poisons '
+      'trusted known set, while typing attacker when legitimate recipient is '
+      'trusted flags attacker and suggests legitimate recipient',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 920);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
+        // Legitimate recipient L and attacker look-alike P are both valid
+        // Zenon Bech32 addresses sharing first 6 (z1qqjn) & last 4 (sww7).
+        const String legitimateL = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String attackerP = 'z1qqjn9cc6qqqqqqqqqqqqqqqqqqqqqqqqjvsww7';
+
+        expect(Address.isValid(legitimateL), isTrue);
+        expect(Address.isValid(attackerP), isTrue);
+
+        final Zenon? prevZenon = app.zenon;
+        final String? prevSelected = kSelectedAddress;
+        final List<String?> prevList = List<String?>.from(kDefaultAddressList);
+        final Map<String, String> prevLabels = Map<String, String>.from(
+          kAddressLabelMap,
+        );
+        addTearDown(() {
+          app.zenon = prevZenon;
+          kSelectedAddress = prevSelected;
+          kDefaultAddressList = prevList;
+          kAddressLabelMap = prevLabels;
+        });
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        when(
+          () => mockWs.restartedStream,
+        ).thenAnswer((_) => const Stream<bool>.empty());
+        when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer(
+          (_) async => AccountInfo(
+            address: selfAddress,
+            blockCount: 1,
+            balanceInfoList: <BalanceInfoListItem>[
+              BalanceInfoListItem(
+                token: kZnnCoin,
+                balance: BigInt.from(100) * BigInt.from(10).pow(coinDecimals),
+              ),
+            ],
+          ),
+        );
+
+        app.zenon = mockZenon;
+        kSelectedAddress = selfAddress;
+        kDefaultAddressList = <String?>[selfAddress];
+        kAddressLabelMap = <String, String>{selfAddress: 'Address 1'};
+
+        final MultipleBalanceBloc balanceBloc = MultipleBalanceBloc(
+          zenon: mockZenon,
+        )..add(const MultipleBalanceFetch(addresses: <String>[selfAddress]));
+        addTearDown(balanceBloc.close);
+
+        final _MockSendTransactionBloc sendBloc = _MockSendTransactionBloc();
+        when(() => sendBloc.state).thenReturn(const SendTransactionState());
+        whenListen<SendTransactionState>(
+          sendBloc,
+          const Stream<SendTransactionState>.empty(),
+          initialState: const SendTransactionState(),
+        );
+
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        const InfiniteListState<AccountBlock> emptyPending =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[],
+              hasReachedMax: true,
+            );
+        when(() => pendingBloc.state).thenReturn(emptyPending);
+        whenListen<InfiniteListState<AccountBlock>>(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: emptyPending,
+        );
+
+        // Attacker P sends 0.011 ZNN (1,100,000 raw, above 0.01 ZNN dust
+        // ceiling) to selfAddress.
+        final AccountBlock attackerSend = _buildTransferBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000c1',
+          blockType: 2,
+          address: attackerP,
+          toAddress: selfAddress,
+          amountRaw: '1100000',
+        );
+        final AccountBlock attackerReceive = _buildTransferBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000c2',
+          blockType: 3,
+          address: selfAddress,
+          toAddress: emptyAddress.toString(),
+          amountRaw: '1100000',
+          pairedBlock: attackerSend,
+        );
+
+        final StreamController<InfiniteListState<AccountBlock>> txController =
+            StreamController<InfiniteListState<AccountBlock>>.broadcast();
+        addTearDown(txController.close);
+        final InfiniteListState<AccountBlock> incomingOnlyState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[attackerReceive],
+              hasReachedMax: true,
+            );
+        final _MockLatestTransactionsBloc latestBloc =
+            _MockLatestTransactionsBloc();
+        when(() => latestBloc.state).thenReturn(incomingOnlyState);
+        whenListen<InfiniteListState<AccountBlock>>(
+          latestBloc,
+          txController.stream,
+          initialState: incomingOnlyState,
+        );
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+              BlocProvider<SendTransactionBloc>.value(value: sendBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+              BlocProvider<LatestTransactionsBloc>.value(value: latestBloc),
+            ],
+            child: _wrapApp(const TransferTabChild()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. User types legitimate recipient L + valid amount: MUST have ZERO
+        //    look-alike warning suggesting attacker P, and Send stays enabled!
+        await tester.enterText(
+          find.byKey(const Key('send_recipient_field')),
+          legitimateL,
+        );
+        await tester.enterText(
+          find.byKey(const Key('send_amount_field')),
+          '1',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Same first and last characters'),
+          findsNothing,
+        );
+        expect(find.textContaining('Use '), findsNothing);
+        final SyriusGradientButton enabledSendButton = tester.widget(
+          find.descendant(
+            of: find.byKey(const Key('send_submit_button')),
+            matching: find.byType(SyriusGradientButton),
+          ),
+        );
+        expect(enabledSendButton.onPressed, isNotNull);
+
+        // 2. Now L is saved as a trusted contact ('Alice'). Typing attacker P
+        //    DOES flag P and suggests L ('Use Alice'), disabling Send.
+        await uiPrefs.saveContact(legitimateL, 'Alice');
+        await tester.enterText(
+          find.byKey(const Key('send_recipient_field')),
+          attackerP,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Same first and last characters'),
+          findsOneWidget,
+        );
+        expect(find.text('Use Alice'), findsOneWidget);
+        final SyriusGradientButton blockedSendButton = tester.widget(
+          find.descendant(
+            of: find.byKey(const Key('send_submit_button')),
+            matching: find.byType(SyriusGradientButton),
+          ),
+        );
+        expect(blockedSendButton.onPressed, isNull);
+
+        // 3. Even if P were also somehow saved, typing trusted L itself NEVER
+        //    triggers a look-alike warning.
+        await uiPrefs.saveContact(attackerP, 'Other');
+        await tester.enterText(
+          find.byKey(const Key('send_recipient_field')),
+          legitimateL,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Same first and last characters'),
+          findsNothing,
+        );
+
+        // 4. Remove contacts and test outgoing send-block history to L: typing
+        //    attacker P STILL flags P and suggests L!
+        await uiPrefs.removeContact(legitimateL);
+        await uiPrefs.removeContact(attackerP);
+        final AccountBlock outgoingToL = _buildTransferBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000c3',
+          blockType: 2,
+          address: selfAddress,
+          toAddress: legitimateL,
+          amountRaw: '500000000',
+        );
+        final InfiniteListState<AccountBlock> withOutgoingState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[outgoingToL, attackerReceive],
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(withOutgoingState);
+        txController.add(withOutgoingState);
+        await tester.enterText(
+          find.byKey(const Key('send_recipient_field')),
+          attackerP,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Same first and last characters'),
+          findsOneWidget,
+        );
+        expect(find.text('Use z1qqjn…sww7'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
       'SyriusNotificationDrawer keeps pending approval visible if unanswered '
       'and removes it only when resolved',
       (WidgetTester tester) async {
@@ -1103,6 +1470,19 @@ void main() {
                 .shortcutHint,
             'Cmd L',
           );
+          expect(
+            macCommands
+                .firstWhere(
+                  (QuickNavCommand c) => c.id == 'action_toggle_privacy',
+                )
+                .shortcutHint,
+            'Cmd Shift H',
+          );
+          final SingleActivator macHide = hideBalancesShortcutActivator();
+          expect(macHide.trigger, LogicalKeyboardKey.keyH);
+          expect(macHide.meta, isTrue);
+          expect(macHide.shift, isTrue);
+          expect(macHide.control, isFalse);
 
           debugDefaultTargetPlatformOverride = TargetPlatform.linux;
           List<QuickNavCommand> linuxCommands = <QuickNavCommand>[];
@@ -1121,6 +1501,19 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(linuxCommands.first.shortcutHint, 'Ctrl 1');
+          expect(
+            linuxCommands
+                .firstWhere(
+                  (QuickNavCommand c) => c.id == 'action_toggle_privacy',
+                )
+                .shortcutHint,
+            'Ctrl H',
+          );
+          final SingleActivator linuxHide = hideBalancesShortcutActivator();
+          expect(linuxHide.trigger, LogicalKeyboardKey.keyH);
+          expect(linuxHide.control, isTrue);
+          expect(linuxHide.meta, isFalse);
+          expect(linuxHide.shift, isFalse);
         } finally {
           debugDefaultTargetPlatformOverride = null;
         }

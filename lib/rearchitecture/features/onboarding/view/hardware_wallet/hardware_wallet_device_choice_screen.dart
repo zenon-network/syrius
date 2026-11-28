@@ -324,6 +324,7 @@ class _View extends StatelessWidget {
         confirmAddressDetails: context.l10n.confirmAddressAccountIndex(0),
         notConnectedMessage: context.l10n.deviceNotConnectedTryAgain,
         errorMessageBuilder: context.l10n.errorWithMessage,
+        duplicateWalletMessageBuilder: context.l10n.walletAlreadyOnThisComputer,
       ),
     );
   }

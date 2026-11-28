@@ -1,22 +1,34 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Redesigned wallet import screen matching mockup Screen 44 (`#import`).
 class ImportWalletSeedChoiceScreen extends StatelessWidget {
   /// Creates an [ImportWalletSeedChoiceScreen].
-  const ImportWalletSeedChoiceScreen({super.key});
+  const ImportWalletSeedChoiceScreen({
+    this._findExistingWalletByAddress,
+    super.key,
+  });
+
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   @override
   Widget build(BuildContext context) {
-    return const _View();
+    return _View(findExistingWalletByAddress: _findExistingWalletByAddress);
   }
 }
 
 class _View extends StatefulWidget {
-  const _View();
+  const _View({this._findExistingWalletByAddress});
+
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   @override
   State<_View> createState() => _ViewState();
@@ -24,6 +36,7 @@ class _View extends StatefulWidget {
 
 class _ViewState extends State<_View> {
   bool _isSeed12Selected = true;
+  bool _isCheckingDuplicate = false;
   String? _walletFilePath;
   String? _inlineError;
   final TextEditingController _seedController = TextEditingController();
@@ -240,8 +253,9 @@ class _ViewState extends State<_View> {
                         SyriusGradientButton(
                           key: const Key('import_wallet_continue_button'),
                           label: context.l10n.continueText,
-                          onPressed: canContinue
-                              ? () => _onContinuePressed(context)
+                          isLoading: _isCheckingDuplicate,
+                          onPressed: canContinue && !_isCheckingDuplicate
+                              ? () => unawaited(_onContinuePressed(context))
                               : null,
                         ),
                       ],
@@ -256,25 +270,92 @@ class _ViewState extends State<_View> {
     );
   }
 
-  void _onContinuePressed(BuildContext context) {
+  Future<WalletFileMetadata?> _findExistingWallet(String baseAddress) async {
+    final Future<WalletFileMetadata?> Function(String)? injected =
+        widget._findExistingWalletByAddress;
+    if (injected != null) {
+      return await injected(baseAddress);
+    }
+    if (WidgetsBinding.instance is! WidgetsFlutterBinding) {
+      return null;
+    }
+    return await WalletFile.findExistingWalletWithBaseAddress(baseAddress);
+  }
+
+  Future<void> _onContinuePressed(BuildContext context) async {
+    if (_isCheckingDuplicate) {
+      return;
+    }
     if (_walletFilePath != null) {
+      final String selectedPath = _walletFilePath!;
+      setState(() => _isCheckingDuplicate = true);
+      WalletFileMetadata? existing;
+      try {
+        final WalletFileMetadata? droppedMeta =
+            WidgetsBinding.instance is WidgetsFlutterBinding ||
+                widget._findExistingWalletByAddress != null
+            ? await WalletFile.peekMetadata(selectedPath)
+            : null;
+        final String? droppedBaseAddress = droppedMeta?.baseAddress;
+        if (droppedBaseAddress != null && droppedBaseAddress.isNotEmpty) {
+          existing = await _findExistingWallet(droppedBaseAddress);
+        }
+      } on Object catch (_) {
+        existing = null;
+      }
+      if (!context.mounted) {
+        return;
+      }
+      if (existing != null) {
+        final String existingName = existing.displayName;
+        setState(() {
+          _isCheckingDuplicate = false;
+          _inlineError = context.l10n.walletAlreadyOnThisComputer(existingName);
+        });
+        return;
+      }
+      setState(() => _isCheckingDuplicate = false);
       NavigationUtils.push(
         context,
-        ImportWalletDecryptScreen(_walletFilePath!),
+        ImportWalletDecryptScreen(
+          selectedPath,
+          findExistingWalletByAddress: widget._findExistingWalletByAddress,
+        ),
       );
       return;
     }
 
     final List<String> words = _enteredWords;
-    if (Mnemonic.validateMnemonic(words)) {
-      NavigationUtils.push(
-        context,
-        ImportWalletPasswordScreen(words.join(' ')),
-      );
-    } else {
+    if (!Mnemonic.validateMnemonic(words)) {
       setState(() {
         _inlineError = context.l10n.mnemonicIsNotValid;
       });
+      return;
     }
+
+    final String mnemonic = words.join(' ');
+    setState(() => _isCheckingDuplicate = true);
+    WalletFileMetadata? existing;
+    try {
+      final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);
+      final Address baseAddress = await (await keyStore.getAccount())
+          .getAddress();
+      existing = await _findExistingWallet(baseAddress.toString());
+    } on Object catch (_) {
+      existing = null;
+    }
+    if (!context.mounted) {
+      return;
+    }
+    if (existing != null) {
+      final String existingName = existing.displayName;
+      setState(() {
+        _isCheckingDuplicate = false;
+        _inlineError = context.l10n.walletAlreadyOnThisComputer(existingName);
+      });
+      return;
+    }
+    setState(() => _isCheckingDuplicate = false);
+    NavigationUtils.push(context, ImportWalletPasswordScreen(mnemonic));
   }
 }

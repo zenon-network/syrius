@@ -5,6 +5,9 @@ enum WalletUnlockStatus {
   /// Idle, waiting for password entry.
   initial,
 
+  /// Switching the selected wallet file on the lock screen.
+  switching,
+
   /// Decrypting the wallet file.
   decrypting,
 
@@ -30,6 +33,7 @@ final class WalletUnlockState extends Equatable {
     this.autoEraseEnabled = true,
     this.nonce = 0,
     this.isIncorrectPassword = false,
+    this.selectedWalletPath,
   });
 
   /// Current unlock lifecycle status.
@@ -49,8 +53,12 @@ final class WalletUnlockState extends Equatable {
   /// incorrect password (as opposed to a hardware/file error).
   final bool isIncorrectPassword;
 
-  /// Whether an unlock operation is currently in progress.
+  /// Authoritative wallet path currently selected in [WalletUnlockBloc].
+  final String? selectedWalletPath;
+
+  /// Whether an unlock or wallet-switch operation is currently in progress.
   bool get isBusy =>
+      status == WalletUnlockStatus.switching ||
       status == WalletUnlockStatus.decrypting ||
       status == WalletUnlockStatus.initializing;
 

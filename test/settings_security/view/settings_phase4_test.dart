@@ -639,5 +639,293 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'Phase 5 / Minor a: Renaming a default z1-named wallet prefills the '
+      'full real file basename instead of the truncated z1 display name',
+      (WidgetTester tester) async {
+        final Directory tempDir = (await tester.runAsync<Directory>(
+          () => Directory.systemTemp.createTemp('syrius_settings_z1rename_'),
+        ))!;
+        addTearDown(() async {
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+        znnDefaultWalletDirectory = tempDir;
+
+        const String rawZ1Name = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        final String activePath = p.join(tempDir.path, 'ActiveWallet');
+        final String z1WalletPath = p.join(tempDir.path, rawZ1Name);
+        await tester.runAsync(() async {
+          await WalletFile.write(
+            activePath,
+            'ActivePass123!',
+            <int>[1, 2, 3, 4],
+            metadata: <String, dynamic>{
+              walletTypeKey: keyStoreWalletType,
+              baseAddressKey: selfAddress,
+            },
+          );
+          await WalletFile.write(
+            z1WalletPath,
+            'SparePass456!',
+            <int>[5, 6, 7, 8],
+            metadata: <String, dynamic>{
+              walletTypeKey: keyStoreWalletType,
+              baseAddressKey: rawZ1Name,
+            },
+          );
+        });
+        kWalletPath = activePath;
+
+        await pumpSettings(tester, viewportSize: const Size(1280, 900));
+
+        await tester.tap(find.text('Wallet'));
+        await tester.pump();
+        await tester.tap(find.text('Wallets on this computer'));
+        await tester.pump();
+        const String shortened = 'z1qqjn…sww7';
+        for (int i = 0; i < 40; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+          if (find.text(shortened).evaluate().isNotEmpty) {
+            break;
+          }
+        }
+        // Row shows the shortened display name.
+        expect(find.text(shortened), findsWidgets);
+
+        await tester.tap(find.text('Rename').last);
+        await tester.pumpAndSettle();
+
+        // Dialog text field must be prefilled with the full basename, never
+        // the truncated ellipsis display name.
+        final TextField field = tester.widget<TextField>(
+          find.byType(TextField),
+        );
+        expect(field.controller?.text, rawZ1Name);
+        expect(field.controller?.text, isNot(contains('…')));
+
+        // Confirming without edits leaves the original file untouched.
+        await tester.tap(find.text('Confirm'));
+        await tester.pumpAndSettle();
+        expect(File(z1WalletPath).existsSync(), isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Phase 5 / Minor b: Case-only rename (main -> Main) is rejected when '
+      'a distinct target file already exists instead of overwriting it',
+      (WidgetTester tester) async {
+        final Directory tempDir = (await tester.runAsync<Directory>(
+          () => Directory.systemTemp.createTemp('syrius_settings_caserename_'),
+        ))!;
+        addTearDown(() async {
+          debugWalletRenameIdenticalCheck = null;
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+        znnDefaultWalletDirectory = tempDir;
+
+        final String activePath = p.join(tempDir.path, 'ActiveWallet');
+        final String lowerPath = p.join(tempDir.path, 'main');
+        final String upperPath = p.join(tempDir.path, 'Main');
+        await tester.runAsync(() async {
+          await WalletFile.write(
+            activePath,
+            'ActivePass123!',
+            <int>[1, 2, 3, 4],
+            metadata: <String, dynamic>{
+              walletTypeKey: keyStoreWalletType,
+              baseAddressKey: selfAddress,
+            },
+          );
+          await WalletFile.write(
+            lowerPath,
+            'LowerPass1!',
+            <int>[5, 6, 7, 8],
+            metadata: <String, dynamic>{
+              walletTypeKey: keyStoreWalletType,
+              baseAddressKey: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+            },
+          );
+          // On case-sensitive filesystems, create a real distinct `Main`
+          // wallet; on case-insensitive hosts (e.g. macOS APFS), simulate
+          // case-sensitive distinctness via debugWalletRenameIdenticalCheck.
+          if (!File(upperPath).existsSync()) {
+            await WalletFile.write(
+              upperPath,
+              'UpperPass2!',
+              <int>[9, 10, 11, 12],
+              metadata: <String, dynamic>{
+                walletTypeKey: keyStoreWalletType,
+                baseAddressKey: 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq',
+              },
+            );
+          } else {
+            debugWalletRenameIdenticalCheck = (String a, String b) =>
+                p.normalize(a) == p.normalize(b);
+          }
+        });
+        kWalletPath = activePath;
+        final String originalLowerContents = File(lowerPath).readAsStringSync();
+        final String originalUpperContents = File(upperPath).readAsStringSync();
+
+        await pumpSettings(tester, viewportSize: const Size(1280, 900));
+
+        await tester.tap(find.text('Wallet'));
+        await tester.pump();
+        await tester.tap(find.text('Wallets on this computer'));
+        await tester.pump();
+        for (int i = 0; i < 40; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+          if (find.text('main').evaluate().isNotEmpty) {
+            break;
+          }
+        }
+        expect(find.text('main'), findsOneWidget);
+
+        // Open Rename for `main` (find the Rename button in the `main` row).
+        final Finder mainRow = find.ancestor(
+          of: find.text('main'),
+          matching: find.byType(Row),
+        );
+        final Finder renameMain = find.descendant(
+          of: mainRow,
+          matching: find.text('Rename'),
+        );
+        await tester.tap(renameMain.first);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextField), 'Main');
+        await tester.pump();
+        await tester.tap(find.text('Confirm'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('A wallet with that name already exists'),
+          findsOneWidget,
+        );
+        expect(find.byType(SyriusModalShell), findsOneWidget);
+        expect(File(lowerPath).readAsStringSync(), originalLowerContents);
+        expect(File(upperPath).readAsStringSync(), originalUpperContents);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Phase 5 / Nit: Remove inactive wallet closes dialog after 3 wrong '
+      'password guesses without deleting or incrementing unlock attempts',
+      (WidgetTester tester) async {
+        final Directory tempDir = (await tester.runAsync<Directory>(
+          () => Directory.systemTemp.createTemp('syrius_settings_throttle_'),
+        ))!;
+        addTearDown(() async {
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+        znnDefaultWalletDirectory = tempDir;
+
+        final String activePath = p.join(tempDir.path, 'ActiveWallet');
+        final String inactivePath = p.join(tempDir.path, 'ProtectedSpare');
+        await tester.runAsync(() async {
+          await WalletFile.write(
+            activePath,
+            'ActivePass123!',
+            <int>[1, 2, 3, 4],
+            metadata: <String, dynamic>{
+              walletTypeKey: keyStoreWalletType,
+              baseAddressKey: selfAddress,
+            },
+          );
+          await WalletFile.write(
+            inactivePath,
+            'RealPass789!',
+            <int>[5, 6, 7, 8],
+            metadata: <String, dynamic>{
+              walletTypeKey: keyStoreWalletType,
+              baseAddressKey: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+            },
+          );
+        });
+        kWalletPath = activePath;
+        final String failedAttemptsKey =
+            '${kNumUnlockFailedAttemptsKey}_${p.normalize(inactivePath)}';
+
+        await pumpSettings(tester, viewportSize: const Size(1280, 900));
+
+        await tester.tap(find.text('Wallet'));
+        await tester.pump();
+        await tester.tap(find.text('Wallets on this computer'));
+        await tester.pump();
+        for (int i = 0; i < 40; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+          if (find.text('ProtectedSpare').evaluate().isNotEmpty) {
+            break;
+          }
+        }
+        expect(find.text('ProtectedSpare'), findsOneWidget);
+
+        await tester.tap(find.text('Remove').last);
+        await tester.pumpAndSettle();
+
+        // Attempts 1 and 2: show error and keep modal open.
+        for (int attempt = 1; attempt <= 2; attempt++) {
+          await tester.enterText(find.byType(TextField), 'Wrong$attempt!');
+          await tester.pump();
+          await tester.tap(find.text('Remove wallet'));
+          await tester.pump();
+          for (int i = 0; i < 60; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 50)),
+            );
+            await tester.pump();
+            if (find.text('Incorrect password').evaluate().isNotEmpty &&
+                tester
+                    .widget<TextField>(find.byType(TextField))
+                    .controller!
+                    .text
+                    .isEmpty) {
+              break;
+            }
+          }
+          expect(find.text('Incorrect password'), findsOneWidget);
+          expect(find.byType(SyriusModalShell), findsOneWidget);
+          expect(File(inactivePath).existsSync(), isTrue);
+        }
+
+        // Attempt 3: modal closes safely, file stays intact, unlock counter
+        // is untouched (never auto-erased via wrong remove-dialog guesses).
+        await tester.enterText(find.byType(TextField), 'Wrong3!');
+        await tester.pump();
+        await tester.tap(find.text('Remove wallet'));
+        await tester.pump();
+        for (int i = 0; i < 60; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+          if (find.byType(SyriusModalShell).evaluate().isEmpty) {
+            break;
+          }
+        }
+        expect(find.byType(SyriusModalShell), findsNothing);
+        expect(File(inactivePath).existsSync(), isTrue);
+        expect(prefsStore[failedAttemptsKey], isNull);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

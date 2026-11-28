@@ -21,6 +21,7 @@ int _kHeight = 0;
 class NodeUtils {
   static bool _wsConnectedCallbackRegistered = false;
   static Object? _wsCallbackClientIdentity;
+  static int _wsSessionGeneration = 0;
   static StreamSubscription<Map<String, dynamic>?>?
   _unreceivedBlocksSubscription;
   static Timer? _nodeSyncingNotificationTimer;
@@ -30,6 +31,7 @@ class NodeUtils {
   static void resetWebSocketCallbackStateForTesting() {
     _wsConnectedCallbackRegistered = false;
     _wsCallbackClientIdentity = null;
+    _wsSessionGeneration = 0;
     _nodeSyncingNotificationTimer?.cancel();
     _nodeSyncingNotificationTimer = null;
     unawaited(_unreceivedBlocksSubscription?.cancel());
@@ -37,8 +39,11 @@ class NodeUtils {
     _kHeight = 0;
   }
 
-  /// Cancels active WebSocket subscriptions and timers and stops the client.
+  /// Cancels active WebSocket subscriptions and timers, invalidates any
+  /// in-flight connection/retry attempt via session generation, and stops the
+  /// WebSocket client.
   static Future<void> resetWebSocketSession() async {
+    _wsSessionGeneration += 1;
     _nodeSyncingNotificationTimer?.cancel();
     _nodeSyncingNotificationTimer = null;
     final StreamSubscription<Map<String, dynamic>?>? sub =
@@ -125,8 +130,9 @@ class NodeUtils {
 
   /// Registers connection callbacks and connects the WebSocket client to the
   /// selected node, falling back to background retries if initial connect
-  /// fails.
+  /// fails — unless the wallet session was torn down while connecting.
   static Future<void> initWebSocketClient() async {
+    final int sessionGeneration = _wsSessionGeneration;
     unawaited(addOnWebSocketConnectedCallback());
     final String url = kCurrentNode == kEmbeddedNode
         ? kLocalhostDefaultNodeUrl
@@ -135,6 +141,9 @@ class NodeUtils {
     try {
       connected = await establishConnectionToNode(url);
     } on Object catch (_) {}
+    if (sessionGeneration != _wsSessionGeneration) {
+      return;
+    }
     if (!connected) {
       unawaited(zenon!.wsClient.initialize(url));
     }
@@ -145,6 +154,11 @@ class NodeUtils {
   ///
   /// Deduplicated per [WsClient] instance so repeated wallet unlocks/switches
   /// never stack duplicate momentum/account-block/auto-receive listeners.
+  ///
+  /// When the wallet is already initialized but locked (`kWalletInitCompleted`
+  /// is true while `kWalletFile` is null), reconnects still re-establish
+  /// ledger subscriptions and enqueue unreceived block hashes so re-unlock
+  /// catches up cleanly, while signing (`autoReceive()`) waits for unlock.
   static Future<void> addOnWebSocketConnectedCallback() async {
     final WsClient wsClient = zenon!.wsClient;
     if (_wsConnectedCallbackRegistered &&
@@ -157,23 +171,67 @@ class NodeUtils {
     wsClient.addOnConnectionEstablishedCallback((
       Stream<Map<String, dynamic>?> allResponseBroadcaster,
     ) async {
-      if (kWalletFile == null) {
+      final int sessionGeneration = _wsSessionGeneration;
+      if (!kWalletInitCompleted && kWalletFile == null) {
         return;
       }
-      kNodeChainId = await getNodeChainIdentifier();
+      final int chainId = await getNodeChainIdentifier();
+      if (sessionGeneration != _wsSessionGeneration) {
+        return;
+      }
+      kNodeChainId = chainId;
       await _getSubscriptionForMomentums();
+      if (sessionGeneration != _wsSessionGeneration) {
+        return;
+      }
       await _getSubscriptionForAllAccountEvents();
+      if (sessionGeneration != _wsSessionGeneration) {
+        return;
+      }
       await getUnreceivedTransactions();
+      if (sessionGeneration != _wsSessionGeneration) {
+        return;
+      }
 
-      unawaited(sl<AutoReceiveTxWorker>().autoReceive());
-      _nodeSyncingNotificationTimer?.cancel();
-      _nodeSyncingNotificationTimer = Timer(const Duration(seconds: 30), () {
-        if (kWalletFile != null) {
-          unawaited(NotificationUtils.sendNodeSyncingNotification());
-        }
-      });
       _initListenForUnreceivedAccountBlocks(allResponseBroadcaster);
+
+      if (kWalletFile != null) {
+        unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+        _nodeSyncingNotificationTimer?.cancel();
+        _nodeSyncingNotificationTimer = Timer(const Duration(seconds: 30), () {
+          if (kWalletFile != null &&
+              sessionGeneration == _wsSessionGeneration) {
+            unawaited(NotificationUtils.sendNodeSyncingNotification());
+          }
+        });
+      }
     });
+  }
+
+  /// Fetches any unreceived transactions (when the WebSocket client is
+  /// running) and triggers [AutoReceiveTxWorker.autoReceive] after
+  /// re-unlocking an already-initialized wallet session.
+  static Future<void> catchUpAutoReceiveAfterUnlock() async {
+    if (kWalletFile == null) {
+      return;
+    }
+    final int sessionGeneration = _wsSessionGeneration;
+    try {
+      if (zenon != null &&
+          zenon!.wsClient.status() == WebsocketStatus.running) {
+        await getUnreceivedTransactions();
+      }
+    } on Object catch (e, stackTrace) {
+      Logger(
+        'NodeUtils',
+      ).log(Level.WARNING, 'catchUpAutoReceiveAfterUnlock', e, stackTrace);
+    }
+    if (sessionGeneration != _wsSessionGeneration || kWalletFile == null) {
+      return;
+    }
+    if (sl.isRegistered<AutoReceiveTxWorker>()) {
+      unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+    }
   }
 
   /// Fetches and queues unreceived transactions for every wallet address.

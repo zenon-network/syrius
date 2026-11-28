@@ -216,11 +216,17 @@ class WalletUtils {
     kNumFailedUnlockAttempts = getFailedUnlockAttemptsForWallet(walletPath);
   }
 
-  /// Clears cached derived addresses and default-address preference so a
-  /// freshly created wallet derives its own addresses on init.
+  /// Snapshots the currently loaded wallet's addresses/labels and then clears
+  /// cached derived addresses and default-address preference so a freshly
+  /// created wallet derives its own addresses on init without losing the
+  /// previous wallet's derived addresses.
   static Future<void> clearCachedWalletAddresses() async {
+    try {
+      await ZenonAddressUtils.snapshotActiveWalletAddresses();
+    } on Object catch (_) {}
     kSelectedAddress = null;
     kDefaultAddressList = <String?>[];
+    kAddressLabelMap = <String, String>{};
     try {
       if (await Hive.boxExists(kAddressesBox)) {
         final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
@@ -309,16 +315,20 @@ class WalletUtils {
     }
   }
 
-  /// Removes all local per-wallet state associated with a deleted wallet at
-  /// [walletPath] (and optional [baseAddress]): its per-wallet SQLCipher swap
-  /// database, its per-wallet derived addresses/labels snapshot, and its
-  /// per-wallet failed unlock attempt counter.
+  /// Removes local per-wallet state associated with a deleted wallet at
+  /// [walletPath] (and optional [baseAddress]): its per-wallet failed unlock
+  /// attempt counter, and — only when no other remaining wallet file shares
+  /// the same base address — its per-wallet SQLCipher swap database and
+  /// derived addresses/labels snapshot.
   ///
   /// Pass [baseAddress] peeked before deleting the keystore file so cleanup
   /// still completes after the file is removed from disk.
   static Future<void> cleanupRemovedWalletData(
     String walletPath, {
     String? baseAddress,
+    Directory? walletDirectory,
+    @visibleForTesting
+    Future<List<WalletFileMetadata>> Function()? discoverRemainingWallets,
   }) async {
     String? resolvedBaseAddress = baseAddress;
     if (resolvedBaseAddress == null || resolvedBaseAddress.isEmpty) {
@@ -327,18 +337,54 @@ class WalletUtils {
       ))?.baseAddress;
     }
     if (resolvedBaseAddress != null && resolvedBaseAddress.isNotEmpty) {
-      if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
-        await sl<HtlcSwapLocalStorageApi>().deleteDatabaseForWallet(
-          resolvedBaseAddress,
-        );
+      final String normalizedDeleting = p.normalize(walletPath);
+      final String normalizedBase = resolvedBaseAddress.trim().toLowerCase();
+      final List<WalletFileMetadata> remaining;
+      if (discoverRemainingWallets != null) {
+        remaining = await discoverRemainingWallets();
+      } else {
+        remaining = <WalletFileMetadata>[
+          ...await discoverWallets(
+            walletDirectory: walletDirectory,
+            includeActiveWalletPath: false,
+          ),
+        ];
+        if (walletDirectory == null) {
+          final String parentPath = p.normalize(p.dirname(walletPath));
+          final String defaultPath = p.normalize(
+            znnDefaultWalletDirectory.path,
+          );
+          if (parentPath != defaultPath) {
+            remaining.addAll(
+              await discoverWallets(
+                walletDirectory: Directory(parentPath),
+                includeActiveWalletPath: false,
+              ),
+            );
+          }
+        }
       }
-      await ZenonAddressUtils.deletePerWalletAddressData(resolvedBaseAddress);
+      final bool sharedByRemainingWallet = remaining.any(
+        (WalletFileMetadata meta) =>
+            p.normalize(meta.walletPath) != normalizedDeleting &&
+            meta.baseAddress != null &&
+            meta.baseAddress!.trim().toLowerCase() == normalizedBase,
+      );
+      if (!sharedByRemainingWallet) {
+        if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+          await sl<HtlcSwapLocalStorageApi>().deleteDatabaseForWallet(
+            resolvedBaseAddress,
+          );
+        }
+        await ZenonAddressUtils.deletePerWalletAddressData(resolvedBaseAddress);
+      }
     }
     await clearFailedUnlockAttemptsForWallet(walletPath);
   }
 
-  /// Moves any persisted per-wallet failed unlock attempt counter when a
-  /// wallet file is renamed from [oldPath] to [newPath].
+  /// Moves any persisted per-wallet failed unlock attempt counter (and legacy
+  /// HTLC swap-DB owner reference, if applicable) when a wallet file is
+  /// renamed from [oldPath] to [newPath].
   static Future<void> migrateFailedUnlockAttemptsOnRename(
     String oldPath,
     String newPath,
@@ -348,13 +394,22 @@ class WalletUtils {
     }
     final String? oldKey = _perWalletFailedAttemptsKey(oldPath);
     final String? newKey = _perWalletFailedAttemptsKey(newPath);
-    if (oldKey == null || newKey == null || oldKey == newKey) {
-      return;
+    if (oldKey != null && newKey != null && oldKey != newKey) {
+      final Object? existing = sharedPrefsService!.get(oldKey);
+      if (existing is int) {
+        await sharedPrefsService!.put(newKey, existing);
+        await sharedPrefsService!.put(oldKey, null);
+      }
     }
-    final Object? existing = sharedPrefsService!.get(oldKey);
-    if (existing is int) {
-      await sharedPrefsService!.put(newKey, existing);
-      await sharedPrefsService!.put(oldKey, null);
+    final Object? legacyOwner = sharedPrefsService!.get(
+      InitUtils.legacyHtlcSwapOwnerWalletPathKey,
+    );
+    if (legacyOwner is String &&
+        p.normalize(legacyOwner) == p.normalize(oldPath)) {
+      await sharedPrefsService!.put(
+        InitUtils.legacyHtlcSwapOwnerWalletPathKey,
+        p.normalize(newPath),
+      );
     }
   }
 

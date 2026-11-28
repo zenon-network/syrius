@@ -22,6 +22,8 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     Future<void> Function(String mnemonic, String password, {String? name})?
     createNamedKeyStoreWalletFile,
     Future<bool> Function(String name)? walletNameExists,
+    Future<WalletFileMetadata?> Function(String baseAddress)?
+    findExistingWalletByAddress,
     Future<void> Function()? clearCachedAddresses,
     Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
     WalletFile? Function()? getWalletFile,
@@ -33,6 +35,12 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
            (_createKeyStoreWalletFile == null &&
                    createNamedKeyStoreWalletFile == null
                ? WalletFile.walletNameExistsCaseInsensitive
+               : null),
+       _findExistingWalletByAddress =
+           findExistingWalletByAddress ??
+           (_createKeyStoreWalletFile == null &&
+                   createNamedKeyStoreWalletFile == null
+               ? WalletFile.findExistingWalletWithBaseAddress
                : null),
        _clearCachedAddresses =
            clearCachedAddresses ?? WalletUtils.clearCachedWalletAddresses,
@@ -51,6 +59,8 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   final Future<void> Function(String mnemonic, String password, {String? name})
   _createNamedKeyStoreWalletFile;
   final Future<bool> Function(String name)? _walletNameExists;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
   final Future<void> Function() _clearCachedAddresses;
   final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
   final WalletFile? Function() _getWalletFile;
@@ -71,6 +81,29 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
         if (_walletNameExists != null &&
             await _walletNameExists(effectiveName)) {
           throw WalletException('A wallet with that name already exists');
+        }
+      }
+      final Future<WalletFileMetadata?> Function(String)? duplicateFinder =
+          _findExistingWalletByAddress;
+      if (duplicateFinder != null) {
+        final List<String> words = event.mnemonic
+            .trim()
+            .split(RegExp(r'\s+'))
+            .where((String w) => w.isNotEmpty)
+            .toList();
+        if (Mnemonic.validateMnemonic(words)) {
+          final KeyStore keyStore = KeyStore.fromMnemonic(words.join(' '));
+          final Address baseAddr = await (await keyStore.getAccount())
+              .getAddress();
+          final WalletFileMetadata? existing = await duplicateFinder(
+            baseAddr.toString(),
+          );
+          if (existing != null) {
+            throw WalletException(
+              'This wallet is already on this computer '
+              '(${existing.displayName})',
+            );
+          }
         }
       }
 

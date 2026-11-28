@@ -7,6 +7,7 @@ import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/reset_wallet/reset_wallet.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 
 void main() {
   group('ResetWalletCubit', () {
@@ -240,6 +241,73 @@ void main() {
         await tester.tap(find.byKey(const Key('reset_wallet_confirm_button')));
         await tester.pumpAndSettle();
         expect(navigated, isTrue);
+      },
+    );
+
+    testWidgets(
+      'displays target wallet name and tailored single-wallet vs last-wallet '
+      'warning copy (Minor e)',
+      (WidgetTester tester) async {
+        final ResetWalletCubit cubit = ResetWalletCubit(
+          closeEmbeddedNode: () async {},
+          dismissLastNotification: () {},
+        );
+        addTearDown(cubit.close);
+
+        // Multi-wallet case: single wallet removal copy + wallet name.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ResetWalletScreen(
+              cubit: cubit,
+              walletPath: '/wallets/Savings',
+              discoverWallets: () async => const <WalletFileMetadata>[
+                WalletFileMetadata(
+                  walletPath: '/wallets/Main',
+                  displayName: 'Main',
+                  walletType: 'keyStore',
+                ),
+                WalletFileMetadata(
+                  walletPath: '/wallets/Savings',
+                  displayName: 'Savings',
+                  walletType: 'keyStore',
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Savings'), findsOneWidget);
+        expect(find.text('Remove wallet'), findsNWidgets(2));
+        expect(
+          find.textContaining('This deletes the encrypted wallet file'),
+          findsOneWidget,
+        );
+
+        // Last wallet case: full wipe copy + wallet name.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ResetWalletScreen(
+              cubit: cubit,
+              walletPath: '/wallets/OnlyWallet',
+              hasOtherWallets: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('OnlyWallet'), findsOneWidget);
+        expect(find.text('Reset wallet'), findsOneWidget);
+        expect(
+          find.textContaining('All your wallet data will be erased'),
+          findsOneWidget,
+        );
       },
     );
   });

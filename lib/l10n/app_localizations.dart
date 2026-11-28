@@ -7348,6 +7348,12 @@ abstract class AppLocalizations {
   /// **'Wallet'**
   String get wallet;
 
+  /// No description provided for @walletAlreadyOnThisComputer.
+  ///
+  /// In en, this message translates to:
+  /// **'This wallet is already on this computer ({walletName}).'**
+  String walletAlreadyOnThisComputer(String walletName);
+
   /// No description provided for @walletAppearanceAndThemeSettings.
   ///
   /// In en, this message translates to:

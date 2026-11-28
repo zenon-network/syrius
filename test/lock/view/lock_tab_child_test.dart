@@ -382,5 +382,173 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'keeps header bound to BLoC selectedWalletPath during pending switch and '
+      'disables picker/unlock while switching (Major 2 Probe 3)',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        String? activePath = '/tmp/Main';
+        final Completer<void> switchCompleter = Completer<void>();
+        final List<WalletFileMetadata> wallets = <WalletFileMetadata>[
+          const WalletFileMetadata(
+            walletPath: '/tmp/Main',
+            displayName: 'Main',
+            walletType: 'keyStore',
+            baseAddress: 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq',
+          ),
+          const WalletFileMetadata(
+            walletPath: '/tmp/Savings',
+            displayName: 'Savings',
+            walletType: 'keyStore',
+            baseAddress: 'z1qzmzssx28dc0fmvlca05hyxk2kgkgu7n0cj8pl',
+          ),
+        ];
+
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => activePath,
+          selectWalletPath: (String path) async {
+            await switchCompleter.future;
+            activePath = path;
+          },
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getAutoEraseWalletLimit: () => 3,
+        );
+
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                discoverWallets: () async => wallets,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          await tester.tap(find.byKey(const Key('lock_wallet_picker_trigger')));
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.text('Savings'));
+          await tester.pump();
+
+          // While switching is in flight, header MUST still show Main (never
+          // prematurely flip local state), and picker trigger is disabled.
+          expect(find.text('Main'), findsOneWidget);
+          expect(find.text('Savings'), findsNothing);
+          final InkWell triggerWhileSwitching = tester.widget<InkWell>(
+            find.byKey(const Key('lock_wallet_picker_trigger')),
+          );
+          expect(triggerWhileSwitching.onTap, isNull);
+
+          switchCompleter.complete();
+          await tester.pumpAndSettle();
+
+          // Only after BLoC finishes switching does header show Savings.
+          expect(find.text('Savings'), findsOneWidget);
+          expect(find.text('z1qzmz…j8pl'), findsOneWidget);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'reloads discovered wallets when returning from Add a wallet (Minor i) '
+      'and passes target wallet details to ResetWalletScreen (Minor e)',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        int discoverCalls = 0;
+        final List<WalletFileMetadata> wallets = <WalletFileMetadata>[
+          const WalletFileMetadata(
+            walletPath: '/tmp/Main',
+            displayName: 'Main',
+            walletType: 'keyStore',
+            baseAddress: 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq',
+          ),
+        ];
+
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => '/tmp/Main',
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getAutoEraseWalletLimit: () => 3,
+        );
+
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                discoverWallets: () async {
+                  discoverCalls += 1;
+                  return List<WalletFileMetadata>.of(wallets);
+                },
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(discoverCalls, 1);
+
+          // Navigate to Add a wallet, simulate a second wallet appearing on
+          // disk, then pop back -> Lock must re-run discovery!
+          await tester.tap(find.text('Add a wallet'));
+          await tester.pumpAndSettle();
+          expect(find.byType(AccessWalletScreen), findsOneWidget);
+
+          wallets.add(
+            const WalletFileMetadata(
+              walletPath: '/tmp/Vault',
+              displayName: 'Vault',
+              walletType: 'keyStore',
+              baseAddress: 'z1qzmzssx28dc0fmvlca05hyxk2kgkgu7n0cj8pl',
+            ),
+          );
+
+          await tester.tap(find.byKey(const Key('welcome_back_button')));
+          await tester.pumpAndSettle();
+          expect(discoverCalls, 2);
+
+          // Open picker and verify newly added wallet appears.
+          await tester.tap(find.byKey(const Key('lock_wallet_picker_trigger')));
+          await tester.pumpAndSettle();
+          expect(find.text('Vault'), findsOneWidget);
+
+          // Open Forgot the password -> ResetWalletScreen shows Main & single-
+          // wallet removal copy since Vault also exists.
+          await tester.tap(find.text('Forgot the password'));
+          await tester.pumpAndSettle();
+          expect(find.byType(ResetWalletScreen), findsOneWidget);
+          expect(
+            find.byKey(const Key('reset_wallet_target_name')),
+            findsOneWidget,
+          );
+          expect(find.text('Main'), findsOneWidget);
+          expect(
+            find.textContaining('This deletes the encrypted wallet file'),
+            findsOneWidget,
+          );
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
   });
 }

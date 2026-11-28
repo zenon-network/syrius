@@ -17,6 +17,7 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
     required this.incorrectPasswordTitle,
     required this.unlockFailedTitle,
     required this.ledgerErrorTitleBuilder,
+    this.walletPath,
   });
 
   /// Password entered by the user.
@@ -31,11 +32,17 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
   /// Builds a localized notification title for a Ledger error.
   final String Function(String details) ledgerErrorTitleBuilder;
 
+  /// Explicit wallet path the user intended to unlock; if provided and no
+  /// longer matching the BLoC's active wallet selection, the submission is
+  /// aborted before decrypting or charging failed unlock attempts.
+  final String? walletPath;
+
   @override
   List<Object?> get props => <Object?>[
     password,
     incorrectPasswordTitle,
     unlockFailedTitle,
+    walletPath,
   ];
 }
 

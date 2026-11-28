@@ -13,14 +13,24 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// Screen prompting for the Seed Vault Key to decrypt an imported keystore.
 class ImportWalletDecryptScreen extends StatelessWidget {
   /// Creates an [ImportWalletDecryptScreen].
-  const ImportWalletDecryptScreen(this._path, {this._decryptBloc, super.key});
+  const ImportWalletDecryptScreen(
+    this._path, {
+    this._decryptBloc,
+    this._findExistingWalletByAddress,
+    super.key,
+  });
 
   final String _path;
   final DecryptWalletFileBloc? _decryptBloc;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   @override
   Widget build(BuildContext context) {
-    final Widget view = _View(path: _path);
+    final Widget view = _View(
+      path: _path,
+      findExistingWalletByAddress: _findExistingWalletByAddress,
+    );
     final DecryptWalletFileBloc? injectedBloc = _decryptBloc;
     if (injectedBloc != null) {
       return BlocProvider<DecryptWalletFileBloc>.value(
@@ -37,9 +47,11 @@ class ImportWalletDecryptScreen extends StatelessWidget {
 }
 
 class _View extends StatefulWidget {
-  const _View({required this._path});
+  const _View({required this._path, this._findExistingWalletByAddress});
 
   final String _path;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   @override
   State<_View> createState() => _ViewState();
@@ -318,6 +330,38 @@ class _ViewState extends State<_View> {
     if (!context.mounted) {
       return;
     }
+
+    WalletFileMetadata? existingWallet;
+    try {
+      final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic.trim());
+      final Address baseAddress = await (await keyStore.getAccount())
+          .getAddress();
+      final Future<WalletFileMetadata?> Function(String)? injected =
+          widget._findExistingWalletByAddress;
+      if (injected != null) {
+        existingWallet = await injected(baseAddress.toString());
+      } else if (WidgetsBinding.instance is WidgetsFlutterBinding) {
+        existingWallet = await WalletFile.findExistingWalletWithBaseAddress(
+          baseAddress.toString(),
+        );
+      }
+    } on Object catch (_) {
+      existingWallet = null;
+    }
+    if (!context.mounted) {
+      return;
+    }
+    if (existingWallet != null) {
+      final String existingName = existingWallet.displayName;
+      setState(() {
+        _isExtractingMnemonic = false;
+        _passwordErrorText = context.l10n.walletAlreadyOnThisComputer(
+          existingName,
+        );
+      });
+      return;
+    }
+
     setState(() {
       _isExtractingMnemonic = false;
       _passwordErrorText = null;

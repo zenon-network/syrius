@@ -540,7 +540,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
     );
     final String? knownLabel =
         uiPrefs.contactLabelFor(recipient) ??
-        (kAddressLabelMap.containsKey(recipient)
+        (kDefaultAddressList.contains(recipient) &&
+                kAddressLabelMap.containsKey(recipient)
             ? kAddressLabelMap[recipient]
             : null);
     final int? lastSentMs = recipient.isNotEmpty
@@ -2602,10 +2603,24 @@ class _TransferTabChildState extends State<TransferTabChild> {
     if (typed.length < 16 || InputValidators.checkAddress(typed) != null) {
       return null;
     }
-    final Map<String, String> known = <String, String>{
-      ...kAddressLabelMap,
-      ...uiPrefs.contacts,
-    };
+    // Restrict the trusted known set strictly to:
+    // 1. Own wallet addresses (kDefaultAddressList),
+    // 2. Saved contacts (uiPrefs.contacts),
+    // 3. Addresses the user actually sent to (recent recipients + outgoing
+    //    send-block recipients ONLY — never incoming senders!).
+    final Set<String> ownAddresses = <String>{};
+    final Map<String, String> known = <String, String>{};
+    for (final String? own in kDefaultAddressList) {
+      if (own != null && own.length >= 16) {
+        ownAddresses.add(own);
+        known[own] = kAddressLabelMap[own] ?? ZenonAddressUtils.getLabel(own);
+      }
+    }
+    for (final MapEntry<String, String> contact in uiPrefs.contacts.entries) {
+      if (contact.key.length >= 16) {
+        known[contact.key] = contact.value;
+      }
+    }
     for (final String recent in uiPrefs.recentRecipientAddresses(limit: 50)) {
       if (recent.length >= 16) {
         known.putIfAbsent(recent, () => _shorten(recent));
@@ -2616,31 +2631,27 @@ class _TransferTabChildState extends State<TransferTabChild> {
     final List<AccountBlock> history =
         txBloc?.state.data ?? const <AccountBlock>[];
     for (final AccountBlock block in history) {
-      final bool isReceive = BlockUtils.isReceiveBlock(block.blockType);
-      final AccountBlock info = (isReceive && block.pairedAccountBlock != null)
-          ? block.pairedAccountBlock!
-          : block;
-      final Address counterparty = isReceive ? info.address : info.toAddress;
-      if (counterparty == emptyAddress ||
-          counterparty.isEmbedded() ||
-          embeddedContractAddresses.contains(counterparty)) {
+      if (!BlockUtils.isSendBlock(block.blockType)) {
         continue;
       }
-      // Exclude dust-only incoming senders so address-poisoning dust never
-      // pollutes the trusted known set.
-      if (isReceive) {
-        final int decimals = info.token?.decimals ?? kZnnCoin.decimals;
-        final BigInt dustCeiling = decimals >= 2
-            ? BigInt.from(10).pow(decimals - 2)
-            : BigInt.one;
-        if (info.amount <= dustCeiling) {
-          continue;
-        }
+      if (ownAddresses.isNotEmpty &&
+          !ownAddresses.contains(block.address.toString())) {
+        continue;
       }
-      final String cp = counterparty.toString();
-      if (cp.length >= 16) {
-        known.putIfAbsent(cp, () => _shorten(cp));
+      final Address recipient = block.toAddress;
+      if (recipient == emptyAddress ||
+          recipient.isEmbedded() ||
+          embeddedContractAddresses.contains(recipient)) {
+        continue;
       }
+      final String recipientStr = recipient.toString();
+      if (recipientStr.length >= 16) {
+        known.putIfAbsent(recipientStr, () => _shorten(recipientStr));
+      }
+    }
+    // Never flag an address that is itself already in the trusted known set.
+    if (known.containsKey(typed)) {
+      return null;
     }
     final String prefix = typed.substring(0, 6);
     final String suffix = typed.substring(typed.length - 4);

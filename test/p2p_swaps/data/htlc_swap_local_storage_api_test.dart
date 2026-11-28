@@ -133,5 +133,77 @@ void main() {
         );
       },
     );
+
+    test(
+      'quarantines an unreadable/key-mismatched per-wallet swap DB and opens a '
+      'fresh DB instead of blocking unlock (Major 3 Probe 1)',
+      () async {
+        // Seed walletA's per-wallet DB with keyA.
+        await api.open(keyA, walletId: walletA);
+        await api.writeSwapEntry(
+          _entry('old-key-swap'),
+          maximumStoredSwaps: 100,
+          pruneChainId: null,
+          prunableStates: const <String>[],
+        );
+        await api.close();
+
+        // Opening the same walletId with a different key (e.g. legacy
+        // duplicate keystore encrypted under another password) must quarantine
+        // the unreadable DB and succeed cleanly.
+        await api.open(keyB, walletId: walletA);
+        expect(await api.readAllSwapEntries(), isEmpty);
+
+        await api.writeSwapEntry(
+          _entry('fresh-swap'),
+          maximumStoredSwaps: 100,
+          pruneChainId: null,
+          prunableStates: const <String>[],
+        );
+        expect(
+          (await api.readAllSwapEntries()).map((HtlcSwapEntry e) => e.id),
+          <String>['fresh-swap'],
+        );
+
+        final List<FileSystemEntity> quarantined = cacheDir
+            .listSync()
+            .where((FileSystemEntity e) => e.path.contains('.corrupt.'))
+            .toList();
+        expect(quarantined, hasLength(1));
+      },
+    );
+
+    test(
+      'skips legacy htlc_swaps.sqlite migration when allowLegacyMigration is '
+      'false even if encryptionKey matches (Minor d)',
+      () async {
+        final File legacyFile = File('${cacheDir.path}/$kHtlcSwapsDatabase');
+        final HtlcSwapLocalStorageApi legacyApi = HtlcSwapLocalStorageApi(
+          databaseFile: legacyFile,
+        );
+        await legacyApi.open(keyA);
+        await legacyApi.writeSwapEntry(
+          _entry('wallet-a-legacy-swap'),
+          maximumStoredSwaps: 100,
+          pruneChainId: null,
+          prunableStates: const <String>[],
+        );
+        await legacyApi.close();
+
+        // Wallet B reuses keyA, but is NOT the recorded owner -> must not steal
+        // legacy htlc_swaps.sqlite.
+        await api.open(keyA, walletId: walletB, allowLegacyMigration: false);
+        expect(await api.readAllSwapEntries(), isEmpty);
+        expect(legacyFile.existsSync(), isTrue);
+
+        // Wallet A (recorded owner) still migrates it cleanly.
+        await api.open(keyA, walletId: walletA);
+        expect(
+          (await api.readAllSwapEntries()).map((HtlcSwapEntry e) => e.id),
+          <String>['wallet-a-legacy-swap'],
+        );
+        expect(legacyFile.existsSync(), isFalse);
+      },
+    );
   });
 }

@@ -184,7 +184,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     if (deletingPath != null && remainingWallets.isNotEmpty) {
       await _deleteSingleWalletOnly(
         deletingPath: deletingPath,
-        nextWalletPath: remainingWallets.first.walletPath,
+        remainingWallets: remainingWallets,
       );
     } else {
       await _deleteCache();
@@ -198,18 +198,26 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
 
   Future<void> _deleteSingleWalletOnly({
     required String deletingPath,
-    required String nextWalletPath,
+    required List<WalletFileMetadata> remainingWallets,
   }) async {
     await _stopHtlcSwapSync();
     await _closeHtlcSwapStorage();
     final String? baseAddress = await _peekWalletBaseAddress(deletingPath);
     await _closeAndDeleteWalletFile();
     if (baseAddress != null && baseAddress.isNotEmpty) {
-      await _deleteSingleWalletHtlcDatabase(baseAddress);
-      await _deleteSingleWalletAddresses(baseAddress);
+      final String normalizedBase = baseAddress.trim().toLowerCase();
+      final bool sharedByRemainingWallet = remainingWallets.any(
+        (WalletFileMetadata meta) =>
+            meta.baseAddress != null &&
+            meta.baseAddress!.trim().toLowerCase() == normalizedBase,
+      );
+      if (!sharedByRemainingWallet) {
+        await _deleteSingleWalletHtlcDatabase(baseAddress);
+        await _deleteSingleWalletAddresses(baseAddress);
+      }
     }
     await _clearSingleWalletFailedAttempts(deletingPath);
-    await _selectRemainingWallet(nextWalletPath);
+    await _selectRemainingWallet(remainingWallets.first.walletPath);
   }
 
   Future<void> _deleteHtlcSwapsData() async {

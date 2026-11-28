@@ -455,5 +455,77 @@ void main() {
         verify(() => ledgerWallet.disconnect()).called(1);
       },
     );
+
+    blocTest<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(
+      'rejects Ledger device whose baseAddress already exists on this computer '
+      'and disconnects cleanly (Minor h)',
+      build: () => HardwareWalletDeviceBloc(
+        walletManagers: <WalletManager>[walletManager],
+        sendNotification: (WalletNotification n) async => notifications.add(n),
+        findExistingWalletByAddress: (String addr) async => WalletFileMetadata(
+          walletPath: '/wallets/LedgerMain',
+          displayName: 'LedgerMain',
+          walletType: ledgerWalletType,
+          baseAddress: addr,
+        ),
+      ),
+      act: (HardwareWalletDeviceBloc bloc) => bloc
+        ..add(const HardwareWalletDevicesScanRequested())
+        ..add(
+          HardwareWalletDeviceSelected(
+            device: device1,
+            confirmAddressTitle: 'Confirm on device',
+            confirmAddressDetails: 'Index 0',
+            notConnectedMessage: 'Not connected',
+            errorMessageBuilder: (String e) => 'Error: $e',
+          ),
+        ),
+      verify: (HardwareWalletDeviceBloc bloc) {
+        expect(bloc.state.selectedDevice, isNull);
+        expect(
+          bloc.state.deviceMessages[device1.walletId],
+          'This wallet is already on this computer (LedgerMain).',
+        );
+        verify(() => ledgerWallet.disconnect()).called(1);
+      },
+    );
+
+    blocTest<KeyStoreFileBloc, KeyStoreFileState>(
+      'KeyStoreFileBloc rejects duplicate baseAddress before writing keystore '
+      '(Major 3 / Minor h)',
+      build: () {
+        final _MockKeyStoreWalletFile mockFile = _MockKeyStoreWalletFile();
+        return KeyStoreFileBloc(
+          createNamedKeyStoreWalletFile: (_, _, {String? name}) async {
+            fail('creator should not be invoked for duplicate baseAddress');
+          },
+          findExistingWalletByAddress: (String addr) async =>
+              WalletFileMetadata(
+                walletPath: '/wallets/Primary',
+                displayName: 'Primary',
+                walletType: keyStoreWalletType,
+                baseAddress: addr,
+              ),
+          clearCachedAddresses: () async {},
+          initWalletAfterDecryption: (_) async {},
+          getWalletFile: () => mockFile,
+        );
+      },
+      act: (KeyStoreFileBloc bloc) => bloc.add(
+        KeyStoreFileCreateRequested(
+          mnemonic: Mnemonic.generateMnemonic(128),
+          password: 'StrongPass1!',
+          walletName: 'DuplicateName',
+        ),
+      ),
+      expect: () => <Matcher>[
+        isA<KeyStoreFileLoading>(),
+        isA<KeyStoreFileFailure>().having(
+          (KeyStoreFileFailure s) => s.error.toString(),
+          'error',
+          contains('Primary'),
+        ),
+      ],
+    );
   });
 }

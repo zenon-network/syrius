@@ -1,9 +1,11 @@
 import 'dart:io';
 
+import 'package:logging/logging.dart';
 import 'package:mutex/mutex.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swaps_dao.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swaps_database.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/utils/swap_storage_error_sanitizer.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -60,36 +62,52 @@ class HtlcSwapLocalStorageApi {
 
   /// Opens the database for [walletId] (or the fixed/legacy database when
   /// omitted) with [encryptionKey], migrating a legacy single-wallet database
-  /// when it decrypts cleanly with [encryptionKey] and closing any previously
-  /// open database for another wallet first.
-  Future<void> open(List<int> encryptionKey, {String? walletId}) =>
-      _mutex.protect(() async {
-        final File targetFile = _resolveTargetFile(walletId);
-        final bool sameTarget =
-            path.normalize(_storageFile.path) ==
-            path.normalize(targetFile.path);
-        if (_connection != null && sameTarget) {
-          return;
-        }
-        if (_connection != null) {
-          await _closeConnection();
-        }
-        _storageFile = targetFile;
+  /// when [allowLegacyMigration] is true and it decrypts cleanly with
+  /// [encryptionKey], and closing any previously open database for another
+  /// wallet first.
+  ///
+  /// For per-wallet databases (or when [quarantineOnOpenFailure] is true), if
+  /// the on-disk database cannot be opened with [encryptionKey] (e.g. legacy
+  /// duplicate wallet encrypted under a different password or corrupt file),
+  /// the unreadable file is quarantined to `<path>.corrupt.<timestamp>` and a
+  /// fresh encrypted database is created so wallet unlock is never blocked.
+  Future<void> open(
+    List<int> encryptionKey, {
+    String? walletId,
+    bool allowLegacyMigration = true,
+    bool? quarantineOnOpenFailure,
+  }) => _mutex.protect(() async {
+    final File targetFile = _resolveTargetFile(walletId);
+    final bool sameTarget =
+        path.normalize(_storageFile.path) == path.normalize(targetFile.path);
+    if (_connection != null && sameTarget) {
+      return;
+    }
+    if (_connection != null) {
+      await _closeConnection();
+    }
+    _storageFile = targetFile;
 
-        await _storageFile.parent.create(recursive: true);
-        if (_fixedDatabaseFile == null &&
+    await _storageFile.parent.create(recursive: true);
+    if (allowLegacyMigration &&
+        _fixedDatabaseFile == null &&
+        walletId != null &&
+        walletId.trim().isNotEmpty) {
+      await _migrateLegacySingleDatabaseIfOwned(encryptionKey);
+    }
+
+    final bool shouldQuarantine =
+        quarantineOnOpenFailure ??
+        (_fixedDatabaseFile == null &&
             walletId != null &&
-            walletId.trim().isNotEmpty) {
-          await _migrateLegacySingleDatabaseIfOwned(encryptionKey);
-        }
+            walletId.trim().isNotEmpty);
 
+    try {
+      _connection = await _openConnection(_storageFile, encryptionKey);
+    } on Object catch (openError) {
+      bool recovered = false;
+      if (_rekeyBackupFile.existsSync()) {
         try {
-          _connection = await _openConnection(_storageFile, encryptionKey);
-        } catch (_) {
-          if (!_rekeyBackupFile.existsSync()) {
-            rethrow;
-          }
-
           final HtlcSwapsDatabase backupConnection = await _openConnection(
             _rekeyBackupFile,
             encryptionKey,
@@ -98,14 +116,64 @@ class HtlcSwapLocalStorageApi {
           await _deleteSqliteFiles(_storageFile);
           await _rekeyBackupFile.rename(_storageFile.path);
           _connection = await _openConnection(_storageFile, encryptionKey);
+          recovered = true;
+        } on Object catch (_) {
+          if (!shouldQuarantine) {
+            rethrow;
+          }
         }
+      }
+      if (!recovered) {
+        if (!shouldQuarantine) {
+          rethrow;
+        }
+        await _quarantineUnreadableDatabase(openError);
+        _connection = await _openConnection(_storageFile, encryptionKey);
+      }
+    }
 
+    try {
+      await _deleteSqliteFiles(_rekeyBackupFile);
+    } on FileSystemException {
+      // A valid primary database makes a stale encrypted backup disposable.
+    }
+  });
+
+  Future<void> _quarantineUnreadableDatabase(Object error) async {
+    if (_storageFile.existsSync()) {
+      final int timestamp = DateTime.now().millisecondsSinceEpoch;
+      String quarantinePath = '${_storageFile.path}.corrupt.$timestamp';
+      int suffix = 1;
+      while (File(quarantinePath).existsSync()) {
+        quarantinePath = '${_storageFile.path}.corrupt.$timestamp.$suffix';
+        suffix += 1;
+      }
+      try {
+        await _storageFile.rename(quarantinePath);
+      } on FileSystemException {
+        await _deleteSqliteFiles(_storageFile);
+      }
+    }
+    for (final String sidecar in <String>['-wal', '-shm']) {
+      final File sidecarFile = File('${_storageFile.path}$sidecar');
+      if (sidecarFile.existsSync()) {
         try {
-          await _deleteSqliteFiles(_rekeyBackupFile);
+          await sidecarFile.delete();
         } on FileSystemException {
-          // A valid primary database makes a stale encrypted backup disposable.
+          // Best-effort cleanup of stale SQLite WAL/SHM sidecars.
         }
-      });
+      }
+    }
+    try {
+      await _deleteSqliteFiles(_rekeyBackupFile);
+    } on FileSystemException {
+      // Best-effort cleanup of stale rekey backup.
+    }
+    Logger('HtlcSwapLocalStorageApi').warning(
+      'Quarantined unreadable per-wallet HTLC swaps database '
+      '(${formatSafeSwapErrorSummary(error)}); creating fresh database.',
+    );
+  }
 
   /// Closes the database connection.
   Future<void> close() => _mutex.protect(_closeConnection);
@@ -124,6 +192,26 @@ class HtlcSwapLocalStorageApi {
         }
         await _deleteSqliteFiles(targetFile);
         await _deleteSqliteFiles(File('${targetFile.path}.rekey-backup'));
+        final Directory parent = targetFile.parent;
+        if (parent.existsSync()) {
+          final String corruptPrefix =
+              '${path.basename(targetFile.path).toLowerCase()}.corrupt.';
+          for (final FileSystemEntity entity in parent.listSync()) {
+            if (entity is! File) {
+              continue;
+            }
+            if (path
+                .basename(entity.path)
+                .toLowerCase()
+                .startsWith(corruptPrefix)) {
+              try {
+                await entity.delete();
+              } on FileSystemException {
+                // Best-effort cleanup of quarantined swap databases.
+              }
+            }
+          }
+        }
       });
 
   /// Closes and deletes the swap database(s) and any rekey backups (used for a

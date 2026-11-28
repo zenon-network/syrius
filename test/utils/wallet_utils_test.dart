@@ -8,6 +8,7 @@ import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
@@ -28,6 +29,35 @@ class _MockLedgerWalletFile extends Mock implements LedgerWalletFile {}
 class _MockZenon extends Mock implements Zenon {}
 
 class _MockWsClient extends Mock implements WsClient {}
+
+class _MockLedgerApi extends Mock implements LedgerApi {}
+
+class _MockSubscribeApi extends Mock implements SubscribeApi {}
+
+class _MockAutoReceiveTxWorker extends Mock implements AutoReceiveTxWorker {}
+
+class _FakeAddress extends Fake implements Address {}
+
+class _FakeHash extends Fake implements Hash {}
+
+class _FakeMomentum extends Fake implements Momentum {
+  @override
+  int get chainIdentifier => 1;
+}
+
+class _FakeAccountBlock extends Fake implements AccountBlock {
+  _FakeAccountBlock(this.hash);
+
+  @override
+  final Hash hash;
+}
+
+class _FakeAccountBlockList extends Fake implements AccountBlockList {
+  _FakeAccountBlockList(this.list);
+
+  @override
+  final List<AccountBlock>? list;
+}
 
 class _InMemorySharedPrefsService extends SharedPrefsService {
   final Map<String, dynamic> values = <String, dynamic>{};
@@ -678,5 +708,506 @@ void main() {
       await NodeUtils.addOnWebSocketConnectedCallback();
       verifyNever(() => mockWs.addOnConnectionEstablishedCallback(any()));
     });
+
+    test('WalletFile.validateWalletNameSyntax rejects Windows reserved device '
+        'names regardless of case or extension', () {
+      for (final String bad in const <String>[
+        'CON',
+        'con',
+        'PRN',
+        'Aux',
+        'NUL',
+        'COM1',
+        'com9',
+        'LPT1',
+        'lpt9',
+        'con.json',
+        'NUL.txt',
+        'com3.wallet',
+      ]) {
+        expect(
+          WalletFile.validateWalletNameSyntax(bad),
+          WalletNameValidationError.invalidCharacters,
+          reason: 'Expected "$bad" to be rejected',
+        );
+      }
+      for (final String ok in const <String>[
+        'Console',
+        'COM0',
+        'COM10',
+        'LPT0',
+        'LPT10',
+        'Treasury',
+      ]) {
+        expect(
+          WalletFile.validateWalletNameSyntax(ok),
+          isNull,
+          reason: 'Expected "$ok" to be accepted',
+        );
+      }
+    });
+
+    test('KeyStoreWalletFile.create rejects duplicate baseAddress even under a '
+        'different wallet name (Major 3 Probe 1)', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'wallet_utils_dup_addr_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final String mnemonic = Mnemonic.generateMnemonic(128);
+      final KeyStoreWalletFile first = await KeyStoreWalletFile.create(
+        mnemonic,
+        'PassA123!',
+        name: 'Primary',
+        walletDirectory: tempDir,
+      );
+      addTearDown(first.close);
+
+      await expectLater(
+        KeyStoreWalletFile.create(
+          mnemonic,
+          'PassB123!',
+          name: 'SecondCopy',
+          walletDirectory: tempDir,
+        ),
+        throwsA(
+          isA<WalletException>().having(
+            (WalletException e) => e.message,
+            'message',
+            contains('Primary'),
+          ),
+        ),
+      );
+
+      final List<FileSystemEntity> entries = tempDir.listSync();
+      expect(entries, hasLength(1));
+      expect(p.basename(entries.single.path), 'Primary');
+    });
+
+    test('cleanupRemovedWalletData preserves shared swap DB and addresses when '
+        'another wallet file shares baseAddress (Major 3 Probe 2)', () async {
+      final Directory hiveDir = Directory.systemTemp.createTempSync(
+        'wallet_utils_shared_hive_',
+      );
+      final Directory walletDir = Directory.systemTemp.createTempSync(
+        'wallet_utils_shared_wallets_',
+      );
+      final Directory cacheDir = Directory.systemTemp.createTempSync(
+        'wallet_utils_shared_cache_',
+      );
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final List<String?> originalAddresses = List<String?>.from(
+        kDefaultAddressList,
+      );
+      final Map<String, String> originalLabels = Map<String, String>.from(
+        kAddressLabelMap,
+      );
+      final String? originalSelectedAddress = kSelectedAddress;
+
+      Hive.init(hiveDir.path);
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      sharedPrefsService = prefs;
+
+      final HtlcSwapLocalStorageApi swapApi = HtlcSwapLocalStorageApi(
+        cacheDirectory: cacheDir,
+      );
+      final bool hadSwapApi = sl.isRegistered<HtlcSwapLocalStorageApi>();
+      final HtlcSwapLocalStorageApi? previousSwapApi = hadSwapApi
+          ? sl<HtlcSwapLocalStorageApi>()
+          : null;
+      if (hadSwapApi) {
+        sl.unregister<HtlcSwapLocalStorageApi>();
+      }
+      sl.registerSingleton<HtlcSwapLocalStorageApi>(swapApi);
+
+      addTearDown(() async {
+        await swapApi.close();
+        sl.unregister<HtlcSwapLocalStorageApi>();
+        if (hadSwapApi && previousSwapApi != null) {
+          sl.registerSingleton<HtlcSwapLocalStorageApi>(previousSwapApi);
+        }
+        await Hive.close();
+        sharedPrefsService = originalPrefs;
+        kDefaultAddressList = originalAddresses;
+        kAddressLabelMap = originalLabels;
+        kSelectedAddress = originalSelectedAddress;
+        for (final Directory dir in <Directory>[hiveDir, walletDir, cacheDir]) {
+          if (dir.existsSync()) {
+            dir.deleteSync(recursive: true);
+          }
+        }
+      });
+
+      const String sharedAddr = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+      final String copy1Path = p.join(walletDir.path, 'CopyOne');
+      final String copy2Path = p.join(walletDir.path, 'CopyTwo');
+      await WalletFile.write(
+        copy1Path,
+        'PassA123!',
+        utf8.encode('seed-1'),
+        metadata: const <String, dynamic>{
+          baseAddressKey: sharedAddr,
+          walletTypeKey: keyStoreWalletType,
+        },
+      );
+      await WalletFile.write(
+        copy2Path,
+        'PassB123!',
+        utf8.encode('seed-2'),
+        metadata: const <String, dynamic>{
+          baseAddressKey: sharedAddr,
+          walletTypeKey: keyStoreWalletType,
+        },
+      );
+
+      final List<int> swapKey = Crypto.digest(utf8.encode('PassA123!'));
+      await swapApi.open(swapKey, walletId: sharedAddr);
+      await swapApi.close();
+      final File swapDbFile = HtlcSwapLocalStorageApi.databaseFileForWallet(
+        sharedAddr,
+        cacheDirectory: cacheDir,
+      );
+      expect(swapDbFile.existsSync(), isTrue);
+
+      kDefaultAddressList = <String?>[sharedAddr];
+      kSelectedAddress = sharedAddr;
+      kAddressLabelMap = <String, String>{sharedAddr: 'Treasury'};
+      await ZenonAddressUtils.snapshotActiveWalletAddresses();
+      await WalletUtils.saveFailedUnlockAttemptsForWallet(copy1Path, 2);
+
+      // Removing CopyOne while CopyTwo still exists must keep swap DB + addr.
+      File(copy1Path).deleteSync();
+      await WalletUtils.cleanupRemovedWalletData(
+        copy1Path,
+        baseAddress: sharedAddr,
+        walletDirectory: walletDir,
+      );
+
+      expect(swapDbFile.existsSync(), isTrue);
+      expect(prefs.get('wallet_addresses_$sharedAddr'), isNotNull);
+      expect(WalletUtils.getFailedUnlockAttemptsForWallet(copy1Path), 0);
+
+      // Removing CopyTwo (last file with sharedAddr) deletes swap DB + addr.
+      File(copy2Path).deleteSync();
+      await WalletUtils.cleanupRemovedWalletData(
+        copy2Path,
+        baseAddress: sharedAddr,
+        walletDirectory: walletDir,
+      );
+
+      expect(swapDbFile.existsSync(), isFalse);
+      expect(prefs.get('wallet_addresses_$sharedAddr'), isNull);
+    });
+
+    test('clearCachedWalletAddresses snapshots active wallet before clearing '
+        '(Minor c) and setAddressLabels scopes kAddressLabelMap strictly to '
+        'active wallet (Minor j)', () async {
+      final Directory hiveDir = Directory.systemTemp.createTempSync(
+        'wallet_utils_minor_cj_',
+      );
+      final Directory walletDir = Directory.systemTemp.createTempSync(
+        'wallet_utils_minor_cj_wallets_',
+      );
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final List<String?> originalAddresses = List<String?>.from(
+        kDefaultAddressList,
+      );
+      final Map<String, String> originalLabels = Map<String, String>.from(
+        kAddressLabelMap,
+      );
+      final String? originalSelectedAddress = kSelectedAddress;
+
+      Hive.init(hiveDir.path);
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      sharedPrefsService = prefs;
+
+      addTearDown(() async {
+        await Hive.close();
+        sharedPrefsService = originalPrefs;
+        kDefaultAddressList = originalAddresses;
+        kAddressLabelMap = originalLabels;
+        kSelectedAddress = originalSelectedAddress;
+        for (final Directory dir in <Directory>[hiveDir, walletDir]) {
+          if (dir.existsSync()) {
+            dir.deleteSync(recursive: true);
+          }
+        }
+      });
+
+      final KeyStoreWalletFile walletA = await KeyStoreWalletFile.create(
+        Mnemonic.generateMnemonic(128),
+        'PassA123!',
+        name: 'WalletA',
+        walletDirectory: walletDir,
+      );
+      final KeyStoreWalletFile walletB = await KeyStoreWalletFile.create(
+        Mnemonic.generateMnemonic(128),
+        'PassB123!',
+        name: 'WalletB',
+        walletDirectory: walletDir,
+      );
+      addTearDown(() async {
+        await walletA.close();
+        await walletB.close();
+      });
+
+      await ZenonAddressUtils.setAddresses(walletA);
+      await ZenonAddressUtils.setAddressLabels();
+      await ZenonAddressUtils.setDefaultAddress();
+      final String addrA0 = kDefaultAddressList.first!;
+      final String addrA1 = await walletA.access<String>(
+        (Wallet w) async =>
+            (await (await w.getAccount(1)).getAddress()).toString(),
+      );
+      await Hive.box<dynamic>(kAddressesBox).add(addrA1);
+      kDefaultAddressList = <String?>[addrA0, addrA1];
+      await Hive.box<dynamic>(kAddressLabelsBox).put(addrA1, 'WalletA-Extra');
+      kAddressLabelMap[addrA1] = 'WalletA-Extra';
+      kSelectedAddress = addrA1;
+
+      // Clear cached addresses as onboarding does before initializing Wallet B:
+      // must snapshot Wallet A's addresses/labels FIRST!
+      await WalletUtils.clearCachedWalletAddresses();
+      expect(kDefaultAddressList, isEmpty);
+      expect(kAddressLabelMap, isEmpty);
+
+      // Initialize Wallet B: kAddressLabelMap must NOT contain Wallet A's keys.
+      await ZenonAddressUtils.setAddresses(walletB);
+      await ZenonAddressUtils.setAddressLabels();
+      await ZenonAddressUtils.setDefaultAddress();
+      final String addrB0 = kDefaultAddressList.first!;
+      expect(kAddressLabelMap.keys, <String>[addrB0]);
+      expect(kAddressLabelMap[addrB0], 'Address 1');
+      expect(kAddressLabelMap.containsKey(addrA0), isFalse);
+      expect(kAddressLabelMap.containsKey(addrA1), isFalse);
+
+      // Returning to Wallet A must restore BOTH derived addresses & label!
+      await ZenonAddressUtils.setAddresses(walletA);
+      await ZenonAddressUtils.setAddressLabels();
+      await ZenonAddressUtils.setDefaultAddress();
+      expect(kDefaultAddressList, <String?>[addrA0, addrA1]);
+      expect(kSelectedAddress, addrA1);
+      expect(kAddressLabelMap.keys.toSet(), <String>{addrA0, addrA1});
+      expect(kAddressLabelMap[addrA1], 'WalletA-Extra');
+      expect(kAddressLabelMap.containsKey(addrB0), isFalse);
+    });
+
+    test('NodeUtils reconnects subscriptions while locked (kWalletFile == null,'
+        ' kWalletInitCompleted == true) and catches up auto-receive on unlock '
+        '(Major 4)', () async {
+      registerFallbackValue(_FakeAddress());
+      registerFallbackValue(_FakeHash());
+
+      final Zenon? originalZenon = zenon;
+      final WalletFile? originalWalletFile = kWalletFile;
+      final bool originalInitCompleted = kWalletInitCompleted;
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final List<String?> originalAddresses = List<String?>.from(
+        kDefaultAddressList,
+      );
+
+      final _MockZenon mockZenon = _MockZenon();
+      final _MockWsClient mockWs = _MockWsClient();
+      final _MockLedgerApi mockLedger = _MockLedgerApi();
+      final _MockSubscribeApi mockSubscribe = _MockSubscribeApi();
+      final _MockAutoReceiveTxWorker mockWorker = _MockAutoReceiveTxWorker();
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      await prefs.put(kAutoReceiveKey, true);
+
+      void Function(Stream<Map<String, dynamic>?>)? registeredCallback;
+      when(() => mockZenon.wsClient).thenReturn(mockWs);
+      when(() => mockZenon.ledger).thenReturn(mockLedger);
+      when(() => mockZenon.subscribe).thenReturn(mockSubscribe);
+      when(mockWs.status).thenReturn(WebsocketStatus.running);
+      when(() => mockWs.addOnConnectionEstablishedCallback(any())).thenAnswer((
+        Invocation inv,
+      ) {
+        registeredCallback =
+            inv.positionalArguments.first
+                as void Function(Stream<Map<String, dynamic>?>);
+      });
+      when(mockWs.stop).thenReturn(null);
+      when(
+        mockLedger.getFrontierMomentum,
+      ).thenAnswer((_) async => _FakeMomentum());
+      when(mockSubscribe.toMomentums).thenAnswer((_) async => 'm1');
+      when(mockSubscribe.toAllAccountBlocks).thenAnswer((_) async => 'a1');
+      final Hash unreceivedHash = Hash.digest(utf8.encode('tx-1'));
+      when(() => mockLedger.getUnreceivedBlocksByAddress(any())).thenAnswer(
+        (_) async => _FakeAccountBlockList(<AccountBlock>[
+          _FakeAccountBlock(unreceivedHash),
+        ]),
+      );
+      when(() => mockWorker.addHash(any())).thenAnswer((_) async {});
+      when(mockWorker.autoReceive).thenAnswer((_) async {});
+
+      final bool hadWorker = sl.isRegistered<AutoReceiveTxWorker>();
+      final AutoReceiveTxWorker? prevWorker = hadWorker
+          ? sl<AutoReceiveTxWorker>()
+          : null;
+      if (hadWorker) {
+        sl.unregister<AutoReceiveTxWorker>();
+      }
+      sl.registerSingleton<AutoReceiveTxWorker>(mockWorker);
+
+      zenon = mockZenon;
+      sharedPrefsService = prefs;
+      kDefaultAddressList = <String?>[
+        'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq',
+      ];
+      kWalletFile = null;
+      kWalletInitCompleted = true;
+      NodeUtils.resetWebSocketCallbackStateForTesting();
+
+      final StreamController<Map<String, dynamic>?> broadcaster =
+          StreamController<Map<String, dynamic>?>.broadcast();
+
+      addTearDown(() async {
+        await broadcaster.close();
+        NodeUtils.resetWebSocketCallbackStateForTesting();
+        sl.unregister<AutoReceiveTxWorker>();
+        if (hadWorker && prevWorker != null) {
+          sl.registerSingleton<AutoReceiveTxWorker>(prevWorker);
+        }
+        zenon = originalZenon;
+        kWalletFile = originalWalletFile;
+        kWalletInitCompleted = originalInitCompleted;
+        sharedPrefsService = originalPrefs;
+        kDefaultAddressList = originalAddresses;
+      });
+
+      await NodeUtils.addOnWebSocketConnectedCallback();
+      expect(registeredCallback, isNotNull);
+
+      // Reconnect while locked: must re-subscribe & enqueue unreceived hash,
+      // but NOT attempt to sign via autoReceive() while kWalletFile == null.
+      registeredCallback!(broadcaster.stream);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      verify(mockSubscribe.toMomentums).called(1);
+      verify(mockSubscribe.toAllAccountBlocks).called(1);
+      verify(() => mockWorker.addHash(unreceivedHash)).called(1);
+      verifyNever(mockWorker.autoReceive);
+
+      // Upon re-unlocking, catchUpAutoReceiveAfterUnlock triggers autoReceive.
+      kWalletFile = _MockWalletFile();
+      await NodeUtils.catchUpAutoReceiveAfterUnlock();
+      verify(mockWorker.autoReceive).called(1);
+    });
+
+    test('NodeUtils.resetWebSocketSession invalidates in-flight offline retry '
+        'loop via session generation (Minor k)', () async {
+      final Zenon? originalZenon = zenon;
+      final String? originalNode = kCurrentNode;
+      final _MockZenon mockZenon = _MockZenon();
+      final _MockWsClient mockWs = _MockWsClient();
+      final Completer<bool> firstConnectCompleter = Completer<bool>();
+
+      when(() => mockZenon.wsClient).thenReturn(mockWs);
+      when(
+        () => mockWs.addOnConnectionEstablishedCallback(any()),
+      ).thenReturn(null);
+      when(mockWs.stop).thenReturn(null);
+      when(
+        () => mockWs.initialize(any(), retry: false),
+      ).thenAnswer((_) => firstConnectCompleter.future);
+      when(() => mockWs.initialize(any())).thenAnswer((_) async => false);
+
+      zenon = mockZenon;
+      kCurrentNode = 'wss://offline.node:35998';
+      NodeUtils.resetWebSocketCallbackStateForTesting();
+      addTearDown(() {
+        zenon = originalZenon;
+        kCurrentNode = originalNode;
+        NodeUtils.resetWebSocketCallbackStateForTesting();
+      });
+
+      final Future<void> initFuture = NodeUtils.initWebSocketClient();
+      await Future<void>.delayed(Duration.zero);
+
+      // Switching wallets tears down the WS session while connect is in flight.
+      await NodeUtils.resetWebSocketSession();
+      firstConnectCompleter.complete(false);
+      await initFuture;
+
+      // Must NOT kick off the background retry loop for the stale session.
+      verifyNever(() => mockWs.initialize('wss://offline.node:35998'));
+    });
+
+    test(
+      'InitUtils restricts legacy htlc_swaps.sqlite adoption to the '
+      'pre-upgrade owner wallet path and follows renames (Minor d)',
+      () async {
+        final Directory cacheDir = Directory.systemTemp.createTempSync(
+          'init_utils_legacy_owner_',
+        );
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final String? originalWalletPath = kWalletPath;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+
+        addTearDown(() {
+          sharedPrefsService = originalPrefs;
+          kWalletPath = originalWalletPath;
+          if (cacheDir.existsSync()) {
+            cacheDir.deleteSync(recursive: true);
+          }
+        });
+
+        final File legacyFile = File(p.join(cacheDir.path, kHtlcSwapsDatabase))
+          ..writeAsStringSync('legacy-placeholder');
+
+        kWalletPath = '/wallets/OriginalWallet';
+        await InitUtils.recordLegacyHtlcSwapOwnerIfNeeded(
+          cacheDirectory: cacheDir,
+        );
+
+        expect(
+          InitUtils.shouldAllowLegacyHtlcMigration(
+            walletPath: '/wallets/OriginalWallet',
+            cacheDirectory: cacheDir,
+          ),
+          isTrue,
+        );
+        expect(
+          InitUtils.shouldAllowLegacyHtlcMigration(
+            walletPath: '/wallets/NewWalletB',
+            cacheDirectory: cacheDir,
+          ),
+          isFalse,
+        );
+
+        // Renaming the original wallet updates owner tracking.
+        await WalletUtils.migrateFailedUnlockAttemptsOnRename(
+          '/wallets/OriginalWallet',
+          '/wallets/RenamedOriginal',
+        );
+        expect(
+          InitUtils.shouldAllowLegacyHtlcMigration(
+            walletPath: '/wallets/RenamedOriginal',
+            cacheDirectory: cacheDir,
+          ),
+          isTrue,
+        );
+        expect(
+          InitUtils.shouldAllowLegacyHtlcMigration(
+            walletPath: '/wallets/OriginalWallet',
+            cacheDirectory: cacheDir,
+          ),
+          isFalse,
+        );
+
+        // Once migrated/removed, owner sentinel is cleared.
+        legacyFile.deleteSync();
+        await InitUtils.recordLegacyHtlcSwapOwnerIfNeeded(
+          cacheDirectory: cacheDir,
+        );
+        expect(prefs.get(InitUtils.legacyHtlcSwapOwnerWalletPathKey), isNull);
+      },
+    );
   });
 }

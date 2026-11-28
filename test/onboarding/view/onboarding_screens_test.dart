@@ -671,6 +671,105 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'ImportWalletSeedChoiceScreen rejects duplicate baseAddress inline '
+      'before password step (Minor h)',
+      (WidgetTester tester) async {
+        _configureDesktopViewport(tester);
+
+        final String mnemonic = Mnemonic.generateMnemonic(128);
+
+        await tester.pumpWidget(
+          _buildDesktopApp(
+            ImportWalletSeedChoiceScreen(
+              findExistingWalletByAddress: (String addr) async =>
+                  WalletFileMetadata(
+                    walletPath: '/wallets/Main',
+                    displayName: 'Main',
+                    walletType: keyStoreWalletType,
+                    baseAddress: addr,
+                  ),
+            ),
+          ),
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('import_seed_text_field')),
+          mnemonic,
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('import_wallet_continue_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ImportWalletPasswordScreen), findsNothing);
+        expect(
+          find.text('This wallet is already on this computer (Main).'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'ImportWalletDecryptScreen rejects duplicate baseAddress after decrypt '
+      'and closes temporary keystore file (Minor h)',
+      (WidgetTester tester) async {
+        _configureDesktopViewport(tester);
+
+        final _MockKeyStoreWalletFile keyStoreFile = _MockKeyStoreWalletFile();
+        final KeyStore keyStore = KeyStore.fromMnemonic(
+          Mnemonic.generateMnemonic(128),
+        );
+        when(() => keyStoreFile.access<String?>(any())).thenAnswer((
+          Invocation invocation,
+        ) async {
+          final Future<String?> Function(Wallet) callback =
+              invocation.positionalArguments.first
+                  as Future<String?> Function(Wallet);
+          return await callback(keyStore);
+        });
+        when(keyStoreFile.close).thenAnswer((_) async {});
+
+        final DecryptWalletFileBloc bloc = DecryptWalletFileBloc(
+          decryptWalletFile: (_, _) async => keyStoreFile,
+        );
+
+        try {
+          await tester.pumpWidget(
+            _buildDesktopApp(
+              ImportWalletDecryptScreen(
+                '/tmp/wallet',
+                decryptBloc: bloc,
+                findExistingWalletByAddress: (String addr) async =>
+                    WalletFileMetadata(
+                      walletPath: '/wallets/Vault',
+                      displayName: 'Vault',
+                      walletType: keyStoreWalletType,
+                      baseAddress: addr,
+                    ),
+              ),
+            ),
+          );
+
+          await tester.enterText(find.byType(TextFormField), 'GoodPass1!');
+          await tester.pump();
+          await tester.tap(find.text('Continue'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          expect(find.byType(ImportWalletPasswordScreen), findsNothing);
+          expect(
+            find.text('This wallet is already on this computer (Vault).'),
+            findsOneWidget,
+          );
+          verify(keyStoreFile.close).called(1);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
   });
 
   group('Onboarding password screens', () {

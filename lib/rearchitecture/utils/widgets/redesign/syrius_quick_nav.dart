@@ -599,7 +599,9 @@ List<QuickNavCommand> buildDefaultQuickNavCommands({
       category: context.l10n.actionsLabel,
       title: context.l10n.hideBalances,
       icon: Icons.visibility_off_outlined,
-      shortcutHint: '$mod H',
+      shortcutHint: defaultTargetPlatform == TargetPlatform.macOS
+          ? 'Cmd Shift H'
+          : 'Ctrl H',
     ),
     QuickNavCommand(
       id: 'action_lock',

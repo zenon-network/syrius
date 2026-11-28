@@ -8,6 +8,7 @@ import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dar
 import 'package:zenon_syrius_wallet_flutter/model/database/wallet_notification.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -22,9 +23,16 @@ class HardwareWalletDeviceBloc
   HardwareWalletDeviceBloc({
     List<WalletManager>? walletManagers,
     Future<void> Function(WalletNotification notification)? sendNotification,
+    Future<WalletFileMetadata?> Function(String baseAddress)?
+    findExistingWalletByAddress,
   }) : _walletManagers =
            walletManagers ?? <WalletManager>[LedgerWalletManager()],
        _sendNotification = sendNotification ?? _defaultSendNotification,
+       _findExistingWalletByAddress =
+           findExistingWalletByAddress ??
+           (walletManagers == null
+               ? WalletFile.findExistingWalletWithBaseAddress
+               : null),
        super(const HardwareWalletDeviceState()) {
     on<HardwareWalletDeviceEvent>(_onEvent, transformer: sequential());
   }
@@ -32,6 +40,8 @@ class HardwareWalletDeviceBloc
   final List<WalletManager> _walletManagers;
   final Future<void> Function(WalletNotification notification)
   _sendNotification;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   Future<void> _onEvent(
     HardwareWalletDeviceEvent event,
@@ -137,6 +147,29 @@ class HardwareWalletDeviceBloc
       }
 
       final Address walletAddress = await _getWalletAddress(wallet, event);
+      final Future<WalletFileMetadata?> Function(String)? duplicateFinder =
+          _findExistingWalletByAddress;
+      if (duplicateFinder != null) {
+        final WalletFileMetadata? existing = await duplicateFinder(
+          walletAddress.toString(),
+        );
+        if (existing != null) {
+          final String duplicateMessage =
+              event.duplicateWalletMessageBuilder?.call(existing.displayName) ??
+              'This wallet is already on this computer '
+                  '(${existing.displayName}).';
+          final Map<String, String?> updatedMessages =
+              Map<String, String?>.of(state.deviceMessages)
+                ..[event.device.walletId] = duplicateMessage;
+          emit(
+            HardwareWalletDeviceState(
+              devices: state.devices,
+              deviceMessages: updatedMessages,
+            ),
+          );
+          return;
+        }
+      }
       final Map<String, String?> updatedMessages = Map<String, String?>.of(
         state.deviceMessages,
       )..[event.device.walletId] = walletAddress.toString();

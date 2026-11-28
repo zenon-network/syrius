@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/reset_wallet/reset_wallet.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/splash/splash.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -30,6 +31,9 @@ class ResetWalletScreen extends StatelessWidget {
     this._loadSeedWords,
     this._seedCheckIndexes,
     this._walletPath,
+    this._walletDisplayName,
+    this._hasOtherWallets,
+    this._discoverWallets,
     this._verifyFallbackPassword,
   });
 
@@ -39,6 +43,9 @@ class ResetWalletScreen extends StatelessWidget {
   final Future<List<String>?> Function()? _loadSeedWords;
   final List<int>? _seedCheckIndexes;
   final String? _walletPath;
+  final String? _walletDisplayName;
+  final bool? _hasOtherWallets;
+  final Future<List<WalletFileMetadata>> Function()? _discoverWallets;
   final Future<bool> Function(String password)? _verifyFallbackPassword;
 
   @override
@@ -50,6 +57,9 @@ class ResetWalletScreen extends StatelessWidget {
       loadSeedWords: _loadSeedWords,
       seedCheckIndexes: _seedCheckIndexes,
       walletPath: _walletPath,
+      walletDisplayName: _walletDisplayName,
+      hasOtherWallets: _hasOtherWallets,
+      discoverWallets: _discoverWallets,
       verifyFallbackPassword: _verifyFallbackPassword,
     );
     if (injected != null) {
@@ -70,6 +80,9 @@ class _View extends StatefulWidget {
     this._loadSeedWords,
     this._seedCheckIndexes,
     this._walletPath,
+    this._walletDisplayName,
+    this._hasOtherWallets,
+    this._discoverWallets,
     this._verifyFallbackPassword,
   });
 
@@ -78,6 +91,9 @@ class _View extends StatefulWidget {
   final Future<List<String>?> Function()? _loadSeedWords;
   final List<int>? _seedCheckIndexes;
   final String? _walletPath;
+  final String? _walletDisplayName;
+  final bool? _hasOtherWallets;
+  final Future<List<WalletFileMetadata>> Function()? _discoverWallets;
   final Future<bool> Function(String password)? _verifyFallbackPassword;
 
   @override
@@ -95,10 +111,25 @@ class _ViewState extends State<_View> {
   bool _seedLoadFailed = false;
   bool _verifyingFallbackPassword = false;
   String? _fallbackPasswordError;
+  bool? _hasOtherWallets;
 
   String? get _effectiveWalletPath {
     final String? path = widget._walletPath ?? kWalletPath;
     return path != null && path.isNotEmpty ? path : null;
+  }
+
+  String? get _resolvedWalletDisplayName {
+    final String? explicit = widget._walletDisplayName?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      return explicit;
+    }
+    final String? path = _effectiveWalletPath;
+    if (path == null) {
+      return null;
+    }
+    final String base = p.basenameWithoutExtension(path);
+    final String raw = base.isNotEmpty ? base : p.basename(path);
+    return WalletFileMetadata.formatDisplayName(raw);
   }
 
   bool get _hasPasswordFallback =>
@@ -115,8 +146,49 @@ class _ViewState extends State<_View> {
   @override
   void initState() {
     super.initState();
+    _hasOtherWallets = widget._hasOtherWallets;
+    if (_hasOtherWallets == null && _effectiveWalletPath != null) {
+      unawaited(_detectOtherWallets());
+    }
     if (_shouldRequireSeedCheck) {
       unawaited(_initSeedCheck());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _View oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget._hasOtherWallets != oldWidget._hasOtherWallets ||
+        widget._walletPath != oldWidget._walletPath) {
+      _hasOtherWallets = widget._hasOtherWallets;
+      if (_hasOtherWallets == null && _effectiveWalletPath != null) {
+        unawaited(_detectOtherWallets());
+      }
+    }
+  }
+
+  Future<void> _detectOtherWallets() async {
+    final String? targetPath = _effectiveWalletPath;
+    if (targetPath == null) {
+      return;
+    }
+    try {
+      final List<WalletFileMetadata> wallets = widget._discoverWallets != null
+          ? await widget._discoverWallets!()
+          : await WalletUtils.discoverWallets(includeActiveWalletPath: false);
+      if (!mounted) {
+        return;
+      }
+      final String normalizedTarget = p.normalize(targetPath);
+      final bool othersExist = wallets.any(
+        (WalletFileMetadata meta) =>
+            p.normalize(meta.walletPath) != normalizedTarget,
+      );
+      setState(() {
+        _hasOtherWallets = othersExist;
+      });
+    } on Object catch (_) {
+      // Fall back to full-reset warning when wallet discovery fails.
     }
   }
 
@@ -310,6 +382,11 @@ class _ViewState extends State<_View> {
             final bool isResetting =
                 state is ResetWalletInProgress || _verifyingFallbackPassword;
             final bool canReset = !isResetting && _isVerificationReady;
+            final bool singleWalletRemoval = _hasOtherWallets == true;
+            final String? walletDisplayName = _resolvedWalletDisplayName;
+            final String warningMessage = singleWalletRemoval
+                ? context.l10n.deletesEncryptedWalletFileFromComputer
+                : context.l10n.allWalletDataErasedPermanently;
 
             return Center(
               child: SingleChildScrollView(
@@ -336,7 +413,9 @@ class _ViewState extends State<_View> {
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                context.l10n.resetWallet,
+                                singleWalletRemoval
+                                    ? context.l10n.removeWallet
+                                    : context.l10n.resetWallet,
                                 style: TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w600,
@@ -346,7 +425,54 @@ class _ViewState extends State<_View> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 18),
+                        if (walletDisplayName != null) ...<Widget>[
+                          const SizedBox(height: 16),
+                          Container(
+                            key: const Key('reset_wallet_target_banner'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.surfaceElevated,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: tokens.border),
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Icon(
+                                  kWalletFile?.isHardwareWallet == true
+                                      ? Icons.usb_rounded
+                                      : Icons.key_rounded,
+                                  size: 16,
+                                  color: tokens.textSecondary,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '${context.l10n.wallet}:',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: tokens.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    walletDisplayName,
+                                    key: const Key('reset_wallet_target_name'),
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: tokens.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 16),
                         Container(
                           padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
@@ -365,7 +491,7 @@ class _ViewState extends State<_View> {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: Text(
-                                  context.l10n.allWalletDataErasedPermanently,
+                                  warningMessage,
                                   style: TextStyle(
                                     fontSize: 13.5,
                                     height: 1.45,
@@ -408,7 +534,9 @@ class _ViewState extends State<_View> {
                             const Spacer(),
                             SyriusPillButton(
                               key: const Key('reset_wallet_confirm_button'),
-                              label: context.l10n.reset,
+                              label: singleWalletRemoval
+                                  ? context.l10n.removeWallet
+                                  : context.l10n.reset,
                               destructive: true,
                               isLoading: isResetting,
                               onPressed: canReset

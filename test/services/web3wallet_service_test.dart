@@ -10534,5 +10534,198 @@ void main() {
         isFalse,
       );
     });
+
+    test(
+      'declinePendingSessionRequest returns false without rejecting when '
+      'approval/signing is already in flight',
+      () async {
+        final Web3WalletService service = buildService();
+        addTearDown(service.onDispose);
+        service.create();
+        await service.init();
+
+        // Populate pending request after init() so reviewPendingSessionRequest
+        // drives the in-flight approval rather than startup backlog drain.
+        final SessionData session = _buildSession(topic: 'session-inflight');
+        activeSessions['session-inflight'] = session;
+        pendingRequests['88'] = const SessionRequest(
+          id: 88,
+          topic: 'session-inflight',
+          method: 'znn_sign',
+          chainId: 'zenon:1',
+          params: 'sign-me',
+          verifyContext: VerifyContext(
+            origin: 'https://example.invalid',
+            validation: Validation.VALID,
+            verifyUrl: '',
+          ),
+        );
+
+        final Completer<String> signingGate = Completer<String>();
+        when(
+          () => nomService.handleZnnSign(
+            'session-inflight',
+            'sign-me',
+            requestId: 88,
+            verifyContext: any(named: 'verifyContext'),
+          ),
+        ).thenAnswer((_) => signingGate.future);
+        when(
+          () => walletKit.respondSessionRequest(
+            topic: 'session-inflight',
+            response: any(named: 'response'),
+          ),
+        ).thenAnswer((_) async {
+          pendingRequests.remove('88');
+        });
+
+        // Start approval (now paused mid-signing/PoW).
+        final Future<bool> reviewFuture = service.reviewPendingSessionRequest(
+          '88',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Concurrent decline from Notifications Drawer MUST abort immediately
+        // and return false without sending USER_REJECTED to the dApp!
+        final bool declinedWhileInFlight = await service
+            .declinePendingSessionRequest('88');
+        expect(declinedWhileInFlight, isFalse);
+        verifyNever(
+          () => walletKit.respondSessionRequest(
+            topic: any(named: 'topic'),
+            response: any(named: 'response'),
+          ),
+        );
+
+        // Complete signing -> dApp receives ONLY the signed result.
+        signingGate.complete('sig-ok');
+        expect(await reviewFuture, isTrue);
+
+        final List<dynamic> captured = verify(
+          () => walletKit.respondSessionRequest(
+            topic: 'session-inflight',
+            response: captureAny(named: 'response'),
+          ),
+        ).captured;
+        expect(captured, hasLength(1));
+        final JsonRpcResponse<dynamic> response =
+            captured.single as JsonRpcResponse<dynamic>;
+        expect(response.id, 88);
+        expect(response.result, 'sig-ok');
+        expect(response.error, isNull);
+      },
+    );
+
+    test(
+      'declinePendingSessionProposal returns false while proposal approval is '
+      'in flight, and rejects cleanly when idle',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const MethodChannel windowManagerChannel = MethodChannel(
+          'window_manager',
+        );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(windowManagerChannel, (
+              MethodCall call,
+            ) async {
+              if (call.method == 'isFocused' || call.method == 'isVisible') {
+                return true;
+              }
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(windowManagerChannel, null);
+        });
+
+        final ProposalData proposal = ProposalData(
+          id: 91,
+          expiry: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+          relays: <Relay>[Relay(ReownConstants.RELAYER_DEFAULT_PROTOCOL)],
+          proposer: const ConnectionMetadata(
+            publicKey: 'peer-pub',
+            metadata: PairingMetadata(
+              name: 'Bridge dApp',
+              description: 'Bridge',
+              url: 'https://bridge.example',
+            ),
+          ),
+          requiredNamespaces: const <String, RequiredNamespace>{
+            'zenon': RequiredNamespace(
+              chains: <String>['zenon:1'],
+              methods: <String>['znn_info'],
+              events: <String>['addressChange'],
+            ),
+          },
+          optionalNamespaces: const <String, RequiredNamespace>{},
+          pairingTopic: 'pair-91',
+        );
+        final Map<String, ProposalData> pendingProposals =
+            <String, ProposalData>{'91': proposal};
+        when(
+          () => walletKit.getPendingSessionProposals(),
+        ).thenAnswer((_) => Map<String, ProposalData>.from(pendingProposals));
+
+        final Completer<ApproveResponse> approveGate =
+            Completer<ApproveResponse>();
+        when(
+          () => walletKit.approveSession(
+            id: 91,
+            namespaces: any(named: 'namespaces'),
+          ),
+        ).thenAnswer((_) => approveGate.future);
+        when(
+          () => walletKit.rejectSession(
+            id: 91,
+            reason: any(named: 'reason'),
+          ),
+        ).thenAnswer((_) async {
+          pendingProposals.remove('91');
+        });
+
+        final Web3WalletService service = buildService();
+        addTearDown(service.onDispose);
+        service.create();
+        await service.init();
+
+        // Start approval (paused inside walletKit.approveSession).
+        final Future<ApproveResponse> approveFuture = service.approveSession(
+          id: 91,
+          namespaces: <String, Namespace>{
+            'zenon': const Namespace(
+              chains: <String>['zenon:1'],
+              accounts: <String>[
+                'zenon:1:z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+              ],
+              methods: <String>['znn_info'],
+              events: <String>['addressChange'],
+            ),
+          },
+          pairingTopic: 'pair-91',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Concurrent decline MUST return false and MUST NOT call rejectSession.
+        expect(await service.declinePendingSessionProposal('91'), isFalse);
+        verifyNever(
+          () => walletKit.rejectSession(
+            id: any(named: 'id'),
+            reason: any(named: 'reason'),
+          ),
+        );
+
+        // If approval errors out (not finalized), idle decline now succeeds.
+        approveGate.completeError(StateError('relay timeout'));
+        await expectLater(approveFuture, throwsStateError);
+
+        expect(await service.declinePendingSessionProposal('91'), isTrue);
+        verify(
+          () => walletKit.rejectSession(
+            id: 91,
+            reason: any(named: 'reason'),
+          ),
+        ).called(1);
+      },
+    );
   });
 }

@@ -37,6 +37,16 @@ const String kContactsMapKey = 'ui_contacts_map';
 /// (`Map<String, List<String>>`).
 const String kSeenZapHashesKey = 'ui_seen_zap_hashes';
 
+/// Shared preferences key for per-address zap baseline account-chain block
+/// heights (`Map<String, int>`), preventing historical zaps loaded on page 2+
+/// from triggering live arrival celebrations.
+const String kZapBaselineHeightKey = 'ui_zap_baseline_height';
+
+/// Shared preferences key for per-address zap baseline confirmation timestamps
+/// in epoch milliseconds (`Map<String, int>`), used as a fallback watermark
+/// when block heights are unavailable.
+const String kZapBaselineTimestampKey = 'ui_zap_baseline_timestamp';
+
 /// Shared preferences key for last-sent epoch millisecond timestamps per
 /// recipient address (`Map<String, int>`).
 const String kRecipientLastUsedKey = 'ui_recipient_last_used';
@@ -76,6 +86,8 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   FeatureDisplayMode _sporksMode = FeatureDisplayMode.off;
   Map<String, String> _contacts = <String, String>{};
   Map<String, Set<String>> _seenZapHashes = <String, Set<String>>{};
+  Map<String, int> _zapBaselineHeight = <String, int>{};
+  Map<String, int> _zapBaselineTimestampMs = <String, int>{};
   Map<String, int> _recipientLastUsedMs = <String, int>{};
   final Map<String, int> _persistVersions = <String, int>{};
 
@@ -171,6 +183,32 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
           }
         });
         _seenZapHashes = parsedSeen;
+      }
+      final dynamic rawBaselineHeights = sharedPrefsService!.get(
+        kZapBaselineHeightKey,
+      );
+      if (rawBaselineHeights is Map) {
+        final Map<String, int> parsedHeights = <String, int>{};
+        rawBaselineHeights.forEach((dynamic key, dynamic value) {
+          final int? h = value is int ? value : int.tryParse(value.toString());
+          if (h != null && h >= 0) {
+            parsedHeights[key.toString()] = h;
+          }
+        });
+        _zapBaselineHeight = parsedHeights;
+      }
+      final dynamic rawBaselineTs = sharedPrefsService!.get(
+        kZapBaselineTimestampKey,
+      );
+      if (rawBaselineTs is Map) {
+        final Map<String, int> parsedTs = <String, int>{};
+        rawBaselineTs.forEach((dynamic key, dynamic value) {
+          final int? ts = value is int ? value : int.tryParse(value.toString());
+          if (ts != null && ts >= 0) {
+            parsedTs[key.toString()] = ts;
+          }
+        });
+        _zapBaselineTimestampMs = parsedTs;
       }
       final dynamic rawLastUsed = sharedPrefsService!.get(
         kRecipientLastUsedKey,
@@ -336,11 +374,48 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     return hashes != null && hashes.contains(hash);
   }
 
-  /// Returns whether the baseline seen-zap set for [address] has been
-  /// initialized (so historical zaps on freshly imported wallets are seeded
-  /// silently instead of triggering celebration modals).
-  bool hasInitializedSeenZapsFor(String address) =>
-      _seenZapHashes.containsKey(address.trim());
+  /// Returns whether the baseline seen-zap set and watermark for [address]
+  /// have been initialized (so historical zaps on freshly imported wallets or
+  /// older paginated history are seeded silently instead of triggering
+  /// celebration modals).
+  bool hasInitializedSeenZapsFor(String address) {
+    final String addr = address.trim();
+    return _seenZapHashes.containsKey(addr) &&
+        _zapBaselineHeight.containsKey(addr);
+  }
+
+  /// Returns the highest account-chain block height recorded when the zap
+  /// baseline was established for [address], or `null` if uninitialized.
+  int? zapBaselineHeightFor(String address) =>
+      _zapBaselineHeight[address.trim()];
+
+  /// Returns the highest block confirmation timestamp (epoch ms) recorded when
+  /// the zap baseline was established for [address], or `null` if
+  /// uninitialized.
+  int? zapBaselineTimestampMsFor(String address) =>
+      _zapBaselineTimestampMs[address.trim()];
+
+  /// Returns whether a zap block at [blockHeight] and [timestampMs] falls at or
+  /// below the initialized historical baseline watermark for [address].
+  bool isAtOrBelowZapBaseline(
+    String address, {
+    required int blockHeight,
+    int timestampMs = 0,
+  }) {
+    final String addr = address.trim();
+    final int? baseHeight = _zapBaselineHeight[addr];
+    if (baseHeight == null) {
+      return false;
+    }
+    if (baseHeight > 0 && blockHeight > 0) {
+      return blockHeight <= baseHeight;
+    }
+    final int baseTs = _zapBaselineTimestampMs[addr] ?? 0;
+    if (baseTs > 0 && timestampMs > 0) {
+      return timestampMs <= baseTs;
+    }
+    return false;
+  }
 
   /// Returns an unmodifiable view of seen zap hashes for [address].
   Set<String> seenZapHashesFor(String address) {
@@ -349,43 +424,73 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     );
   }
 
-  /// Silently establishes the initial seen-zap baseline for [address] (even
-  /// when [hashes] is empty) so historical zaps are never celebrated.
+  /// Silently establishes the initial seen-zap baseline and watermark for
+  /// [address] (even when [hashes] is empty) so historical zaps — including
+  /// older pages loaded later — are never celebrated.
   Future<bool> seedSeenZapHashes(
     String address,
-    Iterable<String> hashes,
-  ) async {
+    Iterable<String> hashes, {
+    int baselineHeight = 0,
+    int baselineTimestampMs = 0,
+  }) async {
     final String addr = address.trim();
     if (addr.isEmpty) {
       return false;
     }
-    if (_seenZapHashes.containsKey(addr)) {
+    if (hasInitializedSeenZapsFor(addr)) {
       return await markZapHashesSeen(addr, hashes);
     }
-    final List<String> clean = hashes
-        .map((String h) => h.trim())
-        .where((String h) => h.isNotEmpty)
-        .toList();
+    final Set<String> existing = _seenZapHashes[addr] ?? const <String>{};
+    final List<String> clean = <String>[
+      ...existing,
+      for (final String h in hashes.map((String s) => s.trim()))
+        if (h.isNotEmpty && !existing.contains(h)) h,
+    ];
     final List<String> trimmed = clean.length > _kMaxSeenZapsPerAddress
         ? clean.sublist(clean.length - _kMaxSeenZapsPerAddress)
         : clean;
-    final Map<String, Set<String>> updated = <String, Set<String>>{
+    final Map<String, Set<String>> updatedHashes = <String, Set<String>>{
       for (final MapEntry<String, Set<String>> e in _seenZapHashes.entries)
         e.key: Set<String>.of(e.value),
       addr: trimmed.toSet(),
     };
-    final Map<String, List<String>> serialized = <String, List<String>>{
-      for (final MapEntry<String, Set<String>> e in updated.entries)
+    final Map<String, List<String>> serializedHashes = <String, List<String>>{
+      for (final MapEntry<String, Set<String>> e in updatedHashes.entries)
         e.key: e.value.toList(),
     };
+    final int safeHeight = baselineHeight > 0 ? baselineHeight : 0;
+    final int safeTs = baselineTimestampMs > 0 ? baselineTimestampMs : 0;
+    final Map<String, int> updatedHeights = Map<String, int>.from(
+      _zapBaselineHeight,
+    )..[addr] = safeHeight;
+    final Map<String, int> updatedTs = Map<String, int>.from(
+      _zapBaselineTimestampMs,
+    )..[addr] = safeTs;
+
     if (!await _persistMap(
       key: kSeenZapHashesKey,
-      value: serialized,
+      value: serializedHashes,
       errorTitle: 'Failed to save seen zaps',
     )) {
       return false;
     }
-    _seenZapHashes = updated;
+    if (!await _persistMap(
+      key: kZapBaselineHeightKey,
+      value: updatedHeights,
+      errorTitle: 'Failed to save seen zaps',
+    )) {
+      return false;
+    }
+    if (!await _persistMap(
+      key: kZapBaselineTimestampKey,
+      value: updatedTs,
+      errorTitle: 'Failed to save seen zaps',
+    )) {
+      return false;
+    }
+    _seenZapHashes = updatedHashes;
+    _zapBaselineHeight = updatedHeights;
+    _zapBaselineTimestampMs = updatedTs;
     notifyListeners();
     return true;
   }

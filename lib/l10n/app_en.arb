@@ -2277,6 +2277,14 @@
   "waitingForMomentum": "waiting for a momentum",
   "waitingForNode": "Waiting for the node",
   "wallet": "Wallet",
+  "walletAlreadyOnThisComputer": "This wallet is already on this computer ({walletName}).",
+  "@walletAlreadyOnThisComputer": {
+    "placeholders": {
+      "walletName": {
+        "type": "String"
+      }
+    }
+  },
   "walletAppearanceAndThemeSettings": "Wallet appearance and theme settings",
   "walletConnect": "WalletConnect",
   "walletConnectLink": "WalletConnect Link",

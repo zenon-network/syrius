@@ -61,6 +61,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   final Set<String> _risingActivityHashes = <String>{};
   final Set<String> _sessionCelebratedZapHashes = <String>{};
   final Set<String> _seedingZapAddresses = <String>{};
+  final Map<String, int> _sessionZapBaselineHeight = <String, int>{};
+  final Map<String, int> _sessionZapBaselineTimestampMs = <String, int>{};
   bool _zapModalOpen = false;
 
   @override
@@ -218,6 +220,40 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     _checkForUnseenZapArrival(context, uiPrefs, blocks);
   }
 
+  static int _effectiveBlockTimestampMs(AccountBlock block, AccountBlock info) {
+    final int ownTs = block.confirmationTimestampMs;
+    if (ownTs > 0) {
+      return ownTs;
+    }
+    return info.confirmationTimestampMs;
+  }
+
+  bool _isAtOrBelowZapWatermark(
+    AppUiPreferencesNotifier uiPrefs,
+    String address, {
+    required int blockHeight,
+    required int timestampMs,
+  }) {
+    if (uiPrefs.isAtOrBelowZapBaseline(
+      address,
+      blockHeight: blockHeight,
+      timestampMs: timestampMs,
+    )) {
+      return true;
+    }
+    final int? sessionHeight = _sessionZapBaselineHeight[address];
+    if (sessionHeight != null) {
+      if (sessionHeight > 0 && blockHeight > 0) {
+        return blockHeight <= sessionHeight;
+      }
+      final int sessionTs = _sessionZapBaselineTimestampMs[address] ?? 0;
+      if (sessionTs > 0 && timestampMs > 0) {
+        return timestampMs <= sessionTs;
+      }
+    }
+    return false;
+  }
+
   void _checkForUnseenZapArrival(
     BuildContext context,
     AppUiPreferencesNotifier uiPrefs,
@@ -228,19 +264,35 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       return;
     }
 
-    // Seed historical zap hashes silently on the first baseline load for an
-    // address so freshly imported wallets do not celebrate historical zaps.
+    // Seed historical zap hashes AND a per-address block-height / timestamp
+    // baseline watermark silently on the first baseline load so freshly
+    // imported wallets and older paginated history (page 2+) never celebrate
+    // historical zaps.
     if (!uiPrefs.hasInitializedSeenZapsFor(selected)) {
-      if (_seedingZapAddresses.add(selected)) {
-        final List<String> baselineHashes = <String>[];
-        for (final AccountBlock block in blocks) {
-          if (!BlockUtils.isReceiveBlock(block.blockType)) {
-            continue;
-          }
-          final AccountBlock info = block.pairedAccountBlock ?? block;
-          if (info.toAddress.toString() != selected) {
-            continue;
-          }
+      final bool isAllFilter = _isAllAddressesFilter(context);
+      bool sawSelectedBlock = false;
+      int maxHeight = 0;
+      int maxTimestampMs = 0;
+      final List<String> baselineHashes = <String>[];
+
+      for (final AccountBlock block in blocks) {
+        final bool isReceive = BlockUtils.isReceiveBlock(block.blockType);
+        final AccountBlock info = block.pairedAccountBlock ?? block;
+        final bool belongsToSelected =
+            block.address.toString() == selected ||
+            (isReceive && info.toAddress.toString() == selected);
+        if (!belongsToSelected) {
+          continue;
+        }
+        sawSelectedBlock = true;
+        if (block.height > maxHeight) {
+          maxHeight = block.height;
+        }
+        final int tsMs = _effectiveBlockTimestampMs(block, info);
+        if (tsMs > maxTimestampMs) {
+          maxTimestampMs = tsMs;
+        }
+        if (isReceive && info.toAddress.toString() == selected) {
           final ZapDecodeResult? decoded = ZapMessageCodec.decode(
             info.data,
             allowLegacyUtf8: false,
@@ -249,10 +301,28 @@ class _DashboardTabChildState extends State<DashboardTabChild>
             baselineHashes.add(block.hash.toString());
           }
         }
+      }
+
+      // When viewing All Addresses, avoid locking in an empty 0 watermark for
+      // `selected` if none of the loaded blocks belong to `selected` yet.
+      if (isAllFilter && !sawSelectedBlock) {
+        return;
+      }
+
+      if (_seedingZapAddresses.add(selected)) {
         _sessionCelebratedZapHashes.addAll(baselineHashes);
+        _sessionZapBaselineHeight[selected] = maxHeight;
+        _sessionZapBaselineTimestampMs[selected] = maxTimestampMs;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _seedingZapAddresses.remove(selected);
-          unawaited(uiPrefs.seedSeenZapHashes(selected, baselineHashes));
+          unawaited(
+            uiPrefs.seedSeenZapHashes(
+              selected,
+              baselineHashes,
+              baselineHeight: maxHeight,
+              baselineTimestampMs: maxTimestampMs,
+            ),
+          );
         });
       }
       return;
@@ -271,8 +341,15 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         continue;
       }
       final String hashStr = block.hash.toString();
+      final int blockTsMs = _effectiveBlockTimestampMs(block, info);
       if (_sessionCelebratedZapHashes.contains(hashStr) ||
-          uiPrefs.hasSeenZapHash(selected, hashStr)) {
+          uiPrefs.hasSeenZapHash(selected, hashStr) ||
+          _isAtOrBelowZapWatermark(
+            uiPrefs,
+            selected,
+            blockHeight: block.height,
+            timestampMs: blockTsMs,
+          )) {
         continue;
       }
       final ZapDecodeResult? decoded = ZapMessageCodec.decode(
@@ -322,8 +399,15 @@ class _DashboardTabChildState extends State<DashboardTabChild>
           info.address.toString() != senderAddress) {
         continue;
       }
+      final int blockTsMs = _effectiveBlockTimestampMs(block, info);
       if (_sessionCelebratedZapHashes.contains(hashStr) ||
-          uiPrefs.hasSeenZapHash(selected, hashStr)) {
+          uiPrefs.hasSeenZapHash(selected, hashStr) ||
+          _isAtOrBelowZapWatermark(
+            uiPrefs,
+            selected,
+            blockHeight: block.height,
+            timestampMs: blockTsMs,
+          )) {
         continue;
       }
       final int dtMs = (info.confirmationTimestampMs - primaryTsMs).abs();

@@ -86,14 +86,12 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   late final Future<LottieComposition> _splashComposition;
 
   List<WalletFileMetadata> _discoveredWallets = const <WalletFileMetadata>[];
-  String? _selectedWalletPath;
   bool _walletPickerOpen = false;
   int _wellReplayNonce = 0;
 
   @override
   void initState() {
     super.initState();
-    _selectedWalletPath = kWalletPath;
     _shakeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 320),
@@ -112,19 +110,28 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       }
       setState(() {
         _discoveredWallets = wallets;
-        _selectedWalletPath ??= kWalletPath ?? wallets.firstOrNull?.walletPath;
       });
     } on Object catch (_) {
       // Fall back silently to kWalletPath / kSelectedAddress.
     }
   }
 
-  WalletFileMetadata? get _activeWalletMetadata {
-    final String? targetPath = _selectedWalletPath ?? kWalletPath;
-    if (targetPath == null) {
+  String? _resolveActiveWalletPath(WalletUnlockState state) {
+    final String? blocPath = state.selectedWalletPath;
+    if (blocPath != null && blocPath.isNotEmpty) {
+      return blocPath;
+    }
+    if (kWalletPath != null && kWalletPath!.isNotEmpty) {
+      return kWalletPath;
+    }
+    return _discoveredWallets.firstOrNull?.walletPath;
+  }
+
+  WalletFileMetadata? _activeWalletMetadataFor(String? activeWalletPath) {
+    if (activeWalletPath == null) {
       return _discoveredWallets.firstOrNull;
     }
-    final String normalizedTarget = p.normalize(targetPath);
+    final String normalizedTarget = p.normalize(activeWalletPath);
     for (final WalletFileMetadata wallet in _discoveredWallets) {
       if (p.normalize(wallet.walletPath) == normalizedTarget) {
         return wallet;
@@ -133,22 +140,23 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     return null;
   }
 
-  String _currentWalletLabel(BuildContext context) {
-    final WalletFileMetadata? meta = _activeWalletMetadata;
+  String _currentWalletLabel(BuildContext context, String? activeWalletPath) {
+    final WalletFileMetadata? meta = _activeWalletMetadataFor(activeWalletPath);
     if (meta != null && meta.displayName.isNotEmpty) {
       return meta.displayName;
     }
-    final String? path = _selectedWalletPath ?? kWalletPath;
-    if (path != null && path.isNotEmpty) {
-      final String base = p.basenameWithoutExtension(path);
-      final String raw = base.isNotEmpty ? base : p.basename(path);
+    if (activeWalletPath != null && activeWalletPath.isNotEmpty) {
+      final String base = p.basenameWithoutExtension(activeWalletPath);
+      final String raw = base.isNotEmpty ? base : p.basename(activeWalletPath);
       return WalletFileMetadata.formatDisplayName(raw);
     }
     return context.l10n.main;
   }
 
-  String _shortActiveAddress() {
-    final String? metaShort = _activeWalletMetadata?.shortBaseAddress;
+  String _shortActiveAddressFor(String? activeWalletPath) {
+    final String? metaShort = _activeWalletMetadataFor(
+      activeWalletPath,
+    )?.shortBaseAddress;
     if (metaShort != null && metaShort.isNotEmpty) {
       return metaShort;
     }
@@ -159,27 +167,68 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     return '${addr.substring(0, 6)}…${addr.substring(addr.length - 4)}';
   }
 
-  bool get _isActiveHardwareWallet =>
-      _activeWalletMetadata?.isHardwareWallet ??
+  bool _isHardwareWalletFor(String? activeWalletPath) =>
+      _activeWalletMetadataFor(activeWalletPath)?.isHardwareWallet ??
       (kWalletFile?.isHardwareWallet ?? false);
 
-  void _openAddWallet(BuildContext context) {
+  Future<void> _openAddWallet(BuildContext context) async {
     setState(() => _walletPickerOpen = false);
-    Navigator.of(context).push<void>(
+    final WalletUnlockBloc unlockBloc = context.read<WalletUnlockBloc>();
+    await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         settings: const RouteSettings(name: AccessWalletScreen.route),
         builder: (_) => const AccessWalletScreen(),
       ),
     );
+    if (!mounted) {
+      return;
+    }
+    await _loadWallets();
+    if (!mounted) {
+      return;
+    }
+    final String? currentPath = kWalletPath;
+    final String? blocPath = unlockBloc.state.selectedWalletPath;
+    if (currentPath != null &&
+        currentPath.isNotEmpty &&
+        (blocPath == null ||
+            p.normalize(currentPath) != p.normalize(blocPath))) {
+      unlockBloc.add(WalletUnlockWalletSelected(walletPath: currentPath));
+    }
   }
 
-  void _openResetWallet(BuildContext context) {
-    NavigationUtils.push(context, const ResetWalletScreen());
+  void _openResetWallet(BuildContext context, String? activeWalletPath) {
+    final String? targetPath = activeWalletPath ?? kWalletPath;
+    final String walletName = _currentWalletLabel(context, activeWalletPath);
+    final String? normalizedTarget = targetPath != null
+        ? p.normalize(targetPath)
+        : null;
+    final bool? hasOtherWallets = _discoveredWallets.isNotEmpty
+        ? _discoveredWallets.any(
+            (WalletFileMetadata meta) =>
+                normalizedTarget == null ||
+                p.normalize(meta.walletPath) != normalizedTarget,
+          )
+        : null;
+    NavigationUtils.push(
+      context,
+      ResetWalletScreen(
+        walletPath: targetPath,
+        walletDisplayName: walletName,
+        hasOtherWallets: hasOtherWallets,
+      ),
+    );
   }
 
-  void _selectWallet(BuildContext context, WalletFileMetadata wallet) {
+  void _selectWallet(
+    BuildContext context,
+    WalletFileMetadata wallet,
+    WalletUnlockState state,
+  ) {
+    if (state.isBusy) {
+      return;
+    }
     setState(() {
-      _selectedWalletPath = wallet.walletPath;
       _walletPickerOpen = false;
       _passwordController.clear();
     });
@@ -196,6 +245,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     return BlocConsumer<WalletUnlockBloc, WalletUnlockState>(
       listener: _onUnlockStateChanged,
       builder: (BuildContext context, WalletUnlockState state) {
+        final String? activeWalletPath = _resolveActiveWalletPath(state);
         final bool isInitializing =
             state.status == WalletUnlockStatus.initializing;
         final bool hasError = state.status == WalletUnlockStatus.failure;
@@ -236,13 +286,14 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                 _buildActiveWalletSelector(
                                   context,
                                   tokens,
+                                  activeWalletPath: activeWalletPath,
                                   enabled: !state.isBusy,
                                 ),
                                 AnimatedSize(
                                   duration: const Duration(milliseconds: 220),
                                   curve: Curves.easeOutCubic,
                                   alignment: Alignment.topCenter,
-                                  child: _walletPickerOpen
+                                  child: _walletPickerOpen && !state.isBusy
                                       ? Padding(
                                           padding: const EdgeInsets.only(
                                             top: 6,
@@ -250,6 +301,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                           child: _buildWalletPickerMenu(
                                             context,
                                             tokens,
+                                            state: state,
+                                            activeWalletPath: activeWalletPath,
                                           ),
                                         )
                                       : const SizedBox.shrink(),
@@ -327,7 +380,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                         label: context.l10n.addAWallet,
                                         onPressed: state.isBusy
                                             ? null
-                                            : () => _openAddWallet(context),
+                                            : () => unawaited(
+                                                _openAddWallet(context),
+                                              ),
                                       ),
                                     ),
                                     const SizedBox(width: 8),
@@ -338,7 +393,10 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                           label: context.l10n.forgotThePassword,
                                           onPressed: state.isBusy
                                               ? null
-                                              : () => _openResetWallet(context),
+                                              : () => _openResetWallet(
+                                                  context,
+                                                  activeWalletPath,
+                                                ),
                                         ),
                                       ),
                                     ),
@@ -369,21 +427,21 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   Widget _buildActiveWalletSelector(
     BuildContext context,
     SyriusThemeTokens tokens, {
+    required String? activeWalletPath,
     required bool enabled,
   }) {
-    final String walletLabel = _currentWalletLabel(context);
-    final String shortAddr = _shortActiveAddress();
-    final bool canPick = _discoveredWallets.length > 1 || enabled;
+    final String walletLabel = _currentWalletLabel(context, activeWalletPath);
+    final String shortAddr = _shortActiveAddressFor(activeWalletPath);
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
         key: const Key('lock_wallet_picker_trigger'),
-        onTap: enabled && canPick
+        onTap: enabled
             ? () => setState(() => _walletPickerOpen = !_walletPickerOpen)
             : null,
         borderRadius: BorderRadius.circular(8),
-        mouseCursor: enabled && canPick
+        mouseCursor: enabled
             ? SystemMouseCursors.click
             : SystemMouseCursors.basic,
         child: Container(
@@ -393,13 +451,17 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
             color: tokens.surfaceElevated,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
-              color: _walletPickerOpen ? tokens.borderStrong : tokens.border,
+              color: _walletPickerOpen && enabled
+                  ? tokens.borderStrong
+                  : tokens.border,
             ),
           ),
           child: Row(
             children: <Widget>[
               Icon(
-                _isActiveHardwareWallet ? Icons.usb_rounded : Icons.key_rounded,
+                _isHardwareWalletFor(activeWalletPath)
+                    ? Icons.usb_rounded
+                    : Icons.key_rounded,
                 size: 15,
                 color: tokens.textSecondary,
               ),
@@ -427,7 +489,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
               ],
               const Spacer(),
               AnimatedRotation(
-                turns: _walletPickerOpen ? 0.5 : 0,
+                turns: _walletPickerOpen && enabled ? 0.5 : 0,
                 duration: const Duration(milliseconds: 200),
                 child: Icon(
                   Icons.keyboard_arrow_down_rounded,
@@ -444,12 +506,14 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
 
   Widget _buildWalletPickerMenu(
     BuildContext context,
-    SyriusThemeTokens tokens,
-  ) {
-    final String? activePath = _selectedWalletPath ?? kWalletPath;
-    final String? normalizedActive = activePath != null
-        ? p.normalize(activePath)
+    SyriusThemeTokens tokens, {
+    required WalletUnlockState state,
+    required String? activeWalletPath,
+  }) {
+    final String? normalizedActive = activeWalletPath != null
+        ? p.normalize(activeWalletPath)
         : null;
+    final bool enabled = !state.isBusy;
 
     return Container(
       key: const Key('lock_wallet_picker_menu'),
@@ -477,6 +541,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
               context,
               tokens,
               wallet: wallet,
+              state: state,
+              enabled: enabled,
               selected:
                   normalizedActive != null &&
                   p.normalize(wallet.walletPath) == normalizedActive,
@@ -488,7 +554,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
             ),
           ],
           InkWell(
-            onTap: () => _openAddWallet(context),
+            onTap: enabled ? () => unawaited(_openAddWallet(context)) : null,
             borderRadius: BorderRadius.circular(6),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -521,11 +587,13 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     BuildContext context,
     SyriusThemeTokens tokens, {
     required WalletFileMetadata wallet,
+    required WalletUnlockState state,
+    required bool enabled,
     required bool selected,
   }) {
     final String shortAddr = wallet.shortBaseAddress;
     return InkWell(
-      onTap: () => _selectWallet(context, wallet),
+      onTap: enabled ? () => _selectWallet(context, wallet, state) : null,
       borderRadius: BorderRadius.circular(6),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -797,6 +865,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     context.read<WalletUnlockBloc>().add(
       WalletUnlockSubmitted(
         password: _passwordController.text,
+        walletPath: state.selectedWalletPath ?? kWalletPath,
         incorrectPasswordTitle: context.l10n.incorrectPassword,
         unlockFailedTitle: context.l10n.unlockFailed,
         ledgerErrorTitleBuilder: context.l10n.ledgerWithDetails,
@@ -820,9 +889,13 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
           context,
           const SplashScreen(resetWalletFlow: true),
         );
-      case WalletUnlockStatus.initial:
+      case WalletUnlockStatus.switching:
       case WalletUnlockStatus.decrypting:
       case WalletUnlockStatus.initializing:
+        if (_walletPickerOpen) {
+          setState(() => _walletPickerOpen = false);
+        }
+      case WalletUnlockStatus.initial:
         break;
     }
   }
