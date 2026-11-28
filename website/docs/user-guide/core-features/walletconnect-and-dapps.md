@@ -24,7 +24,7 @@ Syrius supports three WalletConnect request methods on Network of Momentum (`zen
 | `znn_send` | Broadcast an on-chain transaction (transfer, stake, contract call, etc.). |
 
 :::info You Always Stay in Control
-A connected dApp can **never** move funds silently. Every `znn_sign` and `znn_send` request opens an approval dialog inside Syrius so you can **Approve** or **Decline**. For `znn_send`, Syrius displays the recipient, amount, token, source address, and network—plus the decoded method and arguments for recognized embedded contract calls; unrecognized or custom call data is shown only as a truncated raw hex preview, so never approve unfamiliar raw data you do not trust.
+A connected dApp can **never** move funds silently. Every `znn_sign` and `znn_send` request opens an approval dialog inside Syrius so you can **Approve** or **Decline**. For `znn_send`, Syrius displays the recipient, amount, token, source address, and network—plus the decoded method and arguments for recognized embedded contract calls when decoding succeeds; if call data is unrecognized or cannot be decoded, Syrius falls back to a raw hex preview that may be truncated, so never approve unfamiliar raw data you do not trust.
 :::
 
 ---
@@ -53,10 +53,6 @@ If you frequently connect to dApps, you can let Syrius detect copied WalletConne
 - **Deep links**: On supported platforms, clicking a WalletConnect or Syrius link in your browser brings Syrius to the foreground and prompts you to connect.
 - **QR scanning**: Syrius also supports camera QR scanning and an **On-screen QR Scanner** (scanning a QR code displayed on your desktop screen requires granting **Screen Recording** permission on macOS).
 
-### Local Web Apps Setting
-
-Under **Settings → Apps**, you will also find the **Web apps** toggle (`127.0.0.1:35996`) for local browser bridge integrations when enabled. Leave this off unless you specifically use a local web app that requires it.
-
 ---
 
 ## Reviewing & Approving Requests Safely
@@ -66,7 +62,7 @@ Whenever a connected dApp asks Syrius to sign a message or send a transaction:
 1. **Check the dApp identity**: Confirm the site name and domain match the dApp you actually have open.
 2. **Verify the request type**:
    - For **`znn_sign`**: Read the message text carefully to ensure you intend to sign it.
-   - For **`znn_send`**: Double-check the recipient address, token standard (`zts1...`), amount, and contract action.
+   - For **`znn_send`**: Double-check the recipient address, token standard (`zts1...`), amount, and any decoded contract action. If the dialog cannot decode the contract call (or the call is unrecognized), the action will not be shown in human-readable form—only a raw hex preview that may be truncated—so decline unless you fully trust the dApp and the request.
 3. **Approve or Decline**: Click **Approve** only if everything matches your intent; otherwise click **Decline**.
    - **Ledger users**: After approving in Syrius, confirm the action physically on your Ledger device screen.
 

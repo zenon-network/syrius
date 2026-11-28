@@ -14,10 +14,10 @@ Fast unit and widget tests under `test/` are intentionally kept separate from li
 
 ```bash
 # Run all fast unit and widget tests (mirrors CI)
-flutter test test --exclude-tags chain
+flutter test --exclude-tags chain,bend
 
-# Run the default test command across the repo
-flutter test
+# Run Bend formal proofs, Lean --verdict, and Dart<->Bend conformance suites
+./test/bend/run.sh
 
 # Run a single test file
 flutter test test/pillars/bloc/pillars_bloc_test.dart
@@ -26,8 +26,8 @@ flutter test test/pillars/bloc/pillars_bloc_test.dart
 flutter analyze
 ```
 
-:::info Filtering the `chain` tag
-`dart_test.yaml` registers the `chain` tag for devnet-dependent integration tests. Always use `--exclude-tags chain` when running fast mocked checks locally or in CI.
+:::info Filtering the `chain` and `bend` tags
+`dart_test.yaml` registers two tags: `chain` for devnet-dependent integration tests and `bend` for differential conformance tests under `test/bend_conformance/` that compare Dart behavior against fresh Bend oracle outputs (`docs/BEND_LAWS.md`). Always use `--exclude-tags chain,bend` when running fast mocked checks locally or in CI, and use `./test/bend/run.sh` to run the full Bend proof and conformance gate.
 :::
 
 ### Checking Generated Outputs and CI Scripts

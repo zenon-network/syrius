@@ -63,8 +63,9 @@ Before opening a pull request (typically targeting `develop`), run through every
      ```
    - Ensure all unit/widget tests pass and include BLoC/Cubit tests for every new or refactored feature:
      ```bash
-     flutter test test --exclude-tags chain
+     flutter test --exclude-tags chain,bend
      ```
+   - If your change modifies Bend-verified logic, models, laws, or conformance tests (`docs/BEND_LAWS.md`), also run the full Bend gate (`./test/bend/run.sh`).
 6. **Embedded Node Integrity**
    - Do not move, delete, or manually overwrite `lib/embedded_node/blobs/*`. If touching CI scripts or manifests, verify:
      ```bash

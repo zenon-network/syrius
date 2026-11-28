@@ -79,8 +79,11 @@ flutter run -d <macos|windows|linux>
 # Static analysis
 flutter analyze
 
-# Run unit and widget tests (excluding devnet chain tests)
-flutter test test --exclude-tags chain
+# Run unit and widget tests (excluding devnet chain and Bend conformance tests)
+flutter test --exclude-tags chain,bend
+
+# Run Bend formal proofs, Lean --verdict, and Dart<->Bend conformance suites
+./test/bend/run.sh
 
 # Regenerate JSON, Freezed, Hive, Drift, and BDD outputs
 dart run build_runner build --delete-conflicting-outputs
@@ -92,7 +95,7 @@ flutter build <macos|windows|linux> --release
 ## Where to Go Next
 
 - **[Environment Setup](/docs/developers/getting-started/environment-setup)** — Install Flutter `3.47.6`, configure Linux `udev` rules, and launch Syrius with IDE run configurations.
-- **[Building & Releases](/docs/developers/getting-started/building-and-releases)** — Generate Git metadata, package desktop release artifacts, and understand all five GitHub Actions workflows.
+- **[Building & Releases](/docs/developers/getting-started/building-and-releases)** — Generate Git metadata, package desktop release artifacts, and understand all six GitHub Actions workflows.
 - **[System Architecture](/docs/developers/architecture/overview)** — Dive into startup DI, embedded node lifecycle, Hive/Drift persistence, and Reown WalletConnect wiring.
 - **[BLoC Rearchitecture Guide](/docs/developers/architecture/bloc-rearchitecture)** — Follow Syrius's conventions for building and refactoring feature modules under `lib/rearchitecture/features/`.
 - **[Localization, Theming, and Codegen](/docs/developers/architecture/localization-and-theming)** — Reference ARB key naming rules, `build_runner` generators, and static analysis settings.
