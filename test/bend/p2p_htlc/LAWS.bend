@@ -57,14 +57,14 @@ law safe_join_requires_duration_caps:
 
 # Law 4 (Fundamental HTLC Safety-Margin Theorem — parametric):
 # For ANY counter duration and min-safe-find margin, a safe join window
-# guarantees initial_exp - counter_exp >= min_safe_find.
+# guarantees initial_exp >= counter_exp + min_safe_find (ordered-time inequality).
 law safe_join_window_margin_parametric:
   for +exp: Nat
   for +now: Nat
   for +min_safe_find: Nat
   for +counter_dur: Nat
   for safe: {M.can_safely_join_window_with(exp, now, min_safe_find, counter_dur) == True{} : Bool}
-  {Nat.is_ge(Nat.sub(exp, M.counter_expiration_with(now, counter_dur)), min_safe_find) == True{} : Bool}
+  {Nat.is_ge(exp, Nat.add(M.counter_expiration_with(now, counter_dur), min_safe_find)) == True{} : Bool}
 
 # Law 5 (Fundamental HTLC Safety-Margin Theorem — Syrius constants):
 # Every safely joined swap where counter HTLC expires at now + 1h leaves at
@@ -79,7 +79,7 @@ law safe_join_guarantees_preimage_margin:
   for +confirmed: Bool
   for +conflict: Bool
   for ok: {M.is_safe_join(hl_mine, tl_mine, used, exp, now, created, confirmed, conflict) == True{} : Bool}
-  {Nat.is_ge(Nat.sub(exp, M.counter_expiration(now)), M.MIN_SAFE_FIND_PREIMAGE()) == True{} : Bool}
+  {Nat.is_ge(exp, Nat.add(M.counter_expiration(now), M.MIN_SAFE_FIND_PREIMAGE())) == True{} : Bool}
 
 # Law 6 (Unlock vs Reclaim Mutual Exclusion Theorem):
 # For ALL expiration times and current times, unlock and reclaim are NEVER

@@ -119,16 +119,27 @@ def root_il_status_eq(+a: Tx.ListStatus, +b: Tx.ListStatus) -> Bool:
     case _ _:
       False{}
 
+def root_maybe_nat_eq(+a: Maybe<&2, Nat>, +b: Maybe<&2, Nat>) -> Bool:
+  match a b:
+    case None{} None{}:
+      True{}
+    case Some{+x} Some{+y}:
+      Nat.is_eq(x, y)
+    case _ _:
+      False{}
+
 def root_il_state_preserved(+orig: Tx.InfiniteListModel, +after: Tx.InfiniteListModel) -> Bool:
   match orig after:
-    case Tx.InfiniteListModel{+s1, +c1, +h1, +r1, _, +p1} Tx.InfiniteListModel{+s2, +c2, +h2, +r2, _, +p2}:
+    case Tx.InfiniteListModel{+s1, +c1, +h1, +r1, +a1, +p1} Tx.InfiniteListModel{+s2, +c2, +h2, +r2, +a2, +p2}:
       Bool.and(
         root_il_status_eq(s1, s2),
         Bool.and(
           Nat.is_eq(c1, c2),
           Bool.and(
             root_bool_eq(h1, h2),
-            Bool.and(Nat.is_eq(r1, r2), Nat.is_eq(p1, p2)))))
+            Bool.and(
+              Nat.is_eq(r1, r2),
+              Bool.and(root_maybe_nat_eq(a1, a2), Nat.is_eq(p1, p2))))))
 
 # Balanced 2-level binary parallel-let audit across all 11 domains
 # ----------------------------------------------------------------
@@ -419,7 +430,9 @@ law reset_barrier_and_splash_retry_safety:
                     Bool.not(WL.splash_can_retry(WL.FlowResetWallet{}, False{})),
                     Bool.and(
                       WL.splash_can_retry(WL.FlowResetWallet{}, True{}),
-                      WL.splash_can_retry(WL.FlowDeleteCache{}, True{}))))))))))) == True{} : Bool}
+                      Bool.and(
+                        Bool.not(WL.splash_can_retry(WL.FlowDeleteCache{}, False{})),
+                        WL.splash_can_retry(WL.FlowDeleteCache{}, True{})))))))))))) == True{} : Bool}
 
 # 6. Cross-domain chain-ID consistency: a live vs active chain-ID mismatch
 #    simultaneously pauses node switching without saving (node_sync), rejects
@@ -501,14 +514,18 @@ law plasma_thresholds_and_tiers_coherence:
             Bool.and(
               Nat.is_eq(Amt.plasma_tier_rank(Amt.plasma_tier(PS.op_plasma_u32(PS.OpMinPlasma{}))), 1n),
               Bool.and(
-                Nat.is_eq(Amt.plasma_tier_rank(Amt.plasma_tier(Tok.issue_plasma_req_u32())), 2n),
+                Nat.is_eq(Amt.plasma_tier_rank(Amt.plasma_tier(188999)), 1n),
                 Bool.and(
-                  Nat.is_eq(Amt.plasma_tier_rank(Amt.plasma_tier(Pil.role_plasma_req_u32(Pil.RolePillar{}))), 3n),
+                  Nat.is_eq(Amt.plasma_tier_rank(Amt.plasma_tier(Tok.issue_plasma_req_u32())), 2n),
                   Bool.and(
-                    Nat.is_eq(Amt.plasma_tier_rank(Amt.plasma_tier(Pil.role_plasma_req_u32(Pil.RoleSentinel{}))), 3n),
+                    Nat.is_eq(Amt.plasma_tier_rank(Amt.plasma_tier(251999)), 2n),
                     Bool.and(
-                      root_color_eq(Amt.tooltip_to_color(Amt.plasma_tooltip(p)), Amt.plasma_color(p)),
-                      root_tooltip_eq(Amt.color_to_tooltip(Amt.plasma_color(p)), Amt.plasma_tooltip(p)))))))))))) == True{} : Bool}
+                      Nat.is_eq(Amt.plasma_tier_rank(Amt.plasma_tier(Pil.role_plasma_req_u32(Pil.RolePillar{}))), 3n),
+                      Bool.and(
+                        Nat.is_eq(Amt.plasma_tier_rank(Amt.plasma_tier(Pil.role_plasma_req_u32(Pil.RoleSentinel{}))), 3n),
+                        Bool.and(
+                          root_color_eq(Amt.tooltip_to_color(Amt.plasma_tooltip(p)), Amt.plasma_color(p)),
+                          root_tooltip_eq(Amt.color_to_tooltip(Amt.plasma_color(p)), Amt.plasma_tooltip(p)))))))))))))) == True{} : Bool}
 
 # 9. Cross-domain plasma sufficiency hierarchy: plasma < 21k (Insufficient)
 #    fails EVERY operation across plasma_staking, tokens_zts, and
@@ -520,8 +537,10 @@ law plasma_sufficiency_cross_domain_hierarchy:
   for +extra: Nat
   {Bool.and(
     Bool.and(
-      PS.meets_plasma(Nat.add(Pil.role_plasma_req_k(role), extra), PS.op_plasma_k(op)),
-      PS.meets_plasma(Nat.add(Pil.role_plasma_req_k(role), extra), Tok.issue_plasma_req_k())),
+      PS.meets_plasma(Nat.add(252n, extra), PS.op_plasma_k(op)),
+      Bool.and(
+        PS.meets_plasma(Nat.add(252n, extra), Tok.issue_plasma_req_k()),
+        PS.meets_plasma(Nat.add(252n, extra), Pil.role_plasma_req_k(role)))),
     Bool.or(
       Nat.is_ge(pk, PS.op_plasma_k(PS.OpMinPlasma{})),
       Bool.and(
@@ -582,7 +601,7 @@ law stale_revision_fences_ui_across_domains:
   for +fetch_ok: Bool
   for neq: {Nat.is_eq(stale_rev, cur_rev) == False{} : Bool}
   {Bool.and(
-    Maybe.is_some(&2, Nat, NS.banner_active(NS.notif_bloc_dismiss(NS.NotifBannerState{Some{nid}, cur_rev}, Some{stale_rev}))),
+    root_maybe_nat_eq(NS.banner_active(NS.notif_bloc_dismiss(NS.NotifBannerState{Some{nid}, cur_rev}, Some{stale_rev})), Some{nid}),
     Bool.and(
       Nat.is_eq(NS.banner_revision(NS.notif_bloc_dismiss(NS.NotifBannerState{Some{nid}, cur_rev}, Some{stale_rev})), cur_rev),
       Bool.and(
@@ -594,7 +613,7 @@ law stale_revision_fences_ui_across_domains:
 # 12. Cross-domain security defense-in-depth: WC scam verification (flag or
 #     ValScam) always blocks send preflight (wallet_connect),
 #     AuthoritativeFallback stays sticky permanently across all ops
-#     (wc_crash_safety), and SQLCipher rejects non-32-byte keys (p2p_htlc).
+#     (wc_crash_safety), and SQLCipher rejects every key length != 32 (p2p_htlc).
 law security_defense_in_depth:
   for +val: WC.VerifyValidation
   for +url: WC.ParsedUrl
@@ -608,16 +627,15 @@ law security_defense_in_depth:
   for +os_ok: Bool
   for +fb_ok: Bool
   for +bytes_ok: Bool
-  for +k: Nat
+  for +klen: Nat
+  for neq32: {Nat.is_eq(klen, 32n) == False{} : Bool}
   {Bool.and(
-    Bool.not(WC.parallel_send_preflight(WC.HasVerifyContext{True{}, val}, url, blk, acid, aaddr, raddr, oaddrs, rst)),
+    Bool.not(WC.preflight_can_send(WC.parallel_send_preflight(WC.HasVerifyContext{True{}, val}, url, blk, acid, aaddr, raddr, oaddrs, rst))),
     Bool.and(
-      Bool.not(WC.parallel_send_preflight(WC.HasVerifyContext{False{}, WC.ValScam{}}, url, blk, acid, aaddr, raddr, oaddrs, rst)),
+      Bool.not(WC.preflight_can_send(WC.parallel_send_preflight(WC.HasVerifyContext{False{}, WC.ValScam{}}, url, blk, acid, aaddr, raddr, oaddrs, rst))),
       Bool.and(
         WcSafe.is_mode_authoritative(WcSafe.store_step_mode(WcSafe.ModeAuthoritativeFallback{}, op, os_ok, fb_ok)),
-        Bool.and(
-          Bool.not(Htlc.is_valid_sqlcipher_key(0n, bytes_ok)),
-          Bool.not(Htlc.is_valid_sqlcipher_key(33n+k, bytes_ok)))))) == True{} : Bool}
+        Bool.not(Htlc.is_valid_sqlcipher_key(klen, bytes_ok))))) == True{} : Bool}
 
 # 13. Cross-domain secret & key isolation: error sanitizer output is invariant
 #     under arbitrary secret/preimage substitution s1 vs s2 (p2p_htlc) while

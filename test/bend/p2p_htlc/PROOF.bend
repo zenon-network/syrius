@@ -487,11 +487,9 @@ def Laws.safe_join_requires_duration_caps(hl_mine, tl_mine, used, exp, now, crea
   )
 
 def Laws.safe_join_window_margin_parametric(exp, now, min_safe_find, counter_dur, safe):
-  e_le = ge_to_le(Nat.sub(exp, now), Nat.add(min_safe_find, counter_dur), safe)
-  e_sub = add_le_to_le_sub(min_safe_find, counter_dur, Nat.sub(exp, now), e_le)
-  e_ge = le_to_ge(min_safe_find, Nat.sub(Nat.sub(exp, now), counter_dur), e_sub)
-  %sub_sub(exp, now, counter_dur) : {Nat.is_ge(_, min_safe_find) == True{} : Bool}
-  e_ge
+  %Equal.sym(Nat, Nat.add(Nat.add(now, counter_dur), min_safe_find), Nat.add(now, Nat.add(counter_dur, min_safe_find)), NatL.add_assoc(now, counter_dur, min_safe_find)) : {Nat.is_ge(exp, _) == True{} : Bool}
+  %NatL.add_comm(min_safe_find, counter_dur) : {Nat.is_ge(exp, Nat.add(now, _)) == True{} : Bool}
+  safe
 
 def Laws.safe_join_guarantees_preimage_margin(hl_mine, tl_mine, used, exp, now, created, confirmed, conflict, ok):
   +all = safe_join_full_elim(hl_mine, tl_mine, used, exp, now, created, confirmed, conflict, ok)

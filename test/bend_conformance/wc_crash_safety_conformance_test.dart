@@ -364,10 +364,20 @@ Future<String> _runStoreBootMode({
 
   try {
     await store.init();
-  } on Object {
-    // Migration write failure during reconciliation leaves transient fallback
-    // mode intact (not yet authoritative).
-    return 'transient_fallback';
+  } on Object catch (e) {
+    // Only the injected fallback write failure during reconciliation promotion
+    // maps to `boot_failed`: rethrow anything else, verify initialization did
+    // NOT complete (reads still throw), and verify the transient recovery
+    // marker stays un-promoted for future retry.
+    if (e is! StateError || !e.message.contains('fallback set failed')) {
+      rethrow;
+    }
+    expect(() => store.get('k_tr'), throwsA(anything));
+    final Map<String, dynamic>? flag = fallback.get(
+      StickyFallbackSecureStore.fallbackFlagKey,
+    );
+    expect(flag?['authoritative'], isFalse);
+    return 'boot_failed';
   }
   return _classifyStoreMode(store, fallback);
 }

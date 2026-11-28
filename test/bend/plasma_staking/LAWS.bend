@@ -218,7 +218,11 @@ law stake_collect_qsr_only_and_history_gate:
       M.can_collect_stake_rewards(1n+q, 0n),
       Bool.and(
         Bool.not(M.has_staking_reward_history(Nil{})),
-        M.has_staking_reward_history((1n+q) <> rest)))) == True{} : Bool}
+        Bool.and(
+          M.has_staking_reward_history((1n+q) <> rest),
+          Bool.and(
+            M.has_staking_reward_history(0n <> ((1n+q) <> rest)),
+            Bool.not(M.has_staking_reward_history(0n <> (0n <> Nil{})))))))) == True{} : Bool}
 
 # 26. Epoch dates are monotone in epoch index.
 law epoch_day_monotone:

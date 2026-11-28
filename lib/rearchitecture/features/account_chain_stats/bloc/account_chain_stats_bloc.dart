@@ -12,8 +12,12 @@ class AccountChainStatsBloc extends FetchBloc<AccountChainStats> {
     required super.zenon,
     Stream<bool>? wsRestartedStream,
     int pageSize = rpcMaxPageSize,
-  }) : assert(pageSize > 0, 'pageSize must be positive'),
-       _pageSize = pageSize,
+  }) : _pageSize = RangeError.checkValueInInterval(
+         pageSize,
+         1,
+         rpcMaxPageSize,
+         'pageSize',
+       ),
        super(
          fromJsonT: AccountChainStats.fromJson,
          toJsonT: (AccountChainStats data) => data.toJson(),

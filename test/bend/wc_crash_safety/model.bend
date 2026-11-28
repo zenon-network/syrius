@@ -61,29 +61,54 @@ type StoreOp is Data:
     keychain_had_entries: Bool
   }
 
+type BootOutcome is Data:
+  BootOk{mode: StoreMode}
+  BootFailed{}
+
+def is_boot_authoritative(+b: BootOutcome) -> Bool:
+  match b:
+    case BootOk{+m}:
+      is_mode_authoritative(m)
+    case BootFailed{}:
+      False{}
+
+def is_boot_failed(+b: BootOutcome) -> Bool:
+  match b:
+    case BootOk{_}:
+      False{}
+    case BootFailed{}:
+      True{}
+
+def boot_outcome_mode_or(+b: BootOutcome, +fallback_mode: StoreMode) -> StoreMode:
+  match b:
+    case BootOk{+m}:
+      m
+    case BootFailed{}:
+      fallback_mode
+
 def store_boot_mode.reconcile(
   +needs_reconcile: Bool,
   +has_transient_keys: Bool,
   +os_reconcile_write_ok: Bool,
   +fallback_write_ok: Bool
-) -> StoreMode:
+) -> BootOutcome:
   match needs_reconcile:
     case True{}:
       match os_reconcile_write_ok:
         case True{}:
-          ModeSecure{}
+          BootOk{ModeSecure{}}
         case False{}:
           match fallback_write_ok:
             case True{}:
-              ModeAuthoritativeFallback{}
+              BootOk{ModeAuthoritativeFallback{}}
             case False{}:
-              ModeTransientFallback{}
+              BootFailed{}
     case False{}:
       match has_transient_keys:
         case True{}:
-          ModeTransientFallback{}
+          BootOk{ModeTransientFallback{}}
         case False{}:
-          ModeSecure{}
+          BootOk{ModeSecure{}}
 
 def store_boot_mode.transient(
   +os_read_ok: Bool,
@@ -94,10 +119,10 @@ def store_boot_mode.transient(
   +has_replaced: Bool,
   +has_transient_keys: Bool,
   +keychain_had_entries: Bool
-) -> StoreMode:
+) -> BootOutcome:
   match os_read_ok:
     case False{}:
-      ModeTransientFallback{}
+      BootOk{ModeTransientFallback{}}
     case True{}:
       store_boot_mode.reconcile(
         Bool.or(keychain_had_entries, Bool.or(cleared_all, Bool.or(has_deleted, has_replaced))),
@@ -112,18 +137,18 @@ def store_boot_mode(
   +os_reconcile_write_ok: Bool,
   +fallback_write_ok: Bool,
   +keychain_had_entries: Bool
-) -> StoreMode:
+) -> BootOutcome:
   match marker:
     case MarkerAuthoritative{}:
-      ModeAuthoritativeFallback{}
+      BootOk{ModeAuthoritativeFallback{}}
     case MarkerLegacy{}:
-      ModeAuthoritativeFallback{}
+      BootOk{ModeAuthoritativeFallback{}}
     case MarkerNone{}:
       match os_read_ok:
         case True{}:
-          ModeSecure{}
+          BootOk{ModeSecure{}}
         case False{}:
-          ModeTransientFallback{}
+          BootOk{ModeTransientFallback{}}
     case MarkerTransient{+ca, +hd, +hr, +ht}:
       store_boot_mode.transient(
         os_read_ok,
@@ -164,7 +189,7 @@ def store_step_mode(
         case StoreOpDeleteAll{}:
           ModeSecure{}
         case StoreOpRestart{_, _, _, _, +os_rw, +kc}:
-          store_boot_mode(MarkerNone{}, os_ok, os_rw, fallback_write_ok, kc)
+          boot_outcome_mode_or(store_boot_mode(MarkerNone{}, os_ok, os_rw, fallback_write_ok, kc), ModeSecure{})
     case ModeTransientFallback{}:
       match op:
         case StoreOpRead{}:
@@ -176,7 +201,7 @@ def store_step_mode(
         case StoreOpDeleteAll{}:
           ModeTransientFallback{}
         case StoreOpRestart{+ca, +hd, +hr, +ht, +os_rw, +kc}:
-          store_boot_mode(MarkerTransient{ca, hd, hr, ht}, os_ok, os_rw, fallback_write_ok, kc)
+          boot_outcome_mode_or(store_boot_mode(MarkerTransient{ca, hd, hr, ht}, os_ok, os_rw, fallback_write_ok, kc), ModeTransientFallback{})
 
 # ---------------------------------------------------------------------------
 # 2. Ownership & prefix isolation

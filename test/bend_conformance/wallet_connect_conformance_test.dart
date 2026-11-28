@@ -710,9 +710,8 @@ void main() {
               hasAuthority: requireBool(args, 'url_has_authority'),
               hostNonEmpty: requireBool(args, 'url_host_non_empty'),
             );
-            final bool metaOk =
-                !isWalletConnectVerifyScam(ctx) &&
-                sanitizeWalletConnectHttpUrl(rawUrl) != null;
+            final bool notScam = !isWalletConnectVerifyScam(ctx);
+            final bool showUrl = sanitizeWalletConnectHttpUrl(rawUrl) != null;
             final bool blockOk =
                 _realValidateSendBlock(
                   blockType: requireString(args, 'block_type'),
@@ -751,7 +750,10 @@ void main() {
             expectBendMatch(
               domain: _kDomain,
               caseId: caseId,
-              actual: metaOk && blockOk && signerOk && revalOk,
+              actual: <String, bool>{
+                'can_send': notScam && blockOk && signerOk && revalOk,
+                'show_url': showUrl,
+              },
               expected: expected,
             );
 

@@ -21,8 +21,11 @@ law authoritative_and_legacy_markers_boot_authoritative:
   for +fb_ok: Bool
   for +kc_entries: Bool
   {Bool.and(
-    M.is_mode_authoritative(M.store_boot_mode(M.MarkerAuthoritative{}, os_read_ok, os_write_ok, fb_ok, kc_entries)),
-    M.is_mode_authoritative(M.store_boot_mode(M.MarkerLegacy{}, os_read_ok, os_write_ok, fb_ok, kc_entries))
+    M.is_boot_authoritative(M.store_boot_mode(M.MarkerAuthoritative{}, os_read_ok, os_write_ok, fb_ok, kc_entries)),
+    Bool.and(
+      M.is_boot_authoritative(M.store_boot_mode(M.MarkerLegacy{}, os_read_ok, os_write_ok, fb_ok, kc_entries)),
+      M.is_boot_failed(M.store_boot_mode(M.MarkerTransient{False{}, False{}, False{}, True{}}, True{}, False{}, False{}, True{}))
+    )
   ) == True{} : Bool}
 
 law transient_restart_empty_keychain_preserves_transient_keys:
@@ -227,9 +230,9 @@ law reset_marker_retained_when_unfinished_or_epoch_advanced:
   for +pend_disc: Bool
   for advanced: {Nat.is_gt(cur_ep, cap_ep) == True{} : Bool}
   {Bool.and(
-    Bool.not(M.should_clear_reset_marker(1n+rs, rp, cur_ep, cap_ep, pend_disc)),
+    Bool.not(M.should_clear_reset_marker(1n+rs, 0n, cur_ep, cur_ep, False{})),
     Bool.and(
-      Bool.not(M.should_clear_reset_marker(rs, 1n+rp, cur_ep, cap_ep, pend_disc)),
+      Bool.not(M.should_clear_reset_marker(0n, 1n+rp, cur_ep, cur_ep, False{})),
       Bool.and(
         Bool.not(M.should_clear_reset_marker(rs, rp, cur_ep, cap_ep, pend_disc)),
         Bool.not(M.should_clear_reset_marker(rs, rp, cur_ep, cur_ep, True{}))

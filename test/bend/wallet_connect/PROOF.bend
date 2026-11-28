@@ -970,21 +970,21 @@ def preflight_cases(
   +ctx: M.VerifyContext,
   hscam: {M.is_verify_scam(ctx) == scam : Bool},
   blocked: {Bool.or(scam, locked) == True{} : Bool}
-) -> {M.parallel_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, M.RevalidationState{locked, sess_active, has_req_id, still_pending, svc_ch, sess_ch, act_ch}) == False{} : Bool}:
+) -> {M.preflight_can_send(M.parallel_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, M.RevalidationState{locked, sess_active, has_req_id, still_pending, svc_ch, sess_ch, act_ch})) == False{} : Bool}:
   match scam locked:
     case True{} _:
-      %Equal.sym(Bool, M.is_verify_scam(ctx), True{}, hscam) : {Bool.and(Bool.and(Bool.not(_), M.is_url_allowed(M.sanitize_http_url(url))), Bool.and(M.check_tx_and_signer_branch(blk, active_chain_id, active_addr, req_addr, owned_addrs), M.check_reval_branch(M.RevalidationState{locked, sess_active, has_req_id, still_pending, svc_ch, sess_ch, act_ch}))) == False{} : Bool}
+      %Equal.sym(Bool, M.is_verify_scam(ctx), True{}, hscam) : {Bool.and(Bool.not(_), Bool.and(M.check_tx_and_signer_branch(blk, active_chain_id, active_addr, req_addr, owned_addrs), M.check_reval_branch(active_chain_id, M.RevalidationState{locked, sess_active, has_req_id, still_pending, svc_ch, sess_ch, act_ch}))) == False{} : Bool}
       {==}
     case False{} True{}:
       preflight_locked_false(
-        M.check_metadata_branch(ctx, url),
+        Bool.not(M.is_verify_scam(ctx)),
         M.check_tx_and_signer_branch(blk, active_chain_id, active_addr, req_addr, owned_addrs),
-        M.check_reval_branch(M.RevalidationState{True{}, sess_active, has_req_id, still_pending, svc_ch, sess_ch, act_ch}),
-        {==}
+        M.check_reval_branch(active_chain_id, M.RevalidationState{True{}, sess_active, has_req_id, still_pending, svc_ch, sess_ch, act_ch}),
+        NatL.and_false_right(M.chain_id_eq(M.chain_from_nat(active_chain_id), act_ch))
       )
     case False{} False{}:
       Empty.absurd(
-        {M.parallel_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, M.RevalidationState{False{}, sess_active, has_req_id, still_pending, svc_ch, sess_ch, act_ch}) == False{} : Bool},
+        {M.preflight_can_send(M.parallel_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, M.RevalidationState{False{}, sess_active, has_req_id, still_pending, svc_ch, sess_ch, act_ch})) == False{} : Bool},
         NatL.false_is_not_true(blocked)
       )
 

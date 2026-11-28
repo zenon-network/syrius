@@ -2718,6 +2718,11 @@ def _fmt_reval_res(+r: M.RevalidationResult) -> U32:
   match r:
     case M.RevalOk{}: 0
     case M.RevalErr{c}: c
+
+def _fmt_preflight_res(+r: M.SendPreflightResult) -> String:
+  cs = _jbool(M.preflight_can_send(r))
+  su = _jbool(M.preflight_show_url(r))
+  ("{\\"can_send\\":" ++ cs) ++ ((",\\"show_url\\":" ++ su) ++ "}")
 """
 
 
@@ -3138,7 +3143,7 @@ def _wallet_connect_cases(depth: int, seed: int) -> list[OracleCase]:
     preflight_inputs = (
         ("all_ok", True, False, "valid", False, "https", True, True, "user_send", True, 1, "mainnet", 1, 0, "value", 1, [0, 1], False, True, True, True, "mainnet"),
         ("scam_blocks", True, True, "valid", False, "https", True, True, "user_send", True, 1, "mainnet", 1, 0, "value", 1, [0, 1], False, True, True, True, "mainnet"),
-        ("js_url_blocks", True, False, "valid", False, "javascript", True, True, "user_send", True, 1, "mainnet", 1, 0, "value", 1, [0, 1], False, True, True, True, "mainnet"),
+        ("js_url_hides_link", True, False, "valid", False, "javascript", True, True, "user_send", True, 1, "mainnet", 1, 0, "value", 1, [0, 1], False, True, True, True, "mainnet"),
         ("bad_block_blocks", True, False, "valid", False, "https", True, True, "user_receive", True, 1, "mainnet", 1, 0, "value", 1, [0, 1], False, True, True, True, "mainnet"),
         ("foreign_signer_blocks", True, False, "valid", False, "https", True, True, "user_send", True, 1, "mainnet", 1, 0, "value", 2, [0, 1], False, True, True, True, "mainnet"),
         ("locked_wallet_blocks", True, False, "valid", False, "https", True, True, "user_send", True, 1, "mainnet", 1, 0, "value", 1, [0, 1], True, True, True, True, "mainnet"),
@@ -3176,14 +3181,14 @@ def _wallet_connect_cases(depth: int, seed: int) -> list[OracleCase]:
                     "service_chain": svc_c,
                 },
                 expr=(
-                    f"M.parallel_send_preflight("
+                    f"_fmt_preflight_res(M.parallel_send_preflight("
                     f"{_vctx_expr(cp, sf, val)}, {_url_expr(um, us, ua, uh)}, "
                     f"{_blk_expr(bt, fhe, bcid, sch)}, {acid}n, "
                     f"{aid}n, {_req_addr_expr(rk, rid)}, {_bend_nat_list(owned)}, "
                     f"M.RevalidationState{{{_b(wl)}, {_b(sa)}, {_b(hrid)}, {_b(pend)}, "
-                    f"M.{sch_ctor[svc_c]}{{}}, M.{sch_ctor[sch]}{{}}, M.chain_from_nat({acid}n)}})"
+                    f"M.{sch_ctor[svc_c]}{{}}, M.{sch_ctor[sch]}{{}}, M.chain_from_nat({acid}n)}}))"
                 ),
-                kind="bool",
+                kind="raw_json",
             )
         )
 
@@ -3200,6 +3205,11 @@ def _fmt_store_mode(+m: M.StoreMode) -> String:
     case M.ModeSecure{}: "secure"
     case M.ModeTransientFallback{}: "transient_fallback"
     case M.ModeAuthoritativeFallback{}: "authoritative_fallback"
+
+def _fmt_boot_outcome(+b: M.BootOutcome) -> String:
+  match b:
+    case M.BootOk{+m}: _fmt_store_mode(m)
+    case M.BootFailed{}: "boot_failed"
 
 def _fmt_isolation(+key: M.StoreKey, +owned: List<&2, Nat>) -> String:
   del = _jbool(M.can_delete_key(M.ModeAuthoritativeFallback{}, True{}, owned, key))
@@ -3312,7 +3322,7 @@ def _wc_crash_safety_cases(depth: int, seed: int) -> list[OracleCase]:
                     "keychain_had_entries": kc,
                 },
                 expr=(
-                    f"_fmt_store_mode(M.store_boot_mode("
+                    f"_fmt_boot_outcome(M.store_boot_mode("
                     f"{mk_e}, {_b(orok)}, {_b(orwok)}, {_b(fwok)}, {_b(kc)}))"
                 ),
                 kind="string",

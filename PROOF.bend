@@ -148,11 +148,19 @@ def il_status_eq_refl(+s: Tx.ListStatus) -> {Laws.root_il_status_eq(s, s) == Tru
     case Tx.ListFailure{}:
       {==}
 
+def maybe_nat_eq_refl(+m: Maybe<&2, Nat>) -> {Laws.root_maybe_nat_eq(m, m) == True{} : Bool}:
+  match m:
+    case None{}:
+      {==}
+    case Some{+x}:
+      NatL.is_eq_same(x)
+
 def il_state_preserved_refl(+s: Tx.ListStatus, +c: Nat, +h: Bool, +r: Nat, +a: Maybe<&2, Nat>, +p: Nat) -> {Laws.root_il_state_preserved(Tx.InfiniteListModel{s, c, h, r, a, p}, Tx.InfiniteListModel{s, c, h, r, a, p}) == True{} : Bool}:
-  %Equal.sym(Bool, Laws.root_il_status_eq(s, s), True{}, il_status_eq_refl(s)) : {Bool.and(_, Bool.and(Nat.is_eq(c, c), Bool.and(Laws.root_bool_eq(h, h), Bool.and(Nat.is_eq(r, r), Nat.is_eq(p, p))))) == True{} : Bool}
-  %Equal.sym(Bool, Nat.is_eq(c, c), True{}, NatL.is_eq_same(c)) : {Bool.and(_, Bool.and(Laws.root_bool_eq(h, h), Bool.and(Nat.is_eq(r, r), Nat.is_eq(p, p)))) == True{} : Bool}
-  %Equal.sym(Bool, Laws.root_bool_eq(h, h), True{}, bool_eq_refl_local(h)) : {Bool.and(_, Bool.and(Nat.is_eq(r, r), Nat.is_eq(p, p))) == True{} : Bool}
-  %Equal.sym(Bool, Nat.is_eq(r, r), True{}, NatL.is_eq_same(r)) : {Bool.and(_, Nat.is_eq(p, p)) == True{} : Bool}
+  %Equal.sym(Bool, Laws.root_il_status_eq(s, s), True{}, il_status_eq_refl(s)) : {Bool.and(_, Bool.and(Nat.is_eq(c, c), Bool.and(Laws.root_bool_eq(h, h), Bool.and(Nat.is_eq(r, r), Bool.and(Laws.root_maybe_nat_eq(a, a), Nat.is_eq(p, p)))))) == True{} : Bool}
+  %Equal.sym(Bool, Nat.is_eq(c, c), True{}, NatL.is_eq_same(c)) : {Bool.and(_, Bool.and(Laws.root_bool_eq(h, h), Bool.and(Nat.is_eq(r, r), Bool.and(Laws.root_maybe_nat_eq(a, a), Nat.is_eq(p, p))))) == True{} : Bool}
+  %Equal.sym(Bool, Laws.root_bool_eq(h, h), True{}, bool_eq_refl_local(h)) : {Bool.and(_, Bool.and(Nat.is_eq(r, r), Bool.and(Laws.root_maybe_nat_eq(a, a), Nat.is_eq(p, p)))) == True{} : Bool}
+  %Equal.sym(Bool, Nat.is_eq(r, r), True{}, NatL.is_eq_same(r)) : {Bool.and(_, Bool.and(Laws.root_maybe_nat_eq(a, a), Nat.is_eq(p, p))) == True{} : Bool}
+  %Equal.sym(Bool, Laws.root_maybe_nat_eq(a, a), True{}, maybe_nat_eq_refl(a)) : {Bool.and(_, Nat.is_eq(p, p)) == True{} : Bool}
   NatL.is_eq_same(p)
 
 def summary_eq_refl(+s: Htlc.SanitizedSummary) -> {Laws.root_summary_eq(s, s) == True{} : Bool}:
@@ -290,11 +298,14 @@ def plasma_hierarchy_finish(
   +extra: Nat,
   e_hi_op: {Nat.is_ge(Nat.add(252n, extra), PS.op_plasma_k(op)) == True{} : Bool},
   e_hi_tok: {Nat.is_ge(Nat.add(252n, extra), 189n) == True{} : Bool},
+  e_hi_role: {Nat.is_ge(Nat.add(252n, extra), 252n) == True{} : Bool},
   e_low: {Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, Pil.role_plasma_req_k(role)))))) == True{} : Bool}
 ) -> {Bool.and(
     Bool.and(
-      PS.meets_plasma(Nat.add(Pil.role_plasma_req_k(role), extra), PS.op_plasma_k(op)),
-      PS.meets_plasma(Nat.add(Pil.role_plasma_req_k(role), extra), 189n)),
+      PS.meets_plasma(Nat.add(252n, extra), PS.op_plasma_k(op)),
+      Bool.and(
+        PS.meets_plasma(Nat.add(252n, extra), 189n),
+        PS.meets_plasma(Nat.add(252n, extra), Pil.role_plasma_req_k(role)))),
     Bool.or(
       Nat.is_ge(pk, 21n),
       Bool.and(
@@ -304,12 +315,14 @@ def plasma_hierarchy_finish(
           Bool.not(PS.meets_plasma(pk, Pil.role_plasma_req_k(role))))))) == True{} : Bool}:
   match role:
     case Pil.RolePillar{}:
-      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), PS.op_plasma_k(op)), True{}, e_hi_op) : {Bool.and(Bool.and(_, Nat.is_ge(Nat.add(252n, extra), 189n)), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
-      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), 189n), True{}, e_hi_tok) : {Bool.and(Bool.and(True{}, _), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
+      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), PS.op_plasma_k(op)), True{}, e_hi_op) : {Bool.and(Bool.and(_, Bool.and(Nat.is_ge(Nat.add(252n, extra), 189n), Nat.is_ge(Nat.add(252n, extra), 252n))), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
+      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), 189n), True{}, e_hi_tok) : {Bool.and(Bool.and(True{}, Bool.and(_, Nat.is_ge(Nat.add(252n, extra), 252n))), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
+      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), 252n), True{}, e_hi_role) : {Bool.and(Bool.and(True{}, Bool.and(True{}, _)), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
       e_low
     case Pil.RoleSentinel{}:
-      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), PS.op_plasma_k(op)), True{}, e_hi_op) : {Bool.and(Bool.and(_, Nat.is_ge(Nat.add(252n, extra), 189n)), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
-      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), 189n), True{}, e_hi_tok) : {Bool.and(Bool.and(True{}, _), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
+      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), PS.op_plasma_k(op)), True{}, e_hi_op) : {Bool.and(Bool.and(_, Bool.and(Nat.is_ge(Nat.add(252n, extra), 189n), Nat.is_ge(Nat.add(252n, extra), 252n))), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
+      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), 189n), True{}, e_hi_tok) : {Bool.and(Bool.and(True{}, Bool.and(_, Nat.is_ge(Nat.add(252n, extra), 252n))), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
+      %Equal.sym(Bool, Nat.is_ge(Nat.add(252n, extra), 252n), True{}, e_hi_role) : {Bool.and(Bool.and(True{}, Bool.and(True{}, _)), Bool.or(Nat.is_ge(pk, 21n), Bool.and(Bool.not(PS.meets_plasma(pk, PS.op_plasma_k(op))), Bool.and(Bool.not(PS.meets_plasma(pk, 189n)), Bool.not(PS.meets_plasma(pk, 252n)))))) == True{} : Bool}
       e_low
 
 def plasma_hierarchy_from_bounds(
@@ -320,8 +333,10 @@ def plasma_hierarchy_from_bounds(
   bounds: {Nat.is_le(21n, PS.op_plasma_k(op)) == True{} : Bool} & {Nat.is_le(PS.op_plasma_k(op), 252n) == True{} : Bool}
 ) -> {Bool.and(
     Bool.and(
-      PS.meets_plasma(Nat.add(Pil.role_plasma_req_k(role), extra), PS.op_plasma_k(op)),
-      PS.meets_plasma(Nat.add(Pil.role_plasma_req_k(role), extra), 189n)),
+      PS.meets_plasma(Nat.add(252n, extra), PS.op_plasma_k(op)),
+      Bool.and(
+        PS.meets_plasma(Nat.add(252n, extra), 189n),
+        PS.meets_plasma(Nat.add(252n, extra), Pil.role_plasma_req_k(role)))),
     Bool.or(
       Nat.is_ge(pk, 21n),
       Bool.and(
@@ -332,8 +347,9 @@ def plasma_hierarchy_from_bounds(
   (lo_op, hi_op) = bounds
   e_hi_op = is_le_252_add(PS.op_plasma_k(op), 252n, hi_op, extra)
   e_hi_tok = is_le_252_add(189n, 252n, {==}, extra)
+  e_hi_role = is_le_252_add(252n, 252n, {==}, extra)
   e_low = plasma_low_branch(Nat.is_ge(pk, 21n), pk, op, role, {==}, lo_op)
-  plasma_hierarchy_finish(role, pk, op, extra, e_hi_op, e_hi_tok, e_low)
+  plasma_hierarchy_finish(role, pk, op, extra, e_hi_op, e_hi_tok, e_hi_role, e_low)
 
 def sub_add_20_ge(+cur: Nat) -> {Nat.is_lt(Nat.sub(Nat.add(1n+cur, 20n), 1n+cur), 20n) == False{} : Bool}:
   %Equal.sym(Nat, Nat.sub(Nat.add(cur, 20n), cur), 20n, NatL.sub_cancel_add_left(cur, 20n)) : {Nat.is_lt(_, 20n) == False{} : Bool}
@@ -591,7 +607,7 @@ def stale_rev_from_eq(
   +fetch_ok: Bool,
   h: {eq_res == False{} : Bool}
 ) -> {Bool.and(
-    Maybe.is_some(&2, Nat, NS.banner_active(NS.notif_dismiss_gate(eq_res, NS.NotifBannerState{Some{nid}, cur_rev}))),
+    Laws.root_maybe_nat_eq(NS.banner_active(NS.notif_dismiss_gate(eq_res, NS.NotifBannerState{Some{nid}, cur_rev})), Some{nid}),
     Bool.and(
       Nat.is_eq(NS.banner_revision(NS.notif_dismiss_gate(eq_res, NS.NotifBannerState{Some{nid}, cur_rev})), cur_rev),
       Bool.and(
@@ -603,7 +619,7 @@ def stale_rev_from_eq(
     case True{}:
       Empty.absurd(
         {Bool.and(
-          Maybe.is_some(&2, Nat, NS.banner_active(NS.notif_dismiss_gate(True{}, NS.NotifBannerState{Some{nid}, cur_rev}))),
+          Laws.root_maybe_nat_eq(NS.banner_active(NS.notif_dismiss_gate(True{}, NS.NotifBannerState{Some{nid}, cur_rev})), Some{nid}),
           Bool.and(
             Nat.is_eq(NS.banner_revision(NS.notif_dismiss_gate(True{}, NS.NotifBannerState{Some{nid}, cur_rev})), cur_rev),
             Bool.and(
@@ -613,13 +629,15 @@ def stale_rev_from_eq(
                 Tx.il_apply_first_gate(True{}, Tx.InfiniteListModel{il_st, il_cnt, il_hrm, cur_rev, il_addr, il_ps}, fetched, fetch_ok))))) == True{} : Bool},
         NatL.true_is_not_false(h))
     case False{}:
+      %Equal.sym(Bool, Nat.is_eq(nid, nid), True{}, NatL.is_eq_same(nid)) : {Bool.and(_, Bool.and(Nat.is_eq(cur_rev, cur_rev), Bool.and(True{}, Laws.root_il_state_preserved(Tx.InfiniteListModel{il_st, il_cnt, il_hrm, cur_rev, il_addr, il_ps}, Tx.InfiniteListModel{il_st, il_cnt, il_hrm, cur_rev, il_addr, il_ps})))) == True{} : Bool}
       %Equal.sym(Bool, Nat.is_eq(cur_rev, cur_rev), True{}, NatL.is_eq_same(cur_rev)) : {Bool.and(True{}, Bool.and(_, Bool.and(True{}, Laws.root_il_state_preserved(Tx.InfiniteListModel{il_st, il_cnt, il_hrm, cur_rev, il_addr, il_ps}, Tx.InfiniteListModel{il_st, il_cnt, il_hrm, cur_rev, il_addr, il_ps})))) == True{} : Bool}
       il_state_preserved_refl(il_st, il_cnt, il_hrm, cur_rev, il_addr, il_ps)
 
 def Laws.stale_revision_fences_ui_across_domains(nid, stale_rev, cur_rev, field_ne, il_st, il_cnt, il_hrm, il_addr, il_ps, fetched, fetch_ok, neq):
   stale_rev_from_eq(Nat.is_eq(stale_rev, cur_rev), nid, cur_rev, field_ne, il_st, il_cnt, il_hrm, il_addr, il_ps, fetched, fetch_ok, neq)
 
-def Laws.security_defense_in_depth(val, url, blk, acid, aaddr, raddr, oaddrs, rst, op, os_ok, fb_ok, bytes_ok, k):
+def Laws.security_defense_in_depth(val, url, blk, acid, aaddr, raddr, oaddrs, rst, op, os_ok, fb_ok, bytes_ok, klen, neq32):
+  %Equal.sym(Bool, Nat.is_eq(klen, 32n), False{}, neq32) : {Bool.and(True{}, Bool.and(True{}, Bool.and(True{}, Bool.not(Bool.and(_, bytes_ok))))) == True{} : Bool}
   {==}
 
 def can_delete_key_isolated(+mode: WcSafe.StoreMode, +has_man: Bool, +owned: List<&2, Nat>, +fid: Nat) -> {Bool.and(

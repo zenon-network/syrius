@@ -83,7 +83,7 @@ def safe_join_min_remaining() -> Nat:
   safe_join_min_remaining_with(MIN_SAFE_FIND_PREIMAGE(), COUNTER_HTLC_DURATION())
 
 def can_safely_join_window_with(+exp: Nat, +now: Nat, +min_safe_find: Nat, +counter_dur: Nat) -> Bool:
-  Nat.is_ge(Nat.sub(exp, now), Nat.add(min_safe_find, counter_dur))
+  Nat.is_ge(exp, Nat.add(now, Nat.add(min_safe_find, counter_dur)))
 
 def can_safely_join_window(+exp: Nat, +now: Nat) -> Bool:
   can_safely_join_window_with(exp, now, MIN_SAFE_FIND_PREIMAGE(), COUNTER_HTLC_DURATION())

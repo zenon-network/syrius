@@ -1046,8 +1046,29 @@ def uri_card_on_pair_failure(+st: UriCardState) -> UriCardOutcome:
 # 10. Parallelized multi-check preflight helper (Bend parallel-let)
 # ---------------------------------------------------------------------------
 
-def check_metadata_branch(+ctx: VerifyContext, +url: ParsedUrl) -> Bool:
-  Bool.and(Bool.not(is_verify_scam(ctx)), is_url_allowed(sanitize_http_url(url)))
+type SendPreflightResult is Data:
+  SendPreflightResult{
+    can_send: Bool,
+    show_url: Bool
+  }
+
+def preflight_can_send(+res: SendPreflightResult) -> Bool:
+  match res:
+    case SendPreflightResult{+cs, _}:
+      cs
+
+def preflight_show_url(+res: SendPreflightResult) -> Bool:
+  match res:
+    case SendPreflightResult{_, +su}:
+      su
+
+def reval_active_chain(+st: RevalidationState) -> ChainId:
+  match st:
+    case RevalidationState{_, _, _, _, _, _, +act_chain}:
+      act_chain
+
+def check_metadata_branch(+ctx: VerifyContext, +url: ParsedUrl) -> Bool & Bool:
+  (Bool.not(is_verify_scam(ctx)), is_url_allowed(sanitize_http_url(url)))
 
 def check_tx_and_signer_branch(
   +blk: SendAccountBlock,
@@ -1061,8 +1082,15 @@ def check_tx_and_signer_branch(
     is_signer_resolved(resolve_signer_address(active_addr, req_addr, owned_addrs))
   )
 
-def check_reval_branch(+reval_st: RevalidationState) -> Bool:
-  is_reval_ok(revalidate_interactive_request(InteractiveZnnSend{}, reval_st))
+def check_reval_branch(+active_chain_id: Nat, +reval_st: RevalidationState) -> Bool:
+  Bool.and(
+    chain_id_eq(chain_from_nat(active_chain_id), reval_active_chain(reval_st)),
+    is_reval_ok(revalidate_interactive_request(InteractiveZnnSend{}, reval_st))
+  )
+
+def combine_preflight(meta: Bool & Bool, +tx_ok: Bool, +reval_ok: Bool) -> SendPreflightResult:
+  (not_scam, show_url) = meta
+  SendPreflightResult{Bool.and(not_scam, Bool.and(tx_ok, reval_ok)), show_url}
 
 def sequential_send_preflight(
   +ctx: VerifyContext,
@@ -1073,14 +1101,11 @@ def sequential_send_preflight(
   +req_addr: RequestedAddress,
   +owned_addrs: List<&2, Nat>,
   +reval_st: RevalidationState
-) -> Bool:
-  Bool.and(
-    check_metadata_branch(ctx, url),
-    Bool.and(
-      check_tx_and_signer_branch(blk, active_chain_id, active_addr, req_addr, owned_addrs),
-      check_reval_branch(reval_st)
-    )
-  )
+) -> SendPreflightResult:
+  meta = check_metadata_branch(ctx, url)
+  tx_ok = check_tx_and_signer_branch(blk, active_chain_id, active_addr, req_addr, owned_addrs)
+  reval_ok = check_reval_branch(active_chain_id, reval_st)
+  combine_preflight(meta, tx_ok, reval_ok)
 
 def parallel_send_preflight(
   +ctx: VerifyContext,
@@ -1091,6 +1116,6 @@ def parallel_send_preflight(
   +req_addr: RequestedAddress,
   +owned_addrs: List<&2, Nat>,
   +reval_st: RevalidationState
-) -> Bool:
-  meta_ok tx_ok reval_ok = check_metadata_branch(ctx, url) check_tx_and_signer_branch(blk, active_chain_id, active_addr, req_addr, owned_addrs) check_reval_branch(reval_st)
-  Bool.and(meta_ok, Bool.and(tx_ok, reval_ok))
+) -> SendPreflightResult:
+  meta tx_ok reval_ok = check_metadata_branch(ctx, url) check_tx_and_signer_branch(blk, active_chain_id, active_addr, req_addr, owned_addrs) check_reval_branch(active_chain_id, reval_st)
+  combine_preflight(meta, tx_ok, reval_ok)

@@ -274,14 +274,12 @@ def Laws.reset_marker_clears_when_empty_and_same_epoch(ep):
 
 def Laws.reset_marker_retained_when_unfinished_or_epoch_advanced(rs, rp, cur_ep, cap_ep, pend_disc, advanced):
   e_neq = nat_gt_implies_eq_false(cur_ep, cap_ep, advanced)
-  e_rp = bool_and_right_false(Nat.is_eq(rs, 0n), False{}, {==})
   e_ep_inner = bool_and_left_false(Nat.is_eq(cur_ep, cap_ep), Bool.not(pend_disc), e_neq)
   e_ep_mid = bool_and_right_false(Nat.is_eq(rp, 0n), Bool.and(Nat.is_eq(cur_ep, cap_ep), Bool.not(pend_disc)), e_ep_inner)
   e_ep = bool_and_right_false(Nat.is_eq(rs, 0n), Bool.and(Nat.is_eq(rp, 0n), Bool.and(Nat.is_eq(cur_ep, cap_ep), Bool.not(pend_disc))), e_ep_mid)
   e_pd_inner = NatL.and_false_right(Nat.is_eq(cur_ep, cur_ep))
   e_pd_mid = bool_and_right_false(Nat.is_eq(rp, 0n), Bool.and(Nat.is_eq(cur_ep, cur_ep), False{}), e_pd_inner)
   e_pd = bool_and_right_false(Nat.is_eq(rs, 0n), Bool.and(Nat.is_eq(rp, 0n), Bool.and(Nat.is_eq(cur_ep, cur_ep), False{})), e_pd_mid)
-  %Equal.sym(Bool, M.should_clear_reset_marker(rs, 1n+rp, cur_ep, cap_ep, pend_disc), False{}, e_rp) : {Bool.and(Bool.not(_), Bool.and(Bool.not(M.should_clear_reset_marker(rs, rp, cur_ep, cap_ep, pend_disc)), Bool.not(M.should_clear_reset_marker(rs, rp, cur_ep, cur_ep, True{})))) == True{} : Bool}
   %Equal.sym(Bool, M.should_clear_reset_marker(rs, rp, cur_ep, cap_ep, pend_disc), False{}, e_ep) : {Bool.and(Bool.not(_), Bool.not(M.should_clear_reset_marker(rs, rp, cur_ep, cur_ep, True{}))) == True{} : Bool}
   %Equal.sym(Bool, M.should_clear_reset_marker(rs, rp, cur_ep, cur_ep, True{}), False{}, e_pd) : {Bool.not(_) == True{} : Bool}
   {==}

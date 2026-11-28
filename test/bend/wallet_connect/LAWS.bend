@@ -331,11 +331,11 @@ law parallel_send_preflight_equiv_sequential:
   for +req_addr: M.RequestedAddress
   for +owned_addrs: List<&2, Nat>
   for +reval_st: M.RevalidationState
-  {M.parallel_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, reval_st) == M.sequential_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, reval_st) : Bool}
+  {M.parallel_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, reval_st) == M.sequential_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, reval_st) : M.SendPreflightResult}
 
 law parallel_preflight_accepts_valid_send:
   for +active_addr: Nat
-  {M.parallel_send_preflight(
+  {(M.parallel_send_preflight(
     M.HasVerifyContext{False{}, M.ValValid{}},
     M.UrlParsed{M.SchemeHttps{}, True{}, True{}},
     M.SendAccountBlock{M.BlockUserSend{}, M.HashEmpty{}, 1n, M.ChainMainnet{}},
@@ -344,7 +344,16 @@ law parallel_preflight_accepts_valid_send:
     M.ReqAddrNone{},
     [active_addr],
     M.RevalidationState{False{}, True{}, True{}, True{}, M.ChainMainnet{}, M.ChainMainnet{}, M.ChainMainnet{}}
-  ) == True{} : Bool}
+  ), M.parallel_send_preflight(
+    M.HasVerifyContext{False{}, M.ValValid{}},
+    M.UrlParsed{M.SchemeJavascript{}, True{}, True{}},
+    M.SendAccountBlock{M.BlockUserSend{}, M.HashEmpty{}, 1n, M.ChainMainnet{}},
+    1n,
+    active_addr,
+    M.ReqAddrNone{},
+    [active_addr],
+    M.RevalidationState{False{}, True{}, True{}, True{}, M.ChainMainnet{}, M.ChainMainnet{}, M.ChainMainnet{}}
+  )) == (M.SendPreflightResult{True{}, True{}}, M.SendPreflightResult{True{}, False{}}) : M.SendPreflightResult & M.SendPreflightResult}
 
 law parallel_preflight_blocks_scam_or_locked:
   for +ctx: M.VerifyContext
@@ -356,4 +365,4 @@ law parallel_preflight_blocks_scam_or_locked:
   for +owned_addrs: List<&2, Nat>
   for +reval_st: M.RevalidationState
   for blocked: {Bool.or(M.is_verify_scam(ctx), M.reval_wallet_locked(reval_st)) == True{} : Bool}
-  {M.parallel_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, reval_st) == False{} : Bool}
+  {M.preflight_can_send(M.parallel_send_preflight(ctx, url, blk, active_chain_id, active_addr, req_addr, owned_addrs, reval_st)) == False{} : Bool}

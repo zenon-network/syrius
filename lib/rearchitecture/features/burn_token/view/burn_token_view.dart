@@ -8,6 +8,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/burn_token/b
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/tokens/utils/token_capabilities.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/math_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -119,7 +120,7 @@ class _ViewState extends State<_View> {
         canBurnTokenAmount(
           amount: _amount.extractDecimals(widget._token.decimals),
           balance: _maxAmount,
-          totalSupply: widget._token.totalSupply,
+          totalSupply: MathUtils.bigMax(widget._token.totalSupply, _maxAmount),
           isBurnable: widget._token.isBurnable,
           isSelectedOwner: kSelectedAddress == widget._token.owner.toString(),
         );
