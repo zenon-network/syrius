@@ -37,6 +37,7 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
     Future<List<String>> Function()? loadCommunityNodesFromAssets,
     Future<void> Function()? reconnectWebSocket,
   }) : _prefsProvider = prefsProvider ?? _defaultPrefsProvider,
+       _hasCustomAssetLoader = loadCommunityNodesFromAssets != null,
        _loadCommunityNodesFromAssets =
            loadCommunityNodesFromAssets ?? _defaultLoadCommunityNodesFromAssets,
        _reconnectWebSocket =
@@ -46,23 +47,21 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
   final SharedPrefsService? Function() _prefsProvider;
   final List<String>? _communityNodes;
   final Random? _random;
+  final bool _hasCustomAssetLoader;
   final Future<List<String>> Function() _loadCommunityNodesFromAssets;
   final Future<void> Function() _reconnectWebSocket;
 
   static SharedPrefsService? _defaultPrefsProvider() => sharedPrefsService;
 
   static Future<List<String>> _defaultLoadCommunityNodesFromAssets() async {
+    List<dynamic> assetNodes = const <dynamic>[];
     try {
       final dynamic decoded = await loadJsonFromAssets(
         'assets/community-nodes.json',
       );
-      if (decoded is! List<dynamic>) {
-        return const <String>[];
+      if (decoded is List<dynamic>) {
+        assetNodes = decoded;
       }
-      return decoded
-          .map((dynamic entry) => entry.toString())
-          .where((String node) => InputValidators.node(node) == null)
-          .toList();
     } on Object catch (error, stackTrace) {
       Logger('MobileAutoNodeConnector').log(
         Level.WARNING,
@@ -70,8 +69,8 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
         error,
         stackTrace,
       );
-      return const <String>[];
     }
+    return NodeUtils.mergeDefaultCommunityNodes(assetNodes);
   }
 
   PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
@@ -98,14 +97,29 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
       return savedNode;
     }
 
-    List<String> candidates = _communityNodes ?? kDefaultCommunityNodes;
-    if (candidates.isEmpty) {
+    final List<String> candidates;
+    if (_communityNodes != null) {
+      candidates = _communityNodes;
+    } else if (kDefaultCommunityNodes.isNotEmpty) {
+      candidates = NodeUtils.mergeDefaultCommunityNodes(kDefaultCommunityNodes);
+    } else {
       final List<String> loaded = await _loadCommunityNodesFromAssets();
       if (loaded.isNotEmpty) {
+        final List<String> resolvedLoaded = _hasCustomAssetLoader
+            ? loaded
+            : NodeUtils.mergeDefaultCommunityNodes(loaded);
         if (kDefaultCommunityNodes.isEmpty) {
-          kDefaultCommunityNodes = List<String>.of(loaded);
+          kDefaultCommunityNodes = List<String>.of(resolvedLoaded);
         }
-        candidates = loaded;
+        candidates = resolvedLoaded;
+      } else {
+        final List<String> fallback = List<String>.of(
+          kDefaultPublicCommunityNodes,
+        );
+        if (kDefaultCommunityNodes.isEmpty) {
+          kDefaultCommunityNodes = List<String>.of(fallback);
+        }
+        candidates = fallback;
       }
     }
 

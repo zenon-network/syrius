@@ -253,6 +253,14 @@ const String kLocalhostDefaultNodeUrl = 'ws://127.0.0.1:$kDefaultPort';
 /// Default WebSocket RPC port for a Zenon node.
 const int kDefaultPort = 35998;
 
+/// Verified public mainnet `wss://` community nodes always offered alongside
+/// `assets/community-nodes.json`.
+const List<String> kDefaultPublicCommunityNodes = <String>[
+  'wss://my.hc1node.com:35998',
+  'wss://node.zenonhub.io:35998',
+  'wss://node.atsocy.com:35998',
+];
+
 /// Identifiers for core wallet staking and network actions.
 const List<String> kWalletActions = <String>[
   'pillar',

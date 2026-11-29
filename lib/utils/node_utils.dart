@@ -41,10 +41,39 @@ class NodeUtils {
     return List<String>.of(kDefaultNodes);
   }
 
+  /// Merges validated node URLs from [assetNodes] with [fallbackNodes]
+  /// (defaulting to [kDefaultPublicCommunityNodes]), deduplicating entries
+  /// case-insensitively while preserving valid order.
+  static List<String> mergeDefaultCommunityNodes(
+    Iterable<dynamic> assetNodes, {
+    Iterable<String> fallbackNodes = kDefaultPublicCommunityNodes,
+  }) {
+    final List<String> merged = <String>[];
+    final Set<String> seen = <String>{};
+
+    void addIfValid(dynamic raw) {
+      if (raw == null) {
+        return;
+      }
+      final String candidate = raw.toString().trim();
+      if (candidate.isEmpty || InputValidators.node(candidate) != null) {
+        return;
+      }
+      if (seen.add(candidate.toLowerCase())) {
+        merged.add(candidate);
+      }
+    }
+
+    assetNodes.forEach(addIfValid);
+    fallbackNodes.forEach(addIfValid);
+    return merged;
+  }
+
   /// Resolves the first-run default node for the active platform.
   ///
   /// On desktop, returns [kEmbeddedNode]. On mobile, shuffles valid `wss://`
-  /// entries from [communityNodes] (defaulting to [kDefaultCommunityNodes]) and
+  /// entries from [communityNodes] (defaulting to [kDefaultCommunityNodes], or
+  /// [kDefaultPublicCommunityNodes] when [kDefaultCommunityNodes] is empty) and
   /// returns the first match, falling back to any other valid non-embedded
   /// community node or `null` if none are available.
   static String? resolveDefaultNode({
@@ -57,7 +86,13 @@ class NodeUtils {
       return kEmbeddedNode;
     }
 
-    final List<String> candidates = (communityNodes ?? kDefaultCommunityNodes)
+    final List<String> sourceNodes =
+        communityNodes ??
+        (kDefaultCommunityNodes.isNotEmpty
+            ? kDefaultCommunityNodes
+            : kDefaultPublicCommunityNodes);
+
+    final List<String> candidates = sourceNodes
         .where(
           (String node) =>
               node != kEmbeddedNode &&
@@ -398,8 +433,12 @@ class NodeUtils {
     // so they can't be found in the cache
     final String? currentNode = kCurrentNode;
     if (currentNode != null &&
-        (caps.supportsEmbeddedNode || currentNode != kEmbeddedNode) &&
+        (caps.supportsEmbeddedNode ||
+            (currentNode != kEmbeddedNode &&
+                currentNode != kLocalhostDefaultNodeUrl)) &&
         !kDefaultNodes.contains(currentNode) &&
+        !kDefaultCommunityNodes.contains(currentNode) &&
+        !kDefaultPublicCommunityNodes.contains(currentNode) &&
         !kDbNodes.contains(currentNode)) {
       kDefaultNodes.add(currentNode);
     }

@@ -308,20 +308,32 @@ Future<void> main() async {
   );
 }
 
-Future<void> _loadDefaultCommunityNodes() async {
+/// Loads default community nodes from `assets/community-nodes.json` and merges
+/// them with [kDefaultPublicCommunityNodes] into [kDefaultCommunityNodes].
+@visibleForTesting
+Future<List<String>> loadDefaultCommunityNodes({
+  Future<dynamic> Function(String assetPath)? loadAssetJson,
+}) async {
+  List<dynamic> assetNodes = const <dynamic>[];
   try {
-    final List<dynamic> nodes =
-        await loadJsonFromAssets('assets/community-nodes.json')
-            as List<dynamic>;
-    kDefaultCommunityNodes = nodes
-        .map((dynamic node) => node.toString())
-        .where((String node) => InputValidators.node(node) == null)
-        .toList();
+    final dynamic decoded = await (loadAssetJson ?? loadJsonFromAssets)(
+      'assets/community-nodes.json',
+    );
+    if (decoded is List<dynamic>) {
+      assetNodes = decoded;
+    }
   } on Object catch (e, stackTrace) {
     Logger(
       'main',
     ).log(Level.WARNING, '_loadDefaultCommunityNodes', e, stackTrace);
   }
+  return kDefaultCommunityNodes = NodeUtils.mergeDefaultCommunityNodes(
+    assetNodes,
+  );
+}
+
+Future<void> _loadDefaultCommunityNodes() async {
+  await loadDefaultCommunityNodes();
 }
 
 /// Registers core services, repositories, and BLoCs in the [sl] service

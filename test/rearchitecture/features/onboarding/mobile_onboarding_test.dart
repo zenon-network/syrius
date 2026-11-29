@@ -365,6 +365,98 @@ void main() {
       expect(kCurrentNode, 'wss://saved-node.zenon.example:35998');
       verifyNever(() => prefs.put(any(), any<Object?>()));
     });
+
+    test(
+      'falls back to kDefaultPublicCommunityNodes when global list and asset '
+      'loader are empty',
+      () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        kDefaultCommunityNodes = <String>[];
+        kCurrentNode = null;
+
+        final DefaultMobileAutoNodeConnector connector =
+            DefaultMobileAutoNodeConnector(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              prefsProvider: () => prefs,
+              random: Random(3),
+              loadCommunityNodesFromAssets: () async => const <String>[],
+              reconnectWebSocket: () async {},
+            );
+
+        final String? selected = await connector.ensureDefaultNodeSelected();
+        expect(selected, isIn(kDefaultPublicCommunityNodes));
+        expect(selected, startsWith('wss://'));
+        expect(kCurrentNode, selected);
+        expect(prefs.store[kSelectedNodeKey], selected);
+        expect(kDefaultCommunityNodes, kDefaultPublicCommunityNodes);
+      },
+    );
+
+    test(
+      'merges partial global community nodes with kDefaultPublicCommunityNodes '
+      'when no explicit communityNodes override is injected',
+      () async {
+        kDefaultCommunityNodes = <String>[
+          'wss://partial.zenon.example:35998',
+          'wss://my.hc1node.com:35998',
+        ];
+        final Set<String> observedSelections = <String>{};
+
+        for (int seed = 0; seed < 40; seed++) {
+          final _InMemorySharedPrefsService prefs =
+              _InMemorySharedPrefsService();
+          kCurrentNode = null;
+          final DefaultMobileAutoNodeConnector connector =
+              DefaultMobileAutoNodeConnector(
+                capabilities: const RuntimePlatformCapabilities.android(),
+                prefsProvider: () => prefs,
+                random: Random(seed),
+                reconnectWebSocket: () async {},
+              );
+
+          final String? selected = await connector.ensureDefaultNodeSelected();
+          expect(selected, isNotNull);
+          expect(selected, startsWith('wss://'));
+          observedSelections.add(selected!);
+        }
+
+        expect(
+          observedSelections,
+          containsAll(<String>[
+            'wss://partial.zenon.example:35998',
+            ...kDefaultPublicCommunityNodes,
+          ]),
+        );
+      },
+    );
+
+    test(
+      'preserves explicit empty communityNodes override without falling back',
+      () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        kDefaultCommunityNodes = List<String>.of(kDefaultPublicCommunityNodes);
+        kCurrentNode = kEmbeddedNode;
+        int assetLoadCalls = 0;
+
+        final DefaultMobileAutoNodeConnector connector =
+            DefaultMobileAutoNodeConnector(
+              capabilities: const RuntimePlatformCapabilities.android(),
+              prefsProvider: () => prefs,
+              communityNodes: const <String>[],
+              loadCommunityNodesFromAssets: () async {
+                assetLoadCalls += 1;
+                return List<String>.of(kDefaultPublicCommunityNodes);
+              },
+              reconnectWebSocket: () async {},
+            );
+
+        final String? selected = await connector.ensureDefaultNodeSelected();
+        expect(selected, isNull);
+        expect(kCurrentNode, isNull);
+        expect(assetLoadCalls, 0);
+        expect(prefs.store.containsKey(kSelectedNodeKey), isFalse);
+      },
+    );
   });
 
   group('KeyStoreFileBloc onWalletCreated hook', () {

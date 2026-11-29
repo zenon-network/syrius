@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +12,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exce
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/input_validators.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -93,9 +96,9 @@ void main() {
         'mobile without spawning embedded node', () async {
       final _MockSharedPrefsService prefs = _MockSharedPrefsService();
       when(() => prefs.get(kSelectedNodeKey)).thenReturn(kEmbeddedNode);
-      when(() => prefs.put(kSelectedNodeKey, any<Object?>())).thenAnswer(
-        (_) async {},
-      );
+      when(
+        () => prefs.put(kSelectedNodeKey, any<Object?>()),
+      ).thenAnswer((_) async {});
       sharedPrefsService = prefs;
 
       const List<String> community = <String>[
@@ -117,9 +120,7 @@ void main() {
     test('DefaultNodeManagementRepository hides and rejects Embedded Node on '
         'mobile', () async {
       kDefaultNodes = <String>[kEmbeddedNode, kLocalhostDefaultNodeUrl];
-      kDefaultCommunityNodes = <String>[
-        'wss://community.zenon.example:35998',
-      ];
+      kDefaultCommunityNodes = <String>['wss://community.zenon.example:35998'];
       kDbNodes = <String>['wss://custom.zenon.example:35998'];
       kCurrentNode = null;
 
@@ -155,10 +156,7 @@ void main() {
         const RuntimePlatformCapabilities.android(),
       );
 
-      expect(
-        EmbeddedNode.initializeNodeLib,
-        throwsA(isA<UnsupportedError>()),
-      );
+      expect(EmbeddedNode.initializeNodeLib, throwsA(isA<UnsupportedError>()));
       expect(
         () => EmbeddedNode.runNode(<String>['']),
         throwsA(isA<UnsupportedError>()),
@@ -222,6 +220,104 @@ void main() {
         when(mockWsClient.isClosed).thenReturn(true);
         await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
         expect(reconnectCalls, 2);
+      },
+    );
+
+    test(
+      'kDefaultPublicCommunityNodes and assets/community-nodes.json expose all '
+      '3 verified wss:// mainnet nodes without duplicates',
+      () {
+        const List<String> expectedNodes = <String>[
+          'wss://my.hc1node.com:35998',
+          'wss://node.zenonhub.io:35998',
+          'wss://node.atsocy.com:35998',
+        ];
+
+        expect(kDefaultPublicCommunityNodes, expectedNodes);
+        expect(kDefaultPublicCommunityNodes.toSet().length, 3);
+        for (final String node in kDefaultPublicCommunityNodes) {
+          expect(node, startsWith('wss://'));
+          expect(InputValidators.node(node), isNull);
+        }
+
+        final String rawAsset = File(
+          'assets/community-nodes.json',
+        ).readAsStringSync();
+        final List<dynamic> decodedAsset =
+            jsonDecode(rawAsset) as List<dynamic>;
+        final List<String> assetNodes = decodedAsset
+            .map((dynamic entry) => entry.toString())
+            .toList();
+        expect(assetNodes, expectedNodes);
+        expect(assetNodes.toSet().length, 3);
+        for (final String node in assetNodes) {
+          expect(node, startsWith('wss://'));
+          expect(InputValidators.node(node), isNull);
+        }
+      },
+    );
+
+    test('loadDefaultCommunityNodes merges asset nodes with verified public '
+        'nodes, deduplicates, and recovers on asset failure', () async {
+      final List<String> merged = await loadDefaultCommunityNodes(
+        loadAssetJson: (_) async => <dynamic>[
+          '  wss://extra.zenon.example:35998  ',
+          'wss://node.zenonhub.io:35998',
+          'wss://NODE.ZENONHUB.IO:35998',
+          'not-a-valid-node',
+          null,
+          'wss://my.hc1node.com:35998',
+        ],
+      );
+
+      expect(merged, <String>[
+        'wss://extra.zenon.example:35998',
+        'wss://node.zenonhub.io:35998',
+        'wss://my.hc1node.com:35998',
+        'wss://node.atsocy.com:35998',
+      ]);
+      expect(kDefaultCommunityNodes, merged);
+      // Must remain mutable so shuffleCommunityNodes() can shuffle in place.
+      expect(kDefaultCommunityNodes.shuffle, returnsNormally);
+
+      final List<String> recovered = await loadDefaultCommunityNodes(
+        loadAssetJson: (_) async => throw Exception('asset missing'),
+      );
+      expect(recovered, kDefaultPublicCommunityNodes);
+      expect(kDefaultCommunityNodes, kDefaultPublicCommunityNodes);
+    });
+
+    test(
+      'resolveDefaultNode falls back to verified public wss:// nodes on mobile '
+      'when global list is empty, respects explicit empty override, and keeps '
+      'kEmbeddedNode on desktop',
+      () {
+        kDefaultCommunityNodes = <String>[];
+
+        final String? mobileSelected = NodeUtils.resolveDefaultNode(
+          capabilities: const RuntimePlatformCapabilities.android(),
+          random: Random(11),
+        );
+        expect(mobileSelected, isIn(kDefaultPublicCommunityNodes));
+        expect(mobileSelected, startsWith('wss://'));
+
+        final String? emptyOverride = NodeUtils.resolveDefaultNode(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          communityNodes: const <String>[],
+        );
+        expect(emptyOverride, isNull);
+
+        kDefaultCommunityNodes = List<String>.of(kDefaultPublicCommunityNodes);
+        for (final PlatformCapabilities desktopCaps in <PlatformCapabilities>[
+          const RuntimePlatformCapabilities.macOS(),
+          const RuntimePlatformCapabilities.windows(),
+          const RuntimePlatformCapabilities.linux(),
+        ]) {
+          expect(
+            NodeUtils.resolveDefaultNode(capabilities: desktopCaps),
+            kEmbeddedNode,
+          );
+        }
       },
     );
   });

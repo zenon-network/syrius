@@ -97,10 +97,7 @@ abstract interface class NodeManagementRepository {
 final class DefaultNodeManagementRepository
     implements NodeManagementRepository {
   /// Creates a [DefaultNodeManagementRepository].
-  DefaultNodeManagementRepository({
-    this._prefsService,
-    this._capabilities,
-  });
+  DefaultNodeManagementRepository({this._prefsService, this._capabilities});
 
   final SharedPrefsService? _prefsService;
   final PlatformCapabilities? _capabilities;
@@ -109,8 +106,24 @@ final class DefaultNodeManagementRepository
 
   SharedPrefsService get _prefs => _prefsService ?? sharedPrefsService!;
 
+  Iterable<String> _effectiveCommunityNodes() {
+    final List<String> merged = NodeUtils.mergeDefaultCommunityNodes(
+      kDefaultCommunityNodes,
+    );
+    if (_caps.supportsEmbeddedNode) {
+      return merged;
+    }
+    return merged.where(
+      (String node) =>
+          node != kEmbeddedNode && node != kLocalhostDefaultNodeUrl,
+    );
+  }
+
   @override
   void shuffleCommunityNodes() {
+    if (kDefaultCommunityNodes.isEmpty) {
+      kDefaultCommunityNodes = List<String>.of(kDefaultPublicCommunityNodes);
+    }
     kDefaultCommunityNodes.shuffle();
   }
 
@@ -121,12 +134,13 @@ final class DefaultNodeManagementRepository
     );
     final Iterable<String> customNodes = _caps.supportsEmbeddedNode
         ? kDbNodes
-        : kDbNodes.where((String node) => node != kEmbeddedNode);
+        : kDbNodes.where(
+            (String node) =>
+                node != kEmbeddedNode && node != kLocalhostDefaultNodeUrl,
+          );
     return <String>{
       ...defaults,
-      ...kDefaultCommunityNodes.where(
-        (String node) => _caps.supportsEmbeddedNode || node != kEmbeddedNode,
-      ),
+      ..._effectiveCommunityNodes(),
       ...customNodes,
     }.toList(growable: false);
   }
@@ -136,7 +150,9 @@ final class DefaultNodeManagementRepository
       NodeUtils.defaultNodesForPlatform(capabilities: _caps).contains(node);
 
   @override
-  bool isCommunityNode(String node) => kDefaultCommunityNodes.contains(node);
+  bool isCommunityNode(String node) =>
+      kDefaultCommunityNodes.contains(node) ||
+      kDefaultPublicCommunityNodes.contains(node);
 
   @override
   String getCurrentNode({required String fallback}) {
