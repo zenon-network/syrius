@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
@@ -136,6 +137,9 @@ void main() {
     });
 
     tearDown(() async {
+      WidgetsBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      );
       await cubit.close();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(SystemChannels.platform, null);
@@ -272,6 +276,188 @@ void main() {
           findsOneWidget,
         );
         expect(captureProtectionLog, <bool>[true, false]);
+      },
+    );
+
+    testWidgets(
+      'aborts reveal with zero plaintext if AppLifecycleState.paused or '
+      'hidden occurs during re-auth',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        for (final AppLifecycleState bgState in const <AppLifecycleState>[
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          final Completer<String?> reauthCompleter = Completer<String?>();
+          final List<bool> captureProtectionLog = <bool>[];
+
+          await tester.pumpWidget(
+            _wrapApp(
+              GuidedWalletBackupScreen(
+                key: ValueKey<AppLifecycleState>(bgState),
+                backupStatusCubit: cubit,
+                initialStage: GuidedWalletBackupInitialStage.reveal,
+                authenticateAndLoadMnemonic: (_) => reauthCompleter.future,
+                securityHooks: WalletBackupSecurityHooks(
+                  setSecureCaptureProtection: ({required bool enabled}) async {
+                    captureProtectionLog.add(enabled);
+                  },
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          await tester.tap(
+            find.byKey(const Key('guided_backup_reauth_button')),
+          );
+          await tester.pump();
+
+          // App backgrounds while password dialog / keystore decrypt is running.
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          if (bgState == AppLifecycleState.paused) {
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.paused,
+            );
+          }
+          await tester.pump();
+
+          // For the hidden case, return to foreground BEFORE decrypt finishes
+          // to prove backgrounding at any point during re-auth aborts reveal.
+          if (bgState == AppLifecycleState.hidden) {
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+            await tester.pump();
+          }
+
+          reauthCompleter.complete(_kSampleSeed);
+          await tester.pump();
+
+          // While paused, frames are disabled by SchedulerBinding; verify zero
+          // plaintext before resuming, then resume so the notice paints.
+          for (final String word in _kSampleSeed.split(' ')) {
+            expect(find.text(word), findsNothing);
+          }
+          if (bgState == AppLifecycleState.paused) {
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.hidden,
+            );
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+          }
+          await tester.pumpAndSettle();
+
+          for (final String word in _kSampleSeed.split(' ')) {
+            expect(find.text(word), findsNothing);
+          }
+          expect(find.text('•••••'), findsWidgets);
+          expect(
+            find.byKey(const Key('guided_backup_lifecycle_cleared_notice')),
+            findsOneWidget,
+          );
+          expect(captureProtectionLog, isEmpty);
+        }
+      },
+    );
+
+    testWidgets(
+      'waits briefly for resumed after inactive biometric transition and '
+      'aborts if app remains inactive',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        // Case 1: Brief inactive from biometric sheet followed by resumed.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              key: const ValueKey<String>('biometric_resume_ok'),
+              backupStatusCubit: cubit,
+              initialStage: GuidedWalletBackupInitialStage.reveal,
+              authenticateAndLoadMnemonic: (_) async {
+                tester.binding.handleAppLifecycleStateChanged(
+                  AppLifecycleState.inactive,
+                );
+                return _kSampleSeed;
+              },
+              securityHooks: WalletBackupSecurityHooks(
+                setSecureCaptureProtection: ({required bool enabled}) async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('guided_backup_reauth_button')));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('alpha'), findsNothing);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('alpha'), findsOneWidget);
+
+        // Case 2: App stays inactive past grace period -> abort with zero
+        // plaintext.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              key: const ValueKey<String>('inactive_timeout_abort'),
+              backupStatusCubit: cubit,
+              initialStage: GuidedWalletBackupInitialStage.reveal,
+              authenticateAndLoadMnemonic: (_) async {
+                tester.binding.handleAppLifecycleStateChanged(
+                  AppLifecycleState.inactive,
+                );
+                return _kSampleSeed;
+              },
+              securityHooks: WalletBackupSecurityHooks(
+                setSecureCaptureProtection: ({required bool enabled}) async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('guided_backup_reauth_button')));
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pumpAndSettle();
+
+        for (final String word in _kSampleSeed.split(' ')) {
+          expect(find.text(word), findsNothing);
+        }
+        expect(find.text('•••••'), findsWidgets);
+        expect(
+          find.byKey(const Key('guided_backup_lifecycle_cleared_notice')),
+          findsOneWidget,
+        );
       },
     );
 
@@ -691,6 +877,87 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(bioMnemonic, _kSampleSeed);
+      },
+    );
+
+    testWidgets(
+      'logs unexpected decrypt errors and displays localized message instead '
+      'of raw error.toString()',
+      (WidgetTester tester) async {
+        final _FakeWalletFile activeWallet = _FakeWalletFile(
+          isHardwareWallet: false,
+        );
+        final _FakeMobileAuthService bioAuth = _FakeMobileAuthService();
+        final List<LogRecord> logs = <LogRecord>[];
+        final StreamSubscription<LogRecord> logSub = Logger(
+          'WalletBackupReauth',
+        ).onRecord.listen(logs.add);
+        addTearDown(logSub.cancel);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: Builder(
+                builder: (BuildContext context) {
+                  return ElevatedButton(
+                    onPressed: () {
+                      unawaited(
+                        authenticateAndLoadBackupMnemonic(
+                          context: context,
+                          walletFile: activeWallet,
+                          walletPathProvider: () => '/wallets/main',
+                          mobileAuthService: bioAuth,
+                          decryptWalletFile: (_, _) async {
+                            throw StateError(
+                              'internal_secret_keystore_path:/tmp/private',
+                            );
+                          },
+                        ),
+                      );
+                    },
+                    child: const Text('OpenReauth'),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('OpenReauth'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Enter your wallet password to continue with your backup.'),
+          findsOneWidget,
+        );
+
+        final Finder passwordField = find.byKey(
+          const Key('wallet_backup_reauth_password_field'),
+        );
+        await tester.enterText(passwordField, 'any-pass');
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('wallet_backup_reauth_confirm_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Error while accessing wallet for backup'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('internal_secret_keystore_path'),
+          findsNothing,
+        );
+        expect(
+          logs.any(
+            (LogRecord r) =>
+                r.level == Level.WARNING &&
+                r.error is StateError &&
+                r.error.toString().contains('internal_secret_keystore_path'),
+          ),
+          isTrue,
+        );
       },
     );
   });

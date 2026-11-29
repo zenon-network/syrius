@@ -100,25 +100,40 @@ final class SyriusSecureCaptureManager {
     weak var originalSuperlayer: CALayer?
   }
 
+  private struct CoveredWindowEntry {
+    weak var window: UIWindow?
+  }
+
+  private let captureCoverTag = 948272
   private(set) var isEnabled = false
   private var protectedWindows: [ObjectIdentifier: ProtectedWindowEntry] = [:]
+  private var coveredWindows: [ObjectIdentifier: CoveredWindowEntry] = [:]
+  private var screenCaptureObserver: NSObjectProtocol?
 
   private init() {}
+
+  deinit {
+    stopObservingScreenCapture()
+  }
 
   func setEnabled(_ enabled: Bool, windows: [UIWindow]) {
     isEnabled = enabled
     cleanupReleasedWindows()
 
     if enabled {
+      startObservingScreenCapture()
       for window in windows {
         protect(window: window)
       }
+      updateCaptureCoverOverlays(windows: windows)
     } else {
+      stopObservingScreenCapture()
       let entries = Array(protectedWindows.values)
       protectedWindows.removeAll()
       for entry in entries {
         restore(entry: entry)
       }
+      hideCaptureCovers(windows: windows)
     }
   }
 
@@ -126,6 +141,123 @@ final class SyriusSecureCaptureManager {
     guard isEnabled, let window = window else { return }
     cleanupReleasedWindows()
     protect(window: window)
+    updateCaptureCoverOverlays(windows: connectedApplicationWindows(including: window))
+  }
+
+  private func startObservingScreenCapture() {
+    guard screenCaptureObserver == nil else { return }
+    screenCaptureObserver = NotificationCenter.default.addObserver(
+      forName: UIScreen.capturedDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.cleanupReleasedWindows()
+      let windows = self.connectedApplicationWindows(including: nil)
+      if self.isEnabled {
+        self.updateCaptureCoverOverlays(windows: windows)
+      } else {
+        self.hideCaptureCovers(windows: windows)
+      }
+    }
+  }
+
+  private func stopObservingScreenCapture() {
+    if let observer = screenCaptureObserver {
+      NotificationCenter.default.removeObserver(observer)
+      screenCaptureObserver = nil
+    }
+  }
+
+  private func connectedApplicationWindows(including extraWindow: UIWindow?) -> [UIWindow] {
+    var seen = Set<ObjectIdentifier>()
+    var windows: [UIWindow] = []
+    for scene in UIApplication.shared.connectedScenes {
+      if let windowScene = scene as? UIWindowScene {
+        for window in windowScene.windows {
+          let id = ObjectIdentifier(window)
+          if seen.insert(id).inserted {
+            windows.append(window)
+          }
+        }
+      }
+    }
+    if let extraWindow = extraWindow {
+      let id = ObjectIdentifier(extraWindow)
+      if seen.insert(id).inserted {
+        windows.append(extraWindow)
+      }
+    }
+    for entry in coveredWindows.values {
+      if let window = entry.window {
+        let id = ObjectIdentifier(window)
+        if seen.insert(id).inserted {
+          windows.append(window)
+        }
+      }
+    }
+    return windows
+  }
+
+  private func isAnyScreenCaptured(in windows: [UIWindow]) -> Bool {
+    if windows.contains(where: { $0.screen.isCaptured }) {
+      return true
+    }
+    for scene in UIApplication.shared.connectedScenes {
+      if let windowScene = scene as? UIWindowScene, windowScene.screen.isCaptured {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func updateCaptureCoverOverlays(windows: [UIWindow]) {
+    guard isEnabled, isAnyScreenCaptured(in: windows) else {
+      hideCaptureCovers(windows: windows)
+      return
+    }
+    for window in windows where isEligibleWindow(window) {
+      showCaptureCover(in: window)
+    }
+  }
+
+  private func showCaptureCover(in window: UIWindow) {
+    let id = ObjectIdentifier(window)
+    coveredWindows[id] = CoveredWindowEntry(window: window)
+    if let existing = window.viewWithTag(captureCoverTag) {
+      existing.frame = window.bounds
+      window.bringSubviewToFront(existing)
+      return
+    }
+
+    let coverView = UIView(frame: window.bounds)
+    coverView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    coverView.backgroundColor = UIColor.black
+    coverView.tag = captureCoverTag
+
+    let blurEffect = UIBlurEffect(style: .systemChromeMaterialDark)
+    let blurView = UIVisualEffectView(effect: blurEffect)
+    blurView.frame = coverView.bounds
+    blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    coverView.addSubview(blurView)
+
+    window.addSubview(coverView)
+    window.bringSubviewToFront(coverView)
+  }
+
+  private func hideCaptureCovers(windows: [UIWindow]) {
+    var seen = Set<ObjectIdentifier>()
+    for window in windows {
+      if seen.insert(ObjectIdentifier(window)).inserted {
+        window.viewWithTag(captureCoverTag)?.removeFromSuperview()
+      }
+    }
+    for entry in coveredWindows.values {
+      if let window = entry.window, seen.insert(ObjectIdentifier(window)).inserted {
+        window.viewWithTag(captureCoverTag)?.removeFromSuperview()
+      }
+    }
+    coveredWindows.removeAll()
   }
 
   private func isEligibleWindow(_ window: UIWindow) -> Bool {
@@ -224,14 +356,20 @@ final class SyriusSecureCaptureManager {
   }
 
   private func cleanupReleasedWindows() {
-    let staleIds = protectedWindows.compactMap { key, value in
+    let staleProtectedIds = protectedWindows.compactMap { key, value in
       value.window == nil ? key : nil
     }
-    for id in staleIds {
+    for id in staleProtectedIds {
       if let entry = protectedWindows.removeValue(forKey: id) {
         entry.textField.layer.removeFromSuperlayer()
         entry.textField.removeFromSuperview()
       }
+    }
+    let staleCoveredIds = coveredWindows.compactMap { key, value in
+      value.window == nil ? key : nil
+    }
+    for id in staleCoveredIds {
+      coveredWindows.removeValue(forKey: id)
     }
   }
 }

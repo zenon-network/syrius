@@ -190,6 +190,9 @@ void main() {
 
   group('DumpMnemonicScreen security hardening', () {
     tearDown(() {
+      WidgetsBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      );
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(SystemChannels.platform, null);
     });
@@ -518,5 +521,142 @@ void main() {
         await _closeBloc(tester, bloc);
       }
     });
+
+    testWidgets(
+      'preserves revealed mnemonic on AppLifecycleState.inactive on desktop '
+      'while clearing on desktop hidden/paused and on mobile inactive',
+      (WidgetTester tester) async {
+        // Desktop (isMobile == false): inactive (focus loss) keeps revealed
+        // mnemonic visible, while hidden/paused still wipes it.
+        _configureViewport(tester, const Size(1400, 950));
+        final MobilePrivacyScreenService desktopPrivacy =
+            MobilePrivacyScreenService(
+              capabilities: const RuntimePlatformCapabilities.macOS(),
+            );
+        final DumpMnemonicBloc desktopBloc = DumpMnemonicBloc(
+          walletPathProvider: () => '/tmp/wallet',
+          decryptWalletFile: (_, _) async =>
+              _FakeWalletFile(_sample24Words.join(' ')),
+        );
+
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              DumpMnemonicScreen(
+                key: const ValueKey<String>('desktop_dump_mnemonic'),
+                bloc: desktopBloc,
+                privacyScreenService: desktopPrivacy,
+                mobileAuthService: _FakeMobileAuthService(),
+                capabilities: const RuntimePlatformCapabilities.macOS(),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          await tester.enterText(find.byType(TextFormField), 'StrongPass1!');
+          await tester.pump();
+          await tester.tap(find.text('Continue'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          expect(desktopBloc.state, isA<DumpMnemonicUnlocked>());
+          expect(find.text('abandon'), findsOneWidget);
+
+          // Window focus loss (inactive) on desktop must NOT wipe the seed.
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(desktopBloc.state, isA<DumpMnemonicUnlocked>());
+          expect(find.text('abandon'), findsOneWidget);
+
+          // Returning to resumed keeps seed visible.
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+          expect(desktopBloc.state, isA<DumpMnemonicUnlocked>());
+
+          // Hidden / paused on desktop MUST still clear the revealed seed
+          // (using valid Flutter lifecycle transitions: resumed -> inactive ->
+          // hidden -> paused -> hidden -> inactive -> resumed).
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          await tester.pump();
+          expect(desktopBloc.state, isA<DumpMnemonicUnlocked>());
+
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          await tester.pump();
+          expect(desktopBloc.state, const DumpMnemonicInitial());
+
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(desktopBloc.state, const DumpMnemonicInitial());
+          expect(find.text('abandon'), findsNothing);
+        } finally {
+          await _closeBloc(tester, desktopBloc);
+        }
+
+        // Mobile (isMobile == true): inactive MUST immediately clear the seed.
+        _configureViewport(tester, const Size(390, 844));
+        final MobilePrivacyScreenService mobilePrivacy =
+            MobilePrivacyScreenService(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              applySecureCaptureProtection: ({required bool enabled}) async {},
+            );
+        final DumpMnemonicBloc mobileBloc = DumpMnemonicBloc(
+          walletPathProvider: () => '/tmp/wallet',
+          decryptWalletFile: (_, _) async =>
+              _FakeWalletFile(_sample24Words.join(' ')),
+        );
+
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              DumpMnemonicScreen(
+                key: const ValueKey<String>('mobile_dump_mnemonic'),
+                bloc: mobileBloc,
+                privacyScreenService: mobilePrivacy,
+                mobileAuthService: _FakeMobileAuthService(),
+                capabilities: const RuntimePlatformCapabilities.ios(),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          await tester.enterText(find.byType(TextFormField), 'StrongPass1!');
+          await tester.pump();
+          await tester.tap(find.text('Continue'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          expect(mobileBloc.state, isA<DumpMnemonicUnlocked>());
+          expect(find.text('abandon'), findsOneWidget);
+
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(mobileBloc.state, const DumpMnemonicInitial());
+          expect(find.text('abandon'), findsNothing);
+        } finally {
+          await _closeBloc(tester, mobileBloc);
+        }
+      },
+    );
   });
 }

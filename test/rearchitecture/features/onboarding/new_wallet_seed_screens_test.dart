@@ -202,6 +202,62 @@ void main() {
     );
 
     testWidgets(
+      'invokes onVerified at most once even if Continue is tapped after '
+      'verification',
+      (WidgetTester tester) async {
+        _configureViewport(tester, const Size(390, 844));
+        int verifiedCalls = 0;
+
+        await tester.pumpWidget(
+          _buildTestApp(
+            NewWalletConfirmSeedScreen(
+              _sample12Words,
+              randomIndexes: const <int>[0, 3, 7],
+              onVerified: () => verifiedCalls += 1,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        for (final MapEntry<int, String> entry in const <int, String>{
+          0: 'alpha',
+          3: 'delta',
+          7: 'hotel',
+        }.entries) {
+          final Finder pill = find.byKey(
+            Key('confirm_seed_pill_${entry.key}_${entry.value}'),
+          );
+          await tester.ensureVisible(pill);
+          await tester.tap(pill);
+          await tester.pump();
+        }
+
+        final Finder verifyButton = find.byKey(
+          const Key('confirm_seed_verify_button'),
+        );
+        await tester.ensureVisible(verifyButton);
+        await tester.tap(verifyButton);
+        await tester.pump();
+
+        expect(verifiedCalls, 1);
+
+        final Finder continueButton = find.byKey(
+          const Key('confirm_seed_continue_button'),
+        );
+        expect(continueButton, findsOneWidget);
+        expect(
+          tester.widget<OnboardingButton>(continueButton).onPressed,
+          isNull,
+        );
+
+        await tester.tap(continueButton, warnIfMissed: false);
+        await tester.pump();
+
+        expect(verifiedCalls, 1);
+      },
+    );
+
+    testWidgets(
       'fits 375x667 compact viewport with zero overflow and primary CTA above '
       'Back',
       (WidgetTester tester) async {

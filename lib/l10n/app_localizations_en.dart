@@ -1115,10 +1115,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Enter your wallet password to enable biometric unlock';
 
   @override
-  String get enterPasswordToRevealRecoveryPhrase =>
-      'Enter your wallet password to continue with your backup.';
-
-  @override
   String get enterPublicKey => 'Enter public key';
 
   @override
@@ -1140,6 +1136,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get enterValidDomainWithoutProtocol =>
       'Enter a valid domain without protocol (e.g. example.com)';
+
+  @override
+  String get enterWalletPasswordToContinueBackup =>
+      'Enter your wallet password to continue with your backup.';
 
   @override
   String get enterWalletPasswordToDumpMnemonic =>
@@ -1808,6 +1808,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String looksLikeContactButIsNot(Object name) {
     return 'Looks like $name, but is not';
   }
+
+  @override
+  String get mainWallet => 'Main';
 
   @override
   String get makeAnotherDonation => 'Make another donation';

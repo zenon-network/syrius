@@ -63,6 +63,7 @@ T? _tryReadBloc<T extends Object>(BuildContext context) {
 /// ensuring the active [kWalletPath] is represented when set.
 Future<List<WalletFileEntry>> loadMobileWalletEntries({
   Future<List<WalletFileEntry>> Function()? listWalletFiles,
+  String fallbackDisplayName = '',
 }) async {
   List<WalletFileEntry> entries;
   try {
@@ -91,7 +92,7 @@ Future<List<WalletFileEntry>> loadMobileWalletEntries({
           fileName: fileName.isNotEmpty ? fileName : currentPath,
           displayName: displayName.isNotEmpty
               ? displayName
-              : (fileName.isNotEmpty ? fileName : 'Main'),
+              : (fileName.isNotEmpty ? fileName : fallbackDisplayName),
           baseAddress: kDefaultAddressList
               .whereType<String>()
               .where((String a) => a.isNotEmpty)
@@ -107,7 +108,13 @@ Future<List<WalletFileEntry>> loadMobileWalletEntries({
 
 /// Formats a [WalletFileEntry]'s display label cleanly for compact mobile UI,
 /// shortening raw Zenon addresses used as default keystore filenames.
-String formatMobileWalletDisplayName(WalletFileEntry entry) {
+String formatMobileWalletDisplayName(
+  WalletFileEntry entry, {
+  String fallbackDisplayName = '',
+}) {
+  if (entry.displayName.isEmpty) {
+    return fallbackDisplayName;
+  }
   if (entry.baseAddress != null &&
       entry.displayName == entry.baseAddress &&
       entry.displayName.length >= 14) {
@@ -159,6 +166,7 @@ Future<void> showMobileWalletSwitcherSheet({
 }) async {
   final List<WalletFileEntry> wallets = await loadMobileWalletEntries(
     listWalletFiles: listWalletFiles,
+    fallbackDisplayName: context.l10n.mainWallet,
   );
   if (!context.mounted) {
     return;
@@ -319,6 +327,7 @@ class MobileWalletTab extends StatelessWidget {
         .toList(growable: false);
     final List<WalletFileEntry> wallets = await loadMobileWalletEntries(
       listWalletFiles: listWalletFiles,
+      fallbackDisplayName: context.l10n.mainWallet,
     );
     if (!context.mounted) {
       return;
@@ -1364,7 +1373,10 @@ class _MobileWalletSwitcherSheet extends StatelessWidget {
     WalletFileEntry entry,
   ) {
     final bool isActive = WalletUtils.isSameWalletPath(entry.path, kWalletPath);
-    final String title = formatMobileWalletDisplayName(entry);
+    final String title = formatMobileWalletDisplayName(
+      entry,
+      fallbackDisplayName: context.l10n.mainWallet,
+    );
     final String? subtitle =
         entry.baseAddress != null &&
             entry.baseAddress!.isNotEmpty &&

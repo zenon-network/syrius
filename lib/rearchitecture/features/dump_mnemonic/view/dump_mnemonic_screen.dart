@@ -97,6 +97,9 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.inactive:
+        if (_caps.isMobile) {
+          _clearRevealedSeedOnBackground();
+        }
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
       case AppLifecycleState.detached:

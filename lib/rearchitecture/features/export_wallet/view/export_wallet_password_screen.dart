@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_svg/svg.dart';
+import 'package:logging/logging.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/bloc/export_wallet_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
@@ -62,6 +63,8 @@ class _View extends StatefulWidget {
 }
 
 class _ViewState extends State<_View> {
+  static final Logger _logger = Logger('ExportWalletPasswordScreen');
+
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _confirmPasswordController =
       TextEditingController();
@@ -84,7 +87,18 @@ class _ViewState extends State<_View> {
               final FutureOr<void> Function()? onExportSuccess =
                   widget._onExportSuccess;
               if (onExportSuccess != null) {
-                unawaited(Future<void>.sync(onExportSuccess));
+                unawaited(
+                  Future<void>.sync(onExportSuccess).catchError((
+                    Object error,
+                    StackTrace stackTrace,
+                  ) {
+                    _logger.warning(
+                      'onExportSuccess callback failed',
+                      error,
+                      stackTrace,
+                    );
+                  }),
+                );
               }
               NavigationUtils.popRepeated(context, 2);
             }

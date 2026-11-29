@@ -1972,12 +1972,6 @@ abstract class AppLocalizations {
   /// **'Enter your wallet password to enable biometric unlock'**
   String get enterPasswordToEnableBiometrics;
 
-  /// No description provided for @enterPasswordToRevealRecoveryPhrase.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter your wallet password to continue with your backup.'**
-  String get enterPasswordToRevealRecoveryPhrase;
-
   /// No description provided for @enterPublicKey.
   ///
   /// In en, this message translates to:
@@ -2019,6 +2013,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter a valid domain without protocol (e.g. example.com)'**
   String get enterValidDomainWithoutProtocol;
+
+  /// No description provided for @enterWalletPasswordToContinueBackup.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your wallet password to continue with your backup.'**
+  String get enterWalletPasswordToContinueBackup;
 
   /// No description provided for @enterWalletPasswordToDumpMnemonic.
   ///
@@ -3159,6 +3159,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Looks like {name}, but is not'**
   String looksLikeContactButIsNot(Object name);
+
+  /// No description provided for @mainWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Main'**
+  String get mainWallet;
 
   /// No description provided for @makeAnotherDonation.
   ///

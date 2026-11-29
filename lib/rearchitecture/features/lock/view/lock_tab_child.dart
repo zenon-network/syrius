@@ -109,7 +109,9 @@ class _ViewState extends State<_View> {
     unawaited(_loadBiometricAvailability());
   }
 
-  Future<List<WalletFileEntry>> _discoverWallets() async {
+  Future<List<WalletFileEntry>> _discoverWallets({
+    String fallbackWalletName = '',
+  }) async {
     List<WalletFileEntry> discovered;
     try {
       final Future<List<WalletFileEntry>> Function() lister =
@@ -137,7 +139,7 @@ class _ViewState extends State<_View> {
             fileName: fileName.isNotEmpty ? fileName : currentPath,
             displayName: displayName.isNotEmpty
                 ? displayName
-                : (fileName.isNotEmpty ? fileName : 'Main'),
+                : (fileName.isNotEmpty ? fileName : fallbackWalletName),
             baseAddress: kWalletInitCompleted ? kSelectedAddress : null,
             isHardwareWallet: false,
           );
@@ -276,7 +278,10 @@ class _ViewState extends State<_View> {
     return '$prefix…$suffix';
   }
 
-  String _formatWalletTitle(WalletFileEntry entry) {
+  String _formatWalletTitle(BuildContext context, WalletFileEntry entry) {
+    if (entry.displayName.isEmpty) {
+      return context.l10n.mainWallet;
+    }
     if (entry.baseAddress != null &&
         entry.displayName == entry.baseAddress &&
         entry.displayName.length >= 14) {
@@ -285,10 +290,10 @@ class _ViewState extends State<_View> {
     return entry.displayName;
   }
 
-  String _currentWalletLabel() {
+  String _currentWalletLabel(BuildContext context) {
     final WalletFileEntry? active = _activeWalletEntry();
     if (active != null) {
-      return _formatWalletTitle(active);
+      return _formatWalletTitle(context, active);
     }
     final String? path = _effectiveActiveWalletPath();
     if (path != null && path.isNotEmpty) {
@@ -296,9 +301,12 @@ class _ViewState extends State<_View> {
       if (base.startsWith('z1') && base.length >= 30) {
         return _formatShortAddress(base);
       }
-      return base.isNotEmpty ? base : p.basename(path);
+      final String fileName = p.basename(path);
+      return base.isNotEmpty
+          ? base
+          : (fileName.isNotEmpty ? fileName : context.l10n.mainWallet);
     }
-    return 'Main';
+    return context.l10n.mainWallet;
   }
 
   String _currentWalletShortAddress() {
@@ -321,7 +329,9 @@ class _ViewState extends State<_View> {
     BuildContext context, {
     required bool isCompact,
   }) async {
-    final List<WalletFileEntry> wallets = await _discoverWallets();
+    final List<WalletFileEntry> wallets = await _discoverWallets(
+      fallbackWalletName: context.l10n.mainWallet,
+    );
     if (!context.mounted) {
       return;
     }
@@ -700,7 +710,7 @@ class _ViewState extends State<_View> {
     WalletUnlockState state, {
     required bool isCompact,
   }) {
-    final String walletLabel = _currentWalletLabel();
+    final String walletLabel = _currentWalletLabel(context);
     final String shortAddr = _currentWalletShortAddress();
     final bool isHardwareWallet =
         _activeWalletEntry()?.isHardwareWallet ?? false;
@@ -957,7 +967,10 @@ class _LockWalletPickerContent extends StatelessWidget {
     return '$prefix…$suffix';
   }
 
-  String _displayTitle(WalletFileEntry entry) {
+  String _displayTitle(BuildContext context, WalletFileEntry entry) {
+    if (entry.displayName.isEmpty) {
+      return context.l10n.mainWallet;
+    }
     if (entry.baseAddress != null &&
         entry.displayName == entry.baseAddress &&
         entry.displayName.length >= 14) {
@@ -1097,7 +1110,7 @@ class _LockWalletPickerContent extends StatelessWidget {
         size: 20,
       ),
       title: Text(
-        _displayTitle(entry),
+        _displayTitle(context, entry),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(

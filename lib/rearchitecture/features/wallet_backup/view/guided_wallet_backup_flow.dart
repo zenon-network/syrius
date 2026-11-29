@@ -212,13 +212,26 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
   late final WalletBackupSecurityHooks _securityHooks =
       widget._securityHooks ?? WalletBackupSecurityHooks.fromPrivacyService();
 
+  static const Duration _kBiometricResumeGracePeriod = Duration(
+    milliseconds: 600,
+  );
+
   List<String>? _revealedSeedWords;
   bool _isAuthenticating = false;
+  bool _backgroundedDuringReauth = false;
   bool _clearedByLifecycle = false;
   bool _screenshotWarningVisible = false;
   bool _captureProtectionActive = false;
   int _lifecycleGeneration = 0;
+  Completer<bool>? _resumeWaiter;
+  Timer? _resumeWaitTimer;
   StreamSubscription<void>? _screenshotSubscription;
+
+  static bool _isBackgroundedState(AppLifecycleState? state) {
+    return state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+  }
 
   @override
   void initState() {
@@ -229,6 +242,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _completeResumeWaiter(resumed: false);
     _wipeRevealedSeedWordsSync();
     unawaited(_screenshotSubscription?.cancel());
     if (_captureProtectionActive) {
@@ -240,13 +254,68 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.detached) {
+    if (state == AppLifecycleState.resumed) {
+      _completeResumeWaiter(resumed: true);
+      return;
+    }
+    if (_isBackgroundedState(state)) {
+      if (_isAuthenticating) {
+        _backgroundedDuringReauth = true;
+      }
+      _completeResumeWaiter(resumed: false);
+    }
+    if (state == AppLifecycleState.inactive || _isBackgroundedState(state)) {
       _lifecycleGeneration += 1;
       _clearSensitiveRevealOnLifecycle();
     }
+  }
+
+  void _completeResumeWaiter({required bool resumed}) {
+    _resumeWaitTimer?.cancel();
+    _resumeWaitTimer = null;
+    final Completer<bool>? waiter = _resumeWaiter;
+    _resumeWaiter = null;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete(resumed);
+    }
+  }
+
+  Future<bool> _waitForResumeAfterInactive() {
+    final AppLifecycleState? currentState =
+        WidgetsBinding.instance.lifecycleState;
+    if (currentState == AppLifecycleState.resumed) {
+      return Future<bool>.value(true);
+    }
+    if (_isBackgroundedState(currentState) || _backgroundedDuringReauth) {
+      return Future<bool>.value(false);
+    }
+    _completeResumeWaiter(resumed: false);
+    final Completer<bool> completer = Completer<bool>();
+    _resumeWaiter = completer;
+    _resumeWaitTimer = Timer(_kBiometricResumeGracePeriod, () {
+      _completeResumeWaiter(
+        resumed:
+            mounted &&
+            !_backgroundedDuringReauth &&
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+      );
+    });
+    return completer.future;
+  }
+
+  void _abortRevealDueToLifecycle() {
+    _completeResumeWaiter(resumed: false);
+    _wipeRevealedSeedWordsSync();
+    _disableProtectionAndListeners();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _isAuthenticating = false;
+      _clearedByLifecycle = true;
+      _screenshotWarningVisible = false;
+      _stage = _BackupStage.reveal;
+    });
   }
 
   void _wipeRevealedSeedWordsSync() {
@@ -336,6 +405,9 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     if (_isAuthenticating) {
       return;
     }
+    _backgroundedDuringReauth = _isBackgroundedState(
+      WidgetsBinding.instance.lifecycleState,
+    );
     setState(() => _isAuthenticating = true);
     try {
       final String? mnemonic = await _runFreshReauth(context);
@@ -355,22 +427,38 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
         setState(() => _isAuthenticating = false);
         return;
       }
-      // Capture generation after fresh re-auth completes so Face ID's own
-      // system sheet inactive transition does not abort reveal, while any
-      // subsequent backgrounding during capture-protection setup does.
+      final AppLifecycleState? lifecycleState =
+          WidgetsBinding.instance.lifecycleState;
+      if (_backgroundedDuringReauth || _isBackgroundedState(lifecycleState)) {
+        _abortRevealDueToLifecycle();
+        return;
+      }
+      if (lifecycleState == AppLifecycleState.inactive) {
+        final bool resumed = await _waitForResumeAfterInactive();
+        if (!mounted) {
+          return;
+        }
+        if (!resumed ||
+            _backgroundedDuringReauth ||
+            _isBackgroundedState(WidgetsBinding.instance.lifecycleState) ||
+            WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.inactive) {
+          _abortRevealDueToLifecycle();
+          return;
+        }
+      }
+      // Capture generation after fresh re-auth completes and foreground state
+      // is confirmed so any subsequent backgrounding during capture-protection
+      // setup aborts reveal without displaying plaintext.
       final int generation = _lifecycleGeneration;
       await _enableProtectionAndListeners(generation);
-      if (!mounted || _lifecycleGeneration != generation) {
-        _wipeRevealedSeedWordsSync();
-        _disableProtectionAndListeners();
-        if (mounted) {
-          setState(() {
-            _isAuthenticating = false;
-            _clearedByLifecycle = true;
-            _screenshotWarningVisible = false;
-            _stage = _BackupStage.reveal;
-          });
-        }
+      if (!mounted ||
+          _lifecycleGeneration != generation ||
+          _backgroundedDuringReauth ||
+          _isBackgroundedState(WidgetsBinding.instance.lifecycleState) ||
+          WidgetsBinding.instance.lifecycleState ==
+              AppLifecycleState.inactive) {
+        _abortRevealDueToLifecycle();
         return;
       }
       setState(() {

@@ -10,6 +10,8 @@ import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+final Logger _logger = Logger('WalletBackupReauth');
+
 /// Decrypts the wallet file at [walletPath] using [password] to verify fresh
 /// credentials before revealing or exporting sensitive seed material.
 typedef WalletBackupDecryptor =
@@ -63,7 +65,7 @@ Future<String?> authenticateAndLoadBackupMnemonic({
       try {
         await decrypted.close();
       } on Object catch (error, stackTrace) {
-        Logger('WalletBackupReauth').log(
+        _logger.log(
           Level.WARNING,
           'Failed to close temporary decrypted wallet file',
           error,
@@ -108,7 +110,13 @@ Future<String?> authenticateAndLoadBackupMnemonic({
             initialNotice =
                 context.l10n.biometricCredentialsInvalidatedEnterPassword;
           }
-        } on Object {
+        } on Object catch (error, stackTrace) {
+          _logger.log(
+            Level.WARNING,
+            'Failed to verify wallet backup after biometric auth',
+            error,
+            stackTrace,
+          );
           unawaited(HapticFeedback.heavyImpact());
           if (context.mounted) {
             initialNotice = context.l10n.biometricAuthenticationFailed;
@@ -221,12 +229,18 @@ class _WalletBackupPasswordDialogState
           _errorText = context.l10n.incorrectPassword;
         });
       }
-    } on Object catch (error) {
+    } on Object catch (error, stackTrace) {
+      _logger.log(
+        Level.WARNING,
+        'Failed to verify wallet password for backup',
+        error,
+        stackTrace,
+      );
       unawaited(HapticFeedback.heavyImpact());
       if (mounted) {
         setState(() {
           _isVerifying = false;
-          _errorText = error.toString();
+          _errorText = context.l10n.errorAccessingWalletForBackup;
         });
       }
     }
@@ -287,9 +301,19 @@ class _WalletBackupPasswordDialogState
         case BiometricAuthCancelled():
           setState(() => _isVerifying = false);
       }
-    } on Object {
+    } on Object catch (error, stackTrace) {
+      _logger.log(
+        Level.WARNING,
+        'Failed during biometric retry for wallet backup',
+        error,
+        stackTrace,
+      );
+      unawaited(HapticFeedback.heavyImpact());
       if (mounted) {
-        setState(() => _isVerifying = false);
+        setState(() {
+          _isVerifying = false;
+          _errorText = context.l10n.errorAccessingWalletForBackup;
+        });
       }
     }
   }
@@ -321,7 +345,7 @@ class _WalletBackupPasswordDialogState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Text(
-                context.l10n.enterPasswordToRevealRecoveryPhrase,
+                context.l10n.enterWalletPasswordToContinueBackup,
                 style: TextStyle(
                   fontSize: 12.5,
                   color: tokens.textSecondary,

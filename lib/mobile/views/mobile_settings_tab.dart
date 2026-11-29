@@ -161,12 +161,18 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     active ??= _wallets.isNotEmpty ? _wallets.first : null;
     final String activeName;
     if (active != null) {
-      activeName = formatMobileWalletDisplayName(active);
+      activeName = formatMobileWalletDisplayName(
+        active,
+        fallbackDisplayName: context.l10n.mainWallet,
+      );
     } else if (kWalletPath != null && kWalletPath!.isNotEmpty) {
       final String base = p.basenameWithoutExtension(kWalletPath!);
-      activeName = base.isNotEmpty ? base : p.basename(kWalletPath!);
+      final String fileName = p.basename(kWalletPath!);
+      activeName = base.isNotEmpty
+          ? base
+          : (fileName.isNotEmpty ? fileName : context.l10n.mainWallet);
     } else {
-      activeName = 'Main';
+      activeName = context.l10n.mainWallet;
     }
     final int count = _wallets.isNotEmpty
         ? _wallets.length

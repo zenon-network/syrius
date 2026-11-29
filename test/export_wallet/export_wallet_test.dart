@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
@@ -274,6 +277,88 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(exportedSeeds.value, <String>['test seed phrase']);
+      },
+    );
+
+    testWidgets(
+      'logs errors thrown by onExportSuccess via ExportWalletPasswordScreen '
+      'logger',
+      (WidgetTester tester) async {
+        final List<LogRecord> logs = <LogRecord>[];
+        final StreamSubscription<LogRecord> logSub = Logger(
+          'ExportWalletPasswordScreen',
+        ).onRecord.listen(logs.add);
+        addTearDown(logSub.cancel);
+
+        final ExportWalletBloc bloc = ExportWalletBloc(
+          pickSavePath: ({required String suggestedName}) async =>
+              '/tmp/backup.json',
+          saveKeyStore:
+              ({
+                required String seed,
+                required String password,
+                required String filePath,
+              }) async {},
+          addNotification: (_) async {},
+        );
+        addTearDown(bloc.close);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) {
+                  return ElevatedButton(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => ExportWalletPasswordScreen(
+                            'test seed phrase',
+                            backupWalletFlow: true,
+                            bloc: bloc,
+                            onExportSuccess: () async {
+                              throw StateError('backup store write failed');
+                            },
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Open'),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+
+        final Finder textFields = find.byType(TextFormField);
+        await tester.enterText(textFields.at(0), 'StrongPass1!');
+        await tester.enterText(textFields.at(1), 'StrongPass1!');
+        await tester.pump();
+
+        final Finder exportButtonFinder = find.byWidgetPredicate(
+          (Widget widget) =>
+              widget is OnboardingButton && widget.text == 'Export',
+        );
+        await tester.tap(exportButtonFinder);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          logs.any(
+            (LogRecord r) =>
+                r.level == Level.WARNING &&
+                r.error is StateError &&
+                r.error.toString().contains('backup store write failed'),
+          ),
+          isTrue,
+        );
       },
     );
   });

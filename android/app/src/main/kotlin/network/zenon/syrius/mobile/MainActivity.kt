@@ -21,6 +21,8 @@ class MainActivity : FlutterFragmentActivity() {
     private var secureCaptureProtected: Boolean = false
     private val clipboardHandler = Handler(Looper.getMainLooper())
     private var pendingClipboardClear: Runnable? = null
+    private var pendingClipboardClearHash: ByteArray? = null
+    private var pendingClipboardClearDeadlineMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,9 +30,20 @@ class MainActivity : FlutterFragmentActivity() {
         updateSecureWindowFlag()
     }
 
+    override fun onResume() {
+        super.onResume()
+        recheckPendingClipboardClear()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            recheckPendingClipboardClear()
+        }
+    }
+
     override fun onDestroy() {
-        pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
-        pendingClipboardClear = null
+        clearPendingClipboardState()
         super.onDestroy()
     }
 
@@ -103,30 +116,74 @@ class MainActivity : FlutterFragmentActivity() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(clipData)
 
+        val ttlMs = ttlSeconds.toLong() * 1000L
+        pendingClipboardClearHash = sha256(text)
+        pendingClipboardClearDeadlineMs = System.currentTimeMillis() + ttlMs
+        schedulePendingClipboardClear(ttlMs)
+    }
+
+    private fun schedulePendingClipboardClear(delayMs: Long) {
         pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
-        val expectedDigest = sha256(text)
         val clearRunnable = Runnable {
-            try {
-                val currentText = clipboard.primaryClip
-                    ?.takeIf { it.itemCount > 0 }
-                    ?.getItemAt(0)
-                    ?.text
-                    ?.toString()
-                if (currentText != null && sha256(currentText).contentEquals(expectedDigest)) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        clipboard.clearPrimaryClip()
-                    } else {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
-                    }
-                }
-            } catch (_: Exception) {
-                // Best-effort auto-clear; Android 10+ may restrict background clipboard reads.
-            } finally {
-                pendingClipboardClear = null
-            }
+            pendingClipboardClear = null
+            attemptPendingClipboardClear()
         }
         pendingClipboardClear = clearRunnable
-        clipboardHandler.postDelayed(clearRunnable, ttlSeconds.toLong() * 1000L)
+        clipboardHandler.postDelayed(clearRunnable, delayMs.coerceAtLeast(0L))
+    }
+
+    private fun recheckPendingClipboardClear() {
+        if (pendingClipboardClearHash == null) {
+            return
+        }
+        val remainingMs = pendingClipboardClearDeadlineMs - System.currentTimeMillis()
+        if (remainingMs <= 0L) {
+            pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
+            pendingClipboardClear = null
+            attemptPendingClipboardClear()
+        } else {
+            schedulePendingClipboardClear(remainingMs)
+        }
+    }
+
+    private fun attemptPendingClipboardClear() {
+        val expectedDigest = pendingClipboardClearHash ?: return
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        try {
+            val primaryClip = clipboard.primaryClip
+            if (primaryClip == null || primaryClip.itemCount == 0) {
+                // Android 10+ may return null/empty primaryClip while unfocused;
+                // keep the pending hash & deadline so onResume/onWindowFocusChanged
+                // re-checks once the activity returns to the foreground.
+                if (hasWindowFocus()) {
+                    clearPendingClipboardState()
+                }
+                return
+            }
+            val currentText = primaryClip.getItemAt(0)?.text?.toString()
+            if (currentText != null && sha256(currentText).contentEquals(expectedDigest)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    clipboard.clearPrimaryClip()
+                } else {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+                clearPendingClipboardState()
+            } else if (hasWindowFocus()) {
+                clearPendingClipboardState()
+            }
+        } catch (_: Exception) {
+            // Keep pending state when unfocused so foreground resume retries.
+            if (hasWindowFocus()) {
+                clearPendingClipboardState()
+            }
+        }
+    }
+
+    private fun clearPendingClipboardState() {
+        pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
+        pendingClipboardClear = null
+        pendingClipboardClearHash = null
+        pendingClipboardClearDeadlineMs = 0L
     }
 
     private fun sha256(input: String): ByteArray {

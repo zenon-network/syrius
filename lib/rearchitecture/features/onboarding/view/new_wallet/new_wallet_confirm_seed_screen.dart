@@ -73,6 +73,7 @@ class _ViewState extends State<_View> {
   final Map<int, List<String>> _choicesByIndex = <int, List<String>>{};
   bool _hasError = false;
   bool _isSeedVerified = false;
+  bool _verifiedCallbackDispatched = false;
 
   @override
   void initState() {
@@ -116,7 +117,19 @@ class _ViewState extends State<_View> {
     }
   }
 
+  void _dispatchOnVerifiedOnce() {
+    final VoidCallback? onVerified = widget._onVerified;
+    if (onVerified == null || _verifiedCallbackDispatched) {
+      return;
+    }
+    _verifiedCallbackDispatched = true;
+    onVerified();
+  }
+
   void _checkSeed() {
+    if (_isSeedVerified) {
+      return;
+    }
     bool allMatch = true;
     for (final int idx in _randomIndexes) {
       if (_selectedWords[idx] != widget._seedWords[idx]) {
@@ -142,7 +155,7 @@ class _ViewState extends State<_View> {
       _hasError = false;
       _isSeedVerified = true;
     });
-    widget._onVerified?.call();
+    _dispatchOnVerifiedOnce();
   }
 
   @override
@@ -306,19 +319,23 @@ class _ViewState extends State<_View> {
 
   Widget _buildPrimaryButton(BuildContext context) {
     if (_isSeedVerified) {
+      final bool alreadyDispatched =
+          widget._onVerified != null && _verifiedCallbackDispatched;
       return OnboardingButton(
+        key: const Key('confirm_seed_continue_button'),
         text: context.l10n.continueText,
-        onPressed: () {
-          final VoidCallback? onVerified = widget._onVerified;
-          if (onVerified != null) {
-            onVerified();
-            return;
-          }
-          NavigationUtils.push(
-            context,
-            NewWalletPasswordScreen(widget._seedWords),
-          );
-        },
+        onPressed: alreadyDispatched
+            ? null
+            : () {
+                if (widget._onVerified != null) {
+                  _dispatchOnVerifiedOnce();
+                  return;
+                }
+                NavigationUtils.push(
+                  context,
+                  NewWalletPasswordScreen(widget._seedWords),
+                );
+              },
       );
     }
     return OnboardingButton(
