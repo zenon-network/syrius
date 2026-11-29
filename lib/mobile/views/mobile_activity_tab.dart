@@ -261,13 +261,13 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        Flexible(
+                        Expanded(
                           child: Text(
                             context.l10n.activity,
                             maxLines: 1,
@@ -280,46 +280,50 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                           ),
                         ),
                         const SizedBox(width: 10),
-                        Expanded(
-                          child: Align(
-                            alignment: Alignment.centerRight,
-                            child: SyriusPillButton(
-                              label: _addressScopeLabel(context),
-                              compact: true,
-                              trailingIcon: Icons.keyboard_arrow_down_rounded,
-                              onPressed: () => _toggleAddressScope(context),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 180),
+                          child: SyriusPillButton(
+                            key: const Key(
+                              'mobile_activity_address_scope_button',
                             ),
+                            label: _addressScopeLabel(context),
+                            compact: true,
+                            trailingIcon: Icons.keyboard_arrow_down_rounded,
+                            onPressed: () => _toggleAddressScope(context),
                           ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 10),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: SyriusSegmentedControl<_MobileActivityFilter>(
-                        compact: true,
-                        selected: _filter,
-                        onChanged: (_MobileActivityFilter next) {
-                          setState(() => _filter = next);
-                        },
-                        options: <SyriusSegmentOption<_MobileActivityFilter>>[
-                          SyriusSegmentOption<_MobileActivityFilter>(
-                            value: _MobileActivityFilter.all,
-                            label: context.l10n.all,
-                          ),
-                          SyriusSegmentOption<_MobileActivityFilter>(
-                            value: _MobileActivityFilter.received,
-                            label: context.l10n.received,
-                          ),
-                          SyriusSegmentOption<_MobileActivityFilter>(
-                            value: _MobileActivityFilter.sent,
-                            label: context.l10n.sent,
-                          ),
-                          SyriusSegmentOption<_MobileActivityFilter>(
-                            value: _MobileActivityFilter.pending,
-                            label: context.l10n.pending,
-                          ),
-                        ],
+                    Center(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SyriusSegmentedControl<_MobileActivityFilter>(
+                          key: const Key('mobile_activity_filter_control'),
+                          compact: true,
+                          selected: _filter,
+                          onChanged: (_MobileActivityFilter next) {
+                            setState(() => _filter = next);
+                          },
+                          options: <SyriusSegmentOption<_MobileActivityFilter>>[
+                            SyriusSegmentOption<_MobileActivityFilter>(
+                              value: _MobileActivityFilter.all,
+                              label: context.l10n.all,
+                            ),
+                            SyriusSegmentOption<_MobileActivityFilter>(
+                              value: _MobileActivityFilter.received,
+                              label: context.l10n.received,
+                            ),
+                            SyriusSegmentOption<_MobileActivityFilter>(
+                              value: _MobileActivityFilter.sent,
+                              label: context.l10n.sent,
+                            ),
+                            SyriusSegmentOption<_MobileActivityFilter>(
+                              value: _MobileActivityFilter.pending,
+                              label: context.l10n.pending,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],

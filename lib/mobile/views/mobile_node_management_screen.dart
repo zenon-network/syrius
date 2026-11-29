@@ -231,8 +231,10 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            Flexible(
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 220),
                               child: SyriusStatusBadge(
+                                key: const Key('mobile_node_status_badge'),
                                 label: state.isDisconnected
                                     ? context.l10n.disconnectedFromNode
                                     : context.l10n.connected,
