@@ -1,4 +1,5 @@
 export 'account_block_utils.dart';
+export 'address_lookalike_utils.dart';
 export 'address_utils.dart';
 export 'app_colors.dart';
 export 'app_theme.dart';

@@ -17,9 +17,14 @@ final Logger _logger = Logger('WalletBackupReauth');
 typedef WalletBackupDecryptor =
     Future<WalletFile> Function(String walletPath, String password);
 
-/// Enforces fresh user authentication (OS biometrics when enabled, or wallet
-/// password verification against the encrypted keystore) before loading the
-/// software wallet's mnemonic phrase.
+/// Enforces fresh user authentication (OS biometrics when [allowBiometrics] is
+/// `true` and enabled, or wallet password verification against the encrypted
+/// keystore) before loading the software wallet's mnemonic phrase.
+///
+/// When [allowBiometrics] is `false` (for example repeat recovery-phrase
+/// reveals or Seed Vault exports after the wallet has already been marked
+/// backed up), biometric prompts and biometric retry buttons are skipped so the
+/// wallet password is always required.
 ///
 /// Preserves the `locked_wallet_blocks_sensitive_ops` invariant: returns `null`
 /// immediately if no unlocked software wallet is active (`walletFile == null`,
@@ -30,6 +35,7 @@ Future<String?> authenticateAndLoadBackupMnemonic({
   String? Function()? walletPathProvider,
   MobileAuthService? mobileAuthService,
   WalletBackupDecryptor? decryptWalletFile,
+  bool allowBiometrics = true,
 }) async {
   final WalletFile? activeWallet = walletFile ?? kWalletFile;
   if (activeWallet == null ||
@@ -76,17 +82,19 @@ Future<String?> authenticateAndLoadBackupMnemonic({
   }
 
   bool biometricEnabled = false;
-  try {
-    biometricEnabled = await authService.isBiometricUnlockEnabled();
-  } on Object {
-    biometricEnabled = false;
-  }
-  if (!context.mounted) {
-    return null;
+  if (allowBiometrics) {
+    try {
+      biometricEnabled = await authService.isBiometricUnlockEnabled();
+    } on Object {
+      biometricEnabled = false;
+    }
+    if (!context.mounted) {
+      return null;
+    }
   }
 
   String? initialNotice;
-  bool allowBiometricRetry = biometricEnabled;
+  bool allowBiometricRetry = allowBiometrics && biometricEnabled;
 
   if (biometricEnabled) {
     final BiometricAuthResult bioResult = await authService
@@ -160,6 +168,7 @@ Future<bool> authenticateWalletBackup({
   String? Function()? walletPathProvider,
   MobileAuthService? mobileAuthService,
   WalletBackupDecryptor? decryptWalletFile,
+  bool allowBiometrics = true,
 }) async {
   final String? mnemonic = await authenticateAndLoadBackupMnemonic(
     context: context,
@@ -167,6 +176,7 @@ Future<bool> authenticateWalletBackup({
     walletPathProvider: walletPathProvider,
     mobileAuthService: mobileAuthService,
     decryptWalletFile: decryptWalletFile,
+    allowBiometrics: allowBiometrics,
   );
   return mnemonic != null && mnemonic.isNotEmpty;
 }
@@ -216,7 +226,9 @@ class _WalletBackupPasswordDialogState
     });
     try {
       final String mnemonic = await widget._verifyAndReadMnemonic(password);
-      _passwordController.clear();
+      if (mounted) {
+        _passwordController.clear();
+      }
       unawaited(HapticFeedback.selectionClick());
       if (mounted) {
         Navigator.of(context).pop(mnemonic);
@@ -268,7 +280,9 @@ class _WalletBackupPasswordDialogState
             final String mnemonic = await widget._verifyAndReadMnemonic(
               password,
             );
-            _passwordController.clear();
+            if (mounted) {
+              _passwordController.clear();
+            }
             unawaited(HapticFeedback.selectionClick());
             if (mounted) {
               Navigator.of(context).pop(mnemonic);

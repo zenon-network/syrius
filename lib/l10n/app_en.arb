@@ -398,6 +398,7 @@
   "connected": "Connected",
   "connecting": "Connecting...",
   "connectingToCommunityNode": "Connecting to a Zenon community node...",
+  "connectsToCommunityNodeByDefault": "By default, Syrius connects to a public community node (my.hc1node.com, node.zenonhub.io, or node.atsocy.com), which can see your IP address and derived addresses. You can switch nodes anytime in Settings → Node Management.",
   "connectionCouldNotBeEstablished": "Connection could not be established to {node}",
   "@connectionCouldNotBeEstablished": {
     "placeholders": {
@@ -428,6 +429,7 @@
   "copyImage": "Copy image",
   "copyPaymentLink": "Copy payment link",
   "copyPaymentRequest": "Copy payment request",
+  "couldNotEnableScreenProtection": "Unable to enable screen capture protection. Recovery phrase will not be shown.",
   "couldNotReconnectToNode": "Could not reconnect to {node}",
   "@couldNotReconnectToNode": {
     "placeholders": {
@@ -436,6 +438,7 @@
       }
     }
   },
+  "couldNotSaveBackupStatus": "Could not save your backup status. Please try again.",
   "couldNotSend": "Couldn't send {amount} {symbol} to {recipient}",
   "countOfTotal": "{count} of {total}",
   "@countOfTotal": {
@@ -1794,6 +1797,7 @@
   "seedVault": "Seed Vault",
   "seedVaultBackupExplanation": "A Seed Vault is an encrypted file for backing up your Seed. The Seed is encrypted with a Seed Vault Key and cannot be accessed without it. Make sure you backup your Seed Vault in multiple offline locations (e.g. USB, external HDD) and do not lose your Seed Vault Key. If you lose the Seed Vault file or you don't remember the Seed Vault Key you lose access to your funds.",
   "seedVaultExported": "Seed Vault successfully exported",
+  "seedVaultExportedStoreSafely": "Your encrypted Seed Vault has been exported. Keep the file and its key stored safely offline.",
   "seedVaultExportedToPath": "The Seed Vault was successfully exported to {path}",
   "@seedVaultExportedToPath": {
     "placeholders": {
@@ -2414,6 +2418,7 @@
   "walletNameCannotBeEmpty": "Wallet name cannot be empty",
   "walletNameInvalidCharacters": "Wallet name contains invalid characters",
   "walletNotAutoLocked": "Your wallet will not be auto-locked while the swap is in progress.",
+  "walletNotIncludedInCloudBackups": "Your wallet is not included in iCloud or phone backups. You will be reminded to back up your recovery phrase before holding funds.",
   "walletNotUnlocked": "Wallet is not unlocked.",
   "walletOptions": "Wallet Options",
   "walletPathNotRegularFile": "Selected wallet path is not a regular file",

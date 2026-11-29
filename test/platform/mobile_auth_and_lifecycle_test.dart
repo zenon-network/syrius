@@ -26,6 +26,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _InMemoryCredentialStore implements SecureCredentialStore {
@@ -586,16 +587,168 @@ void main() {
         ),
         isFalse,
       );
+      // Desktop's `0` ("On close") and negative / null values clamp to the
+      // mobile default (2 min) so mobile never silently disables auto-lock.
       expect(
         shouldAutoLockOnAppResume(
           backgroundedAt: backgrounded,
-          resumedAt: backgrounded.add(const Duration(minutes: 10)),
+          resumedAt: backgrounded.add(const Duration(seconds: 119)),
           autoLockMinutes: 0,
           isWalletLocked: false,
           hasActiveIncomingSwaps: false,
         ),
         isFalse,
       );
+      expect(
+        shouldAutoLockOnAppResume(
+          backgroundedAt: backgrounded,
+          resumedAt: backgrounded.add(
+            const Duration(
+              minutes: kMobileAutoLockWalletDefaultIntervalMinutes,
+            ),
+          ),
+          autoLockMinutes: 0,
+          isWalletLocked: false,
+          hasActiveIncomingSwaps: false,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldAutoLockOnAppResume(
+          backgroundedAt: backgrounded,
+          resumedAt: backgrounded.add(const Duration(minutes: 10)),
+          autoLockMinutes: -5,
+          isWalletLocked: false,
+          hasActiveIncomingSwaps: false,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldAutoLockOnAppResume(
+          backgroundedAt: backgrounded,
+          resumedAt: backgrounded.add(const Duration(minutes: 10)),
+          autoLockMinutes: null,
+          isWalletLocked: false,
+          hasActiveIncomingSwaps: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('effectiveMobileAutoLockMinutes clamps null, zero, and negative '
+        'values to mobile default while preserving positive intervals', () {
+      expect(
+        effectiveMobileAutoLockMinutes(null),
+        kMobileAutoLockWalletDefaultIntervalMinutes,
+      );
+      expect(
+        effectiveMobileAutoLockMinutes(0),
+        kMobileAutoLockWalletDefaultIntervalMinutes,
+      );
+      expect(
+        effectiveMobileAutoLockMinutes(-10),
+        kMobileAutoLockWalletDefaultIntervalMinutes,
+      );
+      expect(effectiveMobileAutoLockMinutes(1), 1);
+      expect(effectiveMobileAutoLockMinutes(15), 15);
+    });
+
+    test('isAllowedIncomingDeepLinkUri restricts mobile to wc: scheme and '
+        'preserves desktop syrius:// deep links', () {
+      final Uri wcUri = Uri.parse(
+        'wc:00e46b692d07958b353272276a61342694093334@2'
+        '?relay-protocol=irn&symKey=abcdef',
+      );
+      final Uri transferUri = Uri.parse(
+        'syrius://transfer?address=z1qxemdeddedxt0kenxxxxxxxxxxxxxxxxh9amk0'
+        '&amount=10&zts=znn',
+      );
+      final Uri stakeUri = Uri.parse('syrius://stake?amount=10&duration=6');
+      final Uri delegateUri = Uri.parse('syrius://delegate?pillar=TestPillar');
+      final Uri fuseUri = Uri.parse(
+        'syrius://fuse?address=z1qxemdeddedxt0kenxxxxxxxxxxxxxxxxh9amk0'
+        '&amount=10',
+      );
+      final Uri wrappedWcUri = Uri.parse(
+        'syrius://wc?uri=${Uri.encodeComponent(wcUri.toString())}',
+      );
+
+      for (final PlatformCapabilities mobileCaps
+          in const <PlatformCapabilities>[
+            RuntimePlatformCapabilities.ios(),
+            RuntimePlatformCapabilities.android(),
+          ]) {
+        expect(
+          isAllowedIncomingDeepLinkUri(wcUri, capabilities: mobileCaps),
+          isTrue,
+        );
+        expect(
+          isAllowedIncomingDeepLinkUri(transferUri, capabilities: mobileCaps),
+          isFalse,
+        );
+        expect(
+          isAllowedIncomingDeepLinkUri(stakeUri, capabilities: mobileCaps),
+          isFalse,
+        );
+        expect(
+          isAllowedIncomingDeepLinkUri(delegateUri, capabilities: mobileCaps),
+          isFalse,
+        );
+        expect(
+          isAllowedIncomingDeepLinkUri(fuseUri, capabilities: mobileCaps),
+          isFalse,
+        );
+        expect(
+          isAllowedIncomingDeepLinkUri(wrappedWcUri, capabilities: mobileCaps),
+          isFalse,
+        );
+      }
+
+      const PlatformCapabilities desktopCaps =
+          RuntimePlatformCapabilities.macOS();
+      expect(
+        isAllowedIncomingDeepLinkUri(wcUri, capabilities: desktopCaps),
+        isTrue,
+      );
+      expect(
+        isAllowedIncomingDeepLinkUri(transferUri, capabilities: desktopCaps),
+        isTrue,
+      );
+      expect(
+        isAllowedIncomingDeepLinkUri(stakeUri, capabilities: desktopCaps),
+        isTrue,
+      );
+      expect(
+        isAllowedIncomingDeepLinkUri(delegateUri, capabilities: desktopCaps),
+        isTrue,
+      );
+      expect(
+        isAllowedIncomingDeepLinkUri(fuseUri, capabilities: desktopCaps),
+        isTrue,
+      );
+    });
+
+    test('mobile manifests register only wc URL scheme and disable Flutter '
+        'auto deep-linking on Android', () {
+      final String androidManifest = File(
+        'android/app/src/main/AndroidManifest.xml',
+      ).readAsStringSync();
+      expect(androidManifest, contains('android:scheme="wc"'));
+      expect(androidManifest, isNot(contains('android:scheme="syrius"')));
+      expect(
+        androidManifest,
+        contains('android:name="flutter_deeplinking_enabled"'),
+      );
+      expect(androidManifest, contains('android:value="false"'));
+
+      final String infoPlist = File('ios/Runner/Info.plist').readAsStringSync();
+      final RegExpMatch? urlSchemesMatch = RegExp(
+        r'<key>CFBundleURLSchemes</key>\s*<array>([\s\S]*?)</array>',
+      ).firstMatch(infoPlist);
+      expect(urlSchemesMatch, isNotNull);
+      final String schemesBlock = urlSchemesMatch!.group(1)!;
+      expect(schemesBlock, contains('<string>wc</string>'));
+      expect(schemesBlock, isNot(contains('<string>syrius</string>')));
     });
 
     test('shouldShowPrivacyCurtainForLifecycle obscures only on mobile '

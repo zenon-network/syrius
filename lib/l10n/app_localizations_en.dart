@@ -710,6 +710,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Connecting to a Zenon community node...';
 
   @override
+  String get connectsToCommunityNodeByDefault =>
+      'By default, Syrius connects to a public community node (my.hc1node.com, node.zenonhub.io, or node.atsocy.com), which can see your IP address and derived addresses. You can switch nodes anytime in Settings → Node Management.';
+
+  @override
   String connectionCouldNotBeEstablished(String node) {
     return 'Connection could not be established to $node';
   }
@@ -753,9 +757,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get copyPaymentRequest => 'Copy payment request';
 
   @override
+  String get couldNotEnableScreenProtection =>
+      'Unable to enable screen capture protection. Recovery phrase will not be shown.';
+
+  @override
   String couldNotReconnectToNode(String node) {
     return 'Could not reconnect to $node';
   }
+
+  @override
+  String get couldNotSaveBackupStatus =>
+      'Could not save your backup status. Please try again.';
 
   @override
   String couldNotSend(Object amount, Object recipient, Object symbol) {
@@ -3463,6 +3475,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get seedVaultExported => 'Seed Vault successfully exported';
 
   @override
+  String get seedVaultExportedStoreSafely =>
+      'Your encrypted Seed Vault has been exported. Keep the file and its key stored safely offline.';
+
+  @override
   String seedVaultExportedToPath(String path) {
     return 'The Seed Vault was successfully exported to $path';
   }
@@ -4662,6 +4678,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get walletNotAutoLocked =>
       'Your wallet will not be auto-locked while the swap is in progress.';
+
+  @override
+  String get walletNotIncludedInCloudBackups =>
+      'Your wallet is not included in iCloud or phone backups. You will be reminded to back up your recovery phrase before holding funds.';
 
   @override
   String get walletNotUnlocked => 'Wallet is not unlocked.';

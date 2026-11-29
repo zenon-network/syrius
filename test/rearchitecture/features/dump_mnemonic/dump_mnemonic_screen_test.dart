@@ -131,6 +131,22 @@ Future<void> _closeBloc(WidgetTester tester, BlocBase<dynamic> bloc) async {
   }
 }
 
+class _DelayedBiometricAuthService extends _FakeMobileAuthService {
+  _DelayedBiometricAuthService(this._pendingResult) {
+    biometricEnabled = true;
+  }
+
+  final Future<BiometricAuthResult> _pendingResult;
+
+  @override
+  Future<BiometricAuthResult> authenticateAndRetrievePassword({
+    required String localizedReason,
+  }) {
+    authCalls += 1;
+    return _pendingResult;
+  }
+}
+
 void main() {
   group('DumpMnemonicBloc clear behavior', () {
     test(
@@ -343,8 +359,8 @@ void main() {
     );
 
     testWidgets(
-      'allows biometric authentication on mobile when enabled and triggers '
-      'haptic feedback on success and error',
+      'allows biometric authentication on mobile before initial backup and '
+      'triggers haptic feedback on success and error',
       (WidgetTester tester) async {
         _configureViewport(tester, const Size(390, 844));
         final List<Object?> haptics = <Object?>[];
@@ -384,6 +400,7 @@ void main() {
                 privacyScreenService: privacyService,
                 mobileAuthService: authService,
                 capabilities: const RuntimePlatformCapabilities.ios(),
+                allowBiometrics: true,
               ),
             ),
           );
@@ -453,6 +470,7 @@ void main() {
                 privacyScreenService: privacyService,
                 mobileAuthService: authService,
                 capabilities: const RuntimePlatformCapabilities.ios(),
+                allowBiometrics: true,
               ),
             ),
           );
@@ -521,6 +539,118 @@ void main() {
         await _closeBloc(tester, bloc);
       }
     });
+
+    testWidgets(
+      'hides biometric bypass on mobile when wallet is already backed up and '
+      'requires wallet password for repeat reveal',
+      (WidgetTester tester) async {
+        _configureViewport(tester, const Size(390, 844));
+        final _FakeMobileAuthService authService = _FakeMobileAuthService()
+          ..biometricEnabled = true;
+        final MobilePrivacyScreenService privacyService =
+            MobilePrivacyScreenService(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              applySecureCaptureProtection: ({required bool enabled}) async {},
+            );
+        final DumpMnemonicBloc bloc = DumpMnemonicBloc(
+          walletPathProvider: () => '/tmp/backed_up_wallet',
+          decryptWalletFile: (_, _) async =>
+              _FakeWalletFile(_sample24Words.join(' ')),
+        );
+
+        try {
+          // Default (no unbacked record -> backed up) must hide biometrics.
+          await tester.pumpWidget(
+            _buildTestApp(
+              DumpMnemonicScreen(
+                bloc: bloc,
+                privacyScreenService: privacyService,
+                mobileAuthService: authService,
+                capabilities: const RuntimePlatformCapabilities.ios(),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(
+            find.byKey(const Key('dump_mnemonic_biometric_button')),
+            findsNothing,
+          );
+          expect(authService.authCalls, 0);
+        } finally {
+          await _closeBloc(tester, bloc);
+        }
+      },
+    );
+
+    testWidgets(
+      'ignores biometric success when app is inactive on mobile so seed is '
+      'never submitted while not resumed',
+      (WidgetTester tester) async {
+        _configureViewport(tester, const Size(390, 844));
+        final Completer<BiometricAuthResult> bioCompleter =
+            Completer<BiometricAuthResult>();
+        final _FakeMobileAuthService authService = _DelayedBiometricAuthService(
+          bioCompleter.future,
+        );
+        final MobilePrivacyScreenService privacyService =
+            MobilePrivacyScreenService(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              applySecureCaptureProtection: ({required bool enabled}) async {},
+            );
+        final DumpMnemonicBloc bloc = DumpMnemonicBloc(
+          walletPathProvider: () => '/tmp/unbacked_wallet',
+          decryptWalletFile: (_, _) async =>
+              _FakeWalletFile(_sample24Words.join(' ')),
+        );
+
+        try {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpWidget(
+            _buildTestApp(
+              DumpMnemonicScreen(
+                bloc: bloc,
+                privacyScreenService: privacyService,
+                mobileAuthService: authService,
+                capabilities: const RuntimePlatformCapabilities.ios(),
+                allowBiometrics: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          final Finder bioButton = find.byKey(
+            const Key('dump_mnemonic_biometric_button'),
+          );
+          expect(bioButton, findsOneWidget);
+
+          await tester.tap(bioButton);
+          await tester.pump();
+
+          // App transitions to inactive (app switcher) before biometric
+          // retrieval finishes and does NOT return to resumed.
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          await tester.pump();
+
+          bioCompleter.complete(
+            const BiometricAuthSuccess('BiometricSecret1!'),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          expect(bloc.state, const DumpMnemonicInitial());
+          expect(find.text('abandon'), findsNothing);
+        } finally {
+          await _closeBloc(tester, bloc);
+        }
+      },
+    );
 
     testWidgets(
       'preserves revealed mnemonic on AppLifecycleState.inactive on desktop '

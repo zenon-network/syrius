@@ -16,6 +16,16 @@ import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+class _FailingRestoreSharedPrefsService extends SharedPrefsService {
+  @override
+  Future<void> checkIfBoxIsOpen() async {}
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    throw StateError('restore write failure');
+  }
+}
+
 void main() {
   group('SplashBloc', () {
     late List<String> callLog;
@@ -216,6 +226,7 @@ void main() {
         deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
         closeAndDeleteWalletFile: () async =>
             callLog.add('closeAndDeleteWalletFile'),
+        getWalletPath: () => walletPath,
       ),
       act: (SplashBloc bloc) => bloc.add(
         SplashStarted(
@@ -315,6 +326,75 @@ void main() {
       );
 
       expect(initCalls, 1);
+    });
+
+    test('resetWallet keeps an unbacked Wallet A marked unbacked when '
+        'deleteWeb3Cache throws before deleting wallet files', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'splash_web3_fail_preserve_unbacked_',
+      );
+      final SharedPrefsService? previousPrefs = sharedPrefsService;
+      final String? previousWalletPath = kWalletPath;
+      Hive.init(tempDir.path);
+      addTearDown(() async {
+        await Hive.close();
+        sharedPrefsService = previousPrefs;
+        kWalletPath = previousWalletPath;
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      sharedPrefsService = await SharedPrefsService.getInstance();
+      final String walletAPath = path.join(tempDir.path, 'wallet_a');
+      File(walletAPath).writeAsStringSync('{}');
+      final WalletBackupStore backupStore = WalletBackupStore();
+      await backupStore.markCreatedUnbacked(walletPath: walletAPath);
+      kWalletPath = walletAPath;
+
+      final SplashBloc bloc = SplashBloc(
+        setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
+        clearLastNotification: () async => callLog.add('clearLastNotification'),
+        stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
+        clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        deleteWeb3Cache: () => Future<void>.error(StateError('wc reset hung')),
+        deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
+        closeAndDeleteWalletFile: () async =>
+            callLog.add('closeAndDeleteWalletFile'),
+        discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+        getWalletPath: () => kWalletPath,
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(
+        SplashStarted(
+          flow: SplashFlow.resetWallet,
+          initApp: () async => callLog.add('initApp'),
+        ),
+      );
+
+      await expectLater(
+        bloc.stream,
+        emitsInOrder(<Matcher>[
+          isA<SplashInProgress>(),
+          isA<SplashFailure>()
+              .having(
+                (SplashFailure s) => s.failedWhileClearing,
+                'failedWhileClearing',
+                isTrue,
+              )
+              .having(
+                (SplashFailure s) => s.error.toString(),
+                'error',
+                contains('wc reset hung'),
+              ),
+        ]),
+      );
+
+      expect(callLog, isNot(contains('deleteKeyStoreBox')));
+      expect(callLog, isNot(contains('closeAndDeleteWalletFile')));
+      expect(File(walletAPath).existsSync(), isTrue);
+      expect(backupStore.read(walletPath: walletAPath)?.isBackedUp, isFalse);
     });
 
     test('resetWallet waits for in-flight walletFile.access before deleting '
@@ -500,6 +580,12 @@ void main() {
           kSelectedNodeKey,
           'wss://node.zenonhub.io:35998',
         );
+        final Box<dynamic> labelsBox = await Hive.openBox<dynamic>(
+          kAddressLabelsBox,
+        );
+        await labelsBox.put(baseA, 'Wallet A Primary');
+        await labelsBox.put(baseB, 'Wallet B Primary');
+        await labelsBox.put(secondaryB, 'Wallet B Savings');
 
         kWalletPath = walletAPath;
         kWalletFile = null;
@@ -579,6 +665,94 @@ void main() {
           ),
           secondaryB,
         );
+        final Box<dynamic> restoredLabelsBox = await Hive.openBox<dynamic>(
+          kAddressLabelsBox,
+        );
+        expect(restoredLabelsBox.get(baseA), isNull);
+        expect(restoredLabelsBox.get(baseB), 'Wallet B Primary');
+        expect(restoredLabelsBox.get(secondaryB), 'Wallet B Savings');
+      },
+    );
+
+    test(
+      'resetWallet emits SplashFailure when restoring surviving wallet '
+      'preferences fails instead of completing reset with lost records',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'splash_reset_restore_failure_',
+        );
+        final SharedPrefsService? previousPrefs = sharedPrefsService;
+        final String? previousWalletPath = kWalletPath;
+        Hive.init(tempDir.path);
+        addTearDown(() async {
+          await Hive.close();
+          sharedPrefsService = previousPrefs;
+          kWalletPath = previousWalletPath;
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final SharedPrefsService realPrefs =
+            (await SharedPrefsService.getInstance())!;
+        final String walletAPath = path.join(tempDir.path, 'wallet_a');
+        final String walletBPath = path.join(tempDir.path, 'wallet_b');
+        File(walletAPath).writeAsStringSync('{}');
+        File(walletBPath).writeAsStringSync('{}');
+
+        await WalletBackupStore(
+          prefsService: realPrefs,
+        ).markCreatedUnbacked(walletPath: walletAPath);
+        await WalletBackupStore(
+          prefsService: realPrefs,
+        ).markCreatedUnbacked(walletPath: walletBPath);
+
+        // Inject a SharedPrefsService whose put() fails during restore.
+        sharedPrefsService = _FailingRestoreSharedPrefsService();
+        kWalletPath = walletAPath;
+
+        bool deletedWalletFile = false;
+        final SplashBloc bloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          deleteWeb3Cache: () async {},
+          deleteHtlcDatabase: () async {},
+          deleteLegacyHtlcBoxes: () async {},
+          clearBiometricCredential: () async {},
+          closeAndDeleteWalletFile: () async {
+            deletedWalletFile = true;
+          },
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+          getSelectedNode: () => null,
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(<Matcher>[
+            isA<SplashInProgress>(),
+            isA<SplashFailure>()
+                .having(
+                  (SplashFailure s) => s.failedWhileClearing,
+                  'failedWhileClearing',
+                  isTrue,
+                )
+                .having(
+                  (SplashFailure s) => s.error.toString(),
+                  'error',
+                  contains('restore write failure'),
+                ),
+          ]),
+        );
+        expect(deletedWalletFile, isFalse);
       },
     );
 

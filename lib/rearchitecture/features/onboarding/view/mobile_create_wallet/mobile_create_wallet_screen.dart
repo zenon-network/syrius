@@ -229,9 +229,18 @@ class _ViewState extends State<_View> {
     try {
       final String? walletPath = resolveWalletFilePath(walletFile);
       if (walletPath != null) {
-        await widget._backupStatusWriter.markCreatedUnbacked(
-          walletPath: walletPath,
-        );
+        try {
+          await widget._backupStatusWriter.markCreatedUnbacked(
+            walletPath: walletPath,
+          );
+        } on Object catch (error, stackTrace) {
+          Logger('MobileCreateWalletScreen').log(
+            Level.WARNING,
+            'markCreatedUnbacked failed during mobile onboarding',
+            error,
+            stackTrace,
+          );
+        }
       }
 
       if (_biometricAvailable &&
@@ -367,6 +376,8 @@ class _ViewState extends State<_View> {
                               ],
                               const SizedBox(height: 12),
                               _buildAdvancedPhraseSection(context, tokens),
+                              const SizedBox(height: 12),
+                              _buildSecurityDisclosures(context, tokens),
                               if (_creationError != null) ...<Widget>[
                                 const SizedBox(height: 14),
                                 _buildErrorBanner(
@@ -685,6 +696,64 @@ class _ViewState extends State<_View> {
           ],
         ],
       ),
+    );
+  }
+
+  Widget _buildSecurityDisclosures(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    return Container(
+      key: const Key('mobile_create_disclosures_card'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: tokens.surfaceSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: tokens.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _buildDisclosureRow(
+            tokens,
+            icon: Icons.cloud_off_outlined,
+            text: context.l10n.walletNotIncludedInCloudBackups,
+          ),
+          const SizedBox(height: 8),
+          _buildDisclosureRow(
+            tokens,
+            icon: Icons.hub_outlined,
+            text: context.l10n.connectsToCommunityNodeByDefault,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDisclosureRow(
+    SyriusThemeTokens tokens, {
+    required IconData icon,
+    required String text,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Icon(icon, size: 15, color: tokens.textMuted),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.35,
+              color: tokens.textSecondary,
+            ),
+          ),
+        ),
+      ],
     );
   }
 

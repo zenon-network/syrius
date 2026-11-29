@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile_qr_parser.dart';
@@ -24,6 +25,7 @@ class MobileSendScreen extends StatefulWidget {
     this.initialRecipient,
     this.initialTokenStandard,
     this.initialAmount,
+    @visibleForTesting this.scanQr,
     super.key,
   });
 
@@ -39,6 +41,10 @@ class MobileSendScreen extends StatefulWidget {
   /// Optional pre-filled atomic amount from a payment request QR.
   final BigInt? initialAmount;
 
+  /// Optional QR scanner hook for widget tests.
+  @visibleForTesting
+  final Future<MobileQrScanResult?> Function(BuildContext context)? scanQr;
+
   @override
   State<MobileSendScreen> createState() => _MobileSendScreenState();
 }
@@ -51,6 +57,8 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
   String? _pendingQrTokenStandard;
   BigInt? _pendingQrAmount;
   String? _qrTokenError;
+  String? _dismissedLookalikeAddress;
+  bool _hasPoppedOnSuccess = false;
   bool _hasResolvedInitialQr = false;
   bool _hasShownInitialQrSnackBar = false;
 
@@ -171,6 +179,44 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     }
   }
 
+  T? _tryReadProvider<T extends Object>(
+    BuildContext context, {
+    bool listen = false,
+  }) {
+    try {
+      return Provider.of<T>(context, listen: listen);
+    } on Object {
+      return null;
+    }
+  }
+
+  LookalikeAddressMatch? _resolveActiveLookalike(
+    BuildContext context,
+    String recipient, {
+    bool listen = true,
+  }) {
+    final String trimmed = recipient.trim();
+    if (trimmed.isEmpty || _dismissedLookalikeAddress == trimmed) {
+      return null;
+    }
+    final AppUiPreferencesNotifier? uiPrefs =
+        _tryReadProvider<AppUiPreferencesNotifier>(context, listen: listen);
+    final LatestTransactionsBloc? txBloc =
+        _tryReadProvider<LatestTransactionsBloc>(context, listen: listen) ??
+        (sl.isRegistered<LatestTransactionsBloc>()
+            ? sl<LatestTransactionsBloc>()
+            : null);
+    return detectLookalikeAddress(
+      candidate: trimmed,
+      ownAddresses: kDefaultAddressList,
+      contacts: uiPrefs?.contacts ?? const <String, String>{},
+      recentRecipients:
+          uiPrefs?.recentRecipientAddresses(limit: 50) ?? const <String>[],
+      transactionHistory: txBloc?.state.data ?? const <AccountBlock>[],
+      addressLabels: kAddressLabelMap,
+    );
+  }
+
   Future<void> _pasteRecipient() async {
     final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
     final String? text = data?.text?.trim();
@@ -178,17 +224,19 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
       return;
     }
     setState(() {
+      _dismissedLookalikeAddress = null;
       _recipientController.text = text;
     });
   }
 
   Future<void> _scanRecipientQr(BuildContext context) async {
-    final MobileQrScanResult? result = await Navigator.of(context)
-        .push<MobileQrScanResult>(
-          MaterialPageRoute<MobileQrScanResult>(
-            builder: (_) => const MobileQrScannerScreen(),
-          ),
-        );
+    final MobileQrScanResult? result = widget.scanQr != null
+        ? await widget.scanQr!(context)
+        : await Navigator.of(context).push<MobileQrScanResult>(
+            MaterialPageRoute<MobileQrScanResult>(
+              builder: (_) => const MobileQrScannerScreen(),
+            ),
+          );
     if (!context.mounted || result == null) {
       return;
     }
@@ -209,12 +257,15 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
             _qrTokenError = null;
             _pendingQrTokenStandard = null;
             _pendingQrAmount = null;
+            _dismissedLookalikeAddress = null;
             _recipientController.text = result.address;
             _selectedToken = token;
             if (result.amount != null && result.amount! > BigInt.zero) {
               _amountController.text = result.amount!.addDecimals(
                 token.decimals,
               );
+            } else {
+              _amountController.clear();
             }
           });
         case MobileQrTokenUnknown(:final String tokenStandard):
@@ -224,6 +275,11 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
           unawaited(HapticFeedback.heavyImpact());
           setState(() {
             _qrTokenError = message;
+            _pendingQrTokenStandard = tokenStandard;
+            _pendingQrAmount = result.amount;
+            _dismissedLookalikeAddress = null;
+            _recipientController.text = result.address;
+            _amountController.clear();
           });
           ScaffoldMessenger.maybeOf(
             context,
@@ -235,8 +291,10 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
   Future<void> _confirmAndSend(
     BuildContext context,
     Token token,
-    BigInt availableBalance,
-  ) async {
+    BigInt availableBalance, {
+    required bool selectedTokenAvailable,
+    required String? effectiveTokenError,
+  }) async {
     final String recipient = _recipientController.text.trim();
     final String amountText = _amountController.text.trim();
     final String? recipientError = InputValidators.checkAddress(
@@ -250,9 +308,16 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
       BigInt.zero,
       l10n: context.l10n,
     );
-    if (recipientError != null ||
+    final LookalikeAddressMatch? lookalike = _resolveActiveLookalike(
+      context,
+      recipient,
+      listen: false,
+    );
+    if (!selectedTokenAvailable ||
+        recipientError != null ||
         amountError != null ||
-        _qrTokenError != null) {
+        effectiveTokenError != null ||
+        lookalike != null) {
       return;
     }
 
@@ -332,7 +397,13 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
               }
               _amountController.clear();
               _recipientController.clear();
-              if (Navigator.of(context).canPop()) {
+              _dismissedLookalikeAddress = null;
+              final ModalRoute<dynamic>? currentRoute = ModalRoute.of(context);
+              if (!_hasPoppedOnSuccess &&
+                  currentRoute != null &&
+                  currentRoute.isCurrent &&
+                  Navigator.of(context).canPop()) {
+                _hasPoppedOnSuccess = true;
                 Navigator.of(context).pop(true);
               }
             } else if (state.status == SendTransactionStatus.failure &&
@@ -373,21 +444,46 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                     final List<Token> availableTokens = _tokensForAccount(
                       accountInfo,
                     );
-                    final Token selectedToken = availableTokens.firstWhere(
+                    final bool selectedTokenAvailable = availableTokens.any(
                       (Token t) =>
                           t.tokenStandard == _selectedToken.tokenStandard,
-                      orElse: () => availableTokens.first,
                     );
-                    final BigInt availableBalance =
-                        accountInfo?.getBalance(selectedToken.tokenStandard) ??
-                        BigInt.zero;
+                    final Token selectedToken = selectedTokenAvailable
+                        ? availableTokens.firstWhere(
+                            (Token t) =>
+                                t.tokenStandard == _selectedToken.tokenStandard,
+                          )
+                        : _selectedToken;
+                    final bool awaitingQrToken =
+                        _isAwaitingInitialBalanceResolution(balanceState);
+                    final String? unavailableSelectedTokenError =
+                        !selectedTokenAvailable &&
+                            !awaitingQrToken &&
+                            accountInfo != null
+                        ? context.l10n.tokenNotAvailableInAccount(
+                            _selectedToken.tokenStandard.toString(),
+                          )
+                        : null;
+                    final String? effectiveTokenError =
+                        _qrTokenError ?? unavailableSelectedTokenError;
+                    final BigInt availableBalance = selectedTokenAvailable
+                        ? (accountInfo?.getBalance(
+                                selectedToken.tokenStandard,
+                              ) ??
+                              BigInt.zero)
+                        : BigInt.zero;
 
-                    final String? recipientError =
-                        _recipientController.text.isNotEmpty
+                    final String trimmedRecipient = _recipientController.text
+                        .trim();
+                    final String? recipientError = trimmedRecipient.isNotEmpty
                         ? InputValidators.checkAddress(
-                            _recipientController.text.trim(),
+                            trimmedRecipient,
                             l10n: context.l10n,
                           )
+                        : null;
+                    final LookalikeAddressMatch? activeLookalike =
+                        recipientError == null
+                        ? _resolveActiveLookalike(context, trimmedRecipient)
                         : null;
                     final String? amountError =
                         _amountController.text.isNotEmpty
@@ -399,14 +495,14 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                             l10n: context.l10n,
                           )
                         : null;
-                    final bool awaitingQrToken =
-                        _isAwaitingInitialBalanceResolution(balanceState);
                     final bool canSubmit =
                         !isSending &&
                         !awaitingQrToken &&
-                        _qrTokenError == null &&
+                        selectedTokenAvailable &&
+                        effectiveTokenError == null &&
+                        activeLookalike == null &&
                         _selectedSender.isNotEmpty &&
-                        _recipientController.text.trim().isNotEmpty &&
+                        trimmedRecipient.isNotEmpty &&
                         _amountController.text.trim().isNotEmpty &&
                         recipientError == null &&
                         amountError == null;
@@ -423,8 +519,11 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
-                            if (_qrTokenError != null) ...<Widget>[
-                              _buildQrTokenErrorBanner(tokens, _qrTokenError!),
+                            if (effectiveTokenError != null) ...<Widget>[
+                              _buildQrTokenErrorBanner(
+                                tokens,
+                                effectiveTokenError,
+                              ),
                               const SizedBox(height: 14),
                             ],
                             _buildSenderSelector(
@@ -440,13 +539,24 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                               availableTokens,
                               selectedToken,
                               availableBalance,
+                              selectedTokenAvailable: selectedTokenAvailable,
                             ),
                             const SizedBox(height: 16),
                             _buildRecipientField(
                               context,
                               tokens,
                               recipientError,
+                              hasLookalikeWarning: activeLookalike != null,
                             ),
+                            if (activeLookalike != null) ...<Widget>[
+                              const SizedBox(height: 12),
+                              _buildLookalikeWarning(
+                                context,
+                                tokens,
+                                activeLookalike,
+                                trimmedRecipient,
+                              ),
+                            ],
                             const SizedBox(height: 16),
                             _buildAmountField(
                               context,
@@ -469,6 +579,10 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                                         context,
                                         selectedToken,
                                         availableBalance,
+                                        selectedTokenAvailable:
+                                            selectedTokenAvailable,
+                                        effectiveTokenError:
+                                            effectiveTokenError,
                                       ),
                                     )
                                   : null,
@@ -515,7 +629,14 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     String? hintText,
     String? errorText,
     Widget? suffixIcon,
+    bool highlightWarning = false,
   }) {
+    final Color enabledBorderColor = highlightWarning
+        ? tokens.warning
+        : tokens.border;
+    final Color focusedBorderColor = highlightWarning
+        ? tokens.warning
+        : tokens.borderStrong;
     return InputDecoration(
       filled: true,
       fillColor: tokens.surfaceElevated,
@@ -526,11 +647,11 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: tokens.border),
+        borderSide: BorderSide(color: enabledBorderColor),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: tokens.borderStrong),
+        borderSide: BorderSide(color: focusedBorderColor),
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
@@ -599,8 +720,9 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     SyriusThemeTokens tokens,
     List<Token> availableTokens,
     Token selectedToken,
-    BigInt availableBalance,
-  ) {
+    BigInt availableBalance, {
+    required bool selectedTokenAvailable,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -629,8 +751,20 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         ),
         const SizedBox(height: 6),
         DropdownButtonFormField<TokenStandard>(
-          key: ValueKey<TokenStandard>(selectedToken.tokenStandard),
-          initialValue: selectedToken.tokenStandard,
+          key: ValueKey<String>(
+            '${selectedToken.tokenStandard}_$selectedTokenAvailable',
+          ),
+          initialValue: selectedTokenAvailable
+              ? selectedToken.tokenStandard
+              : null,
+          hint: !selectedTokenAvailable
+              ? Text(
+                  '${selectedToken.symbol} (${selectedToken.name})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: tokens.error, fontSize: 13.5),
+                )
+              : null,
           isExpanded: true,
           dropdownColor: tokens.surfaceElevated,
           decoration: _fieldDecoration(tokens),
@@ -681,8 +815,9 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
   Widget _buildRecipientField(
     BuildContext context,
     SyriusThemeTokens tokens,
-    String? errorText,
-  ) {
+    String? errorText, {
+    required bool hasLookalikeWarning,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -695,11 +830,14 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
           key: const Key('mobile_send_recipient_field'),
           controller: _recipientController,
           style: tokens.monoStyle(color: tokens.textPrimary),
-          onChanged: (_) => setState(() {}),
+          onChanged: (_) => setState(() {
+            _dismissedLookalikeAddress = null;
+          }),
           decoration: _fieldDecoration(
             tokens,
             hintText: context.l10n.enterAddress,
             errorText: errorText,
+            highlightWarning: hasLookalikeWarning,
             suffixIcon: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
@@ -717,6 +855,142 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                     icon: const Icon(Icons.qr_code_scanner_rounded, size: 19),
                   ),
               ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLookalikeWarning(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    LookalikeAddressMatch match,
+    String typed,
+  ) {
+    return Container(
+      key: const Key('mobile_send_lookalike_warning'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.warningSurface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.warningBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.warning_amber_rounded,
+                  size: 18,
+                  color: tokens.warning,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  context.l10n.looksLikeContactButIsNot(match.label),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            context.l10n.sameFirstAndLastDifferentMiddle,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.35,
+              color: tokens.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _buildLookalikeAddressLine(
+            tokens,
+            label: match.label,
+            address: match.address,
+            middleColor: tokens.textPrimary,
+          ),
+          const SizedBox(height: 6),
+          _buildLookalikeAddressLine(
+            tokens,
+            label: context.l10n.typed,
+            address: typed,
+            middleColor: tokens.warning,
+            boldMiddle: true,
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              SyriusPillButton(
+                key: const Key('mobile_send_use_trusted_address_button'),
+                label: context.l10n.useName(match.label),
+                compact: true,
+                onPressed: () => setState(() {
+                  _recipientController.text = match.address;
+                  _dismissedLookalikeAddress = null;
+                }),
+              ),
+              SyriusGhostButton(
+                key: const Key('mobile_send_dismiss_lookalike_button'),
+                label: context.l10n.sendToTypedAddressAnyway,
+                onPressed: () => setState(() {
+                  _dismissedLookalikeAddress = typed;
+                }),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLookalikeAddressLine(
+    SyriusThemeTokens tokens, {
+    required String label,
+    required String address,
+    required Color middleColor,
+    bool boldMiddle = false,
+  }) {
+    final TextStyle dimStyle = tokens.monoStyle(
+      fontSize: 11.5,
+      color: tokens.textMuted,
+    );
+    final TextStyle midStyle = tokens.monoStyle(
+      fontSize: 11.5,
+      color: middleColor,
+      fontWeight: boldMiddle ? FontWeight.w600 : FontWeight.w500,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: tokens.textMuted,
+          ),
+        ),
+        const SizedBox(height: 2),
+        SelectableText.rich(
+          TextSpan(
+            children: buildDiffHighlightedAddressSpans(
+              address: address,
+              dimStyle: dimStyle,
+              middleStyle: midStyle,
             ),
           ),
         ),

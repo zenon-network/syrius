@@ -5,6 +5,8 @@ import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 
 /// Storage key prefix for per-wallet backup status records in
 /// [SharedPrefsService].
@@ -136,20 +138,101 @@ class WalletBackupStore {
     this._prefsService,
     String? Function()? walletPathProvider,
     DateTime Function()? now,
+    this._readWalletFileEntry,
+    bool Function(String walletPath)? peekMobileDeferredBackupSync,
   }) : _walletPathProvider = walletPathProvider ?? _defaultWalletPathProvider,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _peekMobileDeferredBackupSync =
+           peekMobileDeferredBackupSync ??
+           WalletFile.peekMobileDeferredBackupSync;
 
   final SharedPrefsService? _prefsService;
   final String? Function() _walletPathProvider;
   final DateTime Function() _now;
+  final Future<WalletFileEntry?> Function(String walletPath)?
+  _readWalletFileEntry;
+  final bool Function(String walletPath) _peekMobileDeferredBackupSync;
+  final Map<String, bool> _cachedDeferredBackupByPath = <String, bool>{};
 
   static String? _defaultWalletPathProvider() => kWalletPath;
 
   SharedPrefsService? get _prefs => _prefsService ?? sharedPrefsService;
 
-  String? _resolveKey(String? walletPath) {
+  /// Resolves the effective wallet path for [walletPath] or the configured
+  /// wallet path provider.
+  String? resolveWalletPath({String? walletPath}) {
     final String? effectivePath = walletPath ?? _walletPathProvider();
+    final String? trimmed = effectivePath?.trim();
+    return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+  }
+
+  String? _resolveKey(String? walletPath) {
+    final String? effectivePath = resolveWalletPath(walletPath: walletPath);
     return walletBackupStatusStorageKey(effectivePath);
+  }
+
+  /// Synchronously determines whether the wallet at [walletPath] is backed up.
+  ///
+  /// When a persisted [WalletBackupRecord] exists in [SharedPrefsService], its
+  /// `isBackedUp` value is authoritative. When no record exists (`record ==
+  /// null`), fails closed (`false`) if the keystore file's unencrypted metadata
+  /// carries `mobileDeferredBackup: true`, and defaults to `true` for desktop,
+  /// imported, or legacy keystores without that marker.
+  bool isBackedUpSync({String? walletPath}) {
+    final WalletBackupRecord? record = read(walletPath: walletPath);
+    if (record != null) {
+      return record.isBackedUp;
+    }
+    final String? effectivePath = resolveWalletPath(walletPath: walletPath);
+    if (effectivePath == null) {
+      return true;
+    }
+    final bool? cached = _cachedDeferredBackupByPath[effectivePath];
+    if (cached != null) {
+      return !cached;
+    }
+    if (_readWalletFileEntry != null) {
+      return true;
+    }
+    return !_peekMobileDeferredBackupSync(effectivePath);
+  }
+
+  /// Asynchronously determines whether the wallet at [walletPath] is backed up,
+  /// falling back to the keystore's `mobileDeferredBackup` metadata
+  /// (fail-closed) when no SharedPrefs backup record exists.
+  Future<bool> isWalletBackedUp({String? walletPath}) async {
+    final WalletBackupRecord? record = read(walletPath: walletPath);
+    if (record != null) {
+      return record.isBackedUp;
+    }
+    final String? effectivePath = resolveWalletPath(walletPath: walletPath);
+    if (effectivePath == null) {
+      return true;
+    }
+    final bool deferred = await readMobileDeferredBackupMetadata(
+      walletPath: effectivePath,
+    );
+    return !deferred;
+  }
+
+  /// Reads whether the keystore file at [walletPath] carries the
+  /// `mobileDeferredBackup: true` unencrypted metadata marker.
+  Future<bool> readMobileDeferredBackupMetadata({String? walletPath}) async {
+    final String? effectivePath = resolveWalletPath(walletPath: walletPath);
+    if (effectivePath == null) {
+      return false;
+    }
+    try {
+      final WalletFileEntry? entry =
+          await (_readWalletFileEntry ?? WalletUtils.readWalletFileEntry)(
+            effectivePath,
+          );
+      final bool deferred = entry?.mobileDeferredBackup ?? false;
+      _cachedDeferredBackupByPath[effectivePath] = deferred;
+      return deferred;
+    } on Object {
+      return false;
+    }
   }
 
   /// Reads the stored [WalletBackupRecord] for [walletPath] (or active
@@ -234,7 +317,8 @@ class WalletBackupStore {
     final WalletBackupRecord? existing = read(walletPath: walletPath);
     await _write(
       WalletBackupRecord(
-        isBackedUp: existing?.isBackedUp ?? true,
+        isBackedUp:
+            existing?.isBackedUp ?? isBackedUpSync(walletPath: walletPath),
         createdAtMs: existing?.createdAtMs,
         snoozedUntilMs: existing?.snoozedUntilMs,
         firstReceivePromptShown: true,

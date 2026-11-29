@@ -2,11 +2,13 @@ import 'dart:async';
 
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_balance/multiple_balance.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pending_transactions/pending_transactions.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/wallet_backup_store.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'wallet_backup_status_state.dart';
@@ -14,9 +16,11 @@ part 'wallet_backup_status_state.dart';
 /// Tracks progressive balance-triggered recovery phrase backup state for the
 /// active wallet.
 ///
-/// Combines persisted per-wallet status from [WalletBackupStore] with live
-/// balance snapshots across all derived addresses ([MultipleBalanceBloc]) and
-/// incoming unreceived transactions ([PendingTransactionsBloc]).
+/// Combines persisted per-wallet status from [WalletBackupStore] (with a
+/// fail-closed fallback to keystore `mobileDeferredBackup` metadata when no
+/// SharedPrefs record exists) with live balance snapshots across all derived
+/// addresses ([MultipleBalanceBloc]) and incoming unreceived transactions
+/// across all derived addresses.
 class WalletBackupStatusCubit extends Cubit<WalletBackupStatusState> {
   /// Creates a [WalletBackupStatusCubit].
   WalletBackupStatusCubit({
@@ -25,14 +29,23 @@ class WalletBackupStatusCubit extends Cubit<WalletBackupStatusState> {
     PendingTransactionsBloc? pendingTransactionsBloc,
     bool Function()? isHardwareWalletProvider,
     DateTime Function()? now,
+    this._readWalletFileEntry,
+    Iterable<String?> Function()? derivedAddressesProvider,
+    Future<bool> Function(List<String> addresses)?
+    checkPendingIncomingForAddresses,
   }) : _store = store ?? WalletBackupStore(),
        _isHardwareWalletProvider =
            isHardwareWalletProvider ?? _defaultIsHardwareWallet,
        _now = now ?? DateTime.now,
+       _derivedAddressesProvider =
+           derivedAddressesProvider ?? _defaultDerivedAddresses,
+       _checkPendingIncomingForAddresses =
+           checkPendingIncomingForAddresses ??
+           _defaultCheckPendingIncomingForAddresses,
        _hasNonZeroBalance = hasAnyNonZeroWalletBalance(
          multipleBalanceBloc?.state.data,
        ),
-       _hasPendingIncoming = hasAnyPendingIncomingTransactions(
+       _hasPendingIncomingSelected = hasAnyPendingIncomingTransactions(
          pendingTransactionsBloc?.state.data,
        ),
        super(
@@ -49,6 +62,7 @@ class WalletBackupStatusCubit extends Cubit<WalletBackupStatusState> {
            now: (now ?? DateTime.now)(),
          ),
        ) {
+    _scheduleSnoozeExpiryTimer(state, _now());
     if (multipleBalanceBloc != null) {
       _balanceSubscription = multipleBalanceBloc.stream.listen((
         MultipleBalanceState balanceState,
@@ -63,19 +77,70 @@ class WalletBackupStatusCubit extends Cubit<WalletBackupStatusState> {
         updatePendingTransactions(pendingState.data);
       });
     }
+    if (_store.read() == null) {
+      unawaited(_hydrateDeferredBackupMetadata());
+    }
+    if (!state.isBackedUp && !state.isHardwareWallet) {
+      unawaited(checkPendingIncomingAcrossDerivedAddresses());
+    }
   }
 
   final WalletBackupStore _store;
   final bool Function() _isHardwareWalletProvider;
   final DateTime Function() _now;
+  final Future<WalletFileEntry?> Function(String walletPath)?
+  _readWalletFileEntry;
+  final Iterable<String?> Function() _derivedAddressesProvider;
+  final Future<bool> Function(List<String> addresses)
+  _checkPendingIncomingForAddresses;
 
   bool _hasNonZeroBalance;
-  bool _hasPendingIncoming;
+  bool _hasPendingIncomingSelected;
+  bool _hasPendingIncomingDerived = false;
+  String? _metadataCheckedPath;
+  bool? _metadataMobileDeferredBackup;
+  int _metadataProbeGeneration = 0;
+  int _pendingProbeGeneration = 0;
+  Timer? _snoozeExpiryTimer;
   StreamSubscription<MultipleBalanceState>? _balanceSubscription;
   StreamSubscription<InfiniteListState<AccountBlock>>? _pendingSubscription;
 
+  bool get _hasPendingIncoming =>
+      _hasPendingIncomingSelected || _hasPendingIncomingDerived;
+
   static bool _defaultIsHardwareWallet() =>
       kWalletFile?.isHardwareWallet ?? false;
+
+  static Iterable<String?> _defaultDerivedAddresses() => kDefaultAddressList;
+
+  static Future<bool> _defaultCheckPendingIncomingForAddresses(
+    List<String> addresses,
+  ) async {
+    final Zenon? client = zenon;
+    if (client == null || addresses.isEmpty) {
+      return false;
+    }
+    try {
+      if (client.wsClient.status() != WebsocketStatus.running) {
+        return false;
+      }
+      for (final String rawAddress in addresses) {
+        final String trimmed = rawAddress.trim();
+        if (trimmed.isEmpty) {
+          continue;
+        }
+        final AccountBlockList unreceived = await client.ledger
+            .getUnreceivedBlocksByAddress(Address.parse(trimmed), pageSize: 1);
+        if ((unreceived.count ?? 0) > 0 ||
+            (unreceived.list?.isNotEmpty ?? false)) {
+          return true;
+        }
+      }
+    } on Object {
+      // Best-effort RPC probe; never disrupt backup cubit state when offline.
+    }
+    return false;
+  }
 
   static WalletBackupStatusState _computeState({
     required WalletBackupStore store,
@@ -83,11 +148,17 @@ class WalletBackupStatusCubit extends Cubit<WalletBackupStatusState> {
     required bool hasPendingIncoming,
     required bool isHardwareWallet,
     required DateTime now,
+    bool? resolvedMobileDeferredBackup,
   }) {
     final WalletBackupRecord? record = store.read();
-    // Missing record defaults to backed up so legacy/desktop wallets do not
-    // display false unbacked warnings.
-    final bool isBackedUp = record?.isBackedUp ?? true;
+    final bool isBackedUp;
+    if (record != null) {
+      isBackedUp = record.isBackedUp;
+    } else if (resolvedMobileDeferredBackup != null) {
+      isBackedUp = !resolvedMobileDeferredBackup;
+    } else {
+      isBackedUp = store.isBackedUpSync();
+    }
     final DateTime? snoozedUntil = record?.snoozedUntil;
     final bool hasFundsOrPending = hasNonZeroBalance || hasPendingIncoming;
     final BackupUrgency urgency = computeBackupUrgency(
@@ -108,21 +179,133 @@ class WalletBackupStatusCubit extends Cubit<WalletBackupStatusState> {
     );
   }
 
+  void _emitComputedState(DateTime currentNow) {
+    if (isClosed) {
+      return;
+    }
+    final String? activePath = _store.resolveWalletPath();
+    final bool? metadataDeferred = activePath == _metadataCheckedPath
+        ? _metadataMobileDeferredBackup
+        : null;
+    final WalletBackupStatusState nextState = _computeState(
+      store: _store,
+      hasNonZeroBalance: _hasNonZeroBalance,
+      hasPendingIncoming: _hasPendingIncoming,
+      isHardwareWallet: _isHardwareWalletProvider(),
+      now: currentNow,
+      resolvedMobileDeferredBackup: metadataDeferred,
+    );
+    emit(nextState);
+    _scheduleSnoozeExpiryTimer(nextState, currentNow);
+  }
+
+  void _scheduleSnoozeExpiryTimer(
+    WalletBackupStatusState nextState,
+    DateTime currentNow,
+  ) {
+    _snoozeExpiryTimer?.cancel();
+    _snoozeExpiryTimer = null;
+    if (isClosed ||
+        nextState.isBackedUp ||
+        nextState.isHardwareWallet ||
+        nextState.snoozedUntil == null) {
+      return;
+    }
+    final Duration remaining = nextState.snoozedUntil!.difference(currentNow);
+    if (remaining <= Duration.zero) {
+      return;
+    }
+    _snoozeExpiryTimer = Timer(remaining, () {
+      _snoozeExpiryTimer = null;
+      if (!isClosed) {
+        refresh();
+      }
+    });
+  }
+
+  Future<void> _hydrateDeferredBackupMetadata() async {
+    final String? activePath = _store.resolveWalletPath();
+    if (isClosed || activePath == null || _store.read() != null) {
+      return;
+    }
+    final int generation = ++_metadataProbeGeneration;
+    bool deferred = false;
+    try {
+      final Future<WalletFileEntry?> Function(String walletPath)? customReader =
+          _readWalletFileEntry;
+      if (customReader != null) {
+        final WalletFileEntry? entry = await customReader(activePath);
+        deferred = entry?.mobileDeferredBackup ?? false;
+      } else {
+        deferred = await _store.readMobileDeferredBackupMetadata(
+          walletPath: activePath,
+        );
+      }
+    } on Object {
+      deferred = false;
+    }
+    if (isClosed ||
+        generation != _metadataProbeGeneration ||
+        _store.resolveWalletPath() != activePath) {
+      return;
+    }
+    _metadataCheckedPath = activePath;
+    _metadataMobileDeferredBackup = deferred;
+    _emitComputedState(_now());
+    if (!state.isBackedUp && !state.isHardwareWallet) {
+      unawaited(checkPendingIncomingAcrossDerivedAddresses());
+    }
+  }
+
+  /// Checks all derived wallet addresses (from `kDefaultAddressList` or the
+  /// injected provider) for pending incoming unreceived transactions and
+  /// updates [BackupUrgency] when any derived address has incoming funds.
+  Future<void> checkPendingIncomingAcrossDerivedAddresses() async {
+    if (isClosed) {
+      return;
+    }
+    final List<String> addresses = _derivedAddressesProvider()
+        .whereType<String>()
+        .map((String addr) => addr.trim())
+        .where((String addr) => addr.isNotEmpty)
+        .toList(growable: false);
+    if (addresses.isEmpty) {
+      if (_hasPendingIncomingDerived) {
+        _hasPendingIncomingDerived = false;
+        _emitComputedState(_now());
+      }
+      return;
+    }
+    final int generation = ++_pendingProbeGeneration;
+    bool hasPending = false;
+    try {
+      hasPending = await _checkPendingIncomingForAddresses(addresses);
+    } on Object {
+      return;
+    }
+    if (isClosed || generation != _pendingProbeGeneration) {
+      return;
+    }
+    if (_hasPendingIncomingDerived != hasPending) {
+      _hasPendingIncomingDerived = hasPending;
+      _emitComputedState(_now());
+    }
+  }
+
   /// Re-reads persisted backup status and recomputes [BackupUrgency] using
   /// [now] (or the configured clock).
   void refresh({DateTime? now}) {
     if (isClosed) {
       return;
     }
-    emit(
-      _computeState(
-        store: _store,
-        hasNonZeroBalance: _hasNonZeroBalance,
-        hasPendingIncoming: _hasPendingIncoming,
-        isHardwareWallet: _isHardwareWalletProvider(),
-        now: now ?? _now(),
-      ),
-    );
+    final DateTime currentNow = now ?? _now();
+    _emitComputedState(currentNow);
+    if (_store.read() == null) {
+      unawaited(_hydrateDeferredBackupMetadata());
+    }
+    if (!state.isBackedUp && !state.isHardwareWallet) {
+      unawaited(checkPendingIncomingAcrossDerivedAddresses());
+    }
   }
 
   /// Updates the known balances across all derived addresses and recomputes
@@ -135,8 +318,15 @@ class WalletBackupStatusCubit extends Cubit<WalletBackupStatusState> {
   /// Updates the known pending incoming transactions and recomputes backup
   /// urgency.
   void updatePendingTransactions(List<AccountBlock>? pendingBlocks) {
-    _hasPendingIncoming = hasAnyPendingIncomingTransactions(pendingBlocks);
-    refresh();
+    _hasPendingIncomingSelected = hasAnyPendingIncomingTransactions(
+      pendingBlocks,
+    );
+    _emitComputedState(_now());
+    if (!_hasPendingIncomingSelected &&
+        !state.isBackedUp &&
+        !state.isHardwareWallet) {
+      unawaited(checkPendingIncomingAcrossDerivedAddresses());
+    }
   }
 
   /// Marks the active wallet as newly created and not yet backed up.
@@ -175,6 +365,8 @@ class WalletBackupStatusCubit extends Cubit<WalletBackupStatusState> {
 
   @override
   Future<void> close() async {
+    _snoozeExpiryTimer?.cancel();
+    _snoozeExpiryTimer = null;
     await _balanceSubscription?.cancel();
     await _pendingSubscription?.cancel();
     await super.close();

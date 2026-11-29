@@ -23,6 +23,13 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     this._createKeyStoreWalletFile,
     Future<void> Function(String mnemonic, String password, {String? name})?
     createNamedKeyStoreWalletFile,
+    Future<void> Function(
+      String mnemonic,
+      String password, {
+      String? name,
+      bool mobileDeferredBackup,
+    })?
+    createKeyStoreWalletFileWithMetadata,
     Future<bool> Function(String name)? walletNameExists,
     Future<WalletFileMetadata?> Function(String baseAddress)?
     findExistingWalletByAddress,
@@ -32,19 +39,22 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     String? Function()? getWalletPath,
     this._backupStore,
     this._onWalletCreated,
-  }) : _createNamedKeyStoreWalletFile =
-           createNamedKeyStoreWalletFile ??
+  }) : _createNamedKeyStoreWalletFile = createNamedKeyStoreWalletFile,
+       _createKeyStoreWalletFileWithMetadata =
+           createKeyStoreWalletFileWithMetadata ??
            WalletUtils.createKeyStoreWalletFile,
        _walletNameExists =
            walletNameExists ??
            (_createKeyStoreWalletFile == null &&
-                   createNamedKeyStoreWalletFile == null
+                   createNamedKeyStoreWalletFile == null &&
+                   createKeyStoreWalletFileWithMetadata == null
                ? WalletFile.walletNameExistsCaseInsensitive
                : null),
        _findExistingWalletByAddress =
            findExistingWalletByAddress ??
            (_createKeyStoreWalletFile == null &&
-                   createNamedKeyStoreWalletFile == null
+                   createNamedKeyStoreWalletFile == null &&
+                   createKeyStoreWalletFileWithMetadata == null
                ? WalletFile.findExistingWalletWithBaseAddress
                : null),
        _clearCachedAddresses =
@@ -62,8 +72,15 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
 
   final Future<void> Function(String mnemonic, String password)?
   _createKeyStoreWalletFile;
-  final Future<void> Function(String mnemonic, String password, {String? name})
+  final Future<void> Function(String mnemonic, String password, {String? name})?
   _createNamedKeyStoreWalletFile;
+  final Future<void> Function(
+    String mnemonic,
+    String password, {
+    String? name,
+    bool mobileDeferredBackup,
+  })
+  _createKeyStoreWalletFileWithMetadata;
   final Future<bool> Function(String name)? _walletNameExists;
   final Future<WalletFileMetadata?> Function(String baseAddress)?
   _findExistingWalletByAddress;
@@ -116,15 +133,22 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
         }
       }
 
+      final bool mobileDeferredBackup =
+          event.markCreatedUnbacked && !event.markBackedUp;
       final Future<void> Function(String, String)? legacyCreator =
           _createKeyStoreWalletFile;
+      final Future<void> Function(String, String, {String? name})?
+      namedCreator = _createNamedKeyStoreWalletFile;
       if (legacyCreator != null) {
         await legacyCreator(event.mnemonic, event.password);
+      } else if (namedCreator != null) {
+        await namedCreator(event.mnemonic, event.password, name: effectiveName);
       } else {
-        await _createNamedKeyStoreWalletFile(
+        await _createKeyStoreWalletFileWithMetadata(
           event.mnemonic,
           event.password,
           name: effectiveName,
+          mobileDeferredBackup: mobileDeferredBackup,
         );
       }
       await _persistInitialBackupStatus(event);

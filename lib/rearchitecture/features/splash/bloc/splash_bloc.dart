@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:bloc/bloc.dart';
@@ -232,22 +233,29 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         final String? targetBaseAddress = await _resolveResetTargetBaseAddress(
           deletingPath,
         );
-        // Clear the target wallet's backup status and snapshot surviving
-        // wallets' per-wallet metadata before _deleteCache() closes Hive and
-        // deletes kSharedPrefsBox from disk.
-        await _safeClearWalletBackupStatus(walletPath: deletingPath);
-        final Map<String, dynamic> survivingWalletPrefs =
-            await _safeSnapshotSurvivingWalletPrefs(
-              deletedWalletPath: deletingPath,
+        // Snapshot surviving wallets' per-wallet metadata, surviving
+        // kAddressLabelsBox labels, AND the target wallet's backup status
+        // before _deleteCache() closes Hive and deletes kSharedPrefsBox and
+        // kAddressLabelsBox from disk. Keeping the target wallet's backup
+        // status in the snapshot guarantees an unbacked wallet remains
+        // unbacked if deleteWeb3Cache, cache deletion, or wallet file deletion
+        // fails.
+        final _SurvivingWalletResetSnapshot survivingSnapshot =
+            await _safeSnapshotSurvivingWalletData(
+              deletingWalletPath: deletingPath,
               deletedBaseAddress: targetBaseAddress,
             );
         try {
           await _deleteCache();
         } finally {
-          await _safeRestoreSurvivingWalletPrefs(survivingWalletPrefs);
+          await _restoreSurvivingWalletData(survivingSnapshot);
         }
         await _deleteHtlcSwapsData(walletBaseAddress: targetBaseAddress);
         await _deleteWalletFile();
+        // Only clear the target wallet's backup status AFTER wallet file
+        // deletion succeeds so an aborted reset never drops an unbacked
+        // wallet's backup warning.
+        await _safeClearWalletBackupStatus(walletPath: deletingPath);
       }
     }
 
@@ -266,10 +274,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       );
       pending.baseAddressPeeked = true;
     }
-    if (!pending.backupStatusCleared) {
-      await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
-      pending.backupStatusCleared = true;
-    }
     if (!pending.biometricCleared) {
       await _clearBiometricCredential();
       pending.biometricCleared = true;
@@ -277,6 +281,10 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     if (!pending.fileDeleted) {
       await _closeAndDeleteWalletFile();
       pending.fileDeleted = true;
+    }
+    if (!pending.backupStatusCleared) {
+      await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
+      pending.backupStatusCleared = true;
     }
     final String? baseAddress = pending.peekedBaseAddress;
     if (baseAddress != null && baseAddress.isNotEmpty) {
@@ -360,10 +368,59 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         key.startsWith(ZenonAddressUtils.walletAddressLabelsKeyPrefix);
   }
 
-  Future<Map<String, dynamic>> _safeSnapshotSurvivingWalletPrefs({
-    required String? deletedWalletPath,
+  static Iterable<String> _decodeStoredAddressList(dynamic raw) {
+    if (raw is List<dynamic>) {
+      return raw.whereType<String>().where((String a) => a.isNotEmpty);
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is List<dynamic>) {
+          return decoded.whereType<String>().where((String a) => a.isNotEmpty);
+        }
+      } on Object {
+        // Ignore malformed legacy entries.
+      }
+    }
+    return const <String>[];
+  }
+
+  static Iterable<String> _decodeStoredAddressLabelKeys(dynamic raw) {
+    if (raw is Map<dynamic, dynamic>) {
+      return raw.keys.whereType<String>().where((String a) => a.isNotEmpty);
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is Map<dynamic, dynamic>) {
+          return decoded.keys.whereType<String>().where(
+            (String a) => a.isNotEmpty,
+          );
+        }
+      } on Object {
+        // Ignore malformed legacy entries.
+      }
+    }
+    return const <String>[];
+  }
+
+  Future<_SurvivingWalletResetSnapshot> _safeSnapshotSurvivingWalletData({
+    required String? deletingWalletPath,
     required String? deletedBaseAddress,
   }) async {
+    final Map<String, dynamic> survivingPrefs = <String, dynamic>{};
+    final Set<String> survivingAddresses = <String>{};
+    final Set<String> deletedAddresses = <String>{};
+    final String? normalizedDeletedBase = deletedBaseAddress?.trim();
+    if (normalizedDeletedBase != null && normalizedDeletedBase.isNotEmpty) {
+      deletedAddresses.add(normalizedDeletedBase);
+    }
+
+    final String? deletingBackupKey = walletBackupStatusStorageKey(
+      deletingWalletPath,
+    );
+    bool hasOtherSurvivingWalletKeys = false;
+
     try {
       Box<dynamic>? prefsBox;
       if (Hive.isBoxOpen(kSharedPrefsBox)) {
@@ -371,40 +428,74 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       } else if (await Hive.boxExists(kSharedPrefsBox)) {
         prefsBox = await Hive.openBox<dynamic>(kSharedPrefsBox);
       }
-      if (prefsBox == null) {
-        return const <String, dynamic>{};
-      }
+      if (prefsBox != null) {
+        final Set<String> excludedKeys = <String>{
+          // NOTE: Intentionally do NOT exclude deletingBackupKey here!
+          // Keep Wallet A's backup-status record in the snapshot until BOTH
+          // deleteWeb3Cache and _deleteWalletFile succeed, then clear it.
+          ?unlockFailedAttemptsStorageKey(deletingWalletPath),
+          if (normalizedDeletedBase != null &&
+              normalizedDeletedBase.isNotEmpty) ...<String>[
+            ZenonAddressUtils.walletAddressesStorageKey(normalizedDeletedBase),
+            ZenonAddressUtils.walletDefaultAddressStorageKey(
+              normalizedDeletedBase,
+            ),
+            ZenonAddressUtils.walletAddressLabelsStorageKey(
+              normalizedDeletedBase,
+            ),
+          ],
+        };
 
-      final Set<String> excludedKeys = <String>{
-        ?walletBackupStatusStorageKey(deletedWalletPath),
-        ?unlockFailedAttemptsStorageKey(deletedWalletPath),
-        if (deletedBaseAddress != null &&
-            deletedBaseAddress.trim().isNotEmpty) ...<String>[
-          ZenonAddressUtils.walletAddressesStorageKey(
-            deletedBaseAddress.trim(),
-          ),
-          ZenonAddressUtils.walletDefaultAddressStorageKey(
-            deletedBaseAddress.trim(),
-          ),
-          ZenonAddressUtils.walletAddressLabelsStorageKey(
-            deletedBaseAddress.trim(),
-          ),
-        ],
-      };
-
-      final Map<String, dynamic> surviving = <String, dynamic>{};
-      for (final dynamic rawKey in prefsBox.keys) {
-        if (rawKey is! String ||
-            !_isPerWalletSharedPrefsKey(rawKey) ||
-            excludedKeys.contains(rawKey)) {
-          continue;
+        if (normalizedDeletedBase != null && normalizedDeletedBase.isNotEmpty) {
+          deletedAddresses
+            ..addAll(
+              _decodeStoredAddressList(
+                prefsBox.get(
+                  ZenonAddressUtils.walletAddressesStorageKey(
+                    normalizedDeletedBase,
+                  ),
+                ),
+              ),
+            )
+            ..addAll(
+              _decodeStoredAddressLabelKeys(
+                prefsBox.get(
+                  ZenonAddressUtils.walletAddressLabelsStorageKey(
+                    normalizedDeletedBase,
+                  ),
+                ),
+              ),
+            );
         }
-        final dynamic value = prefsBox.get(rawKey);
-        if (value != null) {
-          surviving[rawKey] = value;
+
+        for (final dynamic rawKey in prefsBox.keys) {
+          if (rawKey is! String ||
+              !_isPerWalletSharedPrefsKey(rawKey) ||
+              excludedKeys.contains(rawKey)) {
+            continue;
+          }
+          final dynamic value = prefsBox.get(rawKey);
+          if (value != null) {
+            survivingPrefs[rawKey] = value;
+            if (rawKey != deletingBackupKey) {
+              hasOtherSurvivingWalletKeys = true;
+            }
+            if (rawKey.startsWith(ZenonAddressUtils.walletAddressesKeyPrefix)) {
+              survivingAddresses.addAll(_decodeStoredAddressList(value));
+            } else if (rawKey.startsWith(
+              ZenonAddressUtils.walletAddressLabelsKeyPrefix,
+            )) {
+              survivingAddresses.addAll(_decodeStoredAddressLabelKeys(value));
+            } else if (rawKey.startsWith(
+                  ZenonAddressUtils.walletDefaultAddressKeyPrefix,
+                ) &&
+                value is String &&
+                value.isNotEmpty) {
+              survivingAddresses.add(value);
+            }
+          }
         }
       }
-      return surviving;
     } on Object catch (error, stackTrace) {
       Logger('SplashScreen').log(
         Level.WARNING,
@@ -412,32 +503,83 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         error,
         stackTrace,
       );
-      return const <String, dynamic>{};
     }
+
+    final Map<String, String> survivingLabels = <String, String>{};
+    if (hasOtherSurvivingWalletKeys || survivingAddresses.isNotEmpty) {
+      deletedAddresses.removeAll(survivingAddresses);
+      try {
+        Box<dynamic>? labelsBox;
+        if (Hive.isBoxOpen(kAddressLabelsBox)) {
+          labelsBox = Hive.box<dynamic>(kAddressLabelsBox);
+        } else if (await Hive.boxExists(kAddressLabelsBox)) {
+          labelsBox = await Hive.openBox<dynamic>(kAddressLabelsBox);
+        }
+        if (labelsBox != null) {
+          for (final dynamic rawKey in labelsBox.keys) {
+            if (rawKey is! String || rawKey.isEmpty) {
+              continue;
+            }
+            final dynamic rawValue = labelsBox.get(rawKey);
+            if (rawValue is! String || rawValue.isEmpty) {
+              continue;
+            }
+            if (survivingAddresses.contains(rawKey) ||
+                (hasOtherSurvivingWalletKeys &&
+                    !deletedAddresses.contains(rawKey))) {
+              survivingLabels[rawKey] = rawValue;
+            }
+          }
+        }
+      } on Object catch (error, stackTrace) {
+        Logger('SplashScreen').log(
+          Level.WARNING,
+          'Failed to snapshot surviving wallet address labels before reset',
+          error,
+          stackTrace,
+        );
+      }
+    }
+
+    return _SurvivingWalletResetSnapshot(
+      sharedPrefs: survivingPrefs,
+      addressLabels: survivingLabels,
+    );
   }
 
-  Future<void> _safeRestoreSurvivingWalletPrefs(
-    Map<String, dynamic> survivingWalletPrefs,
+  Future<void> _restoreSurvivingWalletData(
+    _SurvivingWalletResetSnapshot snapshot,
   ) async {
-    if (survivingWalletPrefs.isEmpty) {
+    if (snapshot.isEmpty) {
       return;
     }
     try {
-      final SharedPrefsService? prefs = sharedPrefsService;
-      if (prefs != null) {
-        await prefs.checkIfBoxIsOpen();
-        for (final MapEntry<String, dynamic> entry
-            in survivingWalletPrefs.entries) {
-          await prefs.put(entry.key, entry.value);
+      if (snapshot.sharedPrefs.isNotEmpty) {
+        final SharedPrefsService? prefs = sharedPrefsService;
+        if (prefs != null) {
+          await prefs.checkIfBoxIsOpen();
+          for (final MapEntry<String, dynamic> entry
+              in snapshot.sharedPrefs.entries) {
+            await prefs.put(entry.key, entry.value);
+          }
+        } else {
+          final Box<dynamic> prefsBox = Hive.isBoxOpen(kSharedPrefsBox)
+              ? Hive.box<dynamic>(kSharedPrefsBox)
+              : await Hive.openBox<dynamic>(kSharedPrefsBox);
+          for (final MapEntry<String, dynamic> entry
+              in snapshot.sharedPrefs.entries) {
+            await prefsBox.put(entry.key, entry.value);
+          }
         }
-        return;
       }
-      final Box<dynamic> prefsBox = Hive.isBoxOpen(kSharedPrefsBox)
-          ? Hive.box<dynamic>(kSharedPrefsBox)
-          : await Hive.openBox<dynamic>(kSharedPrefsBox);
-      for (final MapEntry<String, dynamic> entry
-          in survivingWalletPrefs.entries) {
-        await prefsBox.put(entry.key, entry.value);
+      if (snapshot.addressLabels.isNotEmpty) {
+        final Box<dynamic> labelsBox = Hive.isBoxOpen(kAddressLabelsBox)
+            ? Hive.box<dynamic>(kAddressLabelsBox)
+            : await Hive.openBox<dynamic>(kAddressLabelsBox);
+        for (final MapEntry<String, String> entry
+            in snapshot.addressLabels.entries) {
+          await labelsBox.put(entry.key, entry.value);
+        }
       }
     } on Object catch (error, stackTrace) {
       Logger('SplashScreen').log(
@@ -446,6 +588,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         error,
         stackTrace,
       );
+      rethrow;
     }
   }
 
@@ -455,6 +598,14 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       if (override != null) {
         await override();
       } else {
+        final SharedPrefsService? prefs = sharedPrefsService;
+        if (prefs != null) {
+          try {
+            await prefs.checkIfBoxIsOpen();
+          } on Object {
+            // Allow in-memory test fakes that do not initialize Hive.
+          }
+        }
         await WalletBackupStore(
           walletPathProvider: () => walletPath ?? _getWalletPath(),
         ).clear();
@@ -625,6 +776,18 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       sharedPrefsService?.get(kSelectedNodeKey) as String?;
 
   static void _defaultExitApp() => exit(0);
+}
+
+class _SurvivingWalletResetSnapshot {
+  const _SurvivingWalletResetSnapshot({
+    required this.sharedPrefs,
+    required this.addressLabels,
+  });
+
+  final Map<String, dynamic> sharedPrefs;
+  final Map<String, String> addressLabels;
+
+  bool get isEmpty => sharedPrefs.isEmpty && addressLabels.isEmpty;
 }
 
 class _PendingSingleWalletReset {

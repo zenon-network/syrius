@@ -31,6 +31,7 @@ final class WalletFileEntry extends Equatable {
     required this.displayName,
     required this.isHardwareWallet,
     this.baseAddress,
+    this.mobileDeferredBackup = false,
   });
 
   /// Full filesystem path to the encrypted wallet file.
@@ -48,6 +49,10 @@ final class WalletFileEntry extends Equatable {
   /// Whether the file represents a hardware (e.g. Ledger) wallet.
   final bool isHardwareWallet;
 
+  /// Whether the keystore file metadata marks this wallet as created with
+  /// streamlined mobile deferred backup.
+  final bool mobileDeferredBackup;
+
   @override
   List<Object?> get props => <Object?>[
     path,
@@ -55,6 +60,7 @@ final class WalletFileEntry extends Equatable {
     displayName,
     baseAddress,
     isHardwareWallet,
+    mobileDeferredBackup,
   ];
 }
 
@@ -190,6 +196,8 @@ class WalletUtils {
           rawBaseAddress is String && rawBaseAddress.trim().isNotEmpty
           ? rawBaseAddress.trim()
           : null;
+      final bool mobileDeferredBackup =
+          encrypted.metadata?[mobileDeferredBackupKey] == true;
       final String baseNameWithoutExt = path.basenameWithoutExtension(
         walletPath,
       );
@@ -203,6 +211,7 @@ class WalletUtils {
         displayName: displayName,
         baseAddress: baseAddress,
         isHardwareWallet: isHardwareWallet,
+        mobileDeferredBackup: mobileDeferredBackup,
       );
     } on Object {
       return null;
@@ -600,6 +609,8 @@ class WalletUtils {
     String mnemonic,
     String password, {
     String? name,
+    bool mobileDeferredBackup = false,
+    Map<String, dynamic>? extraMetadata,
     PlatformCapabilities? capabilities,
     @visibleForTesting
     Future<KeyStoreWalletFile> Function(
@@ -615,12 +626,15 @@ class WalletUtils {
     Future<void> Function(String? walletPath)? clearWalletBackupStatus,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
-    final KeyStoreWalletFile createdWalletFile =
-        await (createWalletFile ?? KeyStoreWalletFile.create)(
-          mnemonic,
-          password,
-          name: name,
-        );
+    final KeyStoreWalletFile createdWalletFile = createWalletFile != null
+        ? await createWalletFile(mnemonic, password, name: name)
+        : await KeyStoreWalletFile.create(
+            mnemonic,
+            password,
+            name: name,
+            mobileDeferredBackup: mobileDeferredBackup,
+            extraMetadata: extraMetadata,
+          );
     final String pathToPersist = encodePersistedWalletPath(
       createdWalletFile.walletPath,
       capabilities: caps,
@@ -789,7 +803,10 @@ class WalletUtils {
       );
       if (exists(resolvedPath)) {
         kWalletPath = resolvedPath;
-        final String encodedName = path.basename(resolvedPath);
+        final String encodedName =
+            path.equals(path.dirname(resolvedPath), activeWalletDir.path)
+            ? path.basename(resolvedPath)
+            : resolvedPath;
         if (storedPath != encodedName) {
           await keyStoreBox.put(0, encodedName);
         }

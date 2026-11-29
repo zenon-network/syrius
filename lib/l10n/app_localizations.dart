@@ -1270,6 +1270,12 @@ abstract class AppLocalizations {
   /// **'Connecting to a Zenon community node...'**
   String get connectingToCommunityNode;
 
+  /// No description provided for @connectsToCommunityNodeByDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'By default, Syrius connects to a public community node (my.hc1node.com, node.zenonhub.io, or node.atsocy.com), which can see your IP address and derived addresses. You can switch nodes anytime in Settings → Node Management.'**
+  String get connectsToCommunityNodeByDefault;
+
   /// No description provided for @connectionCouldNotBeEstablished.
   ///
   /// In en, this message translates to:
@@ -1348,11 +1354,23 @@ abstract class AppLocalizations {
   /// **'Copy payment request'**
   String get copyPaymentRequest;
 
+  /// No description provided for @couldNotEnableScreenProtection.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to enable screen capture protection. Recovery phrase will not be shown.'**
+  String get couldNotEnableScreenProtection;
+
   /// No description provided for @couldNotReconnectToNode.
   ///
   /// In en, this message translates to:
   /// **'Could not reconnect to {node}'**
   String couldNotReconnectToNode(String node);
+
+  /// No description provided for @couldNotSaveBackupStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save your backup status. Please try again.'**
+  String get couldNotSaveBackupStatus;
 
   /// No description provided for @couldNotSend.
   ///
@@ -5945,6 +5963,12 @@ abstract class AppLocalizations {
   /// **'Seed Vault successfully exported'**
   String get seedVaultExported;
 
+  /// No description provided for @seedVaultExportedStoreSafely.
+  ///
+  /// In en, this message translates to:
+  /// **'Your encrypted Seed Vault has been exported. Keep the file and its key stored safely offline.'**
+  String get seedVaultExportedStoreSafely;
+
   /// No description provided for @seedVaultExportedToPath.
   ///
   /// In en, this message translates to:
@@ -7964,6 +7988,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Your wallet will not be auto-locked while the swap is in progress.'**
   String get walletNotAutoLocked;
+
+  /// No description provided for @walletNotIncludedInCloudBackups.
+  ///
+  /// In en, this message translates to:
+  /// **'Your wallet is not included in iCloud or phone backups. You will be reminded to back up your recovery phrase before holding funds.'**
+  String get walletNotIncludedInCloudBackups;
 
   /// No description provided for @walletNotUnlocked.
   ///

@@ -114,6 +114,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
   bool _autoEraseBusy = false;
   double _autoEraseLimit = kAutoEraseNumAttemptsDefault;
   bool _autoReceiveEnabled = kAutoReceiveDefaultValue;
+  bool _autoReceiveBusy = false;
   int _autoLockMinutes = kMobileAutoLockWalletDefaultIntervalMinutes;
   List<WalletFileEntry> _wallets = const <WalletFileEntry>[];
 
@@ -123,8 +124,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
   void initState() {
     super.initState();
     _privacyEnabled = _privacyService.isEnabled;
-    _autoLockMinutes =
-        kAutoLockWalletMinutes ?? kMobileAutoLockWalletDefaultIntervalMinutes;
+    _autoLockMinutes = effectiveMobileAutoLockMinutes(kAutoLockWalletMinutes);
     _autoReceiveEnabled =
         sharedPrefsService?.get(
               kAutoReceiveKey,
@@ -236,6 +236,15 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
         if (mounted) {
           setState(() => _biometricEnabled = false);
         }
+      } on Object catch (error) {
+        if (mounted) {
+          unawaited(
+            NotificationUtils.sendNotificationError(
+              error,
+              context.l10n.biometricAuthenticationFailed,
+            ),
+          );
+        }
       } finally {
         if (mounted) {
           setState(() => _biometricBusy = false);
@@ -341,8 +350,24 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
   }
 
   Future<void> _togglePrivacyScreen(bool enabled) async {
+    final bool previousEnabled = _privacyEnabled;
     setState(() => _privacyEnabled = enabled);
-    await _privacyService.setEnabled(enabled: enabled);
+    try {
+      await _privacyService.setEnabled(enabled: enabled);
+      if (mounted) {
+        setState(() => _privacyEnabled = _privacyService.isEnabled);
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() => _privacyEnabled = previousEnabled);
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            error,
+            context.l10n.somethingWentWrong,
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _toggleAutoErase(bool enabled) async {
@@ -391,20 +416,45 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
   }
 
   Future<void> _updateAutoLockMinutes(int minutes) async {
-    setState(() => _autoLockMinutes = minutes);
-    kAutoLockWalletMinutes = minutes;
-    await sharedPrefsService?.put(kAutoLockWalletMinutesKey, minutes);
+    final int clamped = effectiveMobileAutoLockMinutes(minutes);
+    setState(() => _autoLockMinutes = clamped);
+    kAutoLockWalletMinutes = clamped;
+    await sharedPrefsService?.put(kAutoLockWalletMinutesKey, clamped);
+    await sharedPrefsService?.put(kAutoLockEnabledKey, true);
     await widget.onChangeAutoLockTime();
   }
 
   Future<void> _toggleAutoReceive(bool enabled) async {
-    setState(() => _autoReceiveEnabled = enabled);
-    await sharedPrefsService?.put(kAutoReceiveKey, enabled);
-    if (sl.isRegistered<AutoReceiveTxWorker>()) {
-      if (enabled) {
-        unawaited(sl<AutoReceiveTxWorker>().autoReceive());
-      } else {
-        sl<AutoReceiveTxWorker>().clearPool();
+    if (_autoReceiveBusy) {
+      return;
+    }
+    final bool previousEnabled = _autoReceiveEnabled;
+    setState(() {
+      _autoReceiveEnabled = enabled;
+      _autoReceiveBusy = true;
+    });
+    try {
+      await sharedPrefsService?.put(kAutoReceiveKey, enabled);
+      if (sl.isRegistered<AutoReceiveTxWorker>()) {
+        if (enabled) {
+          unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+        } else {
+          sl<AutoReceiveTxWorker>().clearPool();
+        }
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() => _autoReceiveEnabled = previousEnabled);
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            error,
+            context.l10n.somethingWentWrong,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _autoReceiveBusy = false);
       }
     }
   }
@@ -517,6 +567,14 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       return;
     }
     try {
+      final WalletBackupStatusCubit? cubit = _resolveBackupCubit(context);
+      final bool isBackedUp = cubit != null
+          ? cubit.state.isBackedUp
+          : await (widget.backupStore ?? WalletBackupStore())
+                .isWalletBackedUp();
+      if (!context.mounted) {
+        return;
+      }
       final Future<String?> Function(BuildContext)? authOverride =
           widget.authenticateAndLoadMnemonic;
       final String? mnemonic = authOverride != null
@@ -526,6 +584,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
               walletFile: walletFile,
               mobileAuthService: _authService,
               decryptWalletFile: widget.decryptWalletFile,
+              allowBiometrics: !isBackedUp,
             );
       if (!context.mounted || mnemonic == null || mnemonic.isEmpty) {
         return;
@@ -563,7 +622,17 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       ),
       builder: (_) => BlocProvider<SettingsAddressesBloc>(
         create: (_) => SettingsAddressesBloc(),
-        child: const _MobileAddressesSheet(),
+        child: _MobileAddressesSheet(
+          onAddressSelected: (String addr) {
+            if (!mounted) {
+              return;
+            }
+            this.context.read<SelectedAddressNotifier>().changeSelectedAddress(
+              addr,
+            );
+            refreshMobileAddressScopedBlocs(this.context, addr);
+          },
+        ),
       ),
     );
   }
@@ -676,38 +745,48 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
           const SyriusDivider(),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Text(
-                  context.l10n.autoLockWallet,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
-                    color: tokens.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SyriusSegmentedControl<int>(
-                    compact: true,
-                    selected: _kAutoLockOptions.contains(_autoLockMinutes)
-                        ? _autoLockMinutes
-                        : _kAutoLockOptions[1],
-                    onChanged: (int minutes) =>
-                        unawaited(_updateAutoLockMinutes(minutes)),
-                    options: _kAutoLockOptions
-                        .map(
-                          (int m) => SyriusSegmentOption<int>(
-                            value: m,
-                            label: context.l10n.minutesCount(m),
-                          ),
-                        )
-                        .toList(growable: false),
-                  ),
-                ),
-              ],
+            child: Builder(
+              builder: (BuildContext context) {
+                final int effectiveAutoLock = effectiveMobileAutoLockMinutes(
+                  _autoLockMinutes,
+                );
+                final List<int> autoLockOptions =
+                    _kAutoLockOptions.contains(effectiveAutoLock)
+                    ? _kAutoLockOptions
+                    : (<int>[..._kAutoLockOptions, effectiveAutoLock]..sort());
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Text(
+                      context.l10n.autoLockWallet,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SyriusSegmentedControl<int>(
+                        key: const Key('mobile_settings_auto_lock_control'),
+                        compact: true,
+                        selected: effectiveAutoLock,
+                        onChanged: (int minutes) =>
+                            unawaited(_updateAutoLockMinutes(minutes)),
+                        options: autoLockOptions
+                            .map(
+                              (int m) => SyriusSegmentOption<int>(
+                                value: m,
+                                label: context.l10n.minutesCount(m),
+                              ),
+                            )
+                            .toList(growable: false),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
           const SyriusDivider(),
@@ -767,6 +846,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
           ),
           const SyriusDivider(),
           SwitchListTile(
+            key: const Key('mobile_settings_auto_receive_switch'),
             value: _autoReceiveEnabled,
             title: Text(
               context.l10n.autoReceiver,
@@ -780,7 +860,9 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
               context.l10n.automaticallyReceiveTransactions,
               style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
             ),
-            onChanged: (bool val) => unawaited(_toggleAutoReceive(val)),
+            onChanged: _autoReceiveBusy
+                ? null
+                : (bool val) => unawaited(_toggleAutoReceive(val)),
           ),
           const SyriusDivider(),
           SwitchListTile(
@@ -927,9 +1009,8 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     }
 
     if (cubit == null) {
-      final bool isBackedUp =
-          (widget.backupStore ?? WalletBackupStore()).read()?.isBackedUp ??
-          true;
+      final bool isBackedUp = (widget.backupStore ?? WalletBackupStore())
+          .isBackedUpSync();
       return buildHeader(isBackedUp: isBackedUp);
     }
 
@@ -987,7 +1068,9 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
 }
 
 class _MobileAddressesSheet extends StatelessWidget {
-  const _MobileAddressesSheet();
+  const _MobileAddressesSheet({required this._onAddressSelected});
+
+  final void Function(String address) _onAddressSelected;
 
   @override
   Widget build(BuildContext context) {
@@ -1104,13 +1187,10 @@ class _MobileAddressesSheet extends StatelessWidget {
                             context.read<SettingsAddressesBloc>().add(
                               SettingsAddressesDefaultChanged(address: addr),
                             );
-                            context
-                                .read<SelectedAddressNotifier>()
-                                .changeSelectedAddress(addr);
                             unawaited(
                               ZenonAddressUtils.persistDefaultAddress(addr),
                             );
-                            refreshMobileAddressScopedBlocs(context, addr);
+                            _onAddressSelected(addr);
                           },
                         );
                       },

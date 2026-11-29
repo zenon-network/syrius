@@ -32,6 +32,16 @@ class _FakeSharedPrefsService extends SharedPrefsService {
   }
 }
 
+class _ThrowingSharedPrefsService extends SharedPrefsService {
+  @override
+  dynamic get(String key, {dynamic defaultValue}) => defaultValue;
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    throw StateError('Simulated SharedPrefs write failure');
+  }
+}
+
 class _MockMultipleBalanceBloc
     extends MockBloc<MultipleBalanceEvent, MultipleBalanceState>
     implements MultipleBalanceBloc {}
@@ -444,6 +454,151 @@ void main() {
     );
 
     test(
+      'fails closed (isBackedUp: false) when SharedPrefs record is missing but '
+      'keystore file metadata carries mobileDeferredBackup: true',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'wallet_backup_fail_closed_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final String mnemonic = Mnemonic.generateMnemonic(128);
+        final KeyStoreWalletFile mobileWallet = await KeyStoreWalletFile.create(
+          mnemonic,
+          'StrongPass1!',
+          name: 'mobile_deferred',
+          mobileDeferredBackup: true,
+          walletDirectory: tempDir,
+        );
+        await mobileWallet.close();
+
+        final WalletFileEntry? mobileEntry =
+            await WalletUtils.readWalletFileEntry(mobileWallet.walletPath);
+        expect(mobileEntry, isNotNull);
+        expect(mobileEntry!.mobileDeferredBackup, isTrue);
+
+        // No SharedPrefs record exists, yet keystore metadata forces
+        // isBackedUp: false immediately (sync + async).
+        activeWalletPath = mobileWallet.walletPath;
+        final WalletBackupStatusCubit cubit = WalletBackupStatusCubit(
+          store: store,
+          multipleBalanceBloc: balanceBloc,
+          pendingTransactionsBloc: pendingBloc,
+          isHardwareWalletProvider: () => false,
+          now: () => currentNow,
+        );
+        addTearDown(cubit.close);
+
+        expect(store.read(), isNull);
+        expect(cubit.state.isBackedUp, isFalse);
+        expect(cubit.state.urgency, BackupUrgency.gentle);
+
+        // Once explicitly backed up in SharedPrefs, record overrides marker.
+        await cubit.markBackedUp();
+        expect(cubit.state.isBackedUp, isTrue);
+        expect(cubit.state.urgency, BackupUrgency.none);
+
+        // Standard desktop/legacy keystore without marker still defaults true.
+        final String desktopMnemonic = Mnemonic.generateMnemonic(128);
+        final KeyStoreWalletFile desktopWallet =
+            await KeyStoreWalletFile.create(
+              desktopMnemonic,
+              'StrongPass1!',
+              name: 'desktop_legacy',
+              walletDirectory: tempDir,
+            );
+        await desktopWallet.close();
+
+        final WalletFileEntry? desktopEntry =
+            await WalletUtils.readWalletFileEntry(desktopWallet.walletPath);
+        expect(desktopEntry, isNotNull);
+        expect(desktopEntry!.mobileDeferredBackup, isFalse);
+
+        activeWalletPath = desktopWallet.walletPath;
+        final WalletBackupStatusCubit desktopCubit = WalletBackupStatusCubit(
+          store: store,
+          multipleBalanceBloc: balanceBloc,
+          pendingTransactionsBloc: pendingBloc,
+          isHardwareWalletProvider: () => false,
+          now: () => currentNow,
+        );
+        addTearDown(desktopCubit.close);
+        expect(desktopCubit.state.isBackedUp, isTrue);
+        expect(desktopCubit.state.urgency, BackupUrgency.none);
+      },
+    );
+
+    test(
+      'escalates to criticalFunded when a secondary derived address has '
+      'pending incoming transactions even while selected address has none',
+      () async {
+        await store.markCreatedUnbacked(createdAt: currentNow);
+
+        List<String>? checkedAddresses;
+        final WalletBackupStatusCubit cubit = WalletBackupStatusCubit(
+          store: store,
+          multipleBalanceBloc: balanceBloc,
+          pendingTransactionsBloc: pendingBloc,
+          isHardwareWalletProvider: () => false,
+          now: () => currentNow,
+          derivedAddressesProvider: () => <String>[
+            primaryAddress,
+            secondaryAddress,
+          ],
+          checkPendingIncomingForAddresses: (List<String> addresses) async {
+            checkedAddresses = addresses;
+            return addresses.contains(secondaryAddress);
+          },
+        );
+        addTearDown(cubit.close);
+
+        await Future<void>.delayed(Duration.zero);
+        expect(checkedAddresses, <String>[primaryAddress, secondaryAddress]);
+        expect(cubit.state.hasPendingIncoming, isTrue);
+        expect(cubit.state.urgency, BackupUrgency.criticalFunded);
+      },
+    );
+
+    test(
+      'automatically recomputes urgency via Timer when snooze expires without '
+      'manual refresh',
+      () async {
+        final WalletBackupStore realClockStore = WalletBackupStore(
+          prefsService: prefs,
+          walletPathProvider: () => activeWalletPath,
+        );
+        await realClockStore.markCreatedUnbacked();
+
+        final WalletBackupStatusCubit cubit = WalletBackupStatusCubit(
+          store: realClockStore,
+          multipleBalanceBloc: balanceBloc,
+          pendingTransactionsBloc: pendingBloc,
+          isHardwareWalletProvider: () => false,
+          derivedAddressesProvider: () => const <String>[],
+        );
+        addTearDown(cubit.close);
+
+        cubit.updateBalances(<String, AccountInfo>{
+          primaryAddress: _accountInfo(
+            address: primaryAddress,
+            znn: BigInt.from(100000000),
+          ),
+        });
+        expect(cubit.state.urgency, BackupUrgency.criticalFunded);
+
+        await cubit.snooze(duration: const Duration(milliseconds: 50));
+        expect(cubit.state.urgency, BackupUrgency.gentle);
+
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(cubit.state.urgency, BackupUrgency.criticalFunded);
+      },
+    );
+
+    test(
       'returns none for hardware wallet even if store says unbacked',
       () async {
         await store.markCreatedUnbacked(createdAt: currentNow);
@@ -487,7 +642,8 @@ void main() {
     });
 
     test(
-      'SplashBloc reset clears per-wallet backup status before cache delete',
+      'SplashBloc reset preserves per-wallet backup status until wallet file '
+      'deletion succeeds, then clears it',
       () async {
         const String walletPath = '/tmp/reset_target_wallet';
         kWalletPath = walletPath;
@@ -498,7 +654,7 @@ void main() {
         await store.markCreatedUnbacked();
         expect(store.read(), isNotNull);
 
-        bool clearedBeforeHiveClose = false;
+        bool stillPresentBeforeDelete = false;
         final SplashBloc bloc = SplashBloc(
           setWalletInitIncomplete: () {},
           clearLastNotification: () async {},
@@ -506,15 +662,14 @@ void main() {
           clearAutoReceivePool: () {},
           stopHtlcSwapSync: () async {},
           closeHtlcSwapStorage: () async {},
-          closeHive: () async {
-            clearedBeforeHiveClose = store.read() == null;
-          },
+          closeHive: () async {},
           deleteCacheBox: (_) async {},
           deleteWeb3Cache: () async {},
           deleteHtlcDatabase: () async {},
           deleteLegacyHtlcBoxes: () async {},
           deleteKeyStoreBox: () async {},
           closeAndDeleteWalletFile: () async {
+            stillPresentBeforeDelete = store.read()?.isBackedUp == false;
             kWalletPath = null;
           },
           clearBiometricCredential: () async {},
@@ -531,7 +686,7 @@ void main() {
           emitsThrough(const SplashNavigateTo(SplashDestination.accessWallet)),
         );
 
-        expect(clearedBeforeHiveClose, isTrue);
+        expect(stillPresentBeforeDelete, isTrue);
         expect(store.read(walletPath: walletPath), isNull);
       },
     );
@@ -707,6 +862,80 @@ void main() {
 
       expect(store.read(walletPath: walletPath)?.isBackedUp, isFalse);
     });
+
+    test(
+      'KeyStoreFileBloc passes mobileDeferredBackup: true and still succeeds '
+      'when SharedPrefs markCreatedUnbacked throws',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'keystore_bloc_deferred_meta_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        bool? passedMobileDeferred;
+        KeyStoreWalletFile? created;
+        final _ThrowingSharedPrefsService throwingPrefs =
+            _ThrowingSharedPrefsService();
+        final WalletBackupStore throwingStore = WalletBackupStore(
+          prefsService: throwingPrefs,
+          walletPathProvider: () => created?.walletPath,
+        );
+
+        final KeyStoreFileBloc bloc = KeyStoreFileBloc(
+          createKeyStoreWalletFileWithMetadata:
+              (
+                String mnemonic,
+                String password, {
+                String? name,
+                bool mobileDeferredBackup = false,
+              }) async {
+                passedMobileDeferred = mobileDeferredBackup;
+                created = await KeyStoreWalletFile.create(
+                  mnemonic,
+                  password,
+                  name: name ?? 'deferred_wallet',
+                  mobileDeferredBackup: mobileDeferredBackup,
+                  walletDirectory: tempDir,
+                );
+                kWalletPath = created!.walletPath;
+              },
+          clearCachedAddresses: () async {},
+          initWalletAfterDecryption: (_) async {},
+          getWalletFile: () => created,
+          getWalletPath: () => kWalletPath,
+          backupStore: throwingStore,
+        );
+        addTearDown(() async {
+          await bloc.close();
+          await created?.close();
+        });
+
+        bloc.add(
+          KeyStoreFileCreateRequested(
+            mnemonic: Mnemonic.generateMnemonic(128),
+            password: 'StrongPassword1!',
+            markCreatedUnbacked: true,
+          ),
+        );
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(<Matcher>[
+            isA<KeyStoreFileLoading>(),
+            isA<KeyStoreFileSuccess>(),
+          ]),
+        );
+
+        expect(passedMobileDeferred, isTrue);
+        final WalletFileEntry? entry = await WalletUtils.readWalletFileEntry(
+          created!.walletPath,
+        );
+        expect(entry?.mobileDeferredBackup, isTrue);
+      },
+    );
 
     test('SplashBloc reset of Wallet A preserves Wallet B isBackedUp: false '
         'across kSharedPrefsBox wipe', () async {

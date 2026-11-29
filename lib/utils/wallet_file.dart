@@ -11,6 +11,14 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+/// Unencrypted keystore metadata key indicating the wallet was created with
+/// streamlined mobile deferred backup (recovery phrase not shown upfront).
+///
+/// Stored alongside [baseAddressKey] and [walletTypeKey] inside
+/// `EncryptedFile.metadata` (ignored by Desktop Syrius). Used as a fail-closed
+/// fallback when SharedPrefs backup status records are missing or cleared.
+const String mobileDeferredBackupKey = 'mobileDeferredBackup';
+
 /// Classifies failures raised while reading or validating a wallet file.
 enum WalletFileReadFailureReason {
   /// The requested wallet path does not exist on disk.
@@ -77,6 +85,7 @@ class WalletFileMetadata {
     required this.displayName,
     required this.walletType,
     this.baseAddress,
+    this.mobileDeferredBackup = false,
   });
 
   /// Formats a raw wallet filename for display, shortening raw `z1…` address
@@ -102,6 +111,10 @@ class WalletFileMetadata {
 
   /// Base address stored in unencrypted wallet metadata, if present.
   final String? baseAddress;
+
+  /// Whether the keystore file metadata marks this wallet as created with
+  /// streamlined mobile deferred backup.
+  final bool mobileDeferredBackup;
 
   /// Whether this wallet file represents a hardware device wallet.
   bool get isHardwareWallet => walletType == ledgerWalletType;
@@ -330,6 +343,7 @@ abstract class WalletFile {
           rawBaseAddress is String && rawBaseAddress.isNotEmpty
           ? rawBaseAddress
           : null;
+      final bool mobileDeferredBackup = meta?[mobileDeferredBackupKey] == true;
       final String baseName = path.basenameWithoutExtension(walletPath);
       final String rawName = baseName.isNotEmpty
           ? baseName
@@ -339,9 +353,58 @@ abstract class WalletFile {
         displayName: WalletFileMetadata.formatDisplayName(rawName),
         walletType: walletType,
         baseAddress: baseAddress,
+        mobileDeferredBackup: mobileDeferredBackup,
       );
     } on Object catch (_) {
       return null;
+    }
+  }
+
+  /// Synchronously reads whether the unencrypted keystore metadata at
+  /// [walletPath] carries `mobileDeferredBackup: true`, using a bounded read
+  /// without decrypting the payload.
+  ///
+  /// Returns `false` if the file is missing, unreadable, oversized, invalid, or
+  /// does not declare the marker.
+  static bool peekMobileDeferredBackupSync(String walletPath) {
+    try {
+      final FileSystemEntityType entityType = FileSystemEntity.typeSync(
+        walletPath,
+      );
+      if (entityType != FileSystemEntityType.file) {
+        return false;
+      }
+      final RandomAccessFile reader = File(walletPath).openSync();
+      final Uint8List bytes;
+      try {
+        final BytesBuilder builder = BytesBuilder();
+        int total = 0;
+        while (total <= maxMetadataPeekBytes) {
+          final Uint8List chunk = reader.readSync(
+            maxMetadataPeekBytes + 1 - total,
+          );
+          if (chunk.isEmpty) {
+            break;
+          }
+          builder.add(chunk);
+          total += chunk.length;
+        }
+        bytes = builder.toBytes();
+      } finally {
+        reader.closeSync();
+      }
+      if (bytes.length > maxMetadataPeekBytes) {
+        return false;
+      }
+      final Object? decoded = json.decode(utf8.decode(bytes));
+      if (decoded is! Map<String, dynamic>) {
+        return false;
+      }
+      _validateEncryptedFileJson(decoded);
+      final EncryptedFile encrypted = EncryptedFile.fromJson(decoded);
+      return encrypted.metadata?[mobileDeferredBackupKey] == true;
+    } on Object {
+      return false;
     }
   }
 
@@ -628,6 +691,8 @@ class KeyStoreWalletFile extends WalletFile {
     String mnemonic,
     String password, {
     String? name,
+    bool mobileDeferredBackup = false,
+    Map<String, dynamic>? extraMetadata,
     @visibleForTesting Directory? walletDirectory,
   }) async {
     final Directory targetDir = walletDirectory ?? znnDefaultWalletDirectory;
@@ -675,8 +740,10 @@ class KeyStoreWalletFile extends WalletFile {
       password,
       HEX.decode(wallet.entropy),
       metadata: <String, dynamic>{
+        ...?extraMetadata,
         baseAddressKey: baseAddr.toString(),
         walletTypeKey: keyStoreWalletType,
+        if (mobileDeferredBackup) mobileDeferredBackupKey: true,
       },
     );
     return KeyStoreWalletFile._internal(walletPath, wallet.entropy);

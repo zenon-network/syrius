@@ -32,7 +32,6 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>wc</string>
-				<string>syrius</string>
 			</array>
 		</dict>
 	</array>

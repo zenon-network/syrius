@@ -916,5 +916,54 @@ void main() {
         throwsA(isA<FileSystemException>()),
       );
     });
+
+    test(
+      'persists mobileDeferredBackup metadata flag on create and preserves it '
+      'across changePassword',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'wallet_file_deferred_backup_meta_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final String mnemonic = Mnemonic.generateMnemonic(128);
+        final KeyStoreWalletFile created = await KeyStoreWalletFile.create(
+          mnemonic,
+          'StrongPass1!',
+          name: 'MobileDeferred',
+          mobileDeferredBackup: true,
+          walletDirectory: tempDir,
+        );
+        addTearDown(created.close);
+
+        final EncryptedFile encrypted = await WalletFile.read(
+          created.walletPath,
+        );
+        expect(encrypted.metadata?[mobileDeferredBackupKey], isTrue);
+        expect(
+          WalletFile.peekMobileDeferredBackupSync(created.walletPath),
+          isTrue,
+        );
+        final WalletFileMetadata? peeked = await WalletFile.peekMetadata(
+          created.walletPath,
+        );
+        expect(peeked?.mobileDeferredBackup, isTrue);
+
+        // Changing password preserves the mobileDeferredBackup metadata marker.
+        await created.changePassword('StrongPass1!', 'NewStrongPass2!');
+        final EncryptedFile reencrypted = await WalletFile.read(
+          created.walletPath,
+        );
+        expect(reencrypted.metadata?[mobileDeferredBackupKey], isTrue);
+        expect(
+          WalletFile.peekMobileDeferredBackupSync(created.walletPath),
+          isTrue,
+        );
+      },
+    );
   });
 }

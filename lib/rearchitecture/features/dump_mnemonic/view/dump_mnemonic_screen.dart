@@ -6,11 +6,13 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/dump_mnemonic/dump_mnemonic.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/wallet_backup.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 
-/// Prompts for the wallet password (or mobile biometrics when enabled) and
-/// reveals the mnemonic phrase on screen with capture blanking, screenshot
-/// alerts, and automatic clearing when the app goes inactive.
+/// Prompts for the wallet password (or mobile biometrics when allowed before
+/// initial backup completion) and reveals the mnemonic phrase on screen with
+/// capture blanking, screenshot alerts, and automatic clearing when the app
+/// goes inactive.
 class DumpMnemonicScreen extends StatelessWidget {
   /// Creates a [DumpMnemonicScreen].
   const DumpMnemonicScreen({
@@ -19,12 +21,16 @@ class DumpMnemonicScreen extends StatelessWidget {
     this._privacyScreenService,
     this._mobileAuthService,
     this._capabilities,
+    this._allowBiometrics,
+    this._backupStore,
   });
 
   final DumpMnemonicBloc? _bloc;
   final MobilePrivacyScreenService? _privacyScreenService;
   final MobileAuthService? _mobileAuthService;
   final PlatformCapabilities? _capabilities;
+  final bool? _allowBiometrics;
+  final WalletBackupStore? _backupStore;
 
   @override
   Widget build(BuildContext context) {
@@ -32,6 +38,8 @@ class DumpMnemonicScreen extends StatelessWidget {
       privacyScreenService: _privacyScreenService,
       mobileAuthService: _mobileAuthService,
       capabilities: _capabilities,
+      allowBiometrics: _allowBiometrics,
+      backupStore: _backupStore,
     );
     final DumpMnemonicBloc? injected = _bloc;
     if (injected != null) {
@@ -50,11 +58,15 @@ class _View extends StatefulWidget {
     this._privacyScreenService,
     this._mobileAuthService,
     this._capabilities,
+    this._allowBiometrics,
+    this._backupStore,
   });
 
   final MobilePrivacyScreenService? _privacyScreenService;
   final MobileAuthService? _mobileAuthService;
   final PlatformCapabilities? _capabilities;
+  final bool? _allowBiometrics;
+  final WalletBackupStore? _backupStore;
 
   @override
   State<_View> createState() => _ViewState();
@@ -75,10 +87,27 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
 
   bool _biometricEnabled = false;
   bool _biometricInProgress = false;
+  bool _backgroundedDuringBiometric = false;
   String? _biometricNotice;
   bool _secureCaptureActive = false;
   bool _screenshotWarningVisible = false;
   StreamSubscription<void>? _screenshotSubscription;
+
+  static bool _isBackgroundedState(AppLifecycleState? state) {
+    return state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+  }
+
+  bool _isForegroundReadyForReveal(AppLifecycleState? state) {
+    if (state == null || state == AppLifecycleState.resumed) {
+      return true;
+    }
+    if (state == AppLifecycleState.inactive) {
+      return !_caps.isMobile;
+    }
+    return false;
+  }
 
   @override
   void initState() {
@@ -100,14 +129,47 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
       case AppLifecycleState.detached:
+        if (_biometricInProgress) {
+          _backgroundedDuringBiometric = true;
+        }
         _clearRevealedSeedOnBackground();
       case AppLifecycleState.resumed:
         break;
     }
   }
 
+  Future<bool> _resolveAllowBiometrics() async {
+    final bool? explicit = widget._allowBiometrics;
+    if (explicit != null) {
+      return explicit;
+    }
+    WalletBackupStatusCubit? cubit;
+    try {
+      cubit = context.read<WalletBackupStatusCubit>();
+    } on Object {
+      cubit = null;
+    }
+    if (cubit != null) {
+      return !cubit.state.isBackedUp;
+    }
+    final WalletBackupStore store = widget._backupStore ?? WalletBackupStore();
+    return !(await store.isWalletBackedUp());
+  }
+
   Future<void> _loadBiometricAvailability() async {
     if (!_caps.isMobile) {
+      return;
+    }
+    final bool allowBiometrics = await _resolveAllowBiometrics();
+    if (!mounted) {
+      return;
+    }
+    if (!allowBiometrics) {
+      if (_biometricEnabled) {
+        setState(() {
+          _biometricEnabled = false;
+        });
+      }
       return;
     }
     final bool enabled = await _mobileAuthService.isBiometricUnlockEnabled();
@@ -196,9 +258,12 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     BuildContext context,
     bool isLoading,
   ) async {
-    if (_biometricInProgress || isLoading) {
+    if (_biometricInProgress || isLoading || !_biometricEnabled) {
       return;
     }
+    _backgroundedDuringBiometric = _isBackgroundedState(
+      WidgetsBinding.instance.lifecycleState,
+    );
     setState(() {
       _biometricInProgress = true;
       _biometricNotice = null;
@@ -213,6 +278,12 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
       }
       switch (result) {
         case BiometricAuthSuccess(:final String password):
+          final AppLifecycleState? lifecycleState =
+              WidgetsBinding.instance.lifecycleState;
+          if (_backgroundedDuringBiometric ||
+              !_isForegroundReadyForReveal(lifecycleState)) {
+            return;
+          }
           context.read<DumpMnemonicBloc>().add(
             DumpMnemonicSubmitted(password: password),
           );
@@ -236,6 +307,7 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
           });
       }
     } finally {
+      _backgroundedDuringBiometric = false;
       if (mounted) {
         setState(() {
           _biometricInProgress = false;
@@ -261,6 +333,14 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
       listener: (BuildContext context, DumpMnemonicState state) {
         switch (state) {
           case DumpMnemonicUnlocked():
+            if (!_isForegroundReadyForReveal(
+              WidgetsBinding.instance.lifecycleState,
+            )) {
+              context.read<DumpMnemonicBloc>().add(const DumpMnemonicCleared());
+              _passwordController.clear();
+              _disableSeedRevealProtection();
+              return;
+            }
             _passwordController.clear();
             _biometricNotice = null;
             _enableSeedRevealProtection();
@@ -434,9 +514,8 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
             key: const Key('dump_mnemonic_biometric_button'),
             onPressed: isLoading || _biometricInProgress
                 ? null
-                : () => unawaited(
-                    _onBiometricUnlockPressed(context, isLoading),
-                  ),
+                : () =>
+                      unawaited(_onBiometricUnlockPressed(context, isLoading)),
             icon: const Icon(Icons.fingerprint_rounded, size: 20),
             label: Text(context.l10n.unlockWithBiometrics),
           ),

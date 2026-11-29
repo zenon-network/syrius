@@ -219,6 +219,23 @@ void handleRootSendStateChanged({
   }
 }
 
+/// Returns whether an incoming deep link [uri] is permitted on the active
+/// platform.
+///
+/// On mobile platforms, only `wc:` (WalletConnect v2) URIs are accepted so
+/// external links can never trigger desktop `syrius://` one-tap transaction
+/// dialogs. Desktop platforms retain full `syrius://` handling.
+@visibleForTesting
+bool isAllowedIncomingDeepLinkUri(
+  Uri uri, {
+  required PlatformCapabilities capabilities,
+}) {
+  if (!capabilities.isMobile) {
+    return true;
+  }
+  return uri.scheme.toLowerCase() == 'wc';
+}
+
 /// Records a detected WalletConnect URI and navigates to Settings -> Apps only
 /// if the shell stays mounted and unlocked across [addNotification].
 @visibleForTesting
@@ -317,6 +334,7 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   Timer? _navigateToLockTimer;
   DateTime? _backgroundedAt;
+  bool _hasBackgroundResumeHold = false;
   TabController? _tabController;
   AppUiPreferencesNotifier? _uiPrefsNotifier;
   bool _initialUriIsHandled = false;
@@ -390,27 +408,51 @@ class _MainAppContainerState extends State<MainAppContainer>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _backgroundedAt ??= DateTime.now();
-      if (!_isWalletLocked()) {
+      if (!_hasBackgroundResumeHold && !_isWalletLocked()) {
+        _hasBackgroundResumeHold = true;
         _privacyScreenService.markResumeEvaluationPending();
       }
     } else if (state == AppLifecycleState.resumed) {
       final DateTime? backgroundedAt = _backgroundedAt;
+      final DateTime resumedAt = DateTime.now();
       _backgroundedAt = null;
-      if (backgroundedAt != null && !_isWalletLocked()) {
+      bool acquiredHold = _hasBackgroundResumeHold;
+      _hasBackgroundResumeHold = false;
+      if (!acquiredHold && backgroundedAt != null && !_isWalletLocked()) {
+        acquiredHold = true;
         _privacyScreenService.markResumeEvaluationPending();
       }
-      unawaited(_handleMobileResume(backgroundedAt: backgroundedAt));
+      unawaited(
+        _handleMobileResume(
+          backgroundedAt: backgroundedAt,
+          resumedAt: resumedAt,
+          acquiredHold: acquiredHold,
+        ),
+      );
     }
   }
 
-  Future<void> _handleMobileResume({required DateTime? backgroundedAt}) async {
+  Future<void> _handleMobileResume({
+    required DateTime? backgroundedAt,
+    required DateTime resumedAt,
+    required bool acquiredHold,
+  }) async {
+    bool holdReleased = !acquiredHold;
+    void releaseHoldOnce() {
+      if (!holdReleased) {
+        holdReleased = true;
+        _privacyScreenService.completeResumeEvaluation();
+      }
+    }
+
     bool deferredCurtainRelease = false;
     try {
       if (!mounted) {
         return;
       }
-      final int autoLockMinutes =
-          kAutoLockWalletMinutes ?? kMobileAutoLockWalletDefaultIntervalMinutes;
+      final int autoLockMinutes = effectiveMobileAutoLockMinutes(
+        kAutoLockWalletMinutes,
+      );
       final bool hasActiveIncomingSwaps =
           sl.isRegistered<HtlcSwapSyncService>() &&
           await sl<HtlcSwapSyncService>().hasActiveIncomingSwaps();
@@ -419,20 +461,22 @@ class _MainAppContainerState extends State<MainAppContainer>
       }
       final bool shouldLock = shouldAutoLockOnAppResume(
         backgroundedAt: backgroundedAt,
-        resumedAt: DateTime.now(),
+        resumedAt: resumedAt,
         autoLockMinutes: autoLockMinutes,
         isWalletLocked: _isWalletLocked(),
         hasActiveIncomingSwaps: hasActiveIncomingSwaps,
       );
       if (shouldLock) {
         _lockBloc.add(const LockNavigateToLockRequested());
-        deferredCurtainRelease = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _privacyScreenService.completeResumeEvaluation();
-        });
+        if (!holdReleased) {
+          deferredCurtainRelease = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            releaseHoldOnce();
+          });
+        }
         return;
       }
-      _privacyScreenService.completeResumeEvaluation();
+      releaseHoldOnce();
       if (!_isWalletLocked()) {
         await NodeUtils.reconnectWebSocketIfNeeded();
         if (mounted && !_isWalletLocked()) {
@@ -441,7 +485,7 @@ class _MainAppContainerState extends State<MainAppContainer>
       }
     } finally {
       if (!deferredCurtainRelease) {
-        _privacyScreenService.completeResumeEvaluation();
+        releaseHoldOnce();
       }
     }
   }
@@ -1002,7 +1046,10 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   @override
   void dispose() {
-    _privacyScreenService.completeResumeEvaluation();
+    if (_hasBackgroundResumeHold) {
+      _hasBackgroundResumeHold = false;
+      _privacyScreenService.completeResumeEvaluation();
+    }
     WidgetsBinding.instance.removeObserver(this);
     if (_capabilities.supportsClipboardWatcher) {
       clipboardWatcher.removeListener(this);
@@ -1030,8 +1077,9 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _onChangeAutoLockTime() async {
-    final int minutes =
-        kAutoLockWalletMinutes ?? kAutoLockWalletDefaultIntervalMinutes;
+    final int minutes = _capabilities.isMobile
+        ? effectiveMobileAutoLockMinutes(kAutoLockWalletMinutes)
+        : (kAutoLockWalletMinutes ?? kAutoLockWalletDefaultIntervalMinutes);
     await sl.get<NotificationsBloc>().addNotification(
       WalletNotification(
         title: 'Auto-lock interval changed successfully',
@@ -1194,8 +1242,9 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Timer? _createAutoLockTimer() {
-    final int minutes =
-        kAutoLockWalletMinutes ?? kAutoLockWalletDefaultIntervalMinutes;
+    final int minutes = _capabilities.isMobile
+        ? effectiveMobileAutoLockMinutes(kAutoLockWalletMinutes)
+        : (kAutoLockWalletMinutes ?? kAutoLockWalletDefaultIntervalMinutes);
     if (minutes <= 0) {
       return null;
     }
@@ -1242,6 +1291,14 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _handleIncomingUri(Uri uri) async {
+    if (!isAllowedIncomingDeepLinkUri(uri, capabilities: _capabilities)) {
+      Logger('MainAppContainer').log(
+        Level.WARNING,
+        'Ignoring disallowed incoming URI scheme on mobile: ${uri.scheme}',
+      );
+      return;
+    }
+
     final String uriRaw = uri.toString();
     final DateTime now = DateTime.now();
     if (_lastHandledDeepLinkUri == uriRaw &&
@@ -1256,7 +1313,7 @@ class _MainAppContainerState extends State<MainAppContainer>
 
     Logger('MainAppContainer').log(Level.INFO, '_handleIncomingUri $uriRaw');
 
-    if (!context.mounted) {
+    if (!mounted) {
       return;
     }
 
@@ -1266,6 +1323,12 @@ class _MainAppContainerState extends State<MainAppContainer>
     );
     if (wcUri != null) {
       await _updateWalletConnectUri(wcUri);
+      return;
+    }
+
+    // Defense-in-depth: mobile builds only accept WalletConnect (`wc:`) links
+    // and never fall through to desktop `syrius://` action confirmation dialogs.
+    if (_capabilities.isMobile) {
       return;
     }
 
@@ -1305,76 +1368,37 @@ class _MainAppContainerState extends State<MainAppContainer>
       }
     }
 
-    if (context.mounted) {
-      switch (uri.host) {
-        case 'transfer':
-          await sl<NotificationsBloc>().addNotification(
-            WalletNotification(
-              title: 'Transfer action detected',
-              timestamp: DateTime.now().millisecondsSinceEpoch,
-              details: 'Deep link: $uriRaw',
-              type: NotificationType.paymentReceived,
-            ),
-          );
-          if (!mounted) return;
+    if (!mounted) {
+      return;
+    }
 
-          if (kCurrentPage != Tabs.lock) {
-            _navigateTo(Tabs.transfer);
+    switch (uri.host) {
+      case 'transfer':
+        await sl<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: 'Transfer action detected',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: 'Deep link: $uriRaw',
+            type: NotificationType.paymentReceived,
+          ),
+        );
+        if (!mounted) return;
 
-            if (token != null) {
-              final bool? actionAccepted = await showDialogWithNoAndYesOptions(
-                context: context,
-                title: 'Transfer action',
-                isBarrierDismissible: true,
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      'Are you sure you want transfer $queryAmount '
-                      '${token.symbol} from $kSelectedAddress to '
-                      '$queryAddress?',
-                    ),
-                  ],
-                ),
-              );
-              if (!mounted) return;
+        if (kCurrentPage != Tabs.lock) {
+          _navigateTo(Tabs.transfer);
 
-              if (actionAccepted ?? false) {
-                context.read<SendTransactionBloc>().add(
-                  SendTransactionInitiate(
-                    fromAddress: kSelectedAddress!,
-                    toAddress: queryAddress,
-                    amount: queryAmount.extractDecimals(token.decimals),
-                    token: token,
-                  ),
-                );
-              }
-            }
-          }
-        case 'stake':
-          await sl<NotificationsBloc>().addNotification(
-            WalletNotification(
-              title: 'Stake action detected',
-              timestamp: DateTime.now().millisecondsSinceEpoch,
-              details: 'Deep link: $uriRaw',
-              type: NotificationType.paymentReceived,
-            ),
-          );
-          if (!mounted) return;
-
-          if (kCurrentPage != Tabs.lock) {
-            _navigateTo(Tabs.staking);
-
+          if (token != null) {
             final bool? actionAccepted = await showDialogWithNoAndYesOptions(
               context: context,
-              title: 'Stake ${kZnnCoin.symbol} action',
+              title: 'Transfer action',
               isBarrierDismissible: true,
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   Text(
-                    'Are you sure you want stake $queryAmount '
-                    '${kZnnCoin.symbol} for $queryDuration month(s)?',
+                    'Are you sure you want transfer $queryAmount '
+                    '${token.symbol} from $kSelectedAddress to '
+                    '$queryAddress?',
                   ),
                 ],
               ),
@@ -1382,150 +1406,193 @@ class _MainAppContainerState extends State<MainAppContainer>
             if (!mounted) return;
 
             if (actionAccepted ?? false) {
-              final AccountBlockTemplate block = zenon!.embedded.stake.stake(
-                queryDuration * stakeTimeUnitSec,
-                queryAmount.extractDecimals(kZnnCoin.decimals),
-              );
-
               context.read<SendTransactionBloc>().add(
-                SendTransactionInitiateFromBlock(
-                  block: block,
+                SendTransactionInitiate(
                   fromAddress: kSelectedAddress!,
-                  reasonForGeneratingPlasma: context.l10n.createStake,
+                  toAddress: queryAddress,
+                  amount: queryAmount.extractDecimals(token.decimals),
+                  token: token,
                 ),
               );
             }
           }
+        }
+      case 'stake':
+        await sl<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: 'Stake action detected',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: 'Deep link: $uriRaw',
+            type: NotificationType.paymentReceived,
+          ),
+        );
+        if (!mounted) return;
 
-        case 'delegate':
-          await sl<NotificationsBloc>().addNotification(
-            WalletNotification(
-              title: 'Delegate action detected',
-              timestamp: DateTime.now().millisecondsSinceEpoch,
-              details: 'Deep link: $uriRaw',
-              type: NotificationType.paymentReceived,
+        if (kCurrentPage != Tabs.lock) {
+          _navigateTo(Tabs.staking);
+
+          final bool? actionAccepted = await showDialogWithNoAndYesOptions(
+            context: context,
+            title: 'Stake ${kZnnCoin.symbol} action',
+            isBarrierDismissible: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  'Are you sure you want stake $queryAmount '
+                  '${kZnnCoin.symbol} for $queryDuration month(s)?',
+                ),
+              ],
             ),
           );
           if (!mounted) return;
 
-          if (kCurrentPage != Tabs.lock) {
-            _navigateTo(Tabs.pillars);
+          if (actionAccepted ?? false) {
+            final AccountBlockTemplate block = zenon!.embedded.stake.stake(
+              queryDuration * stakeTimeUnitSec,
+              queryAmount.extractDecimals(kZnnCoin.decimals),
+            );
 
-            final bool? actionAccepted = await showDialogWithNoAndYesOptions(
-              context: context,
-              title: 'Delegate ${kZnnCoin.symbol} action',
-              isBarrierDismissible: true,
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    'Are you sure you want delegate the ${kZnnCoin.symbol} '
-                    'from $kSelectedAddress to Pillar $queryPillarName?',
-                  ),
-                ],
+            context.read<SendTransactionBloc>().add(
+              SendTransactionInitiateFromBlock(
+                block: block,
+                fromAddress: kSelectedAddress!,
+                reasonForGeneratingPlasma: context.l10n.createStake,
               ),
             );
-            if (!mounted) return;
-
-            if (actionAccepted ?? false) {
-              final DelegationBloc delegationBloc = DelegationBloc(
-                accountBlockUtils: AccountBlockUtils(),
-                zenon: zenon!,
-              );
-              _trackTransientDeepLinkBloc(delegationBloc);
-              delegationBloc.add(
-                DelegationRequested(
-                  address: Address.parse(kSelectedAddress!),
-                  pillarName: queryPillarName,
-                ),
-              );
-            }
           }
+        }
 
-        case 'fuse':
-          await sl<NotificationsBloc>().addNotification(
-            WalletNotification(
-              title: 'Fuse ${kQsrCoin.symbol} action detected',
-              timestamp: DateTime.now().millisecondsSinceEpoch,
-              details: 'Deep link: $uriRaw',
-              type: NotificationType.paymentReceived,
+      case 'delegate':
+        await sl<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: 'Delegate action detected',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: 'Deep link: $uriRaw',
+            type: NotificationType.paymentReceived,
+          ),
+        );
+        if (!mounted) return;
+
+        if (kCurrentPage != Tabs.lock) {
+          _navigateTo(Tabs.pillars);
+
+          final bool? actionAccepted = await showDialogWithNoAndYesOptions(
+            context: context,
+            title: 'Delegate ${kZnnCoin.symbol} action',
+            isBarrierDismissible: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  'Are you sure you want delegate the ${kZnnCoin.symbol} '
+                  'from $kSelectedAddress to Pillar $queryPillarName?',
+                ),
+              ],
             ),
           );
           if (!mounted) return;
 
-          if (kCurrentPage != Tabs.lock) {
-            _navigateTo(Tabs.plasma);
-
-            final bool? actionAccepted = await showDialogWithNoAndYesOptions(
-              context: context,
-              title: 'Fuse ${kQsrCoin.symbol} action',
-              isBarrierDismissible: true,
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    'Are you sure you want fuse $queryAmount '
-                    '${kQsrCoin.symbol} for address $queryAddress?',
-                  ),
-                ],
+          if (actionAccepted ?? false) {
+            final DelegationBloc delegationBloc = DelegationBloc(
+              accountBlockUtils: AccountBlockUtils(),
+              zenon: zenon!,
+            );
+            _trackTransientDeepLinkBloc(delegationBloc);
+            delegationBloc.add(
+              DelegationRequested(
+                address: Address.parse(kSelectedAddress!),
+                pillarName: queryPillarName,
               ),
             );
-            if (!mounted) return;
+          }
+        }
 
-            if (actionAccepted ?? false) {
-              final FusePlasmaBloc fusePlasmaBloc = FusePlasmaBloc(
-                accountBlockUtils: AccountBlockUtils(),
-                zenon: zenon!,
-                zenonAddressUtils: ZenonAddressUtils(),
-              );
-              _trackTransientDeepLinkBloc(fusePlasmaBloc);
-              fusePlasmaBloc.add(
-                FusePlasmaRequested(
-                  beneficiaryAddress: queryAddress,
-                  amount: queryAmount.extractDecimals(kQsrCoin.decimals),
+      case 'fuse':
+        await sl<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: 'Fuse ${kQsrCoin.symbol} action detected',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: 'Deep link: $uriRaw',
+            type: NotificationType.paymentReceived,
+          ),
+        );
+        if (!mounted) return;
+
+        if (kCurrentPage != Tabs.lock) {
+          _navigateTo(Tabs.plasma);
+
+          final bool? actionAccepted = await showDialogWithNoAndYesOptions(
+            context: context,
+            title: 'Fuse ${kQsrCoin.symbol} action',
+            isBarrierDismissible: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  'Are you sure you want fuse $queryAmount '
+                  '${kQsrCoin.symbol} for address $queryAddress?',
                 ),
-              );
-            }
-          }
-
-        case 'sentinel':
-          await sl<NotificationsBloc>().addNotification(
-            WalletNotification(
-              title: 'Deploy Sentinel action detected',
-              timestamp: DateTime.now().millisecondsSinceEpoch,
-              details: 'Deep link: $uriRaw',
-              type: NotificationType.paymentReceived,
+              ],
             ),
           );
+          if (!mounted) return;
 
-          if (kCurrentPage != Tabs.lock) {
-            _navigateTo(Tabs.sentinels);
+          if (actionAccepted ?? false) {
+            final FusePlasmaBloc fusePlasmaBloc = FusePlasmaBloc(
+              accountBlockUtils: AccountBlockUtils(),
+              zenon: zenon!,
+              zenonAddressUtils: ZenonAddressUtils(),
+            );
+            _trackTransientDeepLinkBloc(fusePlasmaBloc);
+            fusePlasmaBloc.add(
+              FusePlasmaRequested(
+                beneficiaryAddress: queryAddress,
+                amount: queryAmount.extractDecimals(kQsrCoin.decimals),
+              ),
+            );
           }
+        }
 
-        case 'pillar':
-          await sl<NotificationsBloc>().addNotification(
-            WalletNotification(
-              title: 'Deploy Pillar action detected',
-              timestamp: DateTime.now().millisecondsSinceEpoch,
-              details: 'Deep link: $uriRaw',
-              type: NotificationType.paymentReceived,
-            ),
-          );
+      case 'sentinel':
+        await sl<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: 'Deploy Sentinel action detected',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: 'Deep link: $uriRaw',
+            type: NotificationType.paymentReceived,
+          ),
+        );
+        if (!mounted) return;
 
-          if (kCurrentPage != Tabs.lock) {
-            _navigateTo(Tabs.pillars);
-          }
+        if (kCurrentPage != Tabs.lock) {
+          _navigateTo(Tabs.sentinels);
+        }
 
-        default:
-          await sl<NotificationsBloc>().addNotification(
-            WalletNotification(
-              title: 'Incoming link detected',
-              timestamp: DateTime.now().millisecondsSinceEpoch,
-              details: 'Deep link: $uriRaw',
-              type: NotificationType.paymentReceived,
-            ),
-          );
-      }
+      case 'pillar':
+        await sl<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: 'Deploy Pillar action detected',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: 'Deep link: $uriRaw',
+            type: NotificationType.paymentReceived,
+          ),
+        );
+        if (!mounted) return;
+
+        if (kCurrentPage != Tabs.lock) {
+          _navigateTo(Tabs.pillars);
+        }
+
+      default:
+        await sl<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: 'Incoming link detected',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: 'Deep link: $uriRaw',
+            type: NotificationType.paymentReceived,
+          ),
+        );
     }
   }
 

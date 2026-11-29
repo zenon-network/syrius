@@ -66,11 +66,15 @@ class _FakeMobileAuthService implements MobileAuthService {
   bool enabled;
   BiometricAuthResult result;
   bool cleared = false;
+  int authCalls = 0;
 
   @override
   Future<BiometricAuthResult> authenticateAndRetrievePassword({
     required String localizedReason,
-  }) async => result;
+  }) async {
+    authCalls += 1;
+    return result;
+  }
 
   @override
   Future<void> clearStoredCredential() async {
@@ -104,6 +108,26 @@ Widget _wrapApp(Widget home) {
     supportedLocales: AppLocalizations.supportedLocales,
     home: home,
   );
+}
+
+class _ToggleFailureSharedPrefsService extends SharedPrefsService {
+  _ToggleFailureSharedPrefsService({required this.shouldThrowOnPut});
+
+  final bool Function() shouldThrowOnPut;
+  final Map<String, dynamic> store = <String, dynamic>{};
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) {
+    return store.containsKey(key) ? store[key] : defaultValue;
+  }
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    if (shouldThrowOnPut()) {
+      throw StateError('Simulated storage write error');
+    }
+    store[key] = value;
+  }
 }
 
 void main() {
@@ -167,6 +191,7 @@ void main() {
               securityHooks: WalletBackupSecurityHooks(
                 setSecureCaptureProtection: ({required bool enabled}) async {
                   captureProtectionLog.add(enabled);
+                  return true;
                 },
                 onScreenshotDetected: screenshotController.stream,
               ),
@@ -244,6 +269,7 @@ void main() {
                   if (enabled) {
                     await enableGate.future;
                   }
+                  return true;
                 },
               ),
             ),
@@ -307,6 +333,7 @@ void main() {
                 securityHooks: WalletBackupSecurityHooks(
                   setSecureCaptureProtection: ({required bool enabled}) async {
                     captureProtectionLog.add(enabled);
+                    return true;
                   },
                 ),
               ),
@@ -404,7 +431,8 @@ void main() {
                 return _kSampleSeed;
               },
               securityHooks: WalletBackupSecurityHooks(
-                setSecureCaptureProtection: ({required bool enabled}) async {},
+                setSecureCaptureProtection: ({required bool enabled}) async =>
+                    true,
               ),
             ),
           ),
@@ -439,7 +467,8 @@ void main() {
                 return _kSampleSeed;
               },
               securityHooks: WalletBackupSecurityHooks(
-                setSecureCaptureProtection: ({required bool enabled}) async {},
+                setSecureCaptureProtection: ({required bool enabled}) async =>
+                    true,
               ),
             ),
           ),
@@ -682,6 +711,261 @@ void main() {
           find.byKey(const Key('guided_backup_done_button')),
           findsOneWidget,
         );
+        expect(
+          find.text(
+            'Your encrypted Seed Vault has been exported. Keep the file and '
+            'its key stored safely offline.',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'aborts reveal with clear error when setSecureCaptureProtection(enabled: '
+      'true) returns false without displaying plaintext words',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              backupStatusCubit: cubit,
+              initialStage: GuidedWalletBackupInitialStage.reveal,
+              authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
+              securityHooks: WalletBackupSecurityHooks(
+                setSecureCaptureProtection: ({required bool enabled}) async =>
+                    !enabled,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('guided_backup_reauth_button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('guided_backup_reveal_error_banner')),
+          findsOneWidget,
+        );
+        for (final String word in _kSampleSeed.split(' ')) {
+          expect(find.text(word), findsNothing);
+        }
+        expect(find.text('•••••'), findsWidgets);
+      },
+    );
+
+    testWidgets(
+      'cancels in-flight reveal when user taps Back so late auth never '
+      'displays plaintext words',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final Completer<String?> reauthCompleter = Completer<String?>();
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              backupStatusCubit: cubit,
+              initialStage: GuidedWalletBackupInitialStage.reveal,
+              authenticateAndLoadMnemonic: (_) => reauthCompleter.future,
+              securityHooks: WalletBackupSecurityHooks(
+                setSecureCaptureProtection: ({required bool enabled}) async =>
+                    true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('guided_backup_reauth_button')));
+        await tester.pump();
+
+        // Tap Back while re-authentication is still in flight.
+        await tester.tap(
+          find.byKey(const Key('guided_backup_reveal_back_button')),
+        );
+        await tester.pumpAndSettle();
+
+        reauthCompleter.complete(_kSampleSeed);
+        await tester.pumpAndSettle();
+
+        for (final String word in _kSampleSeed.split(' ')) {
+          expect(find.text(word), findsNothing);
+        }
+        expect(
+          find.byKey(const Key('guided_backup_reveal_cta')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('surfaces storage failure with Retry instead of claiming '
+        'backup succeeded when markBackedUp throws', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      bool shouldFailWrite = true;
+      final _ToggleFailureSharedPrefsService flakyPrefs =
+          _ToggleFailureSharedPrefsService(
+            shouldThrowOnPut: () => shouldFailWrite,
+          );
+      final WalletBackupStore flakyStore = WalletBackupStore(
+        prefsService: flakyPrefs,
+        walletPathProvider: () => '/wallets/flaky_backup',
+      );
+      final WalletBackupStatusCubit flakyCubit = WalletBackupStatusCubit(
+        store: flakyStore,
+        isHardwareWalletProvider: () => false,
+      );
+      addTearDown(flakyCubit.close);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          GuidedWalletBackupScreen(
+            backupStatusCubit: flakyCubit,
+            initialStage: GuidedWalletBackupInitialStage.reveal,
+            authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
+            confirmSeedBuilder:
+                (
+                  BuildContext context,
+                  List<String> seedWords,
+                  VoidCallback onVerified,
+                ) => Scaffold(
+                  body: ElevatedButton(
+                    key: const Key('trigger_verify_save'),
+                    onPressed: onVerified,
+                    child: const Text('Verify'),
+                  ),
+                ),
+            securityHooks: WalletBackupSecurityHooks(
+              setSecureCaptureProtection: ({required bool enabled}) async =>
+                  true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('guided_backup_reauth_button')));
+      await tester.pumpAndSettle();
+      final Finder writtenBtn = find.byKey(
+        const Key('guided_backup_written_down_button'),
+      );
+      await tester.ensureVisible(writtenBtn);
+      await tester.tap(writtenBtn);
+      await tester.pumpAndSettle();
+
+      // Storage fails -> MUST NOT show success screen, must show retry banner.
+      await tester.tap(find.byKey(const Key('trigger_verify_save')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('guided_backup_done_button')), findsNothing);
+      expect(
+        find.byKey(const Key('guided_backup_save_error_banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('guided_backup_save_retry_button')),
+        findsOneWidget,
+      );
+
+      // Storage recovers -> Retry saves backup status and shows success.
+      shouldFailWrite = false;
+      await tester.tap(
+        find.byKey(const Key('guided_backup_save_retry_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('guided_backup_done_button')),
+        findsOneWidget,
+      );
+      expect(flakyCubit.state.isBackedUp, isTrue);
+    });
+
+    testWidgets(
+      'requires wallet password (disabling biometrics) for repeat reveal and '
+      'Seed Vault export after wallet is already marked backed up',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await cubit.markBackedUp();
+        expect(cubit.state.isBackedUp, isTrue);
+
+        final _FakeWalletFile activeWallet = _FakeWalletFile(
+          isHardwareWallet: false,
+        );
+        final _FakeMobileAuthService bioAuth = _FakeMobileAuthService(
+          enabled: true,
+          result: const BiometricAuthSuccess('correct-pass'),
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              backupStatusCubit: cubit,
+              walletFile: activeWallet,
+              walletPathProvider: () => '/wallets/backed_up_main',
+              mobileAuthService: bioAuth,
+              decryptWalletFile: (_, _) async =>
+                  _FakeWalletFile(isHardwareWallet: false),
+              securityHooks: WalletBackupSecurityHooks(
+                setSecureCaptureProtection: ({required bool enabled}) async =>
+                    true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Option B (Encrypted Seed Vault export) MUST require password without
+        // biometric bypass when isBackedUp == true.
+        await tester.tap(find.byKey(const Key('guided_backup_option_vault')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(
+          find.byKey(const Key('wallet_backup_reauth_password_field')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('wallet_backup_reauth_biometrics_button')),
+          findsNothing,
+        );
+        expect(bioAuth.authCalls, 0);
+
+        await tester.tap(
+          find.byKey(const Key('wallet_backup_reauth_cancel_button')),
+        );
+        await tester.pumpAndSettle();
+
+        // Option A (Recovery Phrase repeat reveal) MUST also require password
+        // without biometric bypass when isBackedUp == true.
+        await tester.tap(find.byKey(const Key('guided_backup_option_phrase')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('guided_backup_reveal_cta')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(
+          find.byKey(const Key('wallet_backup_reauth_password_field')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('wallet_backup_reauth_biometrics_button')),
+          findsNothing,
+        );
+        expect(bioAuth.authCalls, 0);
       },
     );
 
@@ -958,6 +1242,76 @@ void main() {
           ),
           isTrue,
         );
+      },
+    );
+
+    testWidgets(
+      'skips biometrics completely when allowBiometrics is false and handles '
+      'dialog disposal during decrypt without throwing',
+      (WidgetTester tester) async {
+        final _FakeWalletFile activeWallet = _FakeWalletFile(
+          isHardwareWallet: false,
+        );
+        final _FakeMobileAuthService bioAuth = _FakeMobileAuthService(
+          enabled: true,
+          result: const BiometricAuthSuccess('correct-pass'),
+        );
+        final Completer<WalletFile> decryptCompleter = Completer<WalletFile>();
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: Builder(
+                builder: (BuildContext context) {
+                  return ElevatedButton(
+                    onPressed: () {
+                      unawaited(
+                        authenticateAndLoadBackupMnemonic(
+                          context: context,
+                          walletFile: activeWallet,
+                          walletPathProvider: () => '/wallets/main',
+                          mobileAuthService: bioAuth,
+                          decryptWalletFile: (_, _) => decryptCompleter.future,
+                          allowBiometrics: false,
+                        ),
+                      );
+                    },
+                    child: const Text('PasswordOnlyReauth'),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('PasswordOnlyReauth'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('wallet_backup_reauth_password_field')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('wallet_backup_reauth_biometrics_button')),
+          findsNothing,
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('wallet_backup_reauth_password_field')),
+          'correct-pass',
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('wallet_backup_reauth_confirm_button')),
+        );
+        await tester.pump();
+
+        // Dispose widget tree while decrypt is still in flight; completing
+        // afterward must NOT throw on _passwordController.clear().
+        await tester.pumpWidget(const SizedBox.shrink());
+        decryptCompleter.complete(_FakeWalletFile(isHardwareWallet: false));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
       },
     );
   });

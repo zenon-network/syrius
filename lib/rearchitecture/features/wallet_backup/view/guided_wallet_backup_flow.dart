@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/export_wallet.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/view/new_wallet/new_wallet_confirm_seed_screen.dart';
@@ -35,28 +36,50 @@ class WalletBackupSecurityHooks {
     final MobilePrivacyScreenService resolved =
         privacyService ?? resolveMobilePrivacyScreenService();
     return WalletBackupSecurityHooks(
-      setSecureCaptureProtection: resolved.setSecureCaptureProtection,
+      setSecureCaptureProtection: _wrapSecureCaptureProtectionCallback(
+        resolved.setSecureCaptureProtection,
+      ),
       onScreenshotDetected: resolved.onScreenshotDetected,
     );
   }
 
-  final Future<void> Function({required bool enabled})?
+  static Future<bool> Function({required bool enabled})
+  _wrapSecureCaptureProtectionCallback(
+    FutureOr<Object?> Function({required bool enabled}) callback,
+  ) {
+    return ({required bool enabled}) async {
+      final Object? result = await callback(enabled: enabled);
+      if (result is bool) {
+        return result;
+      }
+      return true;
+    };
+  }
+
+  final FutureOr<bool> Function({required bool enabled})?
   _setSecureCaptureProtection;
   final Stream<void>? _onScreenshotDetected;
 
   /// Enables or disables native capture protection while seed words are shown.
-  Future<void> setSecureCaptureProtection({required bool enabled}) async {
-    final Future<void> Function({required bool enabled})? callback =
+  ///
+  /// Returns `true` when protection succeeded (or when no native hook is
+  /// configured / a `MissingPluginException` occurs in unit tests), and `false`
+  /// when enabling protection explicitly fails so callers abort plaintext
+  /// reveal rather than displaying unprotected seed words.
+  Future<bool> setSecureCaptureProtection({required bool enabled}) async {
+    final FutureOr<bool> Function({required bool enabled})? callback =
         _setSecureCaptureProtection;
     if (callback == null) {
-      return;
+      return true;
     }
     try {
-      await callback(enabled: enabled);
+      return await callback(enabled: enabled);
     } on MissingPluginException {
       // Expected in unit/widget tests without a native mobile channel handler.
+      return true;
     } on Object {
-      // Best-effort capture protection hook; never crash reveal teardown.
+      // Enabling protection fails closed; teardown remains best-effort.
+      return !enabled;
     }
   }
 
@@ -110,6 +133,7 @@ Future<bool> openGuidedWalletBackup({
   WalletBackupSecurityHooks? securityHooks,
   SeedSpotCheckQuizBuilder? confirmSeedBuilder,
   ExportSeedVaultBuilder? exportVaultBuilder,
+  bool? allowBiometrics,
   GuidedWalletBackupInitialStage initialStage =
       GuidedWalletBackupInitialStage.choice,
 }) async {
@@ -129,6 +153,7 @@ Future<bool> openGuidedWalletBackup({
         securityHooks: resolvedSecurityHooks,
         confirmSeedBuilder: confirmSeedBuilder,
         exportVaultBuilder: exportVaultBuilder,
+        allowBiometrics: allowBiometrics,
         initialStage: initialStage,
       ),
     ),
@@ -161,6 +186,7 @@ class GuidedWalletBackupScreen extends StatefulWidget {
     this._exportVaultBuilder,
     this._spotCheckIndexes,
     this._authenticateAndLoadMnemonic,
+    this._allowBiometrics,
     this._initialStage = GuidedWalletBackupInitialStage.choice,
     super.key,
   });
@@ -177,6 +203,7 @@ class GuidedWalletBackupScreen extends StatefulWidget {
   final List<int>? _spotCheckIndexes;
   final Future<String?> Function(BuildContext context)?
   _authenticateAndLoadMnemonic;
+  final bool? _allowBiometrics;
   final GuidedWalletBackupInitialStage _initialStage;
 
   @override
@@ -185,6 +212,8 @@ class GuidedWalletBackupScreen extends StatefulWidget {
 }
 
 enum _BackupStage { choice, reminder, reveal, verify, success }
+
+enum _CompletedBackupMethod { recoveryPhrase, seedVault }
 
 class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     with WidgetsBindingObserver {
@@ -218,11 +247,18 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
 
   List<String>? _revealedSeedWords;
   bool _isAuthenticating = false;
+  bool _isSavingBackupStatus = false;
   bool _backgroundedDuringReauth = false;
   bool _clearedByLifecycle = false;
   bool _screenshotWarningVisible = false;
   bool _captureProtectionActive = false;
+  String? _revealError;
+  String? _saveStatusError;
+  _CompletedBackupMethod _completedMethod =
+      _CompletedBackupMethod.recoveryPhrase;
+  _CompletedBackupMethod? _pendingSaveFailureMethod;
   int _lifecycleGeneration = 0;
+  int _revealRequestGeneration = 0;
   Completer<bool>? _resumeWaiter;
   Timer? _resumeWaitTimer;
   StreamSubscription<void>? _screenshotSubscription;
@@ -242,6 +278,8 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _revealRequestGeneration += 1;
+    _lifecycleGeneration += 1;
     _completeResumeWaiter(resumed: false);
     _wipeRevealedSeedWordsSync();
     unawaited(_screenshotSubscription?.cancel());
@@ -347,13 +385,28 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     });
   }
 
-  Future<void> _enableProtectionAndListeners(int generation) async {
+  void _cancelPendingReveal() {
+    _revealRequestGeneration += 1;
+    _lifecycleGeneration += 1;
+    _completeResumeWaiter(resumed: false);
+    _wipeRevealedSeedWordsSync();
+    _disableProtectionAndListeners();
+    _isAuthenticating = false;
+  }
+
+  Future<bool> _enableProtectionAndListeners(int generation) async {
     if (!_captureProtectionActive) {
+      final bool enabled = await _securityHooks.setSecureCaptureProtection(
+        enabled: true,
+      );
+      if (!enabled) {
+        return false;
+      }
       _captureProtectionActive = true;
-      await _securityHooks.setSecureCaptureProtection(enabled: true);
     }
     if (!mounted || _lifecycleGeneration != generation) {
-      return;
+      _disableProtectionAndListeners();
+      return false;
     }
     final StreamSubscription<void>? existingSub = _screenshotSubscription;
     _screenshotSubscription = null;
@@ -372,6 +425,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
         ),
       );
     });
+    return true;
   }
 
   void _disableProtectionAndListeners() {
@@ -386,6 +440,10 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     }
   }
 
+  bool _resolveAllowBiometrics(BuildContext context) {
+    return widget._allowBiometrics ?? !_resolveIsBackedUp(context);
+  }
+
   Future<String?> _runFreshReauth(BuildContext context) {
     final Future<String?> Function(BuildContext)? override =
         widget._authenticateAndLoadMnemonic;
@@ -398,6 +456,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
       walletPathProvider: widget._walletPathProvider,
       mobileAuthService: widget._mobileAuthService,
       decryptWalletFile: widget._decryptWalletFile,
+      allowBiometrics: _resolveAllowBiometrics(context),
     );
   }
 
@@ -405,13 +464,19 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     if (_isAuthenticating) {
       return;
     }
+    final int revealRequest = ++_revealRequestGeneration;
     _backgroundedDuringReauth = _isBackgroundedState(
       WidgetsBinding.instance.lifecycleState,
     );
-    setState(() => _isAuthenticating = true);
+    setState(() {
+      _isAuthenticating = true;
+      _revealError = null;
+      _saveStatusError = null;
+      _pendingSaveFailureMethod = null;
+    });
     try {
       final String? mnemonic = await _runFreshReauth(context);
-      if (!mounted) {
+      if (!mounted || _revealRequestGeneration != revealRequest) {
         return;
       }
       if (mnemonic == null || mnemonic.trim().isEmpty) {
@@ -435,7 +500,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
       }
       if (lifecycleState == AppLifecycleState.inactive) {
         final bool resumed = await _waitForResumeAfterInactive();
-        if (!mounted) {
+        if (!mounted || _revealRequestGeneration != revealRequest) {
           return;
         }
         if (!resumed ||
@@ -451,9 +516,14 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
       // is confirmed so any subsequent backgrounding during capture-protection
       // setup aborts reveal without displaying plaintext.
       final int generation = _lifecycleGeneration;
-      await _enableProtectionAndListeners(generation);
-      if (!mounted ||
-          _lifecycleGeneration != generation ||
+      final bool protectionEnabled = await _enableProtectionAndListeners(
+        generation,
+      );
+      if (!mounted || _revealRequestGeneration != revealRequest) {
+        _disableProtectionAndListeners();
+        return;
+      }
+      if (_lifecycleGeneration != generation ||
           _backgroundedDuringReauth ||
           _isBackgroundedState(WidgetsBinding.instance.lifecycleState) ||
           WidgetsBinding.instance.lifecycleState ==
@@ -461,15 +531,29 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
         _abortRevealDueToLifecycle();
         return;
       }
+      if (!protectionEnabled) {
+        _wipeRevealedSeedWordsSync();
+        _disableProtectionAndListeners();
+        unawaited(HapticFeedback.heavyImpact());
+        setState(() {
+          _isAuthenticating = false;
+          _clearedByLifecycle = false;
+          _screenshotWarningVisible = false;
+          _revealError = context.l10n.couldNotEnableScreenProtection;
+          _stage = _BackupStage.reveal;
+        });
+        return;
+      }
       setState(() {
         _isAuthenticating = false;
         _clearedByLifecycle = false;
         _screenshotWarningVisible = false;
+        _revealError = null;
         _revealedSeedWords = List<String>.of(words);
         _stage = _BackupStage.reveal;
       });
     } on Object {
-      if (mounted) {
+      if (mounted && _revealRequestGeneration == revealRequest) {
         setState(() => _isAuthenticating = false);
       }
     }
@@ -479,7 +563,11 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     if (_isAuthenticating) {
       return;
     }
-    setState(() => _isAuthenticating = true);
+    setState(() {
+      _isAuthenticating = true;
+      _saveStatusError = null;
+      _pendingSaveFailureMethod = null;
+    });
     try {
       final String? mnemonic = await _runFreshReauth(context);
       if (!mounted || !context.mounted) {
@@ -489,13 +577,15 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
       if (mnemonic == null || mnemonic.trim().isEmpty) {
         return;
       }
+      Future<void> onVaultExported() =>
+          _onBackupCompleted(method: _CompletedBackupMethod.seedVault);
       final ExportSeedVaultBuilder? customBuilder = widget._exportVaultBuilder;
       final Widget target = customBuilder != null
-          ? customBuilder(context, mnemonic, _onBackupCompleted)
+          ? customBuilder(context, mnemonic, onVaultExported)
           : ExportWalletInfoScreen(
               mnemonic,
               backupWalletFlow: true,
-              onExportSuccess: _onBackupCompleted,
+              onExportSuccess: onVaultExported,
             );
       await Navigator.of(
         context,
@@ -507,27 +597,77 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     }
   }
 
-  Future<void> _onBackupCompleted({bool triggerHaptic = true}) async {
+  Future<void> _onBackupCompleted({
+    required _CompletedBackupMethod method,
+    bool triggerHaptic = true,
+  }) async {
     final WalletBackupStatusCubit? cubit =
         widget._backupStatusCubit ??
         (mounted ? _tryReadBackupStatusCubit(context) : null);
     _wipeRevealedSeedWordsSync();
     _disableProtectionAndListeners();
-    if (cubit != null) {
-      await cubit.markBackedUp();
-    } else {
-      await (widget._backupStore ?? WalletBackupStore()).markBackedUp();
+    if (mounted) {
+      setState(() {
+        _isSavingBackupStatus = true;
+        _saveStatusError = null;
+      });
+    }
+    try {
+      if (cubit != null) {
+        await cubit.markBackedUp();
+      } else {
+        await (widget._backupStore ?? WalletBackupStore()).markBackedUp();
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('GuidedWalletBackupScreen').log(
+        Level.WARNING,
+        'Failed to persist wallet backup status',
+        error,
+        stackTrace,
+      );
+      if (triggerHaptic) {
+        unawaited(HapticFeedback.heavyImpact());
+      }
+      if (mounted) {
+        final String message = context.l10n.couldNotSaveBackupStatus;
+        setState(() {
+          _isSavingBackupStatus = false;
+          _pendingSaveFailureMethod = method;
+          _saveStatusError = message;
+          _screenshotWarningVisible = false;
+          _clearedByLifecycle = false;
+          if (_stage == _BackupStage.verify) {
+            _stage = _BackupStage.reveal;
+          }
+        });
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(SnackBar(content: Text(message)));
+      }
+      return;
     }
     if (triggerHaptic) {
       unawaited(HapticFeedback.mediumImpact());
     }
     if (mounted) {
       setState(() {
+        _isSavingBackupStatus = false;
+        _completedMethod = method;
+        _pendingSaveFailureMethod = null;
+        _saveStatusError = null;
         _screenshotWarningVisible = false;
         _clearedByLifecycle = false;
         _stage = _BackupStage.success;
       });
     }
+  }
+
+  Future<void> _retrySaveBackupStatus() async {
+    final _CompletedBackupMethod? method = _pendingSaveFailureMethod;
+    if (_isSavingBackupStatus || method == null) {
+      return;
+    }
+    await _onBackupCompleted(method: method);
   }
 
   bool _resolveIsBackedUp(BuildContext context) {
@@ -536,8 +676,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     if (cubit != null) {
       return cubit.state.isBackedUp;
     }
-    return (widget._backupStore ?? WalletBackupStore()).read()?.isBackedUp ??
-        true;
+    return (widget._backupStore ?? WalletBackupStore()).isBackedUpSync();
   }
 
   @override
@@ -551,12 +690,21 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
       final SeedSpotCheckQuizBuilder? customBuilder =
           widget._confirmSeedBuilder;
       final Widget verifyScreen = customBuilder != null
-          ? customBuilder(context, words, () => unawaited(_onBackupCompleted()))
+          ? customBuilder(
+              context,
+              words,
+              () => unawaited(
+                _onBackupCompleted(
+                  method: _CompletedBackupMethod.recoveryPhrase,
+                ),
+              ),
+            )
           : NewWalletConfirmSeedScreen(
               words,
               randomIndexes: widget._spotCheckIndexes,
               onVerified: () => unawaited(
                 _onBackupCompleted(
+                  method: _CompletedBackupMethod.recoveryPhrase,
                   triggerHaptic: !platformCapabilities.isMobile,
                 ),
               ),
@@ -622,6 +770,10 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        if (_saveStatusError != null) ...<Widget>[
+          _buildSaveStatusErrorBanner(context, tokens),
+          const SizedBox(height: 12),
+        ],
         Row(
           children: <Widget>[
             Expanded(
@@ -835,6 +987,19 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        if (_saveStatusError != null) ...<Widget>[
+          _buildSaveStatusErrorBanner(context, tokens),
+          const SizedBox(height: 12),
+        ],
+        if (_revealError != null && !isRevealed) ...<Widget>[
+          _buildWarningBanner(
+            tokens,
+            key: const Key('guided_backup_reveal_error_banner'),
+            message: _revealError!,
+            isError: true,
+          ),
+          const SizedBox(height: 12),
+        ],
         if (_screenshotWarningVisible) ...<Widget>[
           _buildWarningBanner(
             tokens,
@@ -885,13 +1050,14 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
         const SizedBox(height: 10),
         Center(
           child: SyriusGhostButton(
+            key: const Key('guided_backup_reveal_back_button'),
             label: context.l10n.back,
             onPressed: () {
-              _wipeRevealedSeedWordsSync();
-              _disableProtectionAndListeners();
+              _cancelPendingReveal();
               setState(() {
                 _clearedByLifecycle = false;
                 _screenshotWarningVisible = false;
+                _revealError = null;
                 _stage = _BackupStage.reminder;
               });
             },
@@ -901,7 +1067,65 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     );
   }
 
+  Widget _buildSaveStatusErrorBanner(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    return Container(
+      key: const Key('guided_backup_save_error_banner'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.errorSurface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.errorBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(Icons.error_outline_rounded, size: 18, color: tokens.error),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _saveStatusError!,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: tokens.error,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_pendingSaveFailureMethod != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SyriusPillButton(
+                key: const Key('guided_backup_save_retry_button'),
+                label: context.l10n.retry,
+                compact: true,
+                isLoading: _isSavingBackupStatus,
+                onPressed: _isSavingBackupStatus
+                    ? null
+                    : () => unawaited(_retrySaveBackupStatus()),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildSuccessStep(BuildContext context, SyriusThemeTokens tokens) {
+    final String summaryText = switch (_completedMethod) {
+      _CompletedBackupMethod.recoveryPhrase =>
+        context.l10n.recoveryPhraseVerifiedStoreOffline,
+      _CompletedBackupMethod.seedVault =>
+        context.l10n.seedVaultExportedStoreSafely,
+    };
     return SyriusCard(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -934,7 +1158,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
           ),
           const SizedBox(height: 8),
           Text(
-            context.l10n.recoveryPhraseVerifiedStoreOffline,
+            summaryText,
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13,
