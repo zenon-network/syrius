@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
+import 'package:reown_walletkit/reown_walletkit.dart'
+    show PairingInfo, SessionData;
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -209,7 +211,11 @@ void main() {
     }
   });
 
-  Widget wrapMobileView(Widget child, {SendTransactionBloc? sendBloc}) {
+  Widget wrapMobileView(
+    Widget child, {
+    SendTransactionBloc? sendBloc,
+    List<NavigatorObserver> navigatorObservers = const <NavigatorObserver>[],
+  }) {
     return MultiProvider(
       providers: <SingleChildWidget>[
         ChangeNotifierProvider<AppUiPreferencesNotifier>(
@@ -233,6 +239,7 @@ void main() {
           theme: AppTheme.darkTheme,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
+          navigatorObservers: navigatorObservers,
           home: Scaffold(body: child),
         ),
       ),
@@ -950,4 +957,189 @@ void main() {
       },
     );
   });
+
+  group('Phase 2 cross-stream seams', () {
+    test('WalletBackupSecurityHooks.fromPrivacyService propagates false when '
+        'MobilePrivacyScreenService native secure capture fails', () async {
+      final MobilePrivacyScreenService failingPrivacy =
+          MobilePrivacyScreenService(
+            capabilities: const RuntimePlatformCapabilities.ios(),
+            applySecureCaptureProtection: ({required bool enabled}) async {
+              throw PlatformException(
+                code: 'CAPTURE_FAILED',
+                message: 'native capture error',
+              );
+            },
+          );
+      final WalletBackupSecurityHooks hooks =
+          WalletBackupSecurityHooks.fromPrivacyService(failingPrivacy);
+
+      expect(await hooks.setSecureCaptureProtection(enabled: true), isFalse);
+    });
+
+    testWidgets(
+      'MobileSettingsTab reverts privacy screen toggle and reports error when '
+      'MobilePrivacyScreenService.setEnabled returns false',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockNotificationsBloc notificationsBloc =
+            _MockNotificationsBloc();
+        when(
+          () => notificationsBloc.addErrorNotification(any(), any()),
+        ).thenAnswer((_) async {});
+        if (sl.isRegistered<NotificationsBloc>()) {
+          await sl.unregister<NotificationsBloc>();
+        }
+        sl.registerSingleton<NotificationsBloc>(notificationsBloc);
+        addTearDown(() async {
+          if (sl.isRegistered<NotificationsBloc>()) {
+            await sl.unregister<NotificationsBloc>();
+          }
+          await notificationsBloc.close();
+        });
+
+        final MobilePrivacyScreenService failingPrivacy =
+            MobilePrivacyScreenService(
+              capabilities: const RuntimePlatformCapabilities.android(),
+              prefsService: fakePrefs,
+              applyNativeFlag: ({required bool enabled}) async {
+                throw PlatformException(
+                  code: 'FLAG_SECURE_FAILED',
+                  message: 'native flag error',
+                );
+              },
+            );
+
+        await tester.pumpWidget(
+          wrapMobileView(
+            MobileSettingsTab(
+              network: WalletNetwork.zenon(rpcUrl: 'wss://node.example'),
+              onChangeAutoLockTime: () async {},
+              mobileAuthService: _FakeMobileAuthService(),
+              mobilePrivacyScreenService: failingPrivacy,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder listScrollable = find.byType(Scrollable).first;
+        final Finder privacySwitch = find.byKey(
+          const Key('mobile_settings_privacy_switch'),
+        );
+        await tester.scrollUntilVisible(
+          privacySwitch,
+          200,
+          scrollable: listScrollable,
+        );
+        expect(tester.widget<SwitchListTile>(privacySwitch).value, isTrue);
+
+        await tester.tap(privacySwitch);
+        await tester.pumpAndSettle();
+
+        // Native failure returned false -> UI reverted to true and notified.
+        expect(tester.widget<SwitchListTile>(privacySwitch).value, isTrue);
+        verify(
+          () => notificationsBloc.addErrorNotification(any(), any()),
+        ).called(1);
+      },
+    );
+
+    testWidgets('MobileSendScreen and MobileWalletConnectScreen push '
+        'MobileQrScannerScreen with caller-scoped allowedTypes', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final List<Route<dynamic>> pushedRoutes = <Route<dynamic>>[];
+      final _RecordingNavigatorObserver observer = _RecordingNavigatorObserver(
+        pushedRoutes,
+      );
+
+      // 1. MobileSendScreen -> MobileQrPayloadType.payment only.
+      final _MockSendTransactionBloc sendBloc = _MockSendTransactionBloc();
+      addTearDown(sendBloc.close);
+      when(() => sendBloc.state).thenReturn(const SendTransactionState());
+      when(
+        () => sendBloc.stream,
+      ).thenAnswer((_) => const Stream<SendTransactionState>.empty());
+
+      await tester.pumpWidget(
+        wrapMobileView(
+          MobileSendScreen(
+            network: WalletNetwork.zenon(rpcUrl: 'wss://node.example'),
+          ),
+          sendBloc: sendBloc,
+          navigatorObservers: <NavigatorObserver>[observer],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.qr_code_scanner_rounded).first);
+      await tester.pump();
+      final Route<dynamic> sendRoute = pushedRoutes.last;
+      expect(sendRoute, isA<MaterialPageRoute<MobileQrScanResult>>());
+      final Widget sendScannerWidget =
+          (sendRoute as MaterialPageRoute<MobileQrScanResult>).builder(
+            tester.element(find.byType(MobileSendScreen)),
+          );
+      expect(
+        (sendScannerWidget as MobileQrScannerScreen).allowedTypes,
+        <MobileQrPayloadType>{MobileQrPayloadType.payment},
+      );
+
+      // 2. MobileWalletConnectScreen -> MobileQrPayloadType.walletConnect.
+      pushedRoutes.clear();
+      final _MockWeb3WalletService wcService = _MockWeb3WalletService();
+      final ValueNotifier<List<SessionData>> sessionsNotifier =
+          ValueNotifier<List<SessionData>>(<SessionData>[]);
+      final ValueNotifier<List<PairingInfo>> pairingsNotifier =
+          ValueNotifier<List<PairingInfo>>(<PairingInfo>[]);
+      addTearDown(sessionsNotifier.dispose);
+      addTearDown(pairingsNotifier.dispose);
+      when(() => wcService.sessions).thenReturn(sessionsNotifier);
+      when(() => wcService.pairings).thenReturn(pairingsNotifier);
+      when(wcService.getActiveSessions).thenReturn(<String, SessionData>{});
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          navigatorObservers: <NavigatorObserver>[observer],
+          home: MobileWalletConnectScreen(web3WalletService: wcService),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.qr_code_scanner_rounded).first);
+      await tester.pump();
+      final Route<dynamic> wcRoute = pushedRoutes.last;
+      expect(wcRoute, isA<MaterialPageRoute<MobileQrScanResult>>());
+      final Widget wcScannerWidget =
+          (wcRoute as MaterialPageRoute<MobileQrScanResult>).builder(
+            tester.element(find.byType(MobileWalletConnectScreen)),
+          );
+      expect(
+        (wcScannerWidget as MobileQrScannerScreen).allowedTypes,
+        <MobileQrPayloadType>{MobileQrPayloadType.walletConnect},
+      );
+    });
+  });
+}
+
+class _RecordingNavigatorObserver extends NavigatorObserver {
+  _RecordingNavigatorObserver(this.pushedRoutes);
+
+  final List<Route<dynamic>> pushedRoutes;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    pushedRoutes.add(route);
+    super.didPush(route, previousRoute);
+  }
 }

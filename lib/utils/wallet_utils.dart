@@ -364,6 +364,7 @@ class WalletUtils {
   static Future<void> selectWalletPath(
     String walletPath, {
     PlatformCapabilities? capabilities,
+    Directory? walletDirectory,
     @visibleForTesting Future<void> Function()? teardownSession,
     @visibleForTesting
     Future<void> Function(String? walletPath)? storeWalletPath,
@@ -383,6 +384,7 @@ class WalletUtils {
     final String pathToPersist = encodePersistedWalletPath(
       trimmedPath,
       capabilities: caps,
+      walletDirectory: walletDirectory,
     );
 
     final String? previousWalletPath = kWalletPath;
@@ -774,7 +776,11 @@ class WalletUtils {
           storedPath = keyStorePath;
           await keyStoreBox.put(
             0,
-            encodePersistedWalletPath(keyStorePath, capabilities: caps),
+            encodePersistedWalletPath(
+              keyStorePath,
+              capabilities: caps,
+              walletDirectory: walletDirectory,
+            ),
           );
         }
       } else {
@@ -803,10 +809,11 @@ class WalletUtils {
       );
       if (exists(resolvedPath)) {
         kWalletPath = resolvedPath;
-        final String encodedName =
-            path.equals(path.dirname(resolvedPath), activeWalletDir.path)
-            ? path.basename(resolvedPath)
-            : resolvedPath;
+        final String encodedName = encodePersistedWalletPath(
+          resolvedPath,
+          capabilities: caps,
+          walletDirectory: activeWalletDir,
+        );
         if (storedPath != encodedName) {
           await keyStoreBox.put(0, encodedName);
         }
@@ -834,7 +841,11 @@ class WalletUtils {
       }
     } else {
       await _storeWalletPath(
-        encodePersistedWalletPath(kWalletPath!, capabilities: caps),
+        encodePersistedWalletPath(
+          kWalletPath!,
+          capabilities: caps,
+          walletDirectory: walletDirectory,
+        ),
       );
     }
   }

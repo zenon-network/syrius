@@ -353,19 +353,36 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     final bool previousEnabled = _privacyEnabled;
     setState(() => _privacyEnabled = enabled);
     try {
-      await _privacyService.setEnabled(enabled: enabled);
-      if (mounted) {
-        setState(() => _privacyEnabled = _privacyService.isEnabled);
+      final bool applied = await _privacyService.setEnabled(enabled: enabled);
+      if (!mounted) {
+        return;
       }
+      if (!applied) {
+        setState(() => _privacyEnabled = previousEnabled);
+        if (sl.isRegistered<NotificationsBloc>()) {
+          unawaited(
+            NotificationUtils.sendNotificationError(
+              enabled
+                  ? context.l10n.couldNotEnableScreenProtection
+                  : StateError('Failed to update privacy screen protection'),
+              context.l10n.somethingWentWrong,
+            ),
+          );
+        }
+        return;
+      }
+      setState(() => _privacyEnabled = _privacyService.isEnabled);
     } on Object catch (error) {
       if (mounted) {
         setState(() => _privacyEnabled = previousEnabled);
-        unawaited(
-          NotificationUtils.sendNotificationError(
-            error,
-            context.l10n.somethingWentWrong,
-          ),
-        );
+        if (sl.isRegistered<NotificationsBloc>()) {
+          unawaited(
+            NotificationUtils.sendNotificationError(
+              error,
+              context.l10n.somethingWentWrong,
+            ),
+          );
+        }
       }
     }
   }

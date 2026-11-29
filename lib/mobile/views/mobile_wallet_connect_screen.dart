@@ -135,7 +135,11 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
     final MobileQrScanResult? result = await Navigator.of(context)
         .push<MobileQrScanResult>(
           MaterialPageRoute<MobileQrScanResult>(
-            builder: (_) => const MobileQrScannerScreen(),
+            builder: (_) => const MobileQrScannerScreen(
+              allowedTypes: <MobileQrPayloadType>{
+                MobileQrPayloadType.walletConnect,
+              },
+            ),
           ),
         );
     if (!context.mounted || result == null) {

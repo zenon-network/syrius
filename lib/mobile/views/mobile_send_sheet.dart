@@ -234,7 +234,11 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         ? await widget.scanQr!(context)
         : await Navigator.of(context).push<MobileQrScanResult>(
             MaterialPageRoute<MobileQrScanResult>(
-              builder: (_) => const MobileQrScannerScreen(),
+              builder: (_) => const MobileQrScannerScreen(
+                allowedTypes: <MobileQrPayloadType>{
+                  MobileQrPayloadType.payment,
+                },
+              ),
             ),
           );
     if (!context.mounted || result == null) {

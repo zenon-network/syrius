@@ -1765,6 +1765,7 @@ void main() {
       await WalletUtils.selectWalletPath(
         walletBPath,
         capabilities: const RuntimePlatformCapabilities.ios(),
+        walletDirectory: tempDir,
         stopHtlcSwapSync: () async => stopSyncCalls += 1,
         closeHtlcSwapStorage: () async => closeSwapDbCalls += 1,
       );
@@ -1776,9 +1777,24 @@ void main() {
       expect(stopSyncCalls, 1);
       expect(closeSwapDbCalls, 1);
 
-      // Mobile persists basename only to kKeyStoreBox.
+      // Mobile persists basename only to kKeyStoreBox for wallets inside
+      // walletDirectory.
       final Box<dynamic> keyStoreBox = Hive.box<dynamic>(kKeyStoreBox);
       expect(keyStoreBox.get(0), 'wallet_b');
+
+      // Wallets outside walletDirectory preserve their full absolute path.
+      final String externalWalletPath = path.join(
+        tempDir.parent.path,
+        'external_wallet',
+      );
+      await WalletUtils.selectWalletPath(
+        externalWalletPath,
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        walletDirectory: tempDir,
+        stopHtlcSwapSync: () async {},
+        closeHtlcSwapStorage: () async {},
+      );
+      expect(keyStoreBox.get(0), externalWalletPath);
 
       // Previous wallet's selected address was flushed to per-wallet key.
       expect(
@@ -2000,6 +2016,59 @@ void main() {
         ),
         'custom_…value',
       );
+    });
+
+    test('setWalletPath encodes mobile paths relative to walletDirectory '
+        'when saving and resolving', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'wallet_set_path_test_',
+      );
+      final Directory walletDir = Directory(path.join(tempDir.path, 'wallets'))
+        ..createSync(recursive: true);
+      final Directory externalDir = Directory(
+        path.join(tempDir.path, 'external'),
+      )..createSync(recursive: true);
+      Hive.init(tempDir.path);
+      addTearDown(() async {
+        await Hive.close();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final String internalWallet = path.join(walletDir.path, 'inside_wallet');
+      final String externalWallet = path.join(
+        externalDir.path,
+        'outside_wallet',
+      );
+      File(internalWallet).writeAsStringSync('{}');
+      File(externalWallet).writeAsStringSync('{}');
+
+      // Saving an internal path collapses to basename.
+      kWalletPath = internalWallet;
+      await WalletUtils.setWalletPath(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        walletDirectory: walletDir,
+      );
+      final Box<dynamic> keyStoreBox = Hive.box<dynamic>(kKeyStoreBox);
+      expect(keyStoreBox.get(0), 'inside_wallet');
+
+      // Saving an external path preserves the full absolute path.
+      kWalletPath = externalWallet;
+      await WalletUtils.setWalletPath(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        walletDirectory: walletDir,
+      );
+      expect(keyStoreBox.get(0), externalWallet);
+
+      // Restoring an external absolute path preserves it on disk & in box.
+      kWalletPath = null;
+      await WalletUtils.setWalletPath(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        walletDirectory: walletDir,
+      );
+      expect(kWalletPath, externalWallet);
+      expect(keyStoreBox.get(0), externalWallet);
     });
   });
 }

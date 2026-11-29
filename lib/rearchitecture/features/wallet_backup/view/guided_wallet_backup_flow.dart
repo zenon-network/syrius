@@ -36,24 +36,9 @@ class WalletBackupSecurityHooks {
     final MobilePrivacyScreenService resolved =
         privacyService ?? resolveMobilePrivacyScreenService();
     return WalletBackupSecurityHooks(
-      setSecureCaptureProtection: _wrapSecureCaptureProtectionCallback(
-        resolved.setSecureCaptureProtection,
-      ),
+      setSecureCaptureProtection: resolved.setSecureCaptureProtection,
       onScreenshotDetected: resolved.onScreenshotDetected,
     );
-  }
-
-  static Future<bool> Function({required bool enabled})
-  _wrapSecureCaptureProtectionCallback(
-    FutureOr<Object?> Function({required bool enabled}) callback,
-  ) {
-    return ({required bool enabled}) async {
-      final Object? result = await callback(enabled: enabled);
-      if (result is bool) {
-        return result;
-      }
-      return true;
-    };
   }
 
   final FutureOr<bool> Function({required bool enabled})?
