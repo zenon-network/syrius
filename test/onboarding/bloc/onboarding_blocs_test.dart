@@ -6,9 +6,24 @@ import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/wallet_notification.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+class _FakeSharedPrefsService extends SharedPrefsService {
+  final Map<String, dynamic> store = <String, dynamic>{};
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) {
+    return store.containsKey(key) ? store[key] : defaultValue;
+  }
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    store[key] = value;
+  }
+}
 
 class _MockKeyStoreWalletFile extends Mock implements KeyStoreWalletFile {}
 
@@ -115,6 +130,105 @@ void main() {
         isA<KeyStoreFileFailure>(),
       ],
     );
+
+    test('persists isBackedUp: false immediately after keystore write before '
+        'initWalletAfterDecryption so init failure never fails open', () async {
+      final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+      const String createdPath = '/sandbox/wallets/new_mobile_wallet';
+      final WalletBackupStore backupStore = WalletBackupStore(
+        prefsService: fakePrefs,
+        walletPathProvider: () => createdPath,
+      );
+      when(() => walletFile.walletPath).thenReturn(createdPath);
+
+      bool? backedUpBeforeInit;
+      final KeyStoreFileBloc bloc = KeyStoreFileBloc(
+        createKeyStoreWalletFile: (_, _) async {},
+        initWalletAfterDecryption: (_) async {
+          backedUpBeforeInit = backupStore
+              .read(walletPath: createdPath)
+              ?.isBackedUp;
+          throw Exception('init failed after file write');
+        },
+        getWalletFile: () => walletFile,
+        getWalletPath: () => createdPath,
+        backupStore: backupStore,
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(
+        const KeyStoreFileCreateRequested(
+          mnemonic: 'seed words',
+          password: 'StrongPass1!',
+          markCreatedUnbacked: true,
+        ),
+      );
+      await expectLater(
+        bloc.stream,
+        emitsInOrder(<Matcher>[
+          isA<KeyStoreFileLoading>(),
+          isA<KeyStoreFileFailure>(),
+        ]),
+      );
+
+      expect(backedUpBeforeInit, isFalse);
+      expect(backupStore.read(walletPath: createdPath)?.isBackedUp, isFalse);
+    });
+
+    test('persists isBackedUp: true when markBackedUp is requested and writes '
+        'nothing by default for desktop compatibility', () async {
+      final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+      const String importedPath = '/sandbox/wallets/imported_wallet';
+      const String desktopPath = '/desktop/wallets/desktop_wallet';
+      final WalletBackupStore backupStore = WalletBackupStore(
+        prefsService: fakePrefs,
+      );
+
+      when(() => walletFile.walletPath).thenReturn(importedPath);
+      final KeyStoreFileBloc importBloc = KeyStoreFileBloc(
+        createKeyStoreWalletFile: (_, _) async {},
+        initWalletAfterDecryption: (_) async {},
+        getWalletFile: () => walletFile,
+        getWalletPath: () => importedPath,
+        backupStore: backupStore,
+      );
+      addTearDown(importBloc.close);
+
+      importBloc.add(
+        const KeyStoreFileCreateRequested(
+          mnemonic: 'seed words',
+          password: 'StrongPass1!',
+          markBackedUp: true,
+        ),
+      );
+      await expectLater(
+        importBloc.stream,
+        emitsThrough(KeyStoreFileSuccess(walletFile: walletFile)),
+      );
+      expect(backupStore.read(walletPath: importedPath)?.isBackedUp, isTrue);
+
+      when(() => walletFile.walletPath).thenReturn(desktopPath);
+      final KeyStoreFileBloc desktopBloc = KeyStoreFileBloc(
+        createKeyStoreWalletFile: (_, _) async {},
+        initWalletAfterDecryption: (_) async {},
+        getWalletFile: () => walletFile,
+        getWalletPath: () => desktopPath,
+        backupStore: backupStore,
+      );
+      addTearDown(desktopBloc.close);
+
+      desktopBloc.add(
+        const KeyStoreFileCreateRequested(
+          mnemonic: 'seed words',
+          password: 'StrongPass1!',
+        ),
+      );
+      await expectLater(
+        desktopBloc.stream,
+        emitsThrough(KeyStoreFileSuccess(walletFile: walletFile)),
+      );
+      expect(backupStore.read(walletPath: desktopPath), isNull);
+    });
   });
 
   group('LedgerWalletFileBloc', () {

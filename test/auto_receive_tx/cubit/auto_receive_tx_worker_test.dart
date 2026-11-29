@@ -535,5 +535,46 @@ void main() {
         '[L10N] Failed details: [L10N] Wallet locked',
       );
     });
+
+    test('autoReceive drops foreign addressNotInWalletList hash at head and '
+        'continues receiving subsequent valid hashes', () async {
+      int attempts = 0;
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) async {
+        attempts += 1;
+        if (attempts == 1) {
+          throw LocalizedSyriusException.addressNotInWalletList(
+            address: 'z1qr4pexnnfaexqqz8nscjjcsajy5hdqf9vzmrv2',
+          );
+        }
+        return testTemplate;
+      });
+
+      final List<WalletNotification> notifications = <WalletNotification>[];
+      final AutoReceiveTxWorker worker = buildWorker(
+        onNotification: notifications.add,
+      );
+      addTearDown(worker.close);
+
+      await worker.addHash(hash1);
+      await worker.addHash(hash2);
+      expect(worker.pool, <Hash>[hash1, hash2]);
+
+      await worker.autoReceive();
+
+      expect(worker.pool, isEmpty);
+      expect(worker.state.pendingCount, 0);
+      expect(worker.running, isFalse);
+      expect(attempts, 2);
+      expect(txReceivedCalls, 1);
+      expect(notifications, hasLength(1));
+      expect(notifications.single.type, NotificationType.paymentReceived);
+    });
   });
 }

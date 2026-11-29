@@ -10,6 +10,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/cubit/auto_receive_tx_worker.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/wallet_backup_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
@@ -607,6 +608,143 @@ void main() {
         isFalse,
       );
       expect(backupStore.read(walletPath: walletBPath), isNull);
+    });
+
+    test('selectWalletPath, createKeyStoreWalletFile, and '
+        'createLedgerWalletFile clear AutoReceiveTxWorker pool', () async {
+      final AutoReceiveTxWorker worker = AutoReceiveTxWorker(
+        isAutoReceiveEnabled: () => true,
+        isHtlcAutoUnlocking: () => false,
+        onRefreshPendingTransactions: () {},
+        onTransactionReceived: () {},
+      );
+      sl.registerSingleton<AutoReceiveTxWorker>(worker);
+      addTearDown(() async {
+        if (sl.isRegistered<AutoReceiveTxWorker>()) {
+          await sl.unregister<AutoReceiveTxWorker>();
+        }
+        await worker.close();
+      });
+
+      final Hash pendingHash = Hash.parse(
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      );
+
+      // 1. selectWalletPath clears pool on wallet switch.
+      kWalletPath = '/wallets/wallet_a';
+      worker.enqueueForTesting(pendingHash);
+      expect(worker.pool, <Hash>[pendingHash]);
+
+      await WalletUtils.selectWalletPath(
+        '/wallets/wallet_b',
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        storeWalletPath: (_) async {},
+        stopHtlcSwapSync: () async {},
+        closeHtlcSwapStorage: () async {},
+      );
+      expect(worker.pool, isEmpty);
+
+      // 2. createKeyStoreWalletFile clears pool.
+      worker.enqueueForTesting(pendingHash);
+      expect(worker.pool, <Hash>[pendingHash]);
+      final _MockKeyStoreWalletFile createdKs = _MockKeyStoreWalletFile();
+      when(createdKs.close).thenAnswer((_) async {});
+      when(() => createdKs.walletPath).thenReturn('/wallets/wallet_c');
+      await WalletUtils.createKeyStoreWalletFile(
+        'seed',
+        'Pass123!',
+        createWalletFile: (_, _, {String? name}) async => createdKs,
+        storeWalletPath: (_) async {},
+        clearBiometricCredential: () async {},
+        clearWalletBackupStatus: (_) async {},
+      );
+      expect(worker.pool, isEmpty);
+
+      // 3. createLedgerWalletFile clears pool.
+      worker.enqueueForTesting(pendingHash);
+      expect(worker.pool, <Hash>[pendingHash]);
+      final _MockLedgerWalletFile createdLedger = _MockLedgerWalletFile();
+      when(createdLedger.close).thenAnswer((_) async {});
+      when(() => createdLedger.walletPath).thenReturn('/wallets/ledger_d');
+      await WalletUtils.createLedgerWalletFile(
+        'usb-1',
+        'Pass123!',
+        createWalletFile: (_, _, {String? walletName}) async => createdLedger,
+        storeWalletPath: (_) async {},
+        clearBiometricCredential: () async {},
+      );
+      expect(worker.pool, isEmpty);
+    });
+  });
+
+  group('WalletUtils display helpers', () {
+    test('shortenAddress formats long Zenon addresses and preserves short '
+        'or empty strings safely', () {
+      expect(WalletUtils.shortenAddress(''), '');
+      expect(WalletUtils.shortenAddress('   '), '');
+      expect(WalletUtils.shortenAddress('z1short'), 'z1short');
+      expect(WalletUtils.shortenAddress('12345678901234'), '12345678901234');
+      expect(
+        WalletUtils.shortenAddress('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7'),
+        'z1qqjnw…fsww7',
+      );
+      expect(
+        WalletUtils.shortenAddress(
+          'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+          prefixLength: 6,
+          suffixLength: 4,
+        ),
+        'z1qqjn…sww7',
+      );
+    });
+
+    test('walletDisplayName derives clean labels, strips extensions, shortens '
+        'address filenames, and uses fallbackLabel when empty', () {
+      expect(
+        WalletUtils.walletDisplayName(null, fallbackLabel: 'Main'),
+        'Main',
+      );
+      expect(
+        WalletUtils.walletDisplayName('  ', fallbackLabel: 'Main'),
+        'Main',
+      );
+      expect(WalletUtils.walletDisplayName('/', fallbackLabel: 'Main'), 'Main');
+      expect(
+        WalletUtils.walletDisplayName(
+          '/wallets/Alpha.json',
+          fallbackLabel: 'Main',
+        ),
+        'Alpha',
+      );
+      expect(
+        WalletUtils.walletDisplayName(
+          '/wallets/Savings',
+          fallbackLabel: 'Main',
+        ),
+        'Savings',
+      );
+      expect(
+        WalletUtils.walletDisplayName(
+          '/wallets/z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+          fallbackLabel: 'Main',
+        ),
+        'z1qqjnw…fsww7',
+      );
+      expect(
+        WalletUtils.walletDisplayName(
+          '/wallets/z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7.json',
+          fallbackLabel: 'Main',
+        ),
+        'z1qqjnw…fsww7',
+      );
+      expect(
+        WalletUtils.walletDisplayName(
+          '/wallets/custom_base_address_value',
+          fallbackLabel: 'Main',
+          baseAddress: 'custom_base_address_value',
+        ),
+        'custom_…value',
+      );
     });
   });
 }

@@ -5,6 +5,7 @@ import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
 import 'package:logging/logging.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/wallet_backup_store.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -23,12 +24,15 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     createKeyStoreWalletFile,
     Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
     WalletFile? Function()? getWalletFile,
+    String? Function()? getWalletPath,
+    this._backupStore,
     this._onWalletCreated,
   }) : _createKeyStoreWalletFile =
            createKeyStoreWalletFile ?? WalletUtils.createKeyStoreWalletFile,
        _initWalletAfterDecryption =
            initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
        _getWalletFile = getWalletFile ?? _defaultGetWalletFile,
+       _getWalletPath = getWalletPath ?? _defaultGetWalletPath,
        super(const KeyStoreFileInitial()) {
     on<KeyStoreFileCreateRequested>(
       _onCreateRequested,
@@ -40,6 +44,8 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   _createKeyStoreWalletFile;
   final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
   final WalletFile? Function() _getWalletFile;
+  final String? Function() _getWalletPath;
+  final WalletBackupStore? _backupStore;
   final Future<void> Function(KeyStoreWalletFile walletFile)? _onWalletCreated;
 
   Future<void> _onCreateRequested(
@@ -49,6 +55,7 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     emit(const KeyStoreFileLoading());
     try {
       await _createKeyStoreWalletFile(event.mnemonic, event.password);
+      await _persistInitialBackupStatus(event);
       await _initWalletAfterDecryption(
         Crypto.digest(utf8.encode(event.password)),
       );
@@ -77,5 +84,51 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     }
   }
 
+  Future<void> _persistInitialBackupStatus(
+    KeyStoreFileCreateRequested event,
+  ) async {
+    if (!event.markBackedUp && !event.markCreatedUnbacked) {
+      return;
+    }
+    final String? walletPath = _resolveCreatedWalletPath();
+    if (walletPath == null || walletPath.isEmpty) {
+      return;
+    }
+    try {
+      final WalletBackupStore store = _backupStore ?? WalletBackupStore();
+      if (event.markBackedUp) {
+        await store.markBackedUp(walletPath: walletPath);
+      } else if (event.markCreatedUnbacked) {
+        await store.markCreatedUnbacked(walletPath: walletPath);
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('KeyStoreFileBloc').log(
+        Level.WARNING,
+        'Failed to persist initial wallet backup status',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
+  String? _resolveCreatedWalletPath() {
+    final WalletFile? walletFile = _getWalletFile();
+    if (walletFile != null) {
+      try {
+        final String candidate = walletFile.walletPath.trim();
+        if (candidate.isNotEmpty) {
+          return candidate;
+        }
+      } on Object {
+        // Fall back to walletPathProvider when mocked WalletFile does not stub
+        // walletPath.
+      }
+    }
+    final String? fallback = _getWalletPath()?.trim();
+    return (fallback != null && fallback.isNotEmpty) ? fallback : null;
+  }
+
   static WalletFile? _defaultGetWalletFile() => kWalletFile;
+
+  static String? _defaultGetWalletPath() => kWalletPath;
 }

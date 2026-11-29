@@ -220,6 +220,30 @@ level and enumerated explicitly in `test/bend/coverage.json`:
   relay behavior, and all Dart async microtask / isolate / OS thread
   interleavings are NOT exhaustively proved; state-machine models prove
   abstract transition invariants over modeled event sequences.
+- **Multi-wallet isolation & per-wallet metadata persistence**: The
+  `wallet_lifecycle` and `tx_pipeline` Bend models prove single-wallet state
+  transitions (unlock attempt counting, auto-erase threshold, remaining-attempt
+  conservation, `SplashBloc` routing/retry, and `AutoReceiveTxWorker` single-wallet
+  queue semantics). Cross-wallet isolation across multiple keystore files on
+  disk—per-wallet failed-attempt scoping (`unlock_failed_attempts_v1_<file>`) and
+  one-time legacy global counter migration (`WalletUnlockBloc` / `InitUtils`),
+  immediate backup-status persistence (`wallet_backup_status_v1_<file>`) before
+  `initWalletAfterDecryption` in `KeyStoreFileBloc`, preservation of surviving
+  wallets' per-wallet keys (`wallet_backup_status_v1_*`,
+  `unlock_failed_attempts_v1_*`, `wallet_addresses_v1_*`,
+  `default_address_v1_*`) across `SplashBloc._resetWallet`, cold-reset deletion
+  and re-import cleanup of per-wallet SQLCipher databases
+  (`htlc_swaps_<base>.sqlite`), and `AutoReceiveTxWorker` pool clearing on
+  wallet switch plus eviction of foreign-wallet hashes
+  (`SyriusErrorCode.addressNotInWalletList`)—is outside the single-wallet Bend
+  models and is verified by dedicated Dart unit and integration tests
+  (`test/lock/bloc/wallet_unlock_bloc_test.dart`,
+  `test/splash/bloc/splash_bloc_test.dart`,
+  `test/p2p_swaps/data/htlc_swap_repository_test.dart`,
+  `test/utils/wallet_utils_test.dart`,
+  `test/auto_receive_tx/cubit/auto_receive_tx_worker_test.dart`,
+  `test/onboarding/bloc/onboarding_blocs_test.dart`, and
+  `test/rearchitecture/features/wallet_backup/wallet_backup_status_cubit_test.dart`).
 - **Trusted components**: Bend's parser/compiler/runtime, Lean 4 / BendTT
   kernel, Docker, Dart/Flutter SDK, and the Python/Dart test adapters are
   trusted components.
@@ -628,12 +652,14 @@ Provides constructive proofs unavailable in Bend's `Base` library:
   publish fencing across lock & wallet-access boundaries, re-entrant per-address
   lock balancing, PoW generating-status reference counting & edge-only emissions,
   hardware-wallet review deferral under plasma generation, `AutoReceiveTxWorker`
-  sync/dedup/disabled-clear/HTLC-preemption/single-flight/error-retention rules,
-  `pollUntilConfirmed` deadline non-overshoot, `InfiniteListBloc` stale-request
-  generation fencing, `FetchBloc` in-flight ref-counting, `TimerState` invariant
-  preservation, balance population partition, Euclidean `ceil_div` page-count
-  coverage & minimality, and 4-way parallel-let batch evaluation
-  (`eval_tx_batch_par`).
+  sync/dedup/disabled-clear/HTLC-preemption/single-flight/error-retention rules
+  (single-wallet queue model; multi-wallet pool clearing on wallet switch and
+  foreign-wallet `addressNotInWalletList` eviction are verified in Dart unit
+  tests), `pollUntilConfirmed` deadline non-overshoot, `InfiniteListBloc`
+  stale-request generation fencing, `FetchBloc` in-flight ref-counting,
+  `TimerState` invariant preservation, balance population partition, Euclidean
+  `ceil_div` page-count coverage & minimality, and 4-way parallel-let batch
+  evaluation (`eval_tx_batch_par`).
 - **Laws (43)**: `tx_sync_done_always_synced`, `tx_sync_zero_target_not_synced`,
   `tx_sync_boundary_19_synced`, `tx_sync_boundary_20_unsynced`,
   `tx_precond_unsynced_rejected`, `tx_precond_addr_not_in_wallet_rejected`,
@@ -741,12 +767,17 @@ Provides constructive proofs unavailable in Bend's `Base` library:
 - **Scope**: `_WalletFileLifecycle` mutual exclusion, permanent close & draining
   on end-access, keystore JSON schema minimum lengths (`salt >= 8B`,
   `cipher >= 16B`, `nonce >= 12B`), wallet-type dispatch, software-only unlocked
-  backup gating, `WalletUnlockBloc` empty-password noop, failed-attempt
-  accounting, auto-erase at limit, Ledger/IO error preservation, remaining
-  attempt conservation & first-unlock init tracking, `LockBloc` monotonic
-  sequence, locked activity suppression, active incoming HTLC auto-lock
-  suppression & manual handle clearing, `SplashBloc` routing and destructive
-  retry gating, `HideWidgetCubit` password-free hide vs password-gated unhide,
+  backup gating, `WalletUnlockBloc` empty-password noop, single-wallet
+  failed-attempt accounting, auto-erase at limit, Ledger/IO error preservation,
+  remaining attempt conservation & first-unlock init tracking (multi-wallet
+  per-wallet counter scoping, `WalletUnlockWalletChanged` reload, and legacy
+  counter migration are verified in `wallet_unlock_bloc_test.dart`), `LockBloc`
+  monotonic sequence, locked activity suppression, active incoming HTLC
+  auto-lock suppression & manual handle clearing, `SplashBloc` routing and
+  destructive retry gating (multi-wallet cold-reset SQLCipher DB deletion and
+  surviving-wallet `kSharedPrefsBox` preservation are verified in
+  `splash_bloc_test.dart` and `htlc_swap_repository_test.dart`),
+  `HideWidgetCubit` password-free hide vs password-gated unhide,
   seed-confirmation multiset conservation & mismatch reset, window geometry
   minimum-size/non-negative coordinate clamping & idempotency, and parallel-let
   lifecycle equivalence (`eval_lifecycle_par`).

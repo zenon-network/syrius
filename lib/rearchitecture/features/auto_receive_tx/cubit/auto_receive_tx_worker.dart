@@ -11,7 +11,7 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/blocs.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/syrius_exception.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/sync_info_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/l10n/app_localizations_resolver.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -194,6 +194,14 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
           Logger(
             'AutoReceiveTxWorker',
           ).log(Level.WARNING, 'autoReceive', e, stackTrace);
+          if (e is LocalizedSyriusException &&
+              e.code == SyriusErrorCode.addressNotInWalletList) {
+            if (_pool.isNotEmpty && _pool.first == currentHash) {
+              _pool.removeFirst();
+            }
+            _emitStatus();
+            continue;
+          }
           _sendErrorNotification(e);
           break;
         }

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:equatable/equatable.dart';
@@ -7,6 +8,8 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/cubit/auto_receive_tx_worker.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/lock/bloc/wallet_unlock_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_balance/multiple_balance.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
@@ -61,6 +64,65 @@ class WalletUtils {
   /// Returns the primary (index 0) wallet address.
   static Address get baseAddress {
     return Address.parse(kDefaultAddressList.first!);
+  }
+
+  /// Shortens a Zenon address (or long identifier) to `prefix…suffix` using
+  /// [prefixLength] leading characters and [suffixLength] trailing characters,
+  /// returning the trimmed input unchanged when it is already short enough.
+  static String shortenAddress(
+    String address, {
+    int prefixLength = 7,
+    int suffixLength = 5,
+  }) {
+    final String trimmed = address.trim();
+    if (trimmed.isEmpty) {
+      return '';
+    }
+    final int safePrefix = prefixLength < 0 ? 0 : prefixLength;
+    final int safeSuffix = suffixLength < 0 ? 0 : suffixLength;
+    if (trimmed.length <= safePrefix + safeSuffix + 2) {
+      return trimmed;
+    }
+    final String prefix = trimmed.substring(0, safePrefix);
+    final String suffix = trimmed.substring(trimmed.length - safeSuffix);
+    return '$prefix…$suffix';
+  }
+
+  /// Returns a compact, human-readable label for [walletPath], falling back to
+  /// [fallbackLabel] when [walletPath] is null, blank, or has no usable
+  /// filename.
+  ///
+  /// Strips any file extension (such as `.json`) and shortens raw Zenon
+  /// address filenames (`z1...`) or filenames matching [baseAddress] via
+  /// [shortenAddress].
+  static String walletDisplayName(
+    String? walletPath, {
+    required String fallbackLabel,
+    String? baseAddress,
+  }) {
+    if (walletPath == null) {
+      return fallbackLabel;
+    }
+    final String trimmed = walletPath.trim();
+    if (trimmed.isEmpty) {
+      return fallbackLabel;
+    }
+    final String fileName = path.basename(trimmed);
+    if (fileName.isEmpty ||
+        fileName == '.' ||
+        fileName == '..' ||
+        fileName == path.separator) {
+      return fallbackLabel;
+    }
+    final String baseName = path.basenameWithoutExtension(trimmed);
+    final String candidate = baseName.isNotEmpty ? baseName : fileName;
+    if ((baseAddress != null &&
+            candidate == baseAddress &&
+            candidate.length >= 14) ||
+        (candidate.startsWith('z1') && candidate.length >= 30)) {
+      return shortenAddress(candidate);
+    }
+    return candidate;
   }
 
   /// Returns whether [firstPath] and [secondPath] refer to the same wallet
@@ -293,11 +355,15 @@ class WalletUtils {
     if (switchingWallets) {
       await _safeStopHtlcSwapSync(stopHtlcSwapSync);
       await _safeCloseHtlcSwapStorage(closeHtlcSwapStorage);
+      _safeClearAutoReceivePool();
       _safeClearCachedBalances();
       kWalletInitCompleted = false;
     }
 
     kWalletPath = trimmedPath;
+    if (switchingWallets) {
+      WalletUnlockBloc.readFailedAttemptsForWallet(trimmedPath);
+    }
   }
 
   /// Replaces the active [kWalletFile] with [nextWalletFile] and closes any
@@ -353,6 +419,24 @@ class WalletUtils {
       Logger('WalletUtils').log(
         Level.WARNING,
         'Failed to close HTLC swap storage',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
+  static void _safeClearAutoReceivePool() {
+    try {
+      if (sl.isRegistered<AutoReceiveTxWorker>()) {
+        final AutoReceiveTxWorker worker = sl<AutoReceiveTxWorker>();
+        if (!worker.isClosed) {
+          worker.clearPool();
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to clear auto-receive transaction pool',
         error,
         stackTrace,
       );
@@ -435,10 +519,28 @@ class WalletUtils {
       }
       _safeClearCachedBalances();
     }
+    if (isDifferentWallet) {
+      await _safeStopHtlcSwapSync(null);
+      await _safeCloseHtlcSwapStorage(null);
+    }
+    _safeClearAutoReceivePool();
     kWalletPath = createdWalletFile.walletPath;
-    // Clear any stale biometric credential scoped to the newly created wallet
-    // file only, preserving credentials belonging to other wallets on disk.
+    // Clear any stale biometric credential and failed-attempt counter scoped
+    // to the newly created wallet file only, preserving metadata belonging to
+    // other wallets on disk.
     await _safeClearBiometricCredential(clearBiometricCredential);
+    await _safeClearFailedUnlockAttempts(createdWalletFile.walletPath);
+    final WalletFileEntry? createdLedgerEntry = await readWalletFileEntry(
+      createdWalletFile.walletPath,
+      capabilities: caps,
+    );
+    if (createdLedgerEntry?.baseAddress != null) {
+      await _safeStopHtlcSwapSync(null);
+      await _safeClearStaleHtlcDatabase(
+        baseAddress: createdLedgerEntry!.baseAddress!,
+        encryptionKey: Crypto.digest(utf8.encode(password)),
+      );
+    }
     await setWalletFile(createdWalletFile);
   }
 
@@ -461,6 +563,9 @@ class WalletUtils {
     @visibleForTesting Future<void> Function()? clearBiometricCredential,
     @visibleForTesting
     Future<void> Function(String? walletPath)? clearWalletBackupStatus,
+    @visibleForTesting
+    Future<void> Function(String baseAddress, List<int> encryptionKey)?
+    clearStaleHtlcDatabase,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     final KeyStoreWalletFile createdWalletFile =
@@ -497,6 +602,11 @@ class WalletUtils {
       }
       _safeClearCachedBalances();
     }
+    if (isDifferentWallet) {
+      await _safeStopHtlcSwapSync(null);
+      await _safeCloseHtlcSwapStorage(null);
+    }
+    _safeClearAutoReceivePool();
     // Update kWalletPath BEFORE clearing credentials/backup status so only
     // stale metadata for the created wallet file is cleared and any other
     // existing wallets on disk retain their biometric credentials and backup
@@ -507,7 +617,64 @@ class WalletUtils {
       createdWalletFile.walletPath,
       clearWalletBackupStatus,
     );
+    await _safeClearFailedUnlockAttempts(createdWalletFile.walletPath);
+    final WalletFileEntry? createdEntry = await readWalletFileEntry(
+      createdWalletFile.walletPath,
+      capabilities: caps,
+    );
+    if (createdEntry?.baseAddress != null) {
+      await _safeStopHtlcSwapSync(null);
+      await _safeClearStaleHtlcDatabase(
+        baseAddress: createdEntry!.baseAddress!,
+        encryptionKey: Crypto.digest(utf8.encode(password)),
+        override: clearStaleHtlcDatabase,
+      );
+    }
     await setWalletFile(createdWalletFile);
+  }
+
+  static Future<void> _safeClearStaleHtlcDatabase({
+    required String baseAddress,
+    required List<int> encryptionKey,
+    Future<void> Function(String baseAddress, List<int> encryptionKey)?
+    override,
+  }) async {
+    if (baseAddress.trim().isEmpty) {
+      return;
+    }
+    try {
+      if (override != null) {
+        await override(baseAddress, encryptionKey);
+      } else if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+        await sl<HtlcSwapLocalStorageApi>().clearStaleUnreadableDatabase(
+          walletBaseAddress: baseAddress,
+          encryptionKey: encryptionKey,
+        );
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to clear stale unreadable HTLC swap database',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
+  static Future<void> _safeClearFailedUnlockAttempts(String? walletPath) async {
+    if (walletPath == null || walletPath.trim().isEmpty) {
+      return;
+    }
+    try {
+      await WalletUnlockBloc.clearFailedAttemptsForWallet(walletPath);
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to clear stored failed unlock attempt counter',
+        error,
+        stackTrace,
+      );
+    }
   }
 
   static Future<void> _safeClearWalletBackupStatus(
@@ -626,11 +793,13 @@ class WalletUtils {
           resolvedPath,
           clearWalletBackupStatus,
         );
+        await _safeClearFailedUnlockAttempts(resolvedPath);
         if (path.basename(storedPath) != path.basename(resolvedPath)) {
           await _safeClearWalletBackupStatus(
             storedPath,
             clearWalletBackupStatus,
           );
+          await _safeClearFailedUnlockAttempts(storedPath);
         }
         await keyStoreBox.clear();
         kWalletPath = null;

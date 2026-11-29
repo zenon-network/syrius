@@ -5,10 +5,12 @@ import 'dart:io';
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
+import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -21,6 +23,35 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'wallet_unlock_event.dart';
 part 'wallet_unlock_state.dart';
+
+/// Storage key prefix for per-wallet failed unlock attempt counters in
+/// [SharedPrefsService].
+const String kUnlockFailedAttemptsStorageKeyPrefix =
+    'unlock_failed_attempts_v1_';
+
+/// Computes the per-wallet [SharedPrefsService] key for failed unlock attempts,
+/// scoped by wallet filename (`path.basename(walletPath)`) so distinct wallets
+/// never share auto-erase counters and iOS sandbox container UUID rotations
+/// remain transparent.
+///
+/// Returns `null` when [walletPath] is null or empty.
+String? unlockFailedAttemptsStorageKey(String? walletPath) {
+  if (walletPath == null) {
+    return null;
+  }
+  final String trimmed = walletPath.trim();
+  if (trimmed.isEmpty) {
+    return null;
+  }
+  final String fileName = path.basename(trimmed);
+  if (fileName.isEmpty ||
+      fileName == '.' ||
+      fileName == '..' ||
+      fileName == path.separator) {
+    return null;
+  }
+  return '$kUnlockFailedAttemptsStorageKeyPrefix$fileName';
+}
 
 /// BLoC handling wallet decryption, first-time initialization, failed-attempt
 /// tracking, and auto-erase enforcement on the lock screen.
@@ -45,6 +76,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     this._capabilities,
     this._getWalletDirectory,
     this._fileExists,
+    SharedPrefsService? prefsService,
   }) : _decryptWallet = decryptWallet ?? WalletUtils.decryptWalletFile,
        _initWalletAfterDecryption =
            initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
@@ -53,9 +85,18 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
        _isWalletInitCompleted =
            isWalletInitCompleted ?? _defaultIsWalletInitCompleted,
        _getNumFailedAttempts =
-           getNumFailedAttempts ?? _defaultGetNumFailedAttempts,
+           getNumFailedAttempts ??
+           (() => readFailedAttemptsForWallet(
+             (getWalletPath ?? _defaultGetWalletPath)(),
+             prefsService: prefsService,
+           )),
        _saveNumFailedAttempts =
-           saveNumFailedAttempts ?? _defaultSaveNumFailedAttempts,
+           saveNumFailedAttempts ??
+           ((int numAttempts) => saveFailedAttemptsForWallet(
+             (getWalletPath ?? _defaultGetWalletPath)(),
+             numAttempts,
+             prefsService: prefsService,
+           )),
        _getAutoEraseWalletLimit =
            getAutoEraseWalletLimit ?? _defaultGetAutoEraseWalletLimit,
        _onFetchBalances = onFetchBalances ?? _defaultFetchBalances,
@@ -63,6 +104,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
            sendErrorNotification ?? NotificationUtils.sendNotificationError,
        _clearBiometricCredential =
            clearBiometricCredential ?? _defaultClearBiometricCredential,
+       _prefsService = prefsService,
        super(
          WalletUnlockState(
            autoEraseEnabled:
@@ -72,7 +114,12 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
              limit:
                  (getAutoEraseWalletLimit ?? _defaultGetAutoEraseWalletLimit)(),
              failedAttempts:
-                 (getNumFailedAttempts ?? _defaultGetNumFailedAttempts)(),
+                 (getNumFailedAttempts ??
+                 () => readFailedAttemptsForWallet(
+                   (getWalletPath ?? _defaultGetWalletPath)(),
+                   prefsService: prefsService,
+                   migrateLegacy: true,
+                 ))(),
            ),
          ),
        ) {
@@ -98,6 +145,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final PlatformCapabilities? _capabilities;
   final Directory Function()? _getWalletDirectory;
   final bool Function(String candidatePath)? _fileExists;
+  final SharedPrefsService? _prefsService;
 
   String _resolveWalletPathForDecryption(String rawWalletPath) {
     final PlatformCapabilities caps = _capabilities ?? platformCapabilities;
@@ -147,11 +195,20 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     if (state.isBusy || state.status == WalletUnlockStatus.autoEraseTriggered) {
       return;
     }
-    if (state.status == WalletUnlockStatus.failure) {
+    final int limit = _getAutoEraseWalletLimit();
+    final bool autoEraseEnabled = limit > 0;
+    final int failedAttempts = _getNumFailedAttempts();
+    final int remainingAttempts = _computeRemainingAttempts(
+      limit: limit,
+      failedAttempts: failedAttempts,
+    );
+    if (state.status != WalletUnlockStatus.initial ||
+        remainingAttempts != state.remainingAttempts ||
+        autoEraseEnabled != state.autoEraseEnabled) {
       emit(
         WalletUnlockState(
-          remainingAttempts: state.remainingAttempts,
-          autoEraseEnabled: state.autoEraseEnabled,
+          remainingAttempts: remainingAttempts,
+          autoEraseEnabled: autoEraseEnabled,
           nonce: state.nonce + 1,
         ),
       );
@@ -342,10 +399,148 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       if (override != null) {
         await override();
       } else {
-        await WalletBackupStore(walletPathProvider: _getWalletPath).clear();
+        await WalletBackupStore(
+          prefsService: _prefsService,
+          walletPathProvider: _getWalletPath,
+        ).clear();
       }
     } on Object catch (clearError, stackTrace) {
       addError(clearError, stackTrace);
+    }
+  }
+
+  /// Reads the failed unlock attempt counter scoped to [walletPath] and keeps
+  /// [kNumFailedUnlockAttempts] synchronized with the active wallet.
+  ///
+  /// When [migrateLegacy] is `true` and no per-wallet counter exists yet for
+  /// [walletPath], migrates any non-zero legacy global
+  /// [kNumUnlockFailedAttemptsKey] into this wallet's scoped key and zeroes the
+  /// legacy global key so it cannot bleed into other wallets.
+  static int readFailedAttemptsForWallet(
+    String? walletPath, {
+    SharedPrefsService? prefsService,
+    bool migrateLegacy = false,
+  }) {
+    final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
+    if (prefs == null) {
+      return kNumFailedUnlockAttempts ?? 0;
+    }
+    final String? scopedKey = unlockFailedAttemptsStorageKey(walletPath);
+    if (scopedKey != null) {
+      final Object? scopedRaw = prefs.get(scopedKey);
+      if (scopedRaw is int) {
+        final int count = scopedRaw < 0 ? 0 : scopedRaw;
+        kNumFailedUnlockAttempts = count;
+        return count;
+      }
+      if (migrateLegacy) {
+        final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
+        if (legacyRaw is int && legacyRaw > 0) {
+          kNumFailedUnlockAttempts = legacyRaw;
+          unawaited(_migrateLegacyFailedAttempts(prefs, scopedKey, legacyRaw));
+          return legacyRaw;
+        }
+      }
+      kNumFailedUnlockAttempts = 0;
+      return 0;
+    }
+    final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
+    final int count = legacyRaw is int && legacyRaw > 0 ? legacyRaw : 0;
+    kNumFailedUnlockAttempts = count;
+    return count;
+  }
+
+  /// Loads, migrates (if needed), and synchronizes [kNumFailedUnlockAttempts]
+  /// for [walletPath] during startup initialization.
+  static Future<int> syncFailedAttemptsForWallet(
+    String? walletPath, {
+    SharedPrefsService? prefsService,
+  }) async {
+    final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
+    if (prefs == null) {
+      kNumFailedUnlockAttempts = 0;
+      return 0;
+    }
+    final String? scopedKey = unlockFailedAttemptsStorageKey(walletPath);
+    if (scopedKey != null) {
+      final Object? scopedRaw = prefs.get(scopedKey);
+      if (scopedRaw is int) {
+        final int count = scopedRaw < 0 ? 0 : scopedRaw;
+        kNumFailedUnlockAttempts = count;
+        return count;
+      }
+      final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
+      if (legacyRaw is int && legacyRaw > 0) {
+        await prefs.put(scopedKey, legacyRaw);
+        await prefs.put(kNumUnlockFailedAttemptsKey, 0);
+        kNumFailedUnlockAttempts = legacyRaw;
+        return legacyRaw;
+      }
+      kNumFailedUnlockAttempts = 0;
+      return 0;
+    }
+    final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
+    if (legacyRaw == null) {
+      await prefs.put(kNumUnlockFailedAttemptsKey, 0);
+      kNumFailedUnlockAttempts = 0;
+      return 0;
+    }
+    final int count = legacyRaw is int && legacyRaw > 0 ? legacyRaw : 0;
+    kNumFailedUnlockAttempts = count;
+    return count;
+  }
+
+  /// Persists [numAttempts] exclusively for [walletPath] and synchronizes
+  /// [kNumFailedUnlockAttempts] with the active wallet.
+  static Future<void> saveFailedAttemptsForWallet(
+    String? walletPath,
+    int numAttempts, {
+    SharedPrefsService? prefsService,
+  }) async {
+    final int sanitized = numAttempts < 0 ? 0 : numAttempts;
+    kNumFailedUnlockAttempts = sanitized;
+    final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
+    if (prefs == null) {
+      return;
+    }
+    final String? scopedKey = unlockFailedAttemptsStorageKey(walletPath);
+    if (scopedKey != null) {
+      await prefs.put(scopedKey, sanitized);
+      final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
+      if (legacyRaw is int && legacyRaw != 0) {
+        await prefs.put(kNumUnlockFailedAttemptsKey, 0);
+      }
+    } else {
+      await prefs.put(kNumUnlockFailedAttemptsKey, sanitized);
+    }
+  }
+
+  /// Clears any persisted failed unlock attempt counter for [walletPath].
+  static Future<void> clearFailedAttemptsForWallet(
+    String? walletPath, {
+    SharedPrefsService? prefsService,
+  }) async {
+    if (WalletUtils.isSameWalletPath(walletPath, kWalletPath)) {
+      kNumFailedUnlockAttempts = 0;
+    }
+    final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
+    final String? scopedKey = unlockFailedAttemptsStorageKey(walletPath);
+    if (prefs == null || scopedKey == null) {
+      return;
+    }
+    await prefs.put(scopedKey, null);
+  }
+
+  static Future<void> _migrateLegacyFailedAttempts(
+    SharedPrefsService prefs,
+    String scopedKey,
+    int legacyCount,
+  ) async {
+    try {
+      await prefs.put(scopedKey, legacyCount);
+      await prefs.put(kNumUnlockFailedAttemptsKey, 0);
+    } on Object {
+      // Best-effort legacy counter migration.
     }
   }
 
@@ -372,13 +567,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       WalletUtils.setWalletFile(walletFile);
 
   static bool _defaultIsWalletInitCompleted() => kWalletInitCompleted;
-
-  static int _defaultGetNumFailedAttempts() => kNumFailedUnlockAttempts ?? 0;
-
-  static Future<void> _defaultSaveNumFailedAttempts(int numAttempts) async {
-    kNumFailedUnlockAttempts = numAttempts;
-    await sharedPrefsService!.put(kNumUnlockFailedAttemptsKey, numAttempts);
-  }
 
   static int _defaultGetAutoEraseWalletLimit() {
     if (kAutoEraseWalletEnabled == false) {

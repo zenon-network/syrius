@@ -44,8 +44,8 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
   ];
 }
 
-/// Clears transient unlock error state after the user switches to a different
-/// wallet on the lock screen without modifying failed-attempt counters.
+/// Clears transient unlock error state and refreshes per-wallet remaining
+/// attempts after the user switches to a different wallet on the lock screen.
 final class WalletUnlockWalletChanged extends WalletUnlockEvent {
   /// Creates a [WalletUnlockWalletChanged] event.
   const WalletUnlockWalletChanged();

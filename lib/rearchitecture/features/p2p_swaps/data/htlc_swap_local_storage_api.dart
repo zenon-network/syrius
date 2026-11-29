@@ -237,6 +237,65 @@ class HtlcSwapLocalStorageApi {
         await _deleteSqliteFiles(_rekeyBackupFileFor(targetFile));
       });
 
+  /// Deletes any stale per-wallet database (and rekey backup) for
+  /// [walletBaseAddress] that cannot be opened with [encryptionKey].
+  ///
+  /// Used during keystore creation / re-import with a fresh password so an
+  /// orphaned per-wallet swap database encrypted under an earlier password
+  /// cannot block post-decryption initialization. Preserves readable databases
+  /// (same password) and does not alter normal [open] failure semantics when
+  /// unlocking an existing wallet with an incorrect password.
+  Future<void> clearStaleUnreadableDatabase({
+    required String walletBaseAddress,
+    required List<int> encryptionKey,
+  }) => _mutex.protect(() async {
+    if (_fixedStorageFile != null || walletBaseAddress.trim().isEmpty) {
+      return;
+    }
+    final File targetFile = storageFileForWallet(
+      walletBaseAddress,
+      cacheDirectory: _customCacheDirectory,
+    );
+    final File backupFile = _rekeyBackupFileFor(targetFile);
+    if (!targetFile.existsSync() && !backupFile.existsSync()) {
+      return;
+    }
+
+    if (_activeStorageFile?.path == targetFile.path) {
+      await _closeConnection();
+      _activeStorageFile = null;
+    }
+
+    if (targetFile.existsSync()) {
+      try {
+        final HtlcSwapsDatabase probe = await _openConnection(
+          targetFile,
+          encryptionKey,
+        );
+        await probe.close();
+        return;
+      } on Object {
+        // Existing per-wallet database cannot be opened with the fresh key.
+      }
+    }
+
+    if (backupFile.existsSync()) {
+      try {
+        final HtlcSwapsDatabase probe = await _openConnection(
+          backupFile,
+          encryptionKey,
+        );
+        await probe.close();
+        return;
+      } on Object {
+        // Stale rekey backup also cannot be opened with the fresh key.
+      }
+    }
+
+    await _deleteSqliteFiles(targetFile);
+    await _deleteSqliteFiles(backupFile);
+  });
+
   /// Re-encrypts the database while retaining a rollback backup.
   Future<void> beginRekey({
     required List<int> oldEncryptionKey,

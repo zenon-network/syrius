@@ -666,6 +666,110 @@ void main() {
       expect(store.read(), isNull);
     });
 
+    test('KeyStoreFileBloc persists isBackedUp: false before '
+        'initWalletAfterDecryption so init failure leaves wallet '
+        'unbacked', () async {
+      const String walletPath = '/tmp/mobile_created_wallet';
+      final WalletBackupStore store = WalletBackupStore(
+        prefsService: fakePrefs,
+        walletPathProvider: () => walletPath,
+      );
+      final _MockWalletFile createdHandle = _MockWalletFile();
+      when(() => createdHandle.walletPath).thenReturn(walletPath);
+
+      final KeyStoreFileBloc bloc = KeyStoreFileBloc(
+        createKeyStoreWalletFile: (_, _) async {
+          kWalletPath = walletPath;
+        },
+        initWalletAfterDecryption: (_) async {
+          throw StateError('network/db init failed');
+        },
+        getWalletFile: () => createdHandle,
+        getWalletPath: () => kWalletPath,
+        backupStore: store,
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(
+        const KeyStoreFileCreateRequested(
+          mnemonic: 'abandon abandon abandon',
+          password: 'StrongPassword1!',
+          markCreatedUnbacked: true,
+        ),
+      );
+      await expectLater(
+        bloc.stream,
+        emitsInOrder(<Matcher>[
+          isA<KeyStoreFileLoading>(),
+          isA<KeyStoreFileFailure>(),
+        ]),
+      );
+
+      expect(store.read(walletPath: walletPath)?.isBackedUp, isFalse);
+    });
+
+    test('SplashBloc reset of Wallet A preserves Wallet B isBackedUp: false '
+        'across kSharedPrefsBox wipe', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'wallet_backup_reset_preserve_',
+      );
+      Hive.init(tempDir.path);
+      addTearDown(() async {
+        await Hive.close();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final SharedPrefsService realPrefs =
+          (await SharedPrefsService.getInstance())!;
+      sharedPrefsService = realPrefs;
+
+      final String walletAPath = path.join(tempDir.path, 'wallet_a');
+      final String walletBPath = path.join(tempDir.path, 'wallet_b');
+      File(walletAPath).writeAsStringSync('{}');
+      File(walletBPath).writeAsStringSync('{}');
+
+      final WalletBackupStore store = WalletBackupStore(
+        prefsService: realPrefs,
+      );
+      await store.markCreatedUnbacked(walletPath: walletAPath);
+      await store.markCreatedUnbacked(walletPath: walletBPath);
+
+      kWalletPath = walletAPath;
+
+      final SplashBloc bloc = SplashBloc(
+        setWalletInitIncomplete: () {},
+        clearLastNotification: () async {},
+        stopWebSocketClient: () {},
+        clearAutoReceivePool: () {},
+        stopHtlcSwapSync: () async {},
+        closeHtlcSwapStorage: () async {},
+        deleteWeb3Cache: () async {},
+        deleteHtlcDatabase: () async {},
+        deleteLegacyHtlcBoxes: () async {},
+        clearBiometricCredential: () async {},
+        getSelectedNode: () => null,
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(
+        SplashStarted(
+          flow: SplashFlow.resetWallet,
+          initApp: () async {
+            await realPrefs.checkIfBoxIsOpen();
+          },
+        ),
+      );
+      await expectLater(
+        bloc.stream,
+        emitsThrough(const SplashNavigateTo(SplashDestination.accessWallet)),
+      );
+
+      expect(store.read(walletPath: walletAPath), isNull);
+      expect(store.read(walletPath: walletBPath)?.isBackedUp, isFalse);
+    });
+
     test('unused mock wallet helper type check', () {
       final _MockWalletFile mockFile = _MockWalletFile();
       when(() => mockFile.isHardwareWallet).thenReturn(false);

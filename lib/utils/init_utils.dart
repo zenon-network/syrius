@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/lock/bloc/wallet_unlock_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/legacy_htlc_swaps_migrator.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
@@ -53,12 +54,7 @@ class InitUtils {
       await sharedPrefsService!.checkIfBoxIsOpen();
     }
 
-    if (sharedPrefsService!.get(kNumUnlockFailedAttemptsKey) == null) {
-      await sharedPrefsService!.put(kNumUnlockFailedAttemptsKey, 0);
-    }
-    kNumFailedUnlockAttempts = sharedPrefsService!.get(
-      kNumUnlockFailedAttemptsKey,
-    );
+    await WalletUnlockBloc.syncFailedAttemptsForWallet(kWalletPath);
   }
 
   static void _setAutoEraseWalletNumAttempts() {

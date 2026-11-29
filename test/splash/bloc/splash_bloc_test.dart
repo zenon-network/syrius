@@ -1,11 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hex/hex.dart';
+import 'package:hive_ce/hive_ce.dart';
 import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -310,62 +315,193 @@ void main() {
       expect(initCalls, 1);
     });
 
+    test('resetWallet waits for in-flight walletFile.access before deleting '
+        'keystore file and never releases mutex prematurely', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'splash_reset_wallet_lock_',
+      );
+      final WalletFile? previousWalletFile = kWalletFile;
+      final String? previousWalletPath = kWalletPath;
+      addTearDown(() {
+        kWalletFile = previousWalletFile;
+        kWalletPath = previousWalletPath;
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final String tempWalletPath = path.join(tempDir.path, 'keystore');
+      final KeyStore keyStore = await KeyStore.newRandom();
+      final Address baseAddress = await (await keyStore.getAccount())
+          .getAddress();
+      await WalletFile.write(
+        tempWalletPath,
+        'reset-pass-123',
+        HEX.decode(keyStore.entropy),
+        metadata: <String, dynamic>{
+          baseAddressKey: baseAddress.toString(),
+          walletTypeKey: keyStoreWalletType,
+        },
+      );
+      final KeyStoreWalletFile activeWallet = await KeyStoreWalletFile.decrypt(
+        tempWalletPath,
+        'reset-pass-123',
+      );
+
+      kWalletFile = activeWallet;
+      kWalletPath = tempWalletPath;
+
+      final Completer<void> accessEntered = Completer<void>();
+      final Completer<void> releaseAccess = Completer<void>();
+      bool queuedEntered = false;
+
+      final Future<String?> activeOp = activeWallet.access<String?>((
+        Wallet wallet,
+      ) async {
+        accessEntered.complete();
+        await releaseAccess.future;
+        return (wallet as KeyStore).mnemonic;
+      });
+      await accessEntered.future;
+
+      final Future<void> queuedOp = activeWallet.access<void>((_) async {
+        queuedEntered = true;
+      });
+      final Future<void> queuedRejection = expectLater(
+        queuedOp,
+        throwsA(isA<WalletException>()),
+      );
+
+      final SplashBloc bloc = SplashBloc(
+        setWalletInitIncomplete: () {},
+        clearLastNotification: () async {},
+        stopWebSocketClient: () {},
+        clearAutoReceivePool: () {},
+        stopHtlcSwapSync: () async {},
+        closeHtlcSwapStorage: () async {},
+        closeHive: () async {},
+        deleteCacheBox: (_) async {},
+        deleteWeb3Cache: () async {},
+        deleteHtlcDatabase: () async {},
+        deleteLegacyHtlcBoxes: () async {},
+        deleteKeyStoreBox: () async {},
+        getSelectedNode: () => null,
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(
+        SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Reset has invalidated and cleared kWalletFile, but must still be
+      // waiting on the active access() before deleting the keystore file.
+      expect(kWalletFile, isNull);
+      expect(activeWallet.isClosed, isTrue);
+      expect(activeWallet.isOpen, isTrue);
+      expect(queuedEntered, isFalse);
+      expect(File(tempWalletPath).existsSync(), isTrue);
+
+      releaseAccess.complete();
+      expect(await activeOp, keyStore.mnemonic);
+      await queuedRejection;
+      await expectLater(
+        bloc.stream,
+        emitsThrough(const SplashNavigateTo(SplashDestination.accessWallet)),
+      );
+
+      expect(queuedEntered, isFalse);
+      expect(activeWallet.isOpen, isFalse);
+      expect(kWalletPath, isNull);
+      expect(File(tempWalletPath).existsSync(), isFalse);
+    });
+
     test(
-      'resetWallet waits for in-flight walletFile.access before deleting '
-      'keystore file and never releases mutex prematurely',
+      'resetWallet preserves other wallets per-wallet backup status, failed '
+      'attempts, derived addresses, and default address across kSharedPrefsBox '
+      'deletion while clearing target wallet records and global settings',
       () async {
         final Directory tempDir = Directory.systemTemp.createTempSync(
-          'splash_reset_wallet_lock_',
+          'splash_reset_preserve_other_wallets_',
         );
+        final SharedPrefsService? previousPrefs = sharedPrefsService;
         final WalletFile? previousWalletFile = kWalletFile;
         final String? previousWalletPath = kWalletPath;
-        addTearDown(() {
+        final int? previousFailedAttempts = kNumFailedUnlockAttempts;
+        Hive.init(tempDir.path);
+        addTearDown(() async {
+          await Hive.close();
+          sharedPrefsService = previousPrefs;
           kWalletFile = previousWalletFile;
           kWalletPath = previousWalletPath;
+          kNumFailedUnlockAttempts = previousFailedAttempts;
           if (tempDir.existsSync()) {
             tempDir.deleteSync(recursive: true);
           }
         });
 
-        final String tempWalletPath = path.join(tempDir.path, 'keystore');
-        final KeyStore keyStore = await KeyStore.newRandom();
-        final Address baseAddress =
-            await (await keyStore.getAccount()).getAddress();
+        sharedPrefsService = await SharedPrefsService.getInstance();
+
+        final KeyStore ksA = await KeyStore.newRandom();
+        final KeyStore ksB = await KeyStore.newRandom();
+        final String baseA = (await (await ksA.getAccount()).getAddress())
+            .toString();
+        final String baseB = (await (await ksB.getAccount()).getAddress())
+            .toString();
+        final String secondaryB = (await (await ksB.getAccount(
+          1,
+        )).getAddress()).toString();
+
+        final String walletAPath = path.join(tempDir.path, 'wallet_a');
+        final String walletBPath = path.join(tempDir.path, 'wallet_b');
         await WalletFile.write(
-          tempWalletPath,
-          'reset-pass-123',
-          HEX.decode(keyStore.entropy),
+          walletAPath,
+          'PassA123!',
+          HEX.decode(ksA.entropy),
           metadata: <String, dynamic>{
-            baseAddressKey: baseAddress.toString(),
+            baseAddressKey: baseA,
             walletTypeKey: keyStoreWalletType,
           },
         );
-        final KeyStoreWalletFile activeWallet =
-            await KeyStoreWalletFile.decrypt(tempWalletPath, 'reset-pass-123');
-
-        kWalletFile = activeWallet;
-        kWalletPath = tempWalletPath;
-
-        final Completer<void> accessEntered = Completer<void>();
-        final Completer<void> releaseAccess = Completer<void>();
-        bool queuedEntered = false;
-
-        final Future<String?> activeOp = activeWallet.access<String?>(
-          (Wallet wallet) async {
-            accessEntered.complete();
-            await releaseAccess.future;
-            return (wallet as KeyStore).mnemonic;
+        await WalletFile.write(
+          walletBPath,
+          'PassB123!',
+          HEX.decode(ksB.entropy),
+          metadata: <String, dynamic>{
+            baseAddressKey: baseB,
+            walletTypeKey: keyStoreWalletType,
           },
         );
-        await accessEntered.future;
 
-        final Future<void> queuedOp = activeWallet.access<void>((_) async {
-          queuedEntered = true;
-        });
-        final Future<void> queuedRejection = expectLater(
-          queuedOp,
-          throwsA(isA<WalletException>()),
+        final WalletBackupStore backupStore = WalletBackupStore();
+        await backupStore.markCreatedUnbacked(walletPath: walletAPath);
+        await backupStore.markCreatedUnbacked(walletPath: walletBPath);
+        await WalletUnlockBloc.saveFailedAttemptsForWallet(walletAPath, 2);
+        await WalletUnlockBloc.saveFailedAttemptsForWallet(walletBPath, 1);
+        await sharedPrefsService!.put(
+          ZenonAddressUtils.walletAddressesStorageKey(baseA),
+          jsonEncode(<String>[baseA]),
         );
+        await sharedPrefsService!.put(
+          ZenonAddressUtils.walletDefaultAddressStorageKey(baseA),
+          baseA,
+        );
+        await sharedPrefsService!.put(
+          ZenonAddressUtils.walletAddressesStorageKey(baseB),
+          jsonEncode(<String>[baseB, secondaryB]),
+        );
+        await sharedPrefsService!.put(
+          ZenonAddressUtils.walletDefaultAddressStorageKey(baseB),
+          secondaryB,
+        );
+        await sharedPrefsService!.put(
+          kSelectedNodeKey,
+          'wss://node.zenonhub.io:35998',
+        );
+
+        kWalletPath = walletAPath;
+        kWalletFile = null;
+        String? deletedHtlcBaseAddress;
 
         final SplashBloc bloc = SplashBloc(
           setWalletInitIncomplete: () {},
@@ -374,12 +510,12 @@ void main() {
           clearAutoReceivePool: () {},
           stopHtlcSwapSync: () async {},
           closeHtlcSwapStorage: () async {},
-          closeHive: () async {},
-          deleteCacheBox: (_) async {},
           deleteWeb3Cache: () async {},
-          deleteHtlcDatabase: () async {},
+          deleteHtlcDatabaseForWallet: (String? baseAddr) async {
+            deletedHtlcBaseAddress = baseAddr;
+          },
           deleteLegacyHtlcBoxes: () async {},
-          deleteKeyStoreBox: () async {},
+          clearBiometricCredential: () async {},
           getSelectedNode: () => null,
         );
         addTearDown(bloc.close);
@@ -387,31 +523,59 @@ void main() {
         bloc.add(
           SplashStarted(
             flow: SplashFlow.resetWallet,
-            initApp: () async {},
+            initApp: () async {
+              await sharedPrefsService!.checkIfBoxIsOpen();
+            },
           ),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-
-        // Reset has invalidated and cleared kWalletFile, but must still be
-        // waiting on the active access() before deleting the keystore file.
-        expect(kWalletFile, isNull);
-        expect(activeWallet.isClosed, isTrue);
-        expect(activeWallet.isOpen, isTrue);
-        expect(queuedEntered, isFalse);
-        expect(File(tempWalletPath).existsSync(), isTrue);
-
-        releaseAccess.complete();
-        expect(await activeOp, keyStore.mnemonic);
-        await queuedRejection;
         await expectLater(
           bloc.stream,
           emitsThrough(const SplashNavigateTo(SplashDestination.accessWallet)),
         );
 
-        expect(queuedEntered, isFalse);
-        expect(activeWallet.isOpen, isFalse);
-        expect(kWalletPath, isNull);
-        expect(File(tempWalletPath).existsSync(), isFalse);
+        // C1: plaintext baseAddress of Wallet A was passed for swap DB delete.
+        expect(deletedHtlcBaseAddress, baseA);
+        expect(File(walletAPath).existsSync(), isFalse);
+        expect(File(walletBPath).existsSync(), isTrue);
+
+        // Target Wallet A records and global settings are wiped.
+        expect(backupStore.read(walletPath: walletAPath), isNull);
+        expect(
+          sharedPrefsService!.get(unlockFailedAttemptsStorageKey(walletAPath)!),
+          isNull,
+        );
+        expect(
+          sharedPrefsService!.get(
+            ZenonAddressUtils.walletAddressesStorageKey(baseA),
+          ),
+          isNull,
+        );
+        expect(
+          sharedPrefsService!.get(
+            ZenonAddressUtils.walletDefaultAddressStorageKey(baseA),
+          ),
+          isNull,
+        );
+        expect(sharedPrefsService!.get(kSelectedNodeKey), isNull);
+
+        // Surviving Wallet B records remain completely intact!
+        expect(backupStore.read(walletPath: walletBPath)?.isBackedUp, isFalse);
+        expect(
+          sharedPrefsService!.get(unlockFailedAttemptsStorageKey(walletBPath)!),
+          1,
+        );
+        expect(
+          sharedPrefsService!.get(
+            ZenonAddressUtils.walletAddressesStorageKey(baseB),
+          ),
+          jsonEncode(<String>[baseB, secondaryB]),
+        );
+        expect(
+          sharedPrefsService!.get(
+            ZenonAddressUtils.walletDefaultAddressStorageKey(baseB),
+          ),
+          secondaryB,
+        );
       },
     );
   });
