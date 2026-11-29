@@ -145,7 +145,7 @@ Future<String?> authenticateAndLoadBackupMnemonic({
     return null;
   }
 
-  return await showDialog<String>(
+  return await showMaterialDialog<String>(
     context: context,
     barrierDismissible: false,
     builder: (BuildContext dialogContext) {

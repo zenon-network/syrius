@@ -298,7 +298,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     final TextEditingController controller = TextEditingController();
     final SyriusThemeTokens tokens = context.syriusTheme;
     try {
-      return await showDialog<String>(
+      return await showMaterialDialog<String>(
         context: context,
         builder: (BuildContext dialogContext) {
           return AlertDialog(
