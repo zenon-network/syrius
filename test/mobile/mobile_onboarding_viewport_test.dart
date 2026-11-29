@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:layout/layout.dart';
@@ -1046,4 +1047,105 @@ void main() {
       });
     });
   }
+
+  group('CompactSeedWordsGrid never truncates 8-character BIP-39 words', () {
+    const List<String> eightCharBip39Words = <String>[
+      'abstract',
+      'accident',
+      'acoustic',
+      'addition',
+      'daughter',
+      'december',
+      'decrease',
+      'discover',
+      'document',
+      'electric',
+      'elephant',
+      'elevator',
+      'envelope',
+      'evidence',
+      'exchange',
+      'exercise',
+      'festival',
+      'hospital',
+      'kangaroo',
+      'language',
+      'mushroom',
+      'question',
+      'remember',
+      'umbrella',
+    ];
+
+    for (final double textScale in const <double>[1, 1.3]) {
+      testWidgets(
+        'renders all 24 8-character BIP-39 words completely without ellipsis '
+        'or overflow at 375x667 (${textScale}x text scale)',
+        (WidgetTester tester) async {
+          const _ViewportSpec compactSpec = _ViewportSpec(
+            name: 'iPhone SE (375x667, compact)',
+            size: Size(375, 667),
+            topPadding: 20,
+            bottomPadding: 0,
+          );
+          _configureViewport(tester, compactSpec);
+
+          await _expectNoFlutterErrors(tester, () async {
+            await tester.pumpWidget(
+              _buildPhoneApp(
+                MediaQuery(
+                  data: MediaQueryData(
+                    size: compactSpec.size,
+                    textScaler: TextScaler.linear(textScale),
+                  ),
+                  child: const Scaffold(
+                    body: SafeArea(
+                      child: SingleChildScrollView(
+                        padding: EdgeInsets.all(16),
+                        child: CompactSeedWordsGrid(
+                          seedWords: eightCharBip39Words,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+
+            for (final String word in eightCharBip39Words) {
+              final Finder wordFinder = find.text(word);
+              expect(wordFinder, findsOneWidget);
+
+              final Text textWidget = tester.widget<Text>(wordFinder);
+              expect(
+                textWidget.overflow,
+                isNot(TextOverflow.ellipsis),
+                reason: 'Recovery word "$word" must never ellipsize',
+              );
+              expect(textWidget.maxLines, 1);
+              expect(textWidget.softWrap, isFalse);
+
+              final RenderParagraph paragraph = tester
+                  .renderObject<RenderParagraph>(wordFinder);
+              expect(
+                paragraph.didExceedMaxLines,
+                isFalse,
+                reason: 'Recovery word "$word" exceeded 1 line / clipped',
+              );
+
+              final Finder fittedBoxFinder = find.ancestor(
+                of: wordFinder,
+                matching: find.byType(FittedBox),
+              );
+              expect(fittedBoxFinder, findsOneWidget);
+
+              final Rect boxRect = tester.getRect(fittedBoxFinder);
+              expect(boxRect.left, greaterThanOrEqualTo(0));
+              expect(boxRect.right, lessThanOrEqualTo(compactSpec.size.width));
+            }
+          });
+        },
+      );
+    }
+  });
 }

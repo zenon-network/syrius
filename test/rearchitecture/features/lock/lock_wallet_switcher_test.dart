@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -5,6 +7,7 @@ import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -116,8 +119,8 @@ void main() {
   group('LockTabChild clickable wallet switcher dropdown', () {
     testWidgets(
       'mobile compact viewport opens modal bottom sheet with backup badges, '
-      'switches wallet, clears password & transient error without resetting '
-      'failed attempts, and reloads per-wallet biometrics',
+      'switches wallet with per-wallet failed attempts, clears password & '
+      'transient error, and reloads per-wallet biometrics',
       (WidgetTester tester) async {
         sl.registerSingleton<PlatformCapabilities>(
           const RuntimePlatformCapabilities.ios(),
@@ -141,7 +144,7 @@ void main() {
               activeWalletPathProvider: () => activePath,
             );
 
-        int failedAttempts = 0;
+        final Map<String, int> failedAttemptsByPath = <String, int>{};
         final WalletUnlockBloc bloc = WalletUnlockBloc(
           afterUnlockCallback: (_) async {},
           afterInitCallback: () {},
@@ -151,8 +154,9 @@ void main() {
           getWalletPath: () => activePath,
           setWalletFile: (_) {},
           isWalletInitCompleted: () => false,
-          getNumFailedAttempts: () => failedAttempts,
-          saveNumFailedAttempts: (int n) async => failedAttempts = n,
+          getNumFailedAttempts: () => failedAttemptsByPath[activePath] ?? 0,
+          saveNumFailedAttempts: (int n) async =>
+              failedAttemptsByPath[activePath] = n,
           getAutoEraseWalletLimit: () => 3,
           onFetchBalances: () {},
           sendErrorNotification: (_, _) async {},
@@ -205,6 +209,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(bloc.state.status, WalletUnlockStatus.failure);
           expect(bloc.state.remainingAttempts, 2);
+          expect(failedAttemptsByPath[walletA.path], 1);
 
           // Tap active wallet tile to open bottom sheet picker.
           await tester.tap(find.byKey(const Key('lock_wallet_picker_trigger')));
@@ -228,8 +233,8 @@ void main() {
           expect(selectedPaths, <String>[walletB.path]);
           expect(find.text('Savings'), findsOneWidget);
 
-          // Password input cleared, transient failure cleared,
-          // remainingAttempts strictly preserved at 2 (LAWS.bend intact!).
+          // Password input cleared, transient failure cleared, and Wallet B has
+          // its own clean 3 remaining attempts while Wallet A preserves 1 fail.
           final TextFormField field = tester.widget<TextFormField>(
             find.descendant(
               of: find.byKey(const Key('wallet_password_field')),
@@ -238,19 +243,135 @@ void main() {
           );
           expect(field.controller!.text, isEmpty);
           expect(bloc.state.status, WalletUnlockStatus.initial);
-          expect(bloc.state.remainingAttempts, 2);
-          expect(failedAttempts, 1);
+          expect(bloc.state.remainingAttempts, 3);
+          expect(failedAttemptsByPath[walletA.path], 1);
+          expect(failedAttemptsByPath[walletB.path] ?? 0, 0);
 
           // Biometric availability reloaded for Wallet B -> button visible!
           expect(
             find.byKey(const Key('wallet_biometric_unlock_button')),
             findsOneWidget,
           );
+
+          // Re-selecting Wallet A restores its 2 remaining attempts and hides
+          // the biometric button again.
+          await tester.tap(find.byKey(const Key('lock_wallet_picker_trigger')));
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const Key('lock_wallet_picker_item_Main')),
+          );
+          await tester.pumpAndSettle();
+
+          expect(selectedPaths, <String>[walletB.path, walletA.path]);
+          expect(find.text('Main'), findsOneWidget);
+          expect(bloc.state.status, WalletUnlockStatus.initial);
+          expect(bloc.state.remainingAttempts, 2);
+          expect(failedAttemptsByPath[walletA.path], 1);
+          expect(
+            find.byKey(const Key('wallet_biometric_unlock_button')),
+            findsNothing,
+          );
         } finally {
           await bloc.close();
         }
       },
     );
+
+    testWidgets('disables manual unlock and biometric unlock while custom '
+        'selectWalletPath is pending', (WidgetTester tester) async {
+      sl.registerSingleton<PlatformCapabilities>(
+        const RuntimePlatformCapabilities.ios(),
+      );
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      String activePath = walletA.path;
+      final Completer<void> switchCompleter = Completer<void>();
+      int decryptCalls = 0;
+
+      final _PerWalletMobileAuthService authService =
+          _PerWalletMobileAuthService(
+            enabledWalletPaths: <String>{walletA.path, walletB.path},
+            activeWalletPathProvider: () => activePath,
+          );
+
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        decryptWallet: (_, _) async {
+          decryptCalls += 1;
+          return _MockWalletFile();
+        },
+        initWalletAfterDecryption: (_) async {},
+        getWalletPath: () => activePath,
+        setWalletFile: (_) {},
+        isWalletInitCompleted: () => false,
+        getNumFailedAttempts: () => 0,
+        saveNumFailedAttempts: (_) async {},
+        getAutoEraseWalletLimit: () => 3,
+        onFetchBalances: () {},
+        sendErrorNotification: (_, _) async {},
+      );
+
+      try {
+        await tester.pumpWidget(
+          _buildTestApp(
+            LockTabChild(
+              (_) async {},
+              () {},
+              unlockBloc: bloc,
+              mobileAuthService: authService,
+              listWalletFiles: () async => <WalletFileEntry>[walletA, walletB],
+              selectWalletPath: (String p) async {
+                await switchCompleter.future;
+                activePath = p;
+                kWalletPath = p;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Open mobile wallet picker and start switching to Savings.
+        await tester.tap(find.byKey(const Key('lock_wallet_picker_trigger')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('lock_wallet_picker_item_Savings')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Enter a password and try submitting via keyboard while switch is in
+        // flight — manual submit & unlock button must stay disabled.
+        await tester.enterText(
+          find.descendant(
+            of: find.byKey(const Key('wallet_password_field')),
+            matching: find.byType(TextFormField),
+          ),
+          'MyPass123!',
+        );
+        await tester.pump();
+        final SyriusGradientButton unlockBtn = tester
+            .widget<SyriusGradientButton>(
+              find.byKey(const Key('wallet_unlock_button')),
+            );
+        expect(unlockBtn.onPressed, isNull);
+        expect(unlockBtn.isLoading, isTrue);
+
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pump();
+        expect(decryptCalls, 0);
+
+        // Complete switch -> unlock becomes available for Wallet B.
+        switchCompleter.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('Savings'), findsOneWidget);
+        expect(decryptCalls, 0);
+      } finally {
+        await bloc.close();
+      }
+    });
 
     testWidgets(
       'desktop viewport opens wallet picker dialog even with 1 wallet and '

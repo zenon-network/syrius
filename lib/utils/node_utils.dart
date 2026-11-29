@@ -27,8 +27,91 @@ class NodeUtils {
   static int _wsSessionGeneration = 0;
   static StreamSubscription<Map<String, dynamic>?>?
   _unreceivedBlocksSubscription;
+  static Stream<Map<String, dynamic>?>? _lastResponseBroadcaster;
   static Timer? _nodeSyncingNotificationTimer;
-  static Future<void>? _pendingReconnect;
+  static bool _reconnectInFlight = false;
+  static bool _retryLoopActive = false;
+  static bool _lastProbeLeftStaleConnecting = false;
+  static Future<void> Function()? _pendingOnboardingFailover;
+  static String? _pendingOnboardingFailoverNode;
+
+  /// Whether mobile onboarding auto-node failover is currently probing
+  /// candidate nodes.
+  static bool isAutoNodeFailoverInFlight = false;
+
+  /// Registers a pending mobile onboarding failover runner for [forNode] so
+  /// wallet initialization can defer to failover instead of launching a
+  /// competing single-node retry loop.
+  static void registerPendingOnboardingFailover(
+    Future<void> Function() connectInBackground, {
+    required String forNode,
+  }) {
+    _pendingOnboardingFailover = connectInBackground;
+    _pendingOnboardingFailoverNode = resolveWebSocketUrl(forNode);
+  }
+
+  /// Clears any registered pending mobile onboarding failover runner.
+  static void clearPendingOnboardingFailover([
+    Future<void> Function()? matcher,
+  ]) {
+    if (matcher == null || identical(_pendingOnboardingFailover, matcher)) {
+      _pendingOnboardingFailover = null;
+      _pendingOnboardingFailoverNode = null;
+    }
+  }
+
+  /// Consumes and returns a pending mobile onboarding failover runner if one
+  /// matches [forNode] (defaulting to [kCurrentNode]).
+  static Future<void> Function()? consumePendingOnboardingFailover({
+    String? forNode,
+  }) {
+    final Future<void> Function()? pending = _pendingOnboardingFailover;
+    final String? expectedUrl = _pendingOnboardingFailoverNode;
+    _pendingOnboardingFailover = null;
+    _pendingOnboardingFailoverNode = null;
+    if (pending == null) {
+      return null;
+    }
+    final String currentUrl = resolveWebSocketUrl(forNode ?? kCurrentNode);
+    if (expectedUrl != null &&
+        expectedUrl.isNotEmpty &&
+        currentUrl.isNotEmpty &&
+        expectedUrl != currentUrl) {
+      return null;
+    }
+    return pending;
+  }
+
+  /// Resolves [node] into the effective WebSocket URL used by [WsClient].
+  static String resolveWebSocketUrl(String? node) {
+    final String trimmed = node?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      return '';
+    }
+    return trimmed == kEmbeddedNode ? kLocalhostDefaultNodeUrl : trimmed;
+  }
+
+  /// Returns `true` when [zenon]'s WebSocket client is currently running, open,
+  /// and already connected to [kCurrentNode].
+  static bool isWebSocketConnectedToCurrentNode() {
+    final Zenon? client = zenon;
+    if (client == null) {
+      return false;
+    }
+    final String targetUrl = resolveWebSocketUrl(kCurrentNode);
+    if (targetUrl.isEmpty) {
+      return false;
+    }
+    try {
+      if (client.wsClient.status() != WebsocketStatus.running ||
+          client.wsClient.isClosed()) {
+        return false;
+      }
+      return client.wsClient.url == targetUrl;
+    } on Object {
+      return false;
+    }
+  }
 
   /// Returns built-in default nodes permitted for the active platform.
   ///
@@ -129,7 +212,13 @@ class NodeUtils {
     _wsConnectedCallbackRegistered = false;
     _wsCallbackClientIdentity = null;
     _wsSessionGeneration = 0;
-    _pendingReconnect = null;
+    _reconnectInFlight = false;
+    _retryLoopActive = false;
+    _lastProbeLeftStaleConnecting = false;
+    isAutoNodeFailoverInFlight = false;
+    _pendingOnboardingFailover = null;
+    _pendingOnboardingFailoverNode = null;
+    _lastResponseBroadcaster = null;
     _nodeSyncingNotificationTimer?.cancel();
     _nodeSyncingNotificationTimer = null;
     unawaited(_unreceivedBlocksSubscription?.cancel());
@@ -143,11 +232,13 @@ class NodeUtils {
       resetWebSocketCallbackStateForTesting();
 
   /// Cancels active WebSocket subscriptions and timers, invalidates any
-  /// in-flight connection/retry attempt via session generation, and stops the
-  /// WebSocket client.
-  static Future<void> resetWebSocketSession() async {
+  /// in-flight connection/retry attempt via session generation, and optionally
+  /// stops the WebSocket client when [stopClient] is `true`.
+  static Future<void> resetWebSocketSession({bool stopClient = true}) async {
     _wsSessionGeneration += 1;
-    _pendingReconnect = null;
+    _reconnectInFlight = false;
+    _retryLoopActive = false;
+    _lastProbeLeftStaleConnecting = false;
     _nodeSyncingNotificationTimer?.cancel();
     _nodeSyncingNotificationTimer = null;
     final StreamSubscription<Map<String, dynamic>?>? sub =
@@ -157,16 +248,25 @@ class NodeUtils {
       await sub.cancel();
     }
     _kHeight = 0;
-    stopWebSocketClient();
+    if (stopClient) {
+      _lastResponseBroadcaster = null;
+      stopWebSocketClient();
+    }
   }
 
   /// Attempts a single non-retrying WebSocket connection to [url].
   static Future<bool> establishConnectionToNode(String url) async {
-    final bool connectionStatus = await zenon!.wsClient.initialize(
-      url,
-      retry: false,
-    );
-    return connectionStatus;
+    try {
+      final bool connectionStatus = await zenon!.wsClient.initialize(
+        url,
+        retry: false,
+      );
+      _lastProbeLeftStaleConnecting = !connectionStatus;
+      return connectionStatus;
+    } on Object {
+      _lastProbeLeftStaleConnecting = true;
+      rethrow;
+    }
   }
 
   /// Queries the connected node's frontier momentum chain identifier, falling
@@ -240,9 +340,9 @@ class NodeUtils {
     } on Object catch (_) {}
   }
 
-  /// Reconnects the active Zenon WebSocket client only when it is actually
-  /// disconnected or stopped (avoiding duplicate reconnect loops when already
-  /// connected or connecting).
+  /// Reconnects the active Zenon WebSocket client only when it is not already
+  /// open and no reconnect, background retry loop, or onboarding failover is
+  /// currently in flight.
   static Future<void> reconnectWebSocketIfNeeded({
     Future<void> Function()? initClient,
   }) async {
@@ -251,40 +351,45 @@ class NodeUtils {
     if (client == null || node == null || node.isEmpty) {
       return;
     }
-    if (_pendingReconnect != null) {
+    if (_reconnectInFlight || _retryLoopActive || isAutoNodeFailoverInFlight) {
       return;
     }
     final WebsocketStatus status = client.wsClient.status();
-    final bool isConnecting = status == WebsocketStatus.connecting;
     final bool isConnected =
         status == WebsocketStatus.running && !client.wsClient.isClosed();
-    if (isConnecting || isConnected) {
+    if (isConnected) {
       return;
     }
-    final Future<void> reconnectFuture = () async {
-      try {
-        await (initClient ?? initWebSocketClient)();
-      } on Object catch (error, stackTrace) {
-        Logger(
-          'NodeUtils',
-        ).log(Level.WARNING, 'reconnectWebSocketIfNeeded', error, stackTrace);
-      } finally {
-        _pendingReconnect = null;
+    final int sessionGeneration = _wsSessionGeneration;
+    _reconnectInFlight = true;
+    try {
+      await (initClient ?? initWebSocketClient)();
+    } on Object catch (error, stackTrace) {
+      Logger(
+        'NodeUtils',
+      ).log(Level.WARNING, 'reconnectWebSocketIfNeeded', error, stackTrace);
+    } finally {
+      if (sessionGeneration == _wsSessionGeneration) {
+        _reconnectInFlight = false;
       }
-    }();
-    _pendingReconnect = reconnectFuture;
-    await reconnectFuture;
+    }
   }
 
   /// Registers connection callbacks and connects the WebSocket client to the
   /// selected node, falling back to background retries if initial connect
-  /// fails — unless the wallet session was torn down while connecting.
+  /// fails — unless the wallet session was torn down while connecting or
+  /// onboarding failover is actively running.
   static Future<void> initWebSocketClient() async {
     final int sessionGeneration = _wsSessionGeneration;
     unawaited(addOnWebSocketConnectedCallback());
-    final String url = kCurrentNode == kEmbeddedNode
-        ? kLocalhostDefaultNodeUrl
-        : kCurrentNode ?? '';
+    final String url = resolveWebSocketUrl(kCurrentNode);
+    final bool hadStaleProbeConnecting = _lastProbeLeftStaleConnecting;
+    WebsocketStatus? statusBefore;
+    try {
+      statusBefore = zenon!.wsClient.status();
+    } on Object catch (_) {}
+    final bool wasAlreadyExternallyConnecting =
+        statusBefore == WebsocketStatus.connecting && !hadStaleProbeConnecting;
     bool connected = false;
     try {
       connected = await establishConnectionToNode(url);
@@ -292,12 +397,38 @@ class NodeUtils {
     if (sessionGeneration != _wsSessionGeneration) {
       return;
     }
-    if (!connected) {
+    if (!connected && !_retryLoopActive && !isAutoNodeFailoverInFlight) {
       final WebsocketStatus status = zenon!.wsClient.status();
-      if (status != WebsocketStatus.connecting &&
-          status != WebsocketStatus.running) {
-        unawaited(zenon!.wsClient.initialize(url));
+      if (status != WebsocketStatus.running &&
+          !wasAlreadyExternallyConnecting) {
+        _retryLoopActive = true;
+        _lastProbeLeftStaleConnecting = false;
+        unawaited(
+          zenon!.wsClient.initialize(url).whenComplete(() {
+            if (sessionGeneration == _wsSessionGeneration) {
+              _retryLoopActive = false;
+            }
+          }),
+        );
       }
+    }
+  }
+
+  /// Reuses an already-running WebSocket connection for the newly unlocked
+  /// wallet by ensuring callbacks are registered and re-attaching ledger
+  /// subscriptions, unreceived transaction lookups, and auto-receive without
+  /// tearing down the underlying socket.
+  static Future<void> reuseConnectedWebSocketForActiveWallet() async {
+    final Zenon? client = zenon;
+    if (client == null) {
+      return;
+    }
+    final bool hadCallback =
+        _wsConnectedCallbackRegistered &&
+        identical(_wsCallbackClientIdentity, client.wsClient);
+    await addOnWebSocketConnectedCallback();
+    if (hadCallback) {
+      unawaited(_handleWebSocketConnected(_lastResponseBroadcaster));
     }
   }
 
@@ -322,10 +453,19 @@ class NodeUtils {
     wsClient.addOnConnectionEstablishedCallback((
       Stream<Map<String, dynamic>?> allResponseBroadcaster,
     ) async {
-      final int sessionGeneration = _wsSessionGeneration;
-      if (!kWalletInitCompleted && kWalletFile == null) {
-        return;
-      }
+      _lastResponseBroadcaster = allResponseBroadcaster;
+      await _handleWebSocketConnected(allResponseBroadcaster);
+    });
+  }
+
+  static Future<void> _handleWebSocketConnected(
+    Stream<Map<String, dynamic>?>? allResponseBroadcaster,
+  ) async {
+    final int sessionGeneration = _wsSessionGeneration;
+    if (!kWalletInitCompleted && kWalletFile == null) {
+      return;
+    }
+    try {
       final int chainId = await getNodeChainIdentifier();
       if (sessionGeneration != _wsSessionGeneration) {
         return;
@@ -344,10 +484,14 @@ class NodeUtils {
         return;
       }
 
-      _initListenForUnreceivedAccountBlocks(allResponseBroadcaster);
+      if (allResponseBroadcaster != null) {
+        _initListenForUnreceivedAccountBlocks(allResponseBroadcaster);
+      }
 
       if (kWalletFile != null) {
-        unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+        if (sl.isRegistered<AutoReceiveTxWorker>()) {
+          unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+        }
         _nodeSyncingNotificationTimer?.cancel();
         _nodeSyncingNotificationTimer = Timer(const Duration(seconds: 30), () {
           if (kWalletFile != null &&
@@ -356,7 +500,11 @@ class NodeUtils {
           }
         });
       }
-    });
+    } on Object catch (e, stackTrace) {
+      Logger(
+        'NodeUtils',
+      ).log(Level.WARNING, '_handleWebSocketConnected', e, stackTrace);
+    }
   }
 
   /// Fetches any unreceived transactions (when the WebSocket client is
@@ -387,9 +535,17 @@ class NodeUtils {
 
   /// Fetches and queues unreceived transactions for every wallet address.
   static Future<void> getUnreceivedTransactions() async {
-    await Future.forEach<String?>(kDefaultAddressList, (String? address) async {
-      await getUnreceivedTransactionsByAddress(Address.parse(address!));
-    });
+    final int sessionGeneration = _wsSessionGeneration;
+    final List<String> addresses = kDefaultAddressList
+        .whereType<String>()
+        .where((String address) => address.isNotEmpty)
+        .toList(growable: false);
+    for (final String address in addresses) {
+      if (sessionGeneration != _wsSessionGeneration) {
+        return;
+      }
+      await getUnreceivedTransactionsByAddress(Address.parse(address));
+    }
   }
 
   /// Fetches unreceived account blocks for [address] and enqueues them when
@@ -397,11 +553,18 @@ class NodeUtils {
   static Future<void> getUnreceivedTransactionsByAddress(
     Address address,
   ) async {
+    final int sessionGeneration = _wsSessionGeneration;
     final List<AccountBlock> unreceivedBlocks =
         (await zenon!.ledger.getUnreceivedBlocksByAddress(address)).list!;
+    if (sessionGeneration != _wsSessionGeneration) {
+      return;
+    }
 
     if (unreceivedBlocks.isNotEmpty) {
       for (final AccountBlock unreceivedBlock in unreceivedBlocks) {
+        if (sessionGeneration != _wsSessionGeneration) {
+          return;
+        }
         if (sharedPrefsService!.get(
           kAutoReceiveKey,
           defaultValue: kAutoReceiveDefaultValue,

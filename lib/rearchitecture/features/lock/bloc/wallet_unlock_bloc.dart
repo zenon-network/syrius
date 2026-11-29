@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
@@ -503,6 +505,17 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     }
   }
 
+  static final Map<String, int> _unpersistedFailedAttemptsByKey =
+      <String, int>{};
+
+  static String _failedAttemptsMemoryKey(String? walletPath) =>
+      unlockFailedAttemptsStorageKey(walletPath) ?? kNumUnlockFailedAttemptsKey;
+
+  /// Clears in-memory unpersisted failed-attempt high-water marks for tests.
+  @visibleForTesting
+  static void resetUnpersistedFailedAttemptsForTesting() =>
+      _unpersistedFailedAttemptsByKey.clear();
+
   /// Reads the failed unlock attempt counter scoped to [walletPath] and keeps
   /// [kNumFailedUnlockAttempts] synchronized with the active wallet.
   ///
@@ -515,31 +528,38 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     SharedPrefsService? prefsService,
     bool migrateLegacy = false,
   }) {
+    final String memoryKey = _failedAttemptsMemoryKey(walletPath);
+    final int unpersisted = _unpersistedFailedAttemptsByKey[memoryKey] ?? 0;
     final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
     if (prefs == null) {
-      return kNumFailedUnlockAttempts ?? 0;
+      final int count = math.max(kNumFailedUnlockAttempts ?? 0, unpersisted);
+      kNumFailedUnlockAttempts = count;
+      return count;
     }
     final String? scopedKey = unlockFailedAttemptsStorageKey(walletPath);
     if (scopedKey != null) {
       final Object? scopedRaw = prefs.get(scopedKey);
       if (scopedRaw is int) {
-        final int count = scopedRaw < 0 ? 0 : scopedRaw;
+        final int stored = scopedRaw < 0 ? 0 : scopedRaw;
+        final int count = math.max(stored, unpersisted);
         kNumFailedUnlockAttempts = count;
         return count;
       }
       if (migrateLegacy) {
         final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
         if (legacyRaw is int && legacyRaw > 0) {
-          kNumFailedUnlockAttempts = legacyRaw;
-          unawaited(_migrateLegacyFailedAttempts(prefs, scopedKey, legacyRaw));
-          return legacyRaw;
+          final int count = math.max(legacyRaw, unpersisted);
+          kNumFailedUnlockAttempts = count;
+          unawaited(_migrateLegacyFailedAttempts(prefs, scopedKey, count));
+          return count;
         }
       }
-      kNumFailedUnlockAttempts = 0;
-      return 0;
+      kNumFailedUnlockAttempts = unpersisted;
+      return unpersisted;
     }
     final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
-    final int count = legacyRaw is int && legacyRaw > 0 ? legacyRaw : 0;
+    final int stored = legacyRaw is int && legacyRaw > 0 ? legacyRaw : 0;
+    final int count = math.max(stored, unpersisted);
     kNumFailedUnlockAttempts = count;
     return count;
   }
@@ -550,62 +570,113 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     String? walletPath, {
     SharedPrefsService? prefsService,
   }) async {
+    final String memoryKey = _failedAttemptsMemoryKey(walletPath);
+    final int unpersisted = _unpersistedFailedAttemptsByKey[memoryKey] ?? 0;
     final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
     if (prefs == null) {
-      kNumFailedUnlockAttempts = 0;
-      return 0;
+      kNumFailedUnlockAttempts = unpersisted;
+      return unpersisted;
     }
     final String? scopedKey = unlockFailedAttemptsStorageKey(walletPath);
     if (scopedKey != null) {
       final Object? scopedRaw = prefs.get(scopedKey);
       if (scopedRaw is int) {
-        final int count = scopedRaw < 0 ? 0 : scopedRaw;
+        final int stored = scopedRaw < 0 ? 0 : scopedRaw;
+        final int count = math.max(stored, unpersisted);
         kNumFailedUnlockAttempts = count;
         return count;
       }
       final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
       if (legacyRaw is int && legacyRaw > 0) {
-        await prefs.put(scopedKey, legacyRaw);
+        final int count = math.max(legacyRaw, unpersisted);
+        await prefs.put(scopedKey, count);
+        _unpersistedFailedAttemptsByKey.remove(memoryKey);
         await prefs.put(kNumUnlockFailedAttemptsKey, 0);
-        kNumFailedUnlockAttempts = legacyRaw;
-        return legacyRaw;
+        kNumFailedUnlockAttempts = count;
+        return count;
       }
-      kNumFailedUnlockAttempts = 0;
-      return 0;
+      kNumFailedUnlockAttempts = unpersisted;
+      return unpersisted;
     }
     final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
     if (legacyRaw == null) {
-      await prefs.put(kNumUnlockFailedAttemptsKey, 0);
-      kNumFailedUnlockAttempts = 0;
-      return 0;
+      if (unpersisted == 0) {
+        await prefs.put(kNumUnlockFailedAttemptsKey, 0);
+      }
+      kNumFailedUnlockAttempts = unpersisted;
+      return unpersisted;
     }
-    final int count = legacyRaw is int && legacyRaw > 0 ? legacyRaw : 0;
+    final int stored = legacyRaw is int && legacyRaw > 0 ? legacyRaw : 0;
+    final int count = math.max(stored, unpersisted);
     kNumFailedUnlockAttempts = count;
     return count;
   }
 
   /// Persists [numAttempts] exclusively for [walletPath] and synchronizes
   /// [kNumFailedUnlockAttempts] with the active wallet.
+  ///
+  /// If persisting to [SharedPrefsService] fails for a positive attempt count,
+  /// retains the high-water mark in [_unpersistedFailedAttemptsByKey] so
+  /// subsequent reads can never lower the active failed-attempt count.
   static Future<void> saveFailedAttemptsForWallet(
     String? walletPath,
     int numAttempts, {
     SharedPrefsService? prefsService,
   }) async {
     final int sanitized = numAttempts < 0 ? 0 : numAttempts;
-    kNumFailedUnlockAttempts = sanitized;
+    final String memoryKey = _failedAttemptsMemoryKey(walletPath);
     final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
     if (prefs == null) {
+      if (sanitized > 0) {
+        final int highWater = math.max(
+          _unpersistedFailedAttemptsByKey[memoryKey] ?? 0,
+          sanitized,
+        );
+        _unpersistedFailedAttemptsByKey[memoryKey] = highWater;
+        kNumFailedUnlockAttempts = highWater;
+      } else {
+        _unpersistedFailedAttemptsByKey.remove(memoryKey);
+        kNumFailedUnlockAttempts = 0;
+      }
       return;
     }
     final String? scopedKey = unlockFailedAttemptsStorageKey(walletPath);
     if (scopedKey != null) {
-      await prefs.put(scopedKey, sanitized);
+      try {
+        await prefs.put(scopedKey, sanitized);
+      } on Object {
+        if (sanitized > 0) {
+          final int highWater = math.max(
+            _unpersistedFailedAttemptsByKey[memoryKey] ?? 0,
+            sanitized,
+          );
+          _unpersistedFailedAttemptsByKey[memoryKey] = highWater;
+          kNumFailedUnlockAttempts = highWater;
+        }
+        rethrow;
+      }
+      _unpersistedFailedAttemptsByKey.remove(memoryKey);
+      kNumFailedUnlockAttempts = sanitized;
       final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
       if (legacyRaw is int && legacyRaw != 0) {
         await prefs.put(kNumUnlockFailedAttemptsKey, 0);
       }
     } else {
-      await prefs.put(kNumUnlockFailedAttemptsKey, sanitized);
+      try {
+        await prefs.put(kNumUnlockFailedAttemptsKey, sanitized);
+      } on Object {
+        if (sanitized > 0) {
+          final int highWater = math.max(
+            _unpersistedFailedAttemptsByKey[memoryKey] ?? 0,
+            sanitized,
+          );
+          _unpersistedFailedAttemptsByKey[memoryKey] = highWater;
+          kNumFailedUnlockAttempts = highWater;
+        }
+        rethrow;
+      }
+      _unpersistedFailedAttemptsByKey.remove(memoryKey);
+      kNumFailedUnlockAttempts = sanitized;
     }
   }
 
@@ -614,15 +685,21 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     String? walletPath, {
     SharedPrefsService? prefsService,
   }) async {
-    if (WalletUtils.isSameWalletPath(walletPath, kWalletPath)) {
-      kNumFailedUnlockAttempts = 0;
-    }
+    final String memoryKey = _failedAttemptsMemoryKey(walletPath);
     final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
     final String? scopedKey = unlockFailedAttemptsStorageKey(walletPath);
     if (prefs == null || scopedKey == null) {
+      _unpersistedFailedAttemptsByKey.remove(memoryKey);
+      if (WalletUtils.isSameWalletPath(walletPath, kWalletPath)) {
+        kNumFailedUnlockAttempts = 0;
+      }
       return;
     }
     await prefs.put(scopedKey, null);
+    _unpersistedFailedAttemptsByKey.remove(memoryKey);
+    if (WalletUtils.isSameWalletPath(walletPath, kWalletPath)) {
+      kNumFailedUnlockAttempts = 0;
+    }
   }
 
   static Future<void> _migrateLegacyFailedAttempts(
@@ -632,6 +709,10 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   ) async {
     try {
       await prefs.put(scopedKey, legacyCount);
+      final int? unpersisted = _unpersistedFailedAttemptsByKey[scopedKey];
+      if (unpersisted != null && legacyCount >= unpersisted) {
+        _unpersistedFailedAttemptsByKey.remove(scopedKey);
+      }
       await prefs.put(kNumUnlockFailedAttemptsKey, 0);
     } on Object {
       // Best-effort legacy counter migration.

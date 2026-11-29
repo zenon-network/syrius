@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -32,9 +33,128 @@ class MobileActivityTab extends StatefulWidget {
 }
 
 class _MobileActivityTabState extends State<MobileActivityTab> {
-  static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
+  static final NumberFormat _amountFormat = NumberFormat('#,##0.########');
+  static const double _loadMoreScrollThresholdPx = 160;
   _MobileActivityFilter _filter = _MobileActivityFilter.all;
   bool _allAddresses = false;
+  List<AccountBlock>? _lastRequestedLatestData;
+  List<AccountBlock>? _lastRequestedPendingData;
+
+  Address? _latestQueryAddress() {
+    if (_allAddresses) {
+      return null;
+    }
+    return kSelectedAddress != null && kSelectedAddress!.isNotEmpty
+        ? Address.parse(kSelectedAddress!)
+        : null;
+  }
+
+  ValueListenable<bool>? _tryLoadingMoreListenable<T>(
+    InfiniteListBloc<T> bloc,
+  ) {
+    try {
+      return bloc.isLoadingMoreListenable;
+    } on Object {
+      return null;
+    }
+  }
+
+  void _requestMoreLatest(
+    BuildContext context,
+    InfiniteListState<AccountBlock> state, {
+    bool force = false,
+  }) {
+    if (state.hasReachedMax) {
+      return;
+    }
+    if (!force && state.status == InfiniteListStatus.failure) {
+      return;
+    }
+    if (!_allAddresses &&
+        (kSelectedAddress == null || kSelectedAddress!.isEmpty)) {
+      return;
+    }
+    final LatestTransactionsBloc bloc = context.read<LatestTransactionsBloc>();
+    final ValueListenable<bool>? loadingMore = _tryLoadingMoreListenable(bloc);
+    if (loadingMore?.value == true) {
+      return;
+    }
+    if (!force && identical(_lastRequestedLatestData, state.data)) {
+      return;
+    }
+    _lastRequestedLatestData = state.data;
+    bloc.add(InfiniteListMoreRequested(address: _latestQueryAddress()));
+  }
+
+  void _requestMorePending(
+    BuildContext context,
+    InfiniteListState<AccountBlock> state, {
+    bool force = false,
+  }) {
+    if (state.hasReachedMax) {
+      return;
+    }
+    if (!force && state.status == InfiniteListStatus.failure) {
+      return;
+    }
+    final String? selected = kSelectedAddress;
+    if (selected == null || selected.isEmpty) {
+      return;
+    }
+    final PendingTransactionsBloc bloc = context
+        .read<PendingTransactionsBloc>();
+    final ValueListenable<bool>? loadingMore = _tryLoadingMoreListenable(bloc);
+    if (loadingMore?.value == true) {
+      return;
+    }
+    if (!force && identical(_lastRequestedPendingData, state.data)) {
+      return;
+    }
+    _lastRequestedPendingData = state.data;
+    bloc.add(InfiniteListMoreRequested(address: Address.parse(selected)));
+  }
+
+  Widget _buildPaginationFooter(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required Key buttonKey,
+    required bool hasError,
+    required ValueListenable<bool>? loadingMore,
+    required VoidCallback onLoadMore,
+  }) {
+    Widget buildBody({required bool isLoading}) {
+      if (isLoading) {
+        return const Padding(
+          padding: EdgeInsets.symmetric(vertical: 14),
+          child: Center(
+            child: SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ),
+        );
+      }
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Center(
+          child: SyriusGhostButton(
+            key: buttonKey,
+            label: hasError ? context.l10n.retry : context.l10n.seeMore,
+            color: hasError ? tokens.error : tokens.znnGreen,
+            onPressed: onLoadMore,
+          ),
+        ),
+      );
+    }
+
+    if (loadingMore == null) {
+      return buildBody(isLoading: false);
+    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: loadingMore,
+      builder: (_, bool isLoading, _) => buildBody(isLoading: isLoading),
+    );
+  }
 
   String _shorten(String value) {
     if (value.length <= 14) {
@@ -71,14 +191,10 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
   void _toggleAddressScope(BuildContext context) {
     setState(() {
       _allAddresses = !_allAddresses;
+      _lastRequestedLatestData = null;
     });
-    final Address? queryAddress = _allAddresses
-        ? null
-        : (kSelectedAddress != null && kSelectedAddress!.isNotEmpty
-              ? Address.parse(kSelectedAddress!)
-              : null);
     context.read<LatestTransactionsBloc>().add(
-      InfiniteListRefreshRequested(address: queryAddress),
+      InfiniteListRefreshRequested(address: _latestQueryAddress()),
     );
   }
 
@@ -353,6 +469,13 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     >(
       builder: (BuildContext context, InfiniteListState<AccountBlock> state) {
         final List<AccountBlock> items = state.data ?? const <AccountBlock>[];
+        if (!identical(_lastRequestedPendingData, state.data)) {
+          _lastRequestedPendingData = null;
+        }
+        final bool hasMore = !state.hasReachedMax && items.isNotEmpty;
+        final ValueListenable<bool>? loadingMore = _tryLoadingMoreListenable(
+          context.read<PendingTransactionsBloc>(),
+        );
         if (items.isEmpty) {
           return ListView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -371,19 +494,40 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
             ],
           );
         }
-        return ListView.separated(
-          physics: const AlwaysScrollableScrollPhysics(),
-          itemCount: items.length,
-          separatorBuilder: (_, _) => const SyriusDivider(),
-          itemBuilder: (BuildContext context, int index) {
-            return _buildTxRow(
-              context,
-              tokens,
-              uiPrefs,
-              items[index],
-              isPending: true,
-            );
+        return NotificationListener<ScrollNotification>(
+          onNotification: (ScrollNotification notification) {
+            if (notification.metrics.pixels >=
+                notification.metrics.maxScrollExtent -
+                    _loadMoreScrollThresholdPx) {
+              _requestMorePending(context, state);
+            }
+            return false;
           },
+          child: ListView.separated(
+            physics: const AlwaysScrollableScrollPhysics(),
+            itemCount: items.length + (hasMore ? 1 : 0),
+            separatorBuilder: (_, _) => const SyriusDivider(),
+            itemBuilder: (BuildContext context, int index) {
+              if (index >= items.length) {
+                return _buildPaginationFooter(
+                  context,
+                  tokens,
+                  buttonKey: const Key('mobile_pending_load_more_button'),
+                  hasError: state.status == InfiniteListStatus.failure,
+                  loadingMore: loadingMore,
+                  onLoadMore: () =>
+                      _requestMorePending(context, state, force: true),
+                );
+              }
+              return _buildTxRow(
+                context,
+                tokens,
+                uiPrefs,
+                items[index],
+                isPending: true,
+              );
+            },
+          ),
         );
       },
     );
@@ -398,6 +542,9 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
       builder: (BuildContext context, InfiniteListState<AccountBlock> state) {
         final List<AccountBlock> allBlocks =
             state.data ?? const <AccountBlock>[];
+        if (!identical(_lastRequestedLatestData, state.data)) {
+          _lastRequestedLatestData = null;
+        }
         final List<AccountBlock> filtered = allBlocks
             .where((AccountBlock block) {
               final bool isReceive = BlockUtils.isReceiveBlock(block.blockType);
@@ -413,6 +560,10 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
         if (state.status == InfiniteListStatus.initial && allBlocks.isEmpty) {
           return const Center(child: CircularProgressIndicator());
         }
+        final bool hasMore = !state.hasReachedMax && allBlocks.isNotEmpty;
+        final ValueListenable<bool>? loadingMore = _tryLoadingMoreListenable(
+          context.read<LatestTransactionsBloc>(),
+        );
         if (filtered.isEmpty) {
           return ListView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -428,23 +579,56 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                   ),
                 ),
               ),
+              if (hasMore) ...<Widget>[
+                const SizedBox(height: 12),
+                _buildPaginationFooter(
+                  context,
+                  tokens,
+                  buttonKey: const Key('mobile_activity_load_more_button'),
+                  hasError: state.status == InfiniteListStatus.failure,
+                  loadingMore: loadingMore,
+                  onLoadMore: () =>
+                      _requestMoreLatest(context, state, force: true),
+                ),
+              ],
             ],
           );
         }
 
-        return ListView.separated(
-          physics: const AlwaysScrollableScrollPhysics(),
-          itemCount: filtered.length,
-          separatorBuilder: (_, _) => const SyriusDivider(),
-          itemBuilder: (BuildContext context, int index) {
-            return _buildTxRow(
-              context,
-              tokens,
-              uiPrefs,
-              filtered[index],
-              isPending: false,
-            );
+        return NotificationListener<ScrollNotification>(
+          onNotification: (ScrollNotification notification) {
+            if (notification.metrics.pixels >=
+                notification.metrics.maxScrollExtent -
+                    _loadMoreScrollThresholdPx) {
+              _requestMoreLatest(context, state);
+            }
+            return false;
           },
+          child: ListView.separated(
+            physics: const AlwaysScrollableScrollPhysics(),
+            itemCount: filtered.length + (hasMore ? 1 : 0),
+            separatorBuilder: (_, _) => const SyriusDivider(),
+            itemBuilder: (BuildContext context, int index) {
+              if (index >= filtered.length) {
+                return _buildPaginationFooter(
+                  context,
+                  tokens,
+                  buttonKey: const Key('mobile_activity_load_more_button'),
+                  hasError: state.status == InfiniteListStatus.failure,
+                  loadingMore: loadingMore,
+                  onLoadMore: () =>
+                      _requestMoreLatest(context, state, force: true),
+                );
+              }
+              return _buildTxRow(
+                context,
+                tokens,
+                uiPrefs,
+                filtered[index],
+                isPending: false,
+              );
+            },
+          ),
         );
       },
     );

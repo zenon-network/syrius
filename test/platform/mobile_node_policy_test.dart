@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -8,10 +9,12 @@ import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_management/repository/node_management_repository.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/view/mobile_create_wallet/mobile_auto_node_connector.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/input_validators.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -165,7 +168,8 @@ void main() {
 
     test(
       'addOnWebSocketConnectedCallback is idempotent and '
-      'reconnectWebSocketIfNeeded skips when already connecting or connected',
+      'reconnectWebSocketIfNeeded tracks explicit in-flight state rather than '
+      'assuming WebsocketStatus.connecting implies an active retry loop',
       () async {
         final Zenon? previousZenon = zenon;
         addTearDown(() {
@@ -198,28 +202,143 @@ void main() {
           reconnectCalls += 1;
         }
 
-        // Skip when already connecting (even if isClosed() returns true).
+        // Stale WebsocketStatus.connecting (e.g. after a failed non-retrying
+        // probe) with no explicit reconnect/retry in flight MUST still
+        // reconnect.
         when(mockWsClient.status).thenReturn(WebsocketStatus.connecting);
         when(mockWsClient.isClosed).thenReturn(true);
         await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
-        expect(reconnectCalls, 0);
+        expect(reconnectCalls, 1);
+
+        // Concurrent caller while a reconnect is explicitly in flight is
+        // skipped until the in-flight reconnect settles.
+        final Completer<void> inflightCompleter = Completer<void>();
+        final Future<void> firstReconnect =
+            NodeUtils.reconnectWebSocketIfNeeded(
+              initClient: () async {
+                reconnectCalls += 1;
+                await inflightCompleter.future;
+              },
+            );
+        await Future<void>.delayed(Duration.zero);
+        await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
+        expect(reconnectCalls, 2);
+        inflightCompleter.complete();
+        await firstReconnect;
 
         // Skip when running and open.
         when(mockWsClient.status).thenReturn(WebsocketStatus.running);
         when(mockWsClient.isClosed).thenReturn(false);
         await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
-        expect(reconnectCalls, 0);
+        expect(reconnectCalls, 2);
 
         // Reconnect when stopped or running-but-closed.
         when(mockWsClient.status).thenReturn(WebsocketStatus.stopped);
         when(mockWsClient.isClosed).thenReturn(true);
         await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
-        expect(reconnectCalls, 1);
+        expect(reconnectCalls, 3);
 
         when(mockWsClient.status).thenReturn(WebsocketStatus.running);
         when(mockWsClient.isClosed).thenReturn(true);
         await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
-        expect(reconnectCalls, 2);
+        expect(reconnectCalls, 4);
+      },
+    );
+
+    test(
+      'InitUtils reuses an already-running WebSocket connected to kCurrentNode '
+      'and avoids competing single-node init during onboarding failover',
+      () async {
+        final Zenon? previousZenon = zenon;
+        addTearDown(() {
+          zenon = previousZenon;
+          NodeUtils.resetWebSocketCallbackStateForTesting();
+        });
+        NodeUtils.resetWebSocketCallbackStateForTesting();
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWsClient = _MockWsClient();
+        when(() => mockZenon.wsClient).thenReturn(mockWsClient);
+        when(mockWsClient.status).thenReturn(WebsocketStatus.running);
+        when(mockWsClient.isClosed).thenReturn(false);
+        when(() => mockWsClient.url).thenReturn('wss://my.hc1node.com:35998');
+        when(mockWsClient.stop).thenReturn(null);
+
+        zenon = mockZenon;
+        kCurrentNode = 'wss://my.hc1node.com:35998';
+
+        // Teardown preserves the live WebSocket when already connected to
+        // kCurrentNode.
+        await InitUtils.teardownWalletSession(
+          closeWalletFile: false,
+          preserveAddressesSnapshot: false,
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          clearAutoReceivePool: () {},
+        );
+        verifyNever(mockWsClient.stop);
+
+        // initializeWebSocketForActiveWallet reuses the connected socket
+        // instead of calling initWebSocketClient.
+        int initCalls = 0;
+        int reuseCalls = 0;
+        await InitUtils.initializeWebSocketForActiveWallet(
+          initWebSocketClient: () async => initCalls += 1,
+          reuseConnectedWebSocket: () async => reuseCalls += 1,
+        );
+        expect(reuseCalls, 1);
+        expect(initCalls, 0);
+
+        // When connected to a DIFFERENT node URL, does not reuse.
+        when(
+          () => mockWsClient.url,
+        ).thenReturn('wss://other.zenon.example:35998');
+        await InitUtils.initializeWebSocketForActiveWallet(
+          initWebSocketClient: () async => initCalls += 1,
+          reuseConnectedWebSocket: () async => reuseCalls += 1,
+        );
+        expect(reuseCalls, 1);
+        expect(initCalls, 1);
+
+        // When onboarding failover is actively running, does NOT kick off a
+        // competing single-node initWebSocketClient loop.
+        when(mockWsClient.status).thenReturn(WebsocketStatus.connecting);
+        when(mockWsClient.isClosed).thenReturn(true);
+        final Completer<bool> failoverGate = Completer<bool>();
+        final List<String> attempted = <String>[];
+        final DefaultMobileAutoNodeConnector connector =
+            DefaultMobileAutoNodeConnector(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              communityNodes: const <String>[
+                'wss://dead-a.zenon.example:35998',
+                'wss://healthy-b.zenon.example:35998',
+              ],
+              random: Random(1),
+              establishConnection: (String url) {
+                attempted.add(url);
+                if (attempted.length == 1) {
+                  return failoverGate.future;
+                }
+                return Future<bool>.value(true);
+              },
+              reconnectWebSocket: () async {},
+            );
+        await connector.ensureDefaultNodeSelected();
+        final Future<void> failoverFuture = connector.connectInBackground();
+        await Future<void>.delayed(Duration.zero);
+        expect(NodeUtils.isAutoNodeFailoverInFlight, isTrue);
+
+        await InitUtils.initializeWebSocketForActiveWallet(
+          initWebSocketClient: () async => initCalls += 1,
+          reuseConnectedWebSocket: () async => reuseCalls += 1,
+        );
+        expect(initCalls, 1);
+        expect(reuseCalls, 1);
+
+        failoverGate.complete(false);
+        await failoverFuture;
+        expect(NodeUtils.isAutoNodeFailoverInFlight, isFalse);
+        expect(attempted, hasLength(2));
       },
     );
 

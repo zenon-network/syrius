@@ -74,24 +74,36 @@ class CompactSeedWordsGrid extends StatelessWidget {
               shape: BoxShape.circle,
               border: Border.all(color: tokens.znnGreen.withValues(alpha: 0.6)),
             ),
-            child: Text(
-              '${index + 1}',
-              style: tokens.monoStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: tokens.znnGreen,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Text(
+                  '${index + 1}',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: tokens.monoStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.znnGreen,
+                  ),
+                ),
               ),
             ),
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              word,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: tokens.monoStyle(
-                fontWeight: FontWeight.w500,
-                color: tokens.textPrimary,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                word,
+                maxLines: 1,
+                softWrap: false,
+                style: tokens.monoStyle(
+                  fontWeight: FontWeight.w500,
+                  color: tokens.textPrimary,
+                ),
               ),
             ),
           ),

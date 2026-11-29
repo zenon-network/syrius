@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -13,6 +15,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/notifiers.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockLatestTransactionsBloc
@@ -36,6 +39,10 @@ void main() {
   late String? previousSelectedAddress;
   late List<String?> previousAddressList;
   late Map<String, String> previousAddressLabelMap;
+
+  setUpAll(() {
+    registerFallbackValue(const InfiniteListMoreRequested());
+  });
 
   setUp(() {
     previousSelectedAddress = kSelectedAddress;
@@ -255,6 +262,120 @@ void main() {
         },
       );
     }
+
+    AccountBlock buildTxBlock({
+      required String amount,
+      required int height,
+      BlockTypeEnum blockType = BlockTypeEnum.userSend,
+    }) {
+      return AccountBlock.fromJson(<String, dynamic>{
+        'version': 1,
+        'chainIdentifier': 1,
+        'blockType': blockType.index,
+        'hash': emptyHash.toString(),
+        'previousHash': emptyHash.toString(),
+        'height': height,
+        'momentumAcknowledged': <String, dynamic>{
+          'hash': emptyHash.toString(),
+          'height': 100 + height,
+        },
+        'address': primaryAddress,
+        'toAddress': 'z1qxemdeddedxstakexxxxxxxxxxxxxxxxjv8v62',
+        'amount': amount,
+        'tokenStandard': znnTokenStandard,
+        'fromBlockHash': emptyHash.toString(),
+        'descendantBlocks': const <dynamic>[],
+        'data': '',
+        'fusedPlasma': 21000,
+        'difficulty': 0,
+        'nonce': '0000000000000000',
+        'basePlasma': 21000,
+        'usedPlasma': 21000,
+        'changesHash': emptyHash.toString(),
+        'publicKey': '',
+        'signature': '',
+        'token': kZnnCoin.toJson(),
+      });
+    }
+
+    testWidgets('preserves full 8-decimal precision without trailing zeros and '
+        'dispatches InfiniteListMoreRequested on scroll near bottom and tap', (
+      WidgetTester tester,
+    ) async {
+      final List<AccountBlock> page1 = List<AccountBlock>.generate(
+        15,
+        (int i) => buildTxBlock(
+          amount: i == 0
+              ? '1' // 0.00000001 ZNN
+              : i == 1
+              ? '123456789' // 1.23456789 ZNN
+              : '150000000', // 1.5 ZNN
+          height: 100 - i,
+        ),
+      );
+      final StreamController<InfiniteListState<AccountBlock>> stateCtrl =
+          StreamController<InfiniteListState<AccountBlock>>.broadcast();
+      addTearDown(stateCtrl.close);
+
+      final InfiniteListState<AccountBlock> page1State =
+          InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: page1,
+          );
+      final ValueNotifier<bool> loadingMore = ValueNotifier<bool>(false);
+      addTearDown(loadingMore.dispose);
+
+      when(() => latestBloc.state).thenReturn(page1State);
+      when(() => latestBloc.isLoadingMoreListenable).thenReturn(loadingMore);
+      whenListen(latestBloc, stateCtrl.stream, initialState: page1State);
+      final List<InfiniteListEvent> dispatched = <InfiniteListEvent>[];
+      when(() => latestBloc.add(any())).thenAnswer((Invocation inv) {
+        dispatched.add(inv.positionalArguments.first as InfiniteListEvent);
+      });
+
+      await pumpActivityTab(tester, viewport: const Size(390, 667));
+
+      // Full 8-decimal precision without truncating to 4 decimals or keeping
+      // trailing zeros.
+      expect(find.text('- 0.00000001 ZNN'), findsOneWidget);
+      expect(find.text('- 1.23456789 ZNN'), findsOneWidget);
+      expect(find.text('- 1.5 ZNN'), findsWidgets);
+
+      // Scroll to bottom -> dispatches InfiniteListMoreRequested once for
+      // page 1 snapshot.
+      await tester.drag(find.byType(ListView), const Offset(0, -1000));
+      await tester.pumpAndSettle();
+
+      expect(
+        dispatched.whereType<InfiniteListMoreRequested>().toList(),
+        hasLength(1),
+      );
+      expect(
+        dispatched.whereType<InfiniteListMoreRequested>().single.address,
+        Address.parse(primaryAddress),
+      );
+
+      // Loading-more footer shows spinner while loadingMore == true.
+      loadingMore.value = true;
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // Loading finishes with more pages -> See more button allows manual
+      // load as well.
+      loadingMore.value = false;
+      await tester.pump();
+      final Finder seeMoreFinder = find.byKey(
+        const Key('mobile_activity_load_more_button'),
+      );
+      expect(seeMoreFinder, findsOneWidget);
+      await tester.ensureVisible(seeMoreFinder);
+      await tester.tap(seeMoreFinder);
+      await tester.pump();
+      expect(
+        dispatched.whereType<InfiniteListMoreRequested>().toList(),
+        hasLength(2),
+      );
+    });
   });
 
   group('MobileNodeManagementScreen status badge alignment', () {

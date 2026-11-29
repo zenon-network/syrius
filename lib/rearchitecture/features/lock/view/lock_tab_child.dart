@@ -133,6 +133,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
 
   List<WalletFileMetadata> _discoveredWallets = const <WalletFileMetadata>[];
   bool _walletPickerOpen = false;
+  bool _isSwitchingWallet = false;
   int _wellReplayNonce = 0;
 
   bool _biometricEnabled = false;
@@ -328,7 +329,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     WalletFileMetadata wallet,
     WalletUnlockState state,
   ) async {
-    if (state.isBusy) {
+    if (state.isBusy || _isSwitchingWallet) {
       return;
     }
     final String? currentPath = _resolveActiveWalletPath(state);
@@ -340,15 +341,23 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     }
     final WalletUnlockBloc unlockBloc = context.read<WalletUnlockBloc>();
     final String unlockFailedTitle = context.l10n.unlockFailed;
+    final bool hasCustomSelect = widget.selectWalletPath != null;
     setState(() {
       _walletPickerOpen = false;
       _passwordController.clear();
       _biometricNotice = null;
       _biometricEnabled = false;
+      if (hasCustomSelect) {
+        _isSwitchingWallet = true;
+      }
     });
-    if (widget.selectWalletPath != null) {
+    if (hasCustomSelect) {
       try {
         await widget.selectWalletPath!(wallet.walletPath);
+        if (!mounted) {
+          return;
+        }
+        unlockBloc.add(const WalletUnlockWalletChanged());
       } on Object catch (error) {
         if (mounted) {
           unawaited(
@@ -356,11 +365,11 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
           );
         }
         return;
+      } finally {
+        if (mounted) {
+          setState(() => _isSwitchingWallet = false);
+        }
       }
-      if (!mounted) {
-        return;
-      }
-      unlockBloc.add(const WalletUnlockWalletChanged());
     } else {
       unlockBloc.add(WalletUnlockWalletSelected(walletPath: wallet.walletPath));
     }
@@ -375,6 +384,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     WalletUnlockState state,
     String? activeWalletPath,
   ) async {
+    if (state.isBusy || _isSwitchingWallet) {
+      return;
+    }
     await _loadWallets();
     if (!context.mounted) {
       return;
@@ -426,7 +438,11 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       case _AddWalletResult():
         await _openAddWallet(context);
       case _SelectWalletResult():
-        await _selectWallet(context, result._wallet, state);
+        await _selectWallet(
+          context,
+          result._wallet,
+          context.read<WalletUnlockBloc>().state,
+        );
     }
   }
 
@@ -435,7 +451,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     WalletUnlockState state,
     String? activeWalletPath,
   ) async {
-    if (_biometricInProgress || state.isBusy) {
+    if (_biometricInProgress || state.isBusy || _isSwitchingWallet) {
       return;
     }
     setState(() {
@@ -447,7 +463,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
           .authenticateAndRetrievePassword(
             localizedReason: context.l10n.unlockYourSyriusWallet,
           );
-      if (!context.mounted) {
+      if (!context.mounted || _isSwitchingWallet) {
         return;
       }
       switch (result) {
@@ -494,11 +510,11 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       listener: _onUnlockStateChanged,
       builder: (BuildContext context, WalletUnlockState state) {
         final String? activeWalletPath = _resolveActiveWalletPath(state);
+        final bool isBusy = state.isBusy || _isSwitchingWallet;
         final bool isInitializing =
             state.status == WalletUnlockStatus.initializing;
         final bool hasError = state.status == WalletUnlockStatus.failure;
-        final bool canUnlock =
-            _passwordController.text.isNotEmpty && !state.isBusy;
+        final bool canUnlock = _passwordController.text.isNotEmpty && !isBusy;
 
         return SyriusAmbientBackdrop(
           showBrandHeader: false,
@@ -549,8 +565,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                     tokens,
                                     state: state,
                                     activeWalletPath: activeWalletPath,
-                                    enabled:
-                                        !state.isBusy && !_biometricInProgress,
+                                    enabled: !isBusy && !_biometricInProgress,
                                     useBottomSheet: isMobile,
                                   ),
                                   if (!isMobile)
@@ -560,7 +575,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                       ),
                                       curve: Curves.easeOutCubic,
                                       alignment: Alignment.topCenter,
-                                      child: _walletPickerOpen && !state.isBusy
+                                      child: _walletPickerOpen && !isBusy
                                           ? Padding(
                                               padding: const EdgeInsets.only(
                                                 top: 6,
@@ -636,7 +651,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                     height: 46,
                                     fontSize: 15.5,
                                     expanded: true,
-                                    isLoading: state.isBusy,
+                                    isLoading: isBusy,
                                     onPressed: canUnlock
                                         ? () => _onSubmitPressed(context, state)
                                         : null,
@@ -647,8 +662,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                       key: const Key(
                                         'wallet_biometric_unlock_button',
                                       ),
-                                      onPressed:
-                                          state.isBusy || _biometricInProgress
+                                      onPressed: isBusy || _biometricInProgress
                                           ? null
                                           : () => unawaited(
                                               _onBiometricUnlockPressed(
@@ -683,7 +697,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                       Flexible(
                                         child: SyriusGhostButton(
                                           label: context.l10n.addAWallet,
-                                          onPressed: state.isBusy
+                                          onPressed: isBusy
                                               ? null
                                               : () => unawaited(
                                                   _openAddWallet(context),
@@ -697,7 +711,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                           child: SyriusGhostButton(
                                             label:
                                                 context.l10n.forgotThePassword,
-                                            onPressed: state.isBusy
+                                            onPressed: isBusy
                                                 ? null
                                                 : () => _openResetWallet(
                                                     context,
@@ -829,7 +843,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     required WalletUnlockState state,
     required String? activeWalletPath,
   }) {
-    final bool enabled = !state.isBusy;
+    final bool enabled = !state.isBusy && !_isSwitchingWallet;
 
     return Container(
       key: const Key('lock_wallet_picker_menu'),
@@ -1196,7 +1210,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   }
 
   void _onSubmitPressed(BuildContext context, WalletUnlockState state) {
-    if (_passwordController.text.isEmpty || state.isBusy) {
+    if (_passwordController.text.isEmpty ||
+        state.isBusy ||
+        _isSwitchingWallet) {
       return;
     }
 

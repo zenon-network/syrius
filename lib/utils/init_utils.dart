@@ -172,10 +172,7 @@ class InitUtils {
       if (rawEnabled != false) {
         await sharedPrefsService!.put(kAutoLockEnabledKey, false);
       }
-      await sharedPrefsService!.put(
-        kAutoLockWalletMinutesKey,
-        defaultInterval,
-      );
+      await sharedPrefsService!.put(kAutoLockWalletMinutesKey, defaultInterval);
       kAutoLockWalletMinutes = 0;
       return;
     }
@@ -196,6 +193,7 @@ class InitUtils {
   static Future<void> teardownWalletSession({
     bool closeWalletFile = true,
     bool preserveAddressesSnapshot = true,
+    bool preserveWebSocket = false,
     @visibleForTesting Future<void> Function()? snapshotAddresses,
     Future<void> Function()? stopHtlcSwapSync,
     Future<void> Function()? closeHtlcSwapStorage,
@@ -233,14 +231,22 @@ class InitUtils {
         clearAutoReceivePool();
       } else if (sl.isRegistered<AutoReceiveTxWorker>()) {
         final AutoReceiveTxWorker worker = sl<AutoReceiveTxWorker>();
-        if (!worker.isClosed && worker.pool.isNotEmpty) {
+        if (!worker.isClosed) {
           worker.clearPool();
         }
       }
     } on Object catch (_) {}
 
     try {
-      await (resetWebSocketSession ?? NodeUtils.resetWebSocketSession)();
+      if (resetWebSocketSession != null) {
+        await resetWebSocketSession();
+      } else {
+        final bool keepSocketOpen =
+            preserveWebSocket ||
+            NodeUtils.isWebSocketConnectedToCurrentNode() ||
+            NodeUtils.isAutoNodeFailoverInFlight;
+        await NodeUtils.resetWebSocketSession(stopClient: !keepSocketOpen);
+      }
     } on Object catch (_) {}
 
     if (closeWalletFile) {
@@ -254,7 +260,12 @@ class InitUtils {
   /// Initializes addresses, WebSocket connectivity, and per-wallet encrypted
   /// swap storage after the wallet has been decrypted with [cipherKey].
   static Future<void> initWalletAfterDecryption(List<int> cipherKey) async {
-    await teardownWalletSession(closeWalletFile: false);
+    final bool canReuseWebSocketBefore =
+        NodeUtils.isWebSocketConnectedToCurrentNode();
+    await teardownWalletSession(
+      closeWalletFile: false,
+      preserveWebSocket: canReuseWebSocketBefore,
+    );
     await ZenonAddressUtils.setAddresses(kWalletFile);
     await ZenonAddressUtils.setAddressLabels();
     await ZenonAddressUtils.setDefaultAddress();
@@ -262,7 +273,7 @@ class InitUtils {
       sl<IWeb3WalletService>().registerAccountsIfNeeded();
     }
     await NodeUtils.ensureSelectedNodeStarted();
-    await NodeUtils.initWebSocketClient();
+    await initializeWebSocketForActiveWallet();
     final String walletBaseAddress = WalletUtils.baseAddress.toString();
     final bool allowLegacyMigration = shouldAllowLegacyHtlcMigration();
     await sl<HtlcSwapLocalStorageApi>().open(
@@ -281,6 +292,33 @@ class InitUtils {
     await _setWalletVersion();
     sl<HtlcSwapSyncService>().start();
     kWalletInitCompleted = true;
+  }
+
+  /// Reuses the live WebSocket when already connected to [kCurrentNode],
+  /// defers to an active or pending mobile onboarding failover sequence without
+  /// launching a competing single-node retry loop, or initializes the
+  /// WebSocket client normally.
+  @visibleForTesting
+  static Future<void> initializeWebSocketForActiveWallet({
+    Future<void> Function()? initWebSocketClient,
+    Future<void> Function()? reuseConnectedWebSocket,
+  }) async {
+    if (NodeUtils.isWebSocketConnectedToCurrentNode()) {
+      NodeUtils.clearPendingOnboardingFailover();
+      await (reuseConnectedWebSocket ??
+          NodeUtils.reuseConnectedWebSocketForActiveWallet)();
+      return;
+    }
+    if (NodeUtils.isAutoNodeFailoverInFlight) {
+      return;
+    }
+    final Future<void> Function()? pendingOnboardingFailover =
+        NodeUtils.consumePendingOnboardingFailover(forNode: kCurrentNode);
+    if (pendingOnboardingFailover != null) {
+      unawaited(pendingOnboardingFailover());
+      return;
+    }
+    await (initWebSocketClient ?? NodeUtils.initWebSocketClient)();
   }
 
   /// Surfaces a visible error notification containing the exact

@@ -576,5 +576,97 @@ void main() {
       expect(notifications, hasLength(1));
       expect(notifications.single.type, NotificationType.paymentReceived);
     });
+
+    test('addHash discards stale in-flight work if clearPool runs during await '
+        'so Wallet A cannot repopulate Wallet B cleared pool', () async {
+      final Completer<SyncInfo> staleSyncCompleter = Completer<SyncInfo>();
+      bool firstCall = true;
+      when(() => mockStatsApi.syncInfo()).thenAnswer((_) {
+        if (firstCall) {
+          firstCall = false;
+          return staleSyncCompleter.future;
+        }
+        return Future<SyncInfo>.value(
+          SyncInfo.fromJson(<String, dynamic>{
+            'state': SyncState.syncDone.index,
+            'currentHeight': 100,
+            'targetHeight': 100,
+          }),
+        );
+      });
+
+      final AutoReceiveTxWorker worker = buildWorker();
+      addTearDown(worker.close);
+
+      // Start Wallet A addHash(hash1), paused awaiting syncInfo().
+      final Future<void> staleAddFuture = worker.addHash(hash1);
+      await Future<void>.delayed(Duration.zero);
+
+      // Wallet switches -> clearPool() increments pool generation.
+      worker.clearPool();
+      expect(worker.pool, isEmpty);
+
+      // Wallet A's syncInfo() finally resolves -> stale hash1 MUST be
+      // discarded and must not repopulate the cleared pool.
+      staleSyncCompleter.complete(
+        SyncInfo.fromJson(<String, dynamic>{
+          'state': SyncState.syncDone.index,
+          'currentHeight': 100,
+          'targetHeight': 100,
+        }),
+      );
+      await staleAddFuture;
+
+      expect(worker.pool, isEmpty);
+      expect(worker.state.pendingCount, 0);
+      expect(refreshPendingCalls, 0);
+
+      // Subsequent addHash(hash2) for Wallet B enqueues normally.
+      await worker.addHash(hash2);
+      expect(worker.pool, <Hash>[hash2]);
+      expect(worker.state.pendingCount, 1);
+      expect(refreshPendingCalls, 1);
+    });
+
+    test(
+      'autoReceive aborts stale receive iteration when clearPool runs during '
+      'getAccountBlockByHash await',
+      () async {
+        final Completer<AccountBlock?> blockCompleter =
+            Completer<AccountBlock?>();
+        when(
+          () => mockLedgerApi.getAccountBlockByHash(hash1),
+        ).thenAnswer((_) => blockCompleter.future);
+
+        final AutoReceiveTxWorker worker = buildWorker();
+        addTearDown(worker.close);
+
+        worker.enqueueForTesting(hash1);
+        final Future<void> drainFuture = worker.autoReceive();
+        await Future<void>.delayed(Duration.zero);
+
+        // Wallet switch clears pool while Wallet A block fetch is in flight,
+        // then Wallet B enqueues hash2.
+        worker
+          ..clearPool()
+          ..enqueueForTesting(hash2);
+
+        blockCompleter.complete(testBlock);
+        await drainFuture;
+
+        // Wallet A's stale block must NOT be signed/broadcast and must NOT
+        // remove Wallet B's hash2.
+        verifyNever(
+          () => mockAccountBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            address: any(named: 'address'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        );
+        expect(worker.pool, <Hash>[hash2]);
+        expect(worker.running, isFalse);
+      },
+    );
   });
 }

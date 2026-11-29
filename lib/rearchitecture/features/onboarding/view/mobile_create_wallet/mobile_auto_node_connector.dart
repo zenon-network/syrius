@@ -194,7 +194,7 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
     }
   }
 
-  bool _isWebSocketAlreadyActive() {
+  bool _isWebSocketAlreadyConnected() {
     if (_hasCustomEstablishConnection) {
       return false;
     }
@@ -203,8 +203,7 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
       return false;
     }
     final WebsocketStatus status = client.wsClient.status();
-    return status == WebsocketStatus.connecting ||
-        (status == WebsocketStatus.running && !client.wsClient.isClosed());
+    return status == WebsocketStatus.running && !client.wsClient.isClosed();
   }
 
   Future<List<String>> _buildFailoverSequence(String activeNode) async {
@@ -266,6 +265,12 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
 
     if (_isUsableMobileNode(savedNode)) {
       kCurrentNode = savedNode;
+      if (!_isWebSocketAlreadyConnected()) {
+        NodeUtils.registerPendingOnboardingFailover(
+          connectInBackground,
+          forNode: savedNode!,
+        );
+      }
       return savedNode;
     }
 
@@ -276,12 +281,19 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
       if (!_isUsableMobileNode(kCurrentNode)) {
         kCurrentNode = null;
       }
+      NodeUtils.clearPendingOnboardingFailover(connectInBackground);
       return kCurrentNode;
     }
 
     final String resolved = _shuffledCandidates.first;
     kCurrentNode = resolved;
     await _persistSelectedNode(resolved);
+    if (!_isWebSocketAlreadyConnected()) {
+      NodeUtils.registerPendingOnboardingFailover(
+        connectInBackground,
+        forNode: resolved,
+      );
+    }
     return resolved;
   }
 
@@ -301,15 +313,17 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
   }
 
   Future<void> _connectInBackgroundInternal() async {
+    NodeUtils.clearPendingOnboardingFailover(connectInBackground);
     if (!_isUsableMobileNode(kCurrentNode)) {
       await ensureDefaultNodeSelected();
+      NodeUtils.clearPendingOnboardingFailover(connectInBackground);
     }
     final String? activeNode = kCurrentNode?.trim();
     if (!_isUsableMobileNode(activeNode)) {
       return;
     }
 
-    if (_isWebSocketAlreadyActive()) {
+    if (_isWebSocketAlreadyConnected()) {
       return;
     }
 
@@ -322,17 +336,28 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
       activeNode!,
     );
 
-    for (final String candidate in candidatesToTry) {
-      final bool connected = await _tryConnectCandidate(candidate);
-      if (connected) {
-        kCurrentNode = candidate;
-        await _persistSelectedNode(candidate);
-        await _invokeReconnectWebSocketSafely();
-        return;
+    bool failoverSucceeded = false;
+    NodeUtils.isAutoNodeFailoverInFlight = true;
+    try {
+      for (final String candidate in candidatesToTry) {
+        final bool connected = await _tryConnectCandidate(candidate);
+        if (connected) {
+          kCurrentNode = candidate;
+          await _persistSelectedNode(candidate);
+          failoverSucceeded = true;
+          break;
+        }
+        if (!_hasCustomEstablishConnection && zenon != null) {
+          NodeUtils.stopWebSocketClient();
+        }
       }
-      if (!_hasCustomEstablishConnection && zenon != null) {
-        NodeUtils.stopWebSocketClient();
-      }
+    } finally {
+      NodeUtils.isAutoNodeFailoverInFlight = false;
+    }
+
+    if (failoverSucceeded) {
+      await _invokeReconnectWebSocketSafely();
+      return;
     }
 
     Logger('MobileAutoNodeConnector').warning(

@@ -21,11 +21,16 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockSharedPrefsService extends Mock implements SharedPrefsService {}
+
+class _MockZenon extends Mock implements Zenon {}
+
+class _MockWsClient extends Mock implements WsClient {}
 
 class _MockKeyStoreWalletFile extends Mock implements KeyStoreWalletFile {}
 
@@ -266,6 +271,7 @@ void main() {
     kCurrentNode = previousCurrentNode;
     kWalletPath = previousWalletPath;
     kDefaultCommunityNodes = previousCommunityNodes;
+    NodeUtils.resetWebSocketCallbackStateForTesting();
   });
 
   group('SharedPrefsOnboardingBackupStatusWriter', () {
@@ -669,6 +675,75 @@ void main() {
       expect(prefs.store[kSelectedNodeKey], selected);
       expect(reconnectCalls, 1);
     });
+
+    test(
+      'connectInBackground still runs shuffled wss:// failover when wsClient '
+      'is stuck in WebsocketStatus.connecting from a failed probe, then falls '
+      'back to single-node retry only after all candidates fail',
+      () async {
+        final Zenon? previousZenon = zenon;
+        addTearDown(() {
+          zenon = previousZenon;
+          NodeUtils.resetWebSocketCallbackStateForTesting();
+        });
+
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        kCurrentNode = null;
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(
+          () => mockWs.addOnConnectionEstablishedCallback(any()),
+        ).thenReturn(null);
+        when(mockWs.stop).thenReturn(null);
+
+        WebsocketStatus currentStatus = WebsocketStatus.connecting;
+        bool currentClosed = true;
+        final List<String> probedUrls = <String>[];
+        final List<String> retryUrls = <String>[];
+        when(mockWs.status).thenAnswer((_) => currentStatus);
+        when(mockWs.isClosed).thenAnswer((_) => currentClosed);
+        when(() => mockWs.initialize(any(), retry: false)).thenAnswer((
+          Invocation inv,
+        ) async {
+          final String url = inv.positionalArguments.first as String;
+          probedUrls.add(url);
+          // Simulates znn_sdk_dart WsClient leaving status == connecting on
+          // non-retrying failure.
+          currentStatus = WebsocketStatus.connecting;
+          currentClosed = true;
+          return false;
+        });
+        when(() => mockWs.initialize(any())).thenAnswer((Invocation inv) async {
+          retryUrls.add(inv.positionalArguments.first as String);
+          return false;
+        });
+        zenon = mockZenon;
+
+        const List<String> communityNodes = <String>[
+          'wss://fail-1.zenon.example:35998',
+          'wss://fail-2.zenon.example:35998',
+          'wss://fail-3.zenon.example:35998',
+        ];
+
+        final DefaultMobileAutoNodeConnector connector =
+            DefaultMobileAutoNodeConnector(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              prefsProvider: () => prefs,
+              communityNodes: communityNodes,
+              random: Random(29),
+            );
+
+        final String? selected = await connector.ensureDefaultNodeSelected();
+        await connector.connectInBackground();
+
+        // All 3 shuffled candidates were probed before fallback retry.
+        expect(probedUrls.take(3).toList(), connector.shuffledCandidates);
+        // After all candidates failed, fallback single-node retry ran for the
+        // active node even though status stayed WebsocketStatus.connecting!
+        expect(retryUrls, <String>[selected!]);
+      },
+    );
   });
 
   group('KeyStoreFileBloc onWalletCreated hook', () {

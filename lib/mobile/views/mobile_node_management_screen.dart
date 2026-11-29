@@ -141,280 +141,337 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
 
-    return Scaffold(
-      backgroundColor: tokens.shellBackground,
-      appBar: AppBar(
-        backgroundColor: tokens.shellBackground,
-        elevation: 0,
-        title: Text(
-          context.l10n.nodeManagement,
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-            color: tokens.textPrimary,
-          ),
-        ),
-      ),
-      body: SafeArea(
-        child: MultiBlocListener(
-          listeners: <SingleChildWidget>[
-            BlocListener<NodeManagementBloc, NodeManagementState>(
-              listenWhen:
-                  (NodeManagementState prev, NodeManagementState curr) =>
-                      prev.nodeConfirmedNonce != curr.nodeConfirmedNonce,
-              listener: (BuildContext context, NodeManagementState state) {
-                widget.onNodeChanged?.call(
-                  state.confirmedNode,
-                  state.connectedNodeChainId,
-                );
-              },
-            ),
-            BlocListener<NodeManagementBloc, NodeManagementState>(
-              listenWhen:
-                  (NodeManagementState prev, NodeManagementState curr) =>
-                      prev.nodeAddedNonce != curr.nodeAddedNonce,
-              listener: (_, _) {
-                _newNodeController.clear();
-                setState(() {});
-              },
-            ),
-            BlocListener<NodeManagementBloc, NodeManagementState>(
-              listenWhen:
-                  (NodeManagementState prev, NodeManagementState curr) =>
-                      prev.pendingChainIdMismatch !=
-                          curr.pendingChainIdMismatch &&
-                      curr.pendingChainIdMismatch != null &&
-                      !curr.pendingChainIdMismatch!.reconnectFailed,
-              listener: (BuildContext context, NodeManagementState state) {
-                unawaited(
-                  _showMismatchDialog(context, state.pendingChainIdMismatch!),
-                );
-              },
-            ),
-          ],
-          child: BlocBuilder<NodeManagementBloc, NodeManagementState>(
-            builder: (BuildContext context, NodeManagementState state) {
-              final NodeManagementBloc bloc = context
-                  .read<NodeManagementBloc>();
-              final String rawInput = _newNodeController.text.trim();
-              final String? newNodeError = rawInput.isNotEmpty
-                  ? validateMobileNodeUrl(rawInput, l10n: context.l10n)
-                  : null;
-              final bool canAdd =
-                  rawInput.isNotEmpty &&
-                  newNodeError == null &&
-                  !state.isAddingNode;
-              final NodeChainIdMismatchPrompt? mismatch =
-                  state.pendingChainIdMismatch;
-
-              return ListView(
-                padding: EdgeInsets.fromLTRB(
-                  12,
-                  8,
-                  12,
-                  24 + MediaQuery.viewInsetsOf(context).bottom,
+    return BlocSelector<NodeManagementBloc, NodeManagementState, bool>(
+      selector: (NodeManagementState state) =>
+          state.isConfirmingNode || state.isConfirmingChainId,
+      builder: (BuildContext context, bool isSwitchingNode) {
+        final bool canDismissRoute =
+            ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+        return PopScope(
+          canPop: !isSwitchingNode,
+          child: Scaffold(
+            backgroundColor: tokens.shellBackground,
+            appBar: AppBar(
+              backgroundColor: tokens.shellBackground,
+              elevation: 0,
+              leading: canDismissRoute
+                  ? BackButton(
+                      onPressed: isSwitchingNode
+                          ? null
+                          : () => Navigator.of(context).maybePop(),
+                    )
+                  : null,
+              title: Text(
+                context.l10n.nodeManagement,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.textPrimary,
                 ),
-                children: <Widget>[
-                  SyriusCard(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+              ),
+            ),
+            body: SafeArea(
+              child: MultiBlocListener(
+                listeners: <SingleChildWidget>[
+                  BlocListener<NodeManagementBloc, NodeManagementState>(
+                    listenWhen:
+                        (NodeManagementState prev, NodeManagementState curr) =>
+                            prev.nodeConfirmedNonce != curr.nodeConfirmedNonce,
+                    listener:
+                        (BuildContext context, NodeManagementState state) {
+                          widget.onNodeChanged?.call(
+                            state.confirmedNode,
+                            state.connectedNodeChainId,
+                          );
+                        },
+                  ),
+                  BlocListener<NodeManagementBloc, NodeManagementState>(
+                    listenWhen:
+                        (NodeManagementState prev, NodeManagementState curr) =>
+                            prev.nodeAddedNonce != curr.nodeAddedNonce,
+                    listener: (_, _) {
+                      _newNodeController.clear();
+                      setState(() {});
+                    },
+                  ),
+                  BlocListener<NodeManagementBloc, NodeManagementState>(
+                    listenWhen:
+                        (NodeManagementState prev, NodeManagementState curr) =>
+                            prev.pendingChainIdMismatch !=
+                                curr.pendingChainIdMismatch &&
+                            curr.pendingChainIdMismatch != null &&
+                            !curr.pendingChainIdMismatch!.reconnectFailed,
+                    listener:
+                        (BuildContext context, NodeManagementState state) {
+                          unawaited(
+                            _showMismatchDialog(
+                              context,
+                              state.pendingChainIdMismatch!,
+                            ),
+                          );
+                        },
+                  ),
+                ],
+                child: BlocBuilder<NodeManagementBloc, NodeManagementState>(
+                  builder: (BuildContext context, NodeManagementState state) {
+                    final NodeManagementBloc bloc = context
+                        .read<NodeManagementBloc>();
+                    final String rawInput = _newNodeController.text.trim();
+                    final String? newNodeError = rawInput.isNotEmpty
+                        ? validateMobileNodeUrl(rawInput, l10n: context.l10n)
+                        : null;
+                    final bool isBusy =
+                        state.isConfirmingNode || state.isConfirmingChainId;
+                    final bool canAdd =
+                        rawInput.isNotEmpty &&
+                        newNodeError == null &&
+                        !state.isAddingNode &&
+                        !isBusy;
+                    final NodeChainIdMismatchPrompt? mismatch =
+                        state.pendingChainIdMismatch;
+                    final bool isReconnectAction =
+                        state.isDisconnected &&
+                        state.selectedNode == state.confirmedNode;
+                    final bool showConfirmOrReconnect =
+                        state.selectedNode.isNotEmpty &&
+                        (state.selectedNode != state.confirmedNode ||
+                            state.isDisconnected);
+
+                    return ListView(
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        8,
+                        12,
+                        24 + MediaQuery.viewInsetsOf(context).bottom,
+                      ),
                       children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Text(
-                                context.l10n.node.toUpperCase(),
+                        SyriusCard(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Text(
+                                      context.l10n.node.toUpperCase(),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: tokens.microLabelStyle(),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 220,
+                                    ),
+                                    child: SyriusStatusBadge(
+                                      key: const Key(
+                                        'mobile_node_status_badge',
+                                      ),
+                                      label: state.isDisconnected
+                                          ? context.l10n.disconnectedFromNode
+                                          : context.l10n.connected,
+                                      tone: state.isDisconnected
+                                          ? SyriusBadgeTone.error
+                                          : SyriusBadgeTone.success,
+                                      leadingDot: true,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                state.confirmedNode.isNotEmpty
+                                    ? state.confirmedNode
+                                    : context.l10n.waitingForNode,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: tokens.monoStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '${context.l10n.chainIdentifier}: '
+                                '${state.connectedNodeChainId}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: tokens.microLabelStyle(),
+                                style: tokens.monoStyle(
+                                  fontSize: 11.5,
+                                  color: tokens.textSecondary,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 220),
-                              child: SyriusStatusBadge(
-                                key: const Key('mobile_node_status_badge'),
-                                label: state.isDisconnected
-                                    ? context.l10n.disconnectedFromNode
-                                    : context.l10n.connected,
-                                tone: state.isDisconnected
-                                    ? SyriusBadgeTone.error
-                                    : SyriusBadgeTone.success,
-                                leadingDot: true,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          state.confirmedNode.isNotEmpty
-                              ? state.confirmedNode
-                              : context.l10n.waitingForNode,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: tokens.monoStyle(
-                            fontWeight: FontWeight.w600,
-                            color: tokens.textPrimary,
+                            ],
                           ),
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '${context.l10n.chainIdentifier}: '
-                          '${state.connectedNodeChainId}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: tokens.monoStyle(
-                            fontSize: 11.5,
-                            color: tokens.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (mismatch != null && mismatch.reconnectFailed) ...<Widget>[
-                    const SizedBox(height: 12),
-                    _buildReconnectRetryBanner(
-                      context,
-                      tokens,
-                      state,
-                      mismatch,
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  SyriusCard(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                          child: Text(
-                            context.l10n.nodeSelection,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.textPrimary,
-                            ),
-                          ),
-                        ),
-                        const SyriusDivider(),
-                        if (state.nodes.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Text(
-                              context.l10n.selectRemoteNodeExplanation,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: tokens.textMuted,
-                              ),
-                            ),
-                          )
-                        else
-                          for (
-                            int i = 0;
-                            i < state.nodes.length;
-                            i++
-                          ) ...<Widget>[
-                            if (i > 0) const SyriusDivider(),
-                            _buildNodeRow(context, tokens, bloc, state, i),
-                          ],
-                        if (state.selectedNode.isNotEmpty &&
-                            state.selectedNode !=
-                                state.confirmedNode) ...<Widget>[
-                          const SyriusDivider(),
-                          Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: SyriusGradientButton(
-                              key: const Key('mobile_confirm_node_button'),
-                              label: context.l10n.confirmNode,
-                              height: 42,
-                              expanded: true,
-                              isLoading: state.isConfirmingNode,
-                              onPressed: state.isConfirmingNode
-                                  ? null
-                                  : () => _confirmSelectedNode(
-                                      context,
-                                      state.selectedNode,
-                                    ),
-                            ),
+                        if (mismatch != null &&
+                            mismatch.reconnectFailed) ...<Widget>[
+                          const SizedBox(height: 12),
+                          _buildReconnectRetryBanner(
+                            context,
+                            tokens,
+                            state,
+                            mismatch,
                           ),
                         ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SyriusCard(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Text(
-                          context.l10n.addNode,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: tokens.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          key: const Key('mobile_add_node_field'),
-                          controller: _newNodeController,
-                          style: tokens.monoStyle(
-                            fontSize: 12.5,
-                            color: tokens.textPrimary,
-                          ),
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(
-                            filled: true,
-                            fillColor: tokens.surfaceElevated,
-                            hintText: context.l10n.nodeAddressWithPort,
-                            errorText: newNodeError,
-                            errorMaxLines: 2,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 12,
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide: BorderSide(color: tokens.border),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide: BorderSide(
-                                color: tokens.borderStrong,
+                        const SizedBox(height: 12),
+                        SyriusCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  12,
+                                  16,
+                                  12,
+                                ),
+                                child: Text(
+                                  context.l10n.nodeSelection,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: tokens.textPrimary,
+                                  ),
+                                ),
                               ),
-                            ),
-                            errorBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide: BorderSide(color: tokens.error),
-                            ),
-                            focusedErrorBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide: BorderSide(color: tokens.error),
-                            ),
+                              const SyriusDivider(),
+                              if (state.nodes.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Text(
+                                    context.l10n.selectRemoteNodeExplanation,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: tokens.textMuted,
+                                    ),
+                                  ),
+                                )
+                              else
+                                for (
+                                  int i = 0;
+                                  i < state.nodes.length;
+                                  i++
+                                ) ...<Widget>[
+                                  if (i > 0) const SyriusDivider(),
+                                  _buildNodeRow(
+                                    context,
+                                    tokens,
+                                    bloc,
+                                    state,
+                                    i,
+                                  ),
+                                ],
+                              if (showConfirmOrReconnect) ...<Widget>[
+                                const SyriusDivider(),
+                                Padding(
+                                  padding: const EdgeInsets.all(14),
+                                  child: SyriusGradientButton(
+                                    key: isReconnectAction
+                                        ? const Key(
+                                            'mobile_reconnect_node_button',
+                                          )
+                                        : const Key(
+                                            'mobile_confirm_node_button',
+                                          ),
+                                    label: isReconnectAction
+                                        ? context.l10n.reconnect
+                                        : context.l10n.confirmNode,
+                                    height: 42,
+                                    expanded: true,
+                                    isLoading: state.isConfirmingNode,
+                                    onPressed: isBusy
+                                        ? null
+                                        : () => _confirmSelectedNode(
+                                            context,
+                                            state.selectedNode,
+                                          ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                         const SizedBox(height: 12),
-                        SyriusPillButton(
-                          key: const Key('mobile_add_node_button'),
-                          label: context.l10n.addNode,
-                          icon: Icons.add_rounded,
-                          height: 40,
-                          isLoading: state.isAddingNode,
-                          onPressed: canAdd
-                              ? () => _addCustomNode(context)
-                              : null,
+                        SyriusCard(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              Text(
+                                context.l10n.addNode,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              TextField(
+                                key: const Key('mobile_add_node_field'),
+                                controller: _newNodeController,
+                                style: tokens.monoStyle(
+                                  fontSize: 12.5,
+                                  color: tokens.textPrimary,
+                                ),
+                                onChanged: (_) => setState(() {}),
+                                decoration: InputDecoration(
+                                  filled: true,
+                                  fillColor: tokens.surfaceElevated,
+                                  hintText: context.l10n.nodeAddressWithPort,
+                                  errorText: newNodeError,
+                                  errorMaxLines: 2,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 12,
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: BorderSide(
+                                      color: tokens.border,
+                                    ),
+                                  ),
+                                  focusedBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: BorderSide(
+                                      color: tokens.borderStrong,
+                                    ),
+                                  ),
+                                  errorBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: BorderSide(color: tokens.error),
+                                  ),
+                                  focusedErrorBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: BorderSide(color: tokens.error),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              SyriusPillButton(
+                                key: const Key('mobile_add_node_button'),
+                                label: context.l10n.addNode,
+                                icon: Icons.add_rounded,
+                                height: 40,
+                                isLoading: state.isAddingNode,
+                                onPressed: canAdd
+                                    ? () => _addCustomNode(context)
+                                    : null,
+                              ),
+                            ],
+                          ),
                         ),
                       ],
-                    ),
-                  ),
-                ],
-              );
-            },
+                    );
+                  },
+                ),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -495,11 +552,21 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
     final String node = state.nodes[index];
     final bool isSelected = node == state.selectedNode;
     final bool isConfirmed = node == state.confirmedNode;
+    final bool isBusy = state.isConfirmingNode || state.isConfirmingChainId;
     final bool isCustom =
         !bloc.isDefaultNode(node) && !bloc.isCommunityNode(node);
 
     return InkWell(
-      onTap: () => bloc.add(NodeManagementNodeSelected(node: node)),
+      onTap: isBusy
+          ? null
+          : () {
+              if (!isSelected) {
+                bloc.add(NodeManagementNodeSelected(node: node));
+              }
+              if (isConfirmed && state.isDisconnected) {
+                _confirmSelectedNode(context, node);
+              }
+            },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
@@ -542,7 +609,9 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
               const SizedBox(width: 8),
               SyriusStatusBadge(
                 label: context.l10n.active,
-                tone: SyriusBadgeTone.success,
+                tone: state.isDisconnected
+                    ? SyriusBadgeTone.error
+                    : SyriusBadgeTone.success,
               ),
             ],
             if (isCustom && !isConfirmed) ...<Widget>[
@@ -552,16 +621,17 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
                 iconSize: 18,
                 color: tokens.error,
                 tooltip: context.l10n.deleteNode,
-                onPressed: () {
-                  bloc.add(
-                    NodeManagementDeleteNodeRequested(
-                      node: node,
-                      errorTitle: context.l10n.errorDeletingNodeFromDatabase(
-                        node,
-                      ),
-                    ),
-                  );
-                },
+                onPressed: isBusy
+                    ? null
+                    : () {
+                        bloc.add(
+                          NodeManagementDeleteNodeRequested(
+                            node: node,
+                            errorTitle: context.l10n
+                                .errorDeletingNodeFromDatabase(node),
+                          ),
+                        );
+                      },
                 icon: const Icon(Icons.delete_outline_rounded),
               ),
             ],
