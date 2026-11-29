@@ -2239,9 +2239,9 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "305a2d81abd0be543d3f7919afdfd8e1bce0514e"
-      resolved-ref: "305a2d81abd0be543d3f7919afdfd8e1bce0514e"
-      url: "https://github.com/0x3639/znn_sdk_dart.git"
+      ref: "v1.2.0"
+      resolved-ref: b2efec013c47d8fb131cfd10a62da2becd195a61
+      url: "https://github.com/zenon-network/znn_sdk_dart.git"
     source: git
     version: "1.2.0"
   zxing2:

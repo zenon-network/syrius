@@ -4,9 +4,11 @@
     {
       "name": "libpow_links.so",
       "repository": "zenon-network/znn-pow-links-cpp",
-      "commitSha": "5a3742df59844e041aa0879899b9b2f2ca5824c4",
-      "ciRunId": 46205400985,
-      "ciRunUrl": "https://github.com/zenon-network/znn-pow-links-cpp/actions/runs/46205400985",
+      "releaseTag": "v0.1.0",
+      "releaseUrl": "https://github.com/zenon-network/znn-pow-links-cpp/releases/tag/v0.1.0",
+      "commitSha": "c7ee2cab4602eb187fcedeb526432d4a52db1c46",
+      "ciRunId": 46248017301,
+      "ciRunUrl": "https://github.com/zenon-network/znn-pow-links-cpp/actions/runs/46248017301",
       "abis": [
         {
           "abi": "arm64-v8a",
@@ -18,7 +20,7 @@
             "0x4000",
             "0x4000"
           ],
-          "sourceArchiveSha256": "39c021217aef572601b1b2a20b4287912c6d5288c35036fc15852fcb4402cdbf"
+          "sourceArchiveSha256": "5d0141e8a3905053cdbe9be98f8f892dfc5fe3522716896e6449375efcd39d5e"
         },
         {
           "abi": "x86_64",
@@ -30,7 +32,7 @@
             "0x4000",
             "0x4000"
           ],
-          "sourceArchiveSha256": "f2f4b0f8b1fee27c297407a024a1a4913d1f1735e568b72f730bfad3e7261ce9"
+          "sourceArchiveSha256": "5dd1d705bc010e5f01d13cae9d36f1d42e19f7a8ca7a9ce27990da9a5738fa14"
         },
         {
           "abi": "armeabi-v7a",
@@ -42,52 +44,54 @@
             "0x4000",
             "0x4000"
           ],
-          "sourceArchiveSha256": "5b160e51a931e4f725e497ba497745c00aef245114d7022ce35a729820284564"
+          "sourceArchiveSha256": "f9cc28b4c54e685c719e6ac7f888624a2facb1dfcebcbf5e7bfe4003cd527f64"
         }
       ]
     },
     {
       "name": "libargon2_ffi.so",
       "repository": "zenon-network/argon2_ffi",
-      "commitSha": "c452c67a74a00f2d2219f62de89331d1ca0ac9dc",
-      "ciRunId": 46205433754,
-      "ciRunUrl": "https://github.com/zenon-network/argon2_ffi/actions/runs/46205433754",
+      "releaseTag": "v0.1.0",
+      "releaseUrl": "https://github.com/zenon-network/argon2_ffi/releases/tag/v0.1.0",
+      "commitSha": "73af0af8627f4e24d5e00d9a189581aaef44c644",
+      "ciRunId": 46248020462,
+      "ciRunUrl": "https://github.com/zenon-network/argon2_ffi/actions/runs/46248020462",
       "abis": [
         {
           "abi": "arm64-v8a",
           "path": "arm64-v8a/libargon2_ffi.so",
-          "sha256": "4a857ffe5f1c2545d3f825ab37dc0ab4884070677fce5bc00e12d5c88fa0f108",
-          "sizeBytes": 38920,
+          "sha256": "d1a5af675ed685bd8fd8563cc1f3f695d62797b95bc3bfc648cf0846a4d8867e",
+          "sizeBytes": 38904,
           "ptLoadAlignments": [
             "0x4000",
             "0x4000",
             "0x4000"
           ],
-          "sourceArchiveSha256": "10ac2ac5931c34e1285ef749c672373630c71acd94b6c10d43e95f359787738d"
+          "sourceArchiveSha256": "9311fb79c06cb5f5753890addf7f7cc904b21e7942d5e79c7dc0bce211730052"
         },
         {
           "abi": "x86_64",
           "path": "x86_64/libargon2_ffi.so",
-          "sha256": "82a54a5f11c97ebac6e319a926dd91664e2bb2ac7d7aaf44d7051722c431392b",
-          "sizeBytes": 42696,
+          "sha256": "07e57e73ea8a9ee3632a984de681f3fe762f1755a892ffde4de76f1ff7ff79ec",
+          "sizeBytes": 42488,
           "ptLoadAlignments": [
             "0x4000",
             "0x4000",
             "0x4000"
           ],
-          "sourceArchiveSha256": "df63d8c49326ccc0417281acac25c92e5483fc695b6a39b6067816ef1855933a"
+          "sourceArchiveSha256": "a5230c845d009b2e846798daafd080c8902a561a520a347b2f8c8ea347e5a79f"
         },
         {
           "abi": "armeabi-v7a",
           "path": "armeabi-v7a/libargon2_ffi.so",
-          "sha256": "ec41a51930575d9f7dc0e0cbf009815febd459bc29d95647166e1edec6ba2974",
-          "sizeBytes": 31948,
+          "sha256": "188e5c68a1e0e54357980ebdd023251c44bf4de75ee9d3f91eb4b80010dbc358",
+          "sizeBytes": 31932,
           "ptLoadAlignments": [
             "0x4000",
             "0x4000",
             "0x4000"
           ],
-          "sourceArchiveSha256": "a328c4fdf5626bc494d1584399610d69ee9a4fc422025c4306a668dc1ff033ba"
+          "sourceArchiveSha256": "65d1a392b335601a6e4dc1cd0027c152d1bca5bd1bc98536df1a1c23c62ab538"
         }
       ]
     }

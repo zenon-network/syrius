@@ -86,17 +86,16 @@ dependencies:
   znn_sdk_dart:
     git:
       url: https://github.com/zenon-network/znn_sdk_dart.git
-      ref: v1.1.0
+      ref: v1.2.0
   zxing2: ^0.2.0
 
-# Temporary git override pointing to znn_sdk_dart PR #26 (v1.2.0 mobile-support)
-# until PR #26 is merged and tagged v1.2.0 upstream (also overrides
-# znn_ledger_dart v1.0.0's transitive pin on znn_sdk_dart v1.0.0).
+# Override znn_ledger_dart v1.0.0's transitive pin on znn_sdk_dart v1.0.0
+# so all packages resolve to the upstream v1.2.0 release.
 dependency_overrides:
   znn_sdk_dart:
     git:
-      url: https://github.com/0x3639/znn_sdk_dart.git
-      ref: 305a2d81abd0be543d3f7919afdfd8e1bce0514e
+      url: https://github.com/zenon-network/znn_sdk_dart.git
+      ref: v1.2.0
 
 dev_dependencies:
   bdd_widget_test: ^2.1.4
