@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,21 +31,37 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 class _InMemoryCredentialStore implements SecureCredentialStore {
   final Map<String, String> _values = <String, String>{};
   int readCalls = 0;
+  int deleteCalls = 0;
+  Future<bool> Function(String key)? onContainsKey;
+  Future<String?> Function(String key)? onRead;
+  Future<void> Function(String key)? onDelete;
 
   bool get isEmpty => _values.isEmpty;
 
   @override
-  Future<bool> containsKey({required String key}) async =>
-      _values.containsKey(key);
+  Future<bool> containsKey({required String key}) async {
+    if (onContainsKey != null) {
+      return await onContainsKey!(key);
+    }
+    return _values.containsKey(key);
+  }
 
   @override
   Future<void> delete({required String key}) async {
+    deleteCalls += 1;
+    if (onDelete != null) {
+      await onDelete!(key);
+      return;
+    }
     _values.remove(key);
   }
 
   @override
   Future<String?> read({required String key}) async {
     readCalls += 1;
+    if (onRead != null) {
+      return await onRead!(key);
+    }
     return _values[key];
   }
 
@@ -85,6 +102,9 @@ class _FakeBiometricAuthenticator implements BiometricAuthenticator {
   bool supported = true;
   bool canCheck = true;
   List<BiometricType> enrolled = <BiometricType>[BiometricType.face];
+  Future<bool> Function()? onIsDeviceSupported;
+  Future<bool> Function()? onCanCheckBiometrics;
+  Future<List<BiometricType>> Function()? onGetAvailableBiometrics;
   Future<bool> Function(String localizedReason)? onAuthenticate;
 
   @override
@@ -96,13 +116,28 @@ class _FakeBiometricAuthenticator implements BiometricAuthenticator {
   }
 
   @override
-  Future<bool> canCheckBiometrics() async => canCheck;
+  Future<bool> canCheckBiometrics() async {
+    if (onCanCheckBiometrics != null) {
+      return await onCanCheckBiometrics!();
+    }
+    return canCheck;
+  }
 
   @override
-  Future<List<BiometricType>> getAvailableBiometrics() async => enrolled;
+  Future<List<BiometricType>> getAvailableBiometrics() async {
+    if (onGetAvailableBiometrics != null) {
+      return await onGetAvailableBiometrics!();
+    }
+    return enrolled;
+  }
 
   @override
-  Future<bool> isDeviceSupported() async => supported;
+  Future<bool> isDeviceSupported() async {
+    if (onIsDeviceSupported != null) {
+      return await onIsDeviceSupported!();
+    }
+    return supported;
+  }
 }
 
 class _MockWalletFile extends Mock implements WalletFile {}
@@ -241,34 +276,31 @@ void main() {
       },
     );
 
-    test(
-      'invalidates and clears stored credential when biometric enrollment '
-      'changes',
-      () async {
-        final DefaultMobileAuthService service = DefaultMobileAuthService(
-          capabilities: const RuntimePlatformCapabilities.android(),
-          authenticator: authenticator,
-          credentialStore: store,
-        );
+    test('invalidates and clears stored credential when biometric enrollment '
+        'changes', () async {
+      final DefaultMobileAuthService service = DefaultMobileAuthService(
+        capabilities: const RuntimePlatformCapabilities.android(),
+        authenticator: authenticator,
+        credentialStore: store,
+      );
 
-        await service.enableBiometricUnlock(
-          password: 'MyWalletPassword1!',
-          localizedReason: 'Enable',
+      await service.enableBiometricUnlock(
+        password: 'MyWalletPassword1!',
+        localizedReason: 'Enable',
+      );
+      authenticator.onAuthenticate = (_) async {
+        throw PlatformException(
+          code: 'KeyPermanentlyInvalidatedException',
+          message: 'Biometric enrollment changed',
         );
-        authenticator.onAuthenticate = (_) async {
-          throw PlatformException(
-            code: 'KeyPermanentlyInvalidatedException',
-            message: 'Biometric enrollment changed',
-          );
-        };
+      };
 
-        final BiometricAuthResult result = await service
-            .authenticateAndRetrievePassword(localizedReason: 'Unlock');
-        expect(result, isA<BiometricAuthInvalidated>());
-        expect(await service.isBiometricUnlockEnabled(), isFalse);
-        expect(store.isEmpty, isTrue);
-      },
-    );
+      final BiometricAuthResult result = await service
+          .authenticateAndRetrievePassword(localizedReason: 'Unlock');
+      expect(result, isA<BiometricAuthInvalidated>());
+      expect(await service.isBiometricUnlockEnabled(), isFalse);
+      expect(store.isEmpty, isTrue);
+    });
 
     test(
       'configures OS biometric-bound Keychain and Android KeyStore options',
@@ -280,8 +312,9 @@ void main() {
           AccessControlFlag.biometryCurrentSet,
         ]);
 
-        final Map<String, String> androidMap =
-            FlutterSecureCredentialStore.defaultAndroidOptions.toMap();
+        final Map<String, String> androidMap = FlutterSecureCredentialStore
+            .defaultAndroidOptions
+            .toMap();
         expect(androidMap['enforceBiometrics'], 'true');
         expect(
           androidMap['biometricType'],
@@ -334,6 +367,178 @@ void main() {
         expect(await service.isBiometricUnlockEnabled(), isTrue);
       },
     );
+
+    test(
+      'propagates errors when disableBiometricUnlock or clearStoredCredential '
+      'fails to delete stored credential',
+      () async {
+        final DefaultMobileAuthService service = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          authenticator: authenticator,
+          credentialStore: store,
+          walletPathProvider: () => '/wallets/main_wallet',
+        );
+
+        await service.enableBiometricUnlock(
+          password: 'MyWalletPassword1!',
+          localizedReason: 'Enable',
+        );
+
+        final List<String> attemptedKeys = <String>[];
+        store.onDelete = (String key) async {
+          attemptedKeys.add(key);
+          throw PlatformException(
+            code: 'KeychainError',
+            message: 'Unable to remove keychain item',
+          );
+        };
+
+        await expectLater(
+          service.disableBiometricUnlock(),
+          throwsA(isA<PlatformException>()),
+        );
+        expect(attemptedKeys, hasLength(2));
+        expect(store.isEmpty, isFalse);
+      },
+    );
+
+    test('does NOT delete stored credential on transient biometric '
+        'availability failure or lockout errors', () async {
+      final DefaultMobileAuthService service = DefaultMobileAuthService(
+        capabilities: const RuntimePlatformCapabilities.android(),
+        authenticator: authenticator,
+        credentialStore: store,
+      );
+
+      await service.enableBiometricUnlock(
+        password: 'MyWalletPassword1!',
+        localizedReason: 'Enable',
+      );
+
+      // 1. Transient PlatformException from isDeviceSupported/canCheck/enrolled.
+      authenticator.onCanCheckBiometrics = () async => throw PlatformException(
+        code: 'TemporaryFailure',
+        message: 'Biometric service transiently unavailable',
+      );
+      final BiometricAuthResult availabilityErrorResult = await service
+          .authenticateAndRetrievePassword(localizedReason: 'Unlock');
+      expect(availabilityErrorResult, isA<BiometricAuthFailure>());
+      expect(store.isEmpty, isFalse);
+
+      // 2. Temporary lockout and permanent lockout must NOT wipe credential.
+      authenticator.onCanCheckBiometrics = null;
+      for (final PlatformException nonInvalidationError in <PlatformException>[
+        PlatformException(
+          code: 'LockedOut',
+          message: 'Too many biometric attempts',
+        ),
+        PlatformException(
+          code: 'PermanentlyLockedOut',
+          message: 'Biometric authentication permanently locked out',
+        ),
+        PlatformException(
+          code: 'NotAvailable',
+          message: 'Biometric sensor temporarily unavailable',
+        ),
+        PlatformException(
+          code: 'SensorBusy',
+          message: 'Generic biometric hardware error',
+        ),
+        PlatformException(
+          code: 'errSecAuthFailed',
+          message: 'Biometric match failed',
+        ),
+      ]) {
+        authenticator.onAuthenticate = (_) async => throw nonInvalidationError;
+        final BiometricAuthResult result = await service
+            .authenticateAndRetrievePassword(localizedReason: 'Unlock');
+        expect(
+          result,
+          isA<BiometricAuthFailure>(),
+          reason:
+              'Expected failure without wipe for ${nonInvalidationError.code}',
+        );
+        expect(
+          store.isEmpty,
+          isFalse,
+          reason:
+              'Credential must be preserved for ${nonInvalidationError.code}',
+        );
+      }
+
+      // 3. Non-PlatformException transient error must NOT wipe credential.
+      authenticator.onAuthenticate = (_) async =>
+          throw StateError('transient IPC timeout');
+      expect(
+        await service.authenticateAndRetrievePassword(
+          localizedReason: 'Unlock',
+        ),
+        isA<BiometricAuthFailure>(),
+      );
+      expect(store.isEmpty, isFalse);
+
+      // 4. Transient containsKey error in isBiometricUnlockEnabled must NOT
+      // wipe stored credentials.
+      store.onContainsKey = (_) async =>
+          throw PlatformException(code: 'IOError', message: 'Keychain busy');
+      expect(await service.isBiometricUnlockEnabled(), isFalse);
+      store.onContainsKey = null;
+      expect(await service.isBiometricUnlockEnabled(), isTrue);
+    });
+
+    test('clears stored credential on specific OS invalidation and missing-key '
+        'error codes', () async {
+      final List<PlatformException> invalidationErrors = <PlatformException>[
+        PlatformException(
+          code: 'Exception encountered',
+          message: 'javax.crypto.AEADBadTagException: tag mismatch',
+        ),
+        PlatformException(
+          code: 'read',
+          message: 'javax.crypto.BadPaddingException',
+        ),
+        PlatformException(
+          code: 'errSecItemNotFound',
+          message: 'Item not found',
+        ),
+        PlatformException(code: 'read', message: 'Keychain OSStatus -25300'),
+        PlatformException(
+          code: 'biometryNotEnrolled',
+          message: 'No biometry enrolled',
+        ),
+      ];
+
+      for (final PlatformException error in invalidationErrors) {
+        final _InMemoryCredentialStore localStore = _InMemoryCredentialStore();
+        final _FakeBiometricAuthenticator localAuth =
+            _FakeBiometricAuthenticator();
+        final DefaultMobileAuthService service = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          authenticator: localAuth,
+          credentialStore: localStore,
+        );
+
+        await service.enableBiometricUnlock(
+          password: 'MyWalletPassword1!',
+          localizedReason: 'Enable',
+        );
+        localStore.onRead = (_) async => throw error;
+
+        final BiometricAuthResult result = await service
+            .authenticateAndRetrievePassword(localizedReason: 'Unlock');
+        expect(
+          result,
+          isA<BiometricAuthInvalidated>(),
+          reason: 'Expected invalidation for ${error.code} / ${error.message}',
+        );
+        expect(
+          localStore.isEmpty,
+          isTrue,
+          reason:
+              'Expected credential wipe for ${error.code} / ${error.message}',
+        );
+      }
+    });
   });
 
   group('Mobile lifecycle locking and privacy curtain policies', () {
@@ -469,61 +674,118 @@ void main() {
           },
         );
 
-        await service.applyPersistedSetting();
-        await service.setEnabled(enabled: false);
+        final bool applied = await service.applyPersistedSetting();
+        final bool updated = await service.setEnabled(enabled: false);
 
+        expect(applied, isTrue);
+        expect(updated, isTrue);
         expect(appliedFlags, <bool>[true, false]);
-        verify(() => prefs.put(kMobilePrivacyScreenEnabledKey, false)).called(
-          1,
-        );
+        verify(
+          () => prefs.put(kMobilePrivacyScreenEnabledKey, false),
+        ).called(1);
       },
     );
 
+    test('MobilePrivacyScreenService.setEnabled applies native flag first and '
+        'does not persist preference when native application fails', () async {
+      final _MockSharedPrefsService prefs = _MockSharedPrefsService();
+      when(
+        () => prefs.put(kMobilePrivacyScreenEnabledKey, any<Object?>()),
+      ).thenAnswer((_) async {});
+
+      final MobilePrivacyScreenService service = MobilePrivacyScreenService(
+        capabilities: const RuntimePlatformCapabilities.android(),
+        prefsService: prefs,
+        applyNativeFlag: ({required bool enabled}) async {
+          throw PlatformException(code: 'NATIVE_FAIL', message: 'failed');
+        },
+      );
+
+      final bool result = await service.setEnabled(enabled: false);
+
+      expect(result, isFalse);
+      verifyNever(
+        () => prefs.put(kMobilePrivacyScreenEnabledKey, any<Object?>()),
+      );
+    });
+
     testWidgets(
       'MobilePrivacyCurtain renders cover overlay without remounting child '
-      'state',
+      'state and excludes masked child semantics while visible',
       (WidgetTester tester) async {
-        await tester.pumpWidget(
-          const MaterialApp(
-            home: MobilePrivacyCurtain(
-              visible: false,
-              child: _StatefulProbe(),
-            ),
-          ),
-        );
-        expect(find.byKey(const Key('mobile_privacy_curtain')), findsNothing);
-        expect(find.text('Probe count: 0'), findsOneWidget);
+        List<String> collectSemanticsLabels() {
+          final List<String> labels = <String>[];
+          final SemanticsNode root = tester.getSemantics(
+            find.byType(MobilePrivacyCurtain),
+          );
+          void visit(SemanticsNode node) {
+            if (node.label.isNotEmpty) {
+              labels.add(node.label);
+            }
+            node.visitChildren((SemanticsNode child) {
+              visit(child);
+              return true;
+            });
+          }
 
-        await tester.tap(find.byKey(const Key('probe_increment')));
-        await tester.pump();
-        expect(find.text('Probe count: 1'), findsOneWidget);
+          visit(root);
+          return labels;
+        }
 
-        await tester.pumpWidget(
-          const MaterialApp(
-            home: MobilePrivacyCurtain(
-              visible: true,
-              child: _StatefulProbe(),
+        final SemanticsHandle semanticsHandle = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(
+            const MaterialApp(
+              home: MobilePrivacyCurtain(
+                visible: false,
+                child: _StatefulProbe(),
+              ),
             ),
-          ),
-        );
-        expect(find.byKey(const Key('mobile_privacy_curtain')), findsOneWidget);
+          );
+          expect(find.byKey(const Key('mobile_privacy_curtain')), findsNothing);
+          expect(find.text('Probe count: 0'), findsOneWidget);
 
-        await tester.pumpWidget(
-          const MaterialApp(
-            home: MobilePrivacyCurtain(
-              visible: false,
-              child: _StatefulProbe(),
+          await tester.tap(find.byKey(const Key('probe_increment')));
+          await tester.pump();
+          expect(find.text('Probe count: 1'), findsOneWidget);
+          expect(collectSemanticsLabels(), contains('Probe count: 1'));
+
+          await tester.pumpWidget(
+            const MaterialApp(
+              home: MobilePrivacyCurtain(
+                visible: true,
+                child: _StatefulProbe(),
+              ),
             ),
-          ),
-        );
-        expect(find.byKey(const Key('mobile_privacy_curtain')), findsNothing);
-        // Child state survived false -> true -> false without remounting.
-        expect(find.text('Probe count: 1'), findsOneWidget);
+          );
+          expect(
+            find.byKey(const Key('mobile_privacy_curtain')),
+            findsOneWidget,
+          );
+          expect(collectSemanticsLabels(), isNot(contains('Probe count: 1')));
+
+          await tester.pumpWidget(
+            const MaterialApp(
+              home: MobilePrivacyCurtain(
+                visible: false,
+                child: _StatefulProbe(),
+              ),
+            ),
+          );
+          expect(find.byKey(const Key('mobile_privacy_curtain')), findsNothing);
+          // Child state survived false -> true -> false without remounting, and
+          // semantics are exposed again once the curtain clears.
+          expect(find.text('Probe count: 1'), findsOneWidget);
+          expect(collectSemanticsLabels(), contains('Probe count: 1'));
+        } finally {
+          semanticsHandle.dispose();
+        }
       },
     );
 
     test(
-      'MobilePrivacyScreenService tracks resume evaluation hold cleanly',
+      'MobilePrivacyScreenService tracks overlapping resume evaluation holds '
+      'with an integer counter',
       () {
         final MobilePrivacyScreenService service = MobilePrivacyScreenService(
           capabilities: const RuntimePlatformCapabilities.ios(),
@@ -534,76 +796,90 @@ void main() {
         );
 
         expect(service.isResumeEvaluationPending, isFalse);
-        service.markResumeEvaluationPending();
+        service
+          ..markResumeEvaluationPending()
+          ..markResumeEvaluationPending();
+        expect(service.isResumeEvaluationPending, isTrue);
+
+        // First completion must not drop the curtain while second hold remains.
+        service.completeResumeEvaluation();
+        expect(service.isResumeEvaluationPending, isTrue);
+
+        // Final completion releases the curtain.
+        service.completeResumeEvaluation();
+        expect(service.isResumeEvaluationPending, isFalse);
+
+        // Extra completion must not underflow the hold counter.
+        service
+          ..completeResumeEvaluation()
+          ..markResumeEvaluationPending();
         expect(service.isResumeEvaluationPending, isTrue);
         service.completeResumeEvaluation();
         expect(service.isResumeEvaluationPending, isFalse);
-        expect(transitions, <bool>[true, false]);
+
+        expect(transitions, <bool>[true, false, true, false]);
       },
     );
   });
 
   group('Biometric token wiping invariants', () {
-    test(
-      'stale biometric password clears credential WITHOUT incrementing '
-      'auto-erase counter in WalletUnlockBloc',
-      () async {
-        int clearCount = 0;
-        int saveAttemptCalls = 0;
-        final WalletUnlockBloc bloc = WalletUnlockBloc(
-          afterUnlockCallback: (_) async {},
-          afterInitCallback: () {},
-          getWalletPath: () => '/tmp/wallet',
-          decryptWallet: (String _, String _) async {
-            throw IncorrectPasswordException();
-          },
-          getNumFailedAttempts: () => 2,
-          saveNumFailedAttempts: (_) async {
-            saveAttemptCalls += 1;
-          },
-          getAutoEraseWalletLimit: () => 3,
-          sendErrorNotification: (_, _) async {},
-          clearBiometricCredential: () async {
-            clearCount += 1;
-          },
-        );
-        addTearDown(bloc.close);
+    test('stale biometric password clears credential WITHOUT incrementing '
+        'auto-erase counter in WalletUnlockBloc', () async {
+      int clearCount = 0;
+      int saveAttemptCalls = 0;
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        getWalletPath: () => '/tmp/wallet',
+        decryptWallet: (String _, String _) async {
+          throw IncorrectPasswordException();
+        },
+        getNumFailedAttempts: () => 2,
+        saveNumFailedAttempts: (_) async {
+          saveAttemptCalls += 1;
+        },
+        getAutoEraseWalletLimit: () => 3,
+        sendErrorNotification: (_, _) async {},
+        clearBiometricCredential: () async {
+          clearCount += 1;
+        },
+      );
+      addTearDown(bloc.close);
 
-        bloc.add(
-          WalletUnlockSubmitted(
-            password: 'stale-biometric-password',
-            incorrectPasswordTitle: 'Incorrect password',
-            unlockFailedTitle: 'Unlock failed',
-            ledgerErrorTitleBuilder: (String d) => d,
-            fromBiometrics: true,
+      bloc.add(
+        WalletUnlockSubmitted(
+          password: 'stale-biometric-password',
+          incorrectPasswordTitle: 'Incorrect password',
+          unlockFailedTitle: 'Unlock failed',
+          ledgerErrorTitleBuilder: (String d) => d,
+          fromBiometrics: true,
+        ),
+      );
+
+      await expectLater(
+        bloc.stream,
+        emitsInOrder(<Matcher>[
+          isA<WalletUnlockState>().having(
+            (WalletUnlockState s) => s.status,
+            'status',
+            WalletUnlockStatus.decrypting,
           ),
-        );
-
-        await expectLater(
-          bloc.stream,
-          emitsInOrder(<Matcher>[
-            isA<WalletUnlockState>().having(
-              (WalletUnlockState s) => s.status,
-              'status',
-              WalletUnlockStatus.decrypting,
-            ),
-            isA<WalletUnlockState>()
-                .having(
-                  (WalletUnlockState s) => s.status,
-                  'status',
-                  WalletUnlockStatus.failure,
-                )
-                .having(
-                  (WalletUnlockState s) => s.remainingAttempts,
-                  'remainingAttempts',
-                  1,
-                ),
-          ]),
-        );
-        expect(clearCount, 1);
-        expect(saveAttemptCalls, 0);
-      },
-    );
+          isA<WalletUnlockState>()
+              .having(
+                (WalletUnlockState s) => s.status,
+                'status',
+                WalletUnlockStatus.failure,
+              )
+              .having(
+                (WalletUnlockState s) => s.remainingAttempts,
+                'remainingAttempts',
+                1,
+              ),
+        ]),
+      );
+      expect(clearCount, 1);
+      expect(saveAttemptCalls, 0);
+    });
 
     blocTest<WalletUnlockBloc, WalletUnlockState>(
       'clears biometric credential when manual failed attempts trigger '
@@ -675,7 +951,7 @@ void main() {
 
     test(
       'ExportWalletBloc fails on ShareResultStatus.unavailable and cleans up '
-      'temp export files',
+      'only its own temp export file without deleting sibling files',
       () async {
         final Directory tempRoot = Directory.systemTemp.createTempSync(
           'syrius_export_test_',
@@ -689,10 +965,11 @@ void main() {
         final Directory exportDir = Directory(
           path.join(tempRoot.path, 'syrius_export'),
         )..createSync(recursive: true);
-        final File staleFile = File(
-          path.join(exportDir.path, 'stale-backup.json'),
-        )..writeAsStringSync('stale');
+        final File siblingExportFile = File(
+          path.join(exportDir.path, 'concurrent-export.json'),
+        )..writeAsStringSync('active-sibling');
 
+        String? createdTempFilePath;
         final List<String> reportedErrors = <String>[];
         final ExportWalletBloc bloc = ExportWalletBloc(
           capabilities: const RuntimePlatformCapabilities.android(),
@@ -703,12 +980,14 @@ void main() {
                 required String password,
                 required String filePath,
               }) async {
+                createdTempFilePath = filePath;
                 File(filePath).writeAsStringSync('{"encrypted":true}');
               },
           shareKeyStore:
               ({
                 required String filePath,
                 required String suggestedName,
+                Rect? sharePositionOrigin,
               }) async => const ShareResult('', ShareResultStatus.unavailable),
           reportError: (_, String title) async {
             reportedErrors.add(title);
@@ -736,8 +1015,9 @@ void main() {
           ]),
         );
         expect(reportedErrors, <String>['Export failed']);
-        expect(staleFile.existsSync(), isFalse);
-        expect(exportDir.existsSync(), isFalse);
+        expect(createdTempFilePath, isNotNull);
+        expect(File(createdTempFilePath!).existsSync(), isFalse);
+        expect(siblingExportFile.existsSync(), isTrue);
       },
     );
 

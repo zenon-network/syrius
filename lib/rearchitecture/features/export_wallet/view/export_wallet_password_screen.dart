@@ -246,32 +246,19 @@ class _ViewState extends State<_View> {
                                     : () => Navigator.of(context).pop(),
                               ),
                               const Spacer(),
-                              SyriusGradientButton(
-                                key: const Key(
-                                  'export_wallet_password_submit_button',
-                                ),
-                                label: context.l10n.export,
-                                isLoading: isLoading,
-                                onPressed: canExport
-                                    ? () {
-                                        context.read<ExportWalletBloc>().add(
-                                          ExportWalletRequested(
-                                            seed: widget._seed,
-                                            password: _passwordController.text,
-                                            backupWalletFlow:
-                                                widget._backupWalletFlow,
-                                            successTitle:
-                                                context.l10n.seedVaultExported,
-                                            successDetailsBuilder: context
-                                                .l10n
-                                                .seedVaultExportedToPath,
-                                            errorTitle: context
-                                                .l10n
-                                                .errorExportingSeedVault,
-                                          ),
-                                        );
-                                      }
-                                    : null,
+                              Builder(
+                                builder: (BuildContext buttonContext) {
+                                  return SyriusGradientButton(
+                                    key: const Key(
+                                      'export_wallet_password_submit_button',
+                                    ),
+                                    label: context.l10n.export,
+                                    isLoading: isLoading,
+                                    onPressed: canExport
+                                        ? () => _submitExport(buttonContext)
+                                        : null,
+                                  );
+                                },
                               ),
                             ],
                           ),
@@ -324,6 +311,44 @@ class _ViewState extends State<_View> {
         );
       }),
     );
+  }
+
+  void _submitExport(BuildContext buttonContext) {
+    context.read<ExportWalletBloc>().add(
+      ExportWalletRequested(
+        seed: widget._seed,
+        password: _passwordController.text,
+        backupWalletFlow: widget._backupWalletFlow,
+        successTitle: context.l10n.seedVaultExported,
+        successDetailsBuilder: context.l10n.seedVaultExportedToPath,
+        errorTitle: context.l10n.errorExportingSeedVault,
+        sharePositionOrigin: _resolveSharePositionOrigin(buttonContext),
+      ),
+    );
+  }
+
+  Rect _resolveSharePositionOrigin(BuildContext buttonContext) {
+    final RenderObject? buttonRender = buttonContext.findRenderObject();
+    if (buttonRender is RenderBox &&
+        buttonRender.hasSize &&
+        !buttonRender.size.isEmpty) {
+      return buttonRender.localToGlobal(Offset.zero) & buttonRender.size;
+    }
+    final RenderObject? screenRender = context.findRenderObject();
+    if (screenRender is RenderBox &&
+        screenRender.hasSize &&
+        !screenRender.size.isEmpty) {
+      return screenRender.localToGlobal(Offset.zero) & screenRender.size;
+    }
+    final Size screenSize = MediaQuery.sizeOf(context);
+    if (!screenSize.isEmpty) {
+      return Rect.fromCenter(
+        center: Offset(screenSize.width / 2, screenSize.height / 2),
+        width: 1,
+        height: 1,
+      );
+    }
+    return const Rect.fromLTWH(0, 0, 1, 1);
   }
 
   void _updateExportedSeedList(BuildContext context) {

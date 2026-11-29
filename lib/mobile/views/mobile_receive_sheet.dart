@@ -120,12 +120,39 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
     ).showSnackBar(SnackBar(content: Text(context.l10n.addressCopied)));
   }
 
-  Future<void> _shareAddress() async {
+  Rect _resolveSharePositionOrigin(BuildContext buttonContext) {
+    final RenderObject? buttonRender = buttonContext.findRenderObject();
+    if (buttonRender is RenderBox &&
+        buttonRender.hasSize &&
+        !buttonRender.size.isEmpty) {
+      return buttonRender.localToGlobal(Offset.zero) & buttonRender.size;
+    }
+    final RenderObject? sheetRender = context.findRenderObject();
+    if (sheetRender is RenderBox &&
+        sheetRender.hasSize &&
+        !sheetRender.size.isEmpty) {
+      return sheetRender.localToGlobal(Offset.zero) & sheetRender.size;
+    }
+    final Size screenSize = MediaQuery.sizeOf(context);
+    if (!screenSize.isEmpty) {
+      return Rect.fromCenter(
+        center: Offset(screenSize.width / 2, screenSize.height / 2),
+        width: 1,
+        height: 1,
+      );
+    }
+    return const Rect.fromLTWH(0, 0, 1, 1);
+  }
+
+  Future<void> _shareAddress(BuildContext buttonContext) async {
     if (widget.onShareText != null) {
       await widget.onShareText!(widget.address);
       return;
     }
-    await SharePlus.instance.share(ShareParams(text: widget.address));
+    final Rect origin = _resolveSharePositionOrigin(buttonContext);
+    await SharePlus.instance.share(
+      ShareParams(text: widget.address, sharePositionOrigin: origin),
+    );
   }
 
   WalletBackupStatusCubit? _resolveBackupCubit(BuildContext context) {
@@ -293,14 +320,19 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: SyriusGradientButton(
-                    key: const Key('mobile_receive_share_button'),
-                    label: context.l10n.share,
-                    icon: Icons.share_rounded,
-                    height: 44,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    expanded: true,
-                    onPressed: () => unawaited(_shareAddress()),
+                  child: Builder(
+                    builder: (BuildContext buttonContext) {
+                      return SyriusGradientButton(
+                        key: const Key('mobile_receive_share_button'),
+                        label: context.l10n.share,
+                        icon: Icons.share_rounded,
+                        height: 44,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        expanded: true,
+                        onPressed: () =>
+                            unawaited(_shareAddress(buttonContext)),
+                      );
+                    },
                   ),
                 ),
               ],

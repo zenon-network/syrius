@@ -21,10 +21,12 @@ class MobilePrivacyCurtain extends StatelessWidget {
   Widget build(BuildContext context) {
     // Always keep [child] mounted at index 0 of the same [Stack] so toggling
     // [visible] never unmounts/remounts the app subtree or drops state.
+    // Wrap [child] in [ExcludeSemantics] so screen readers cannot expose
+    // masked balances or seed words while the privacy curtain is visible.
     return Stack(
       textDirection: TextDirection.ltr,
       children: <Widget>[
-        child,
+        ExcludeSemantics(excluding: visible, child: child),
         if (visible)
           Positioned.fill(
             key: const Key('mobile_privacy_curtain'),

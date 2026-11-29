@@ -36,44 +36,40 @@ void main() {
       }
     });
 
-    test(
-      'WalletFile.decrypt rejects Ledger wallet files on mobile without '
-      'falling back to software keystore',
-      () async {
-        final String ledgerFilePath = path.join(tempDir.path, 'ledger_wallet');
-        await WalletFile.write(
+    test('WalletFile.decrypt rejects Ledger wallet files on mobile without '
+        'falling back to software keystore', () async {
+      final String ledgerFilePath = path.join(tempDir.path, 'ledger_wallet');
+      await WalletFile.write(
+        ledgerFilePath,
+        'Password123!',
+        utf8.encode('Ledger Nano S'),
+        metadata: <String, dynamic>{
+          baseAddressKey: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+          walletTypeKey: ledgerWalletType,
+        },
+      );
+
+      await expectLater(
+        () => WalletFile.decrypt(
           ledgerFilePath,
           'Password123!',
-          utf8.encode('Ledger Nano S'),
-          metadata: <String, dynamic>{
-            baseAddressKey: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
-            walletTypeKey: ledgerWalletType,
-          },
-        );
-
-        await expectLater(
-          () => WalletFile.decrypt(
-            ledgerFilePath,
-            'Password123!',
-            capabilities: const RuntimePlatformCapabilities.android(),
-          ),
-          throwsA(
-            isA<WalletFileReadException>()
-                .having(
-                  (WalletFileReadException e) => e.reason,
-                  'reason',
-                  WalletFileReadFailureReason
-                      .hardwareWalletNotSupportedOnMobile,
-                )
-                .having(
-                  (WalletFileReadException e) => e.walletType,
-                  'walletType',
-                  ledgerWalletType,
-                ),
-          ),
-        );
-      },
-    );
+          capabilities: const RuntimePlatformCapabilities.android(),
+        ),
+        throwsA(
+          isA<WalletFileReadException>()
+              .having(
+                (WalletFileReadException e) => e.reason,
+                'reason',
+                WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile,
+              )
+              .having(
+                (WalletFileReadException e) => e.walletType,
+                'walletType',
+                ledgerWalletType,
+              ),
+        ),
+      );
+    });
 
     blocTest<DecryptWalletFileBloc, DecryptWalletFileState>(
       'DecryptWalletFileBloc maps mobile hardware wallet error reason',
@@ -227,6 +223,7 @@ void main() {
               ({
                 required String filePath,
                 required String suggestedName,
+                Rect? sharePositionOrigin,
               }) async {
                 sharedFilePath = filePath;
                 existedDuringShare = File(filePath).existsSync();
@@ -283,6 +280,7 @@ void main() {
               ({
                 required String filePath,
                 required String suggestedName,
+                Rect? sharePositionOrigin,
               }) async {
                 sharedFilePath = filePath;
                 return const ShareResult('', ShareResultStatus.dismissed);

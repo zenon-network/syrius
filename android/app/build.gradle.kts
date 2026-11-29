@@ -2,6 +2,7 @@ import java.io.File
 
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
@@ -70,6 +71,8 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    // Required for AppCompat LaunchTheme/NormalTheme used by local_auth on API <= 27.
+    implementation("androidx.appcompat:appcompat:1.7.0")
 }
 
 flutter {

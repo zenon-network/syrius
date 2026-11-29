@@ -209,16 +209,27 @@ final class DefaultMobileAuthService implements MobileAuthService {
 
   static String? _defaultWalletPathProvider() => kWalletPath;
 
-  static const Set<String> _invalidationErrorCodes = <String>{
-    'NotEnrolled',
-    'PasscodeNotSet',
-    'PermanentlyLockedOut',
-    'NotAvailable',
+  static const Set<String> _credentialInvalidatedErrorCodes = <String>{
     'KeyPermanentlyInvalidatedException',
-    'InvalidKeyException',
+    'AEADBadTagException',
+    'BadPaddingException',
     'errSecItemNotFound',
-    'errSecAuthFailed',
+    '-25300',
+    'biometryNotEnrolled',
+    'NotEnrolled',
   };
+
+  static const List<String> _credentialInvalidatedMessageTokens = <String>[
+    'keypermanentlyinvalidatedexception',
+    'aeadbadtagexception',
+    'badpaddingexception',
+    'errsecitemnotfound',
+    'biometrynotenrolled',
+  ];
+
+  static final RegExp _errSecItemNotFoundStatusPattern = RegExp(
+    r'(?:^|[^0-9])-25300(?:[^0-9]|$)',
+  );
 
   static const Set<String> _cancellationErrorCodes = <String>{
     'UserCanceled',
@@ -244,23 +255,27 @@ final class DefaultMobileAuthService implements MobileAuthService {
     return '${_storageKey}_$fileName';
   }
 
+  Future<bool> _probeBiometricAvailability() async {
+    final bool isSupported = await _authenticator.isDeviceSupported();
+    if (!isSupported) {
+      return false;
+    }
+    final bool canCheck = await _authenticator.canCheckBiometrics();
+    if (!canCheck) {
+      return false;
+    }
+    final List<BiometricType> enrolled = await _authenticator
+        .getAvailableBiometrics();
+    return enrolled.isNotEmpty;
+  }
+
   @override
   Future<bool> isBiometricAvailable() async {
     if (!_caps.supportsBiometricUnlock) {
       return false;
     }
     try {
-      final bool isSupported = await _authenticator.isDeviceSupported();
-      if (!isSupported) {
-        return false;
-      }
-      final bool canCheck = await _authenticator.canCheckBiometrics();
-      if (!canCheck) {
-        return false;
-      }
-      final List<BiometricType> enrolled = await _authenticator
-          .getAvailableBiometrics();
-      return enrolled.isNotEmpty;
+      return await _probeBiometricAvailability();
     } on Object catch (error, stackTrace) {
       _logger.log(
         Level.WARNING,
@@ -280,14 +295,24 @@ final class DefaultMobileAuthService implements MobileAuthService {
     try {
       final String scopedKey = _resolvedStorageKey();
       return await _credentialStore.containsKey(key: scopedKey);
-    } on Object catch (error, stackTrace) {
+    } on PlatformException catch (error, stackTrace) {
       _logger.log(
         Level.WARNING,
-        'isBiometricUnlockEnabled failed; clearing stale token',
+        'isBiometricUnlockEnabled failed',
         error,
         stackTrace,
       );
-      await clearStoredCredential();
+      if (_isCredentialInvalidatedError(error)) {
+        await _clearStoredCredentialBestEffort();
+      }
+      return false;
+    } on Object catch (error, stackTrace) {
+      _logger.log(
+        Level.WARNING,
+        'isBiometricUnlockEnabled failed',
+        error,
+        stackTrace,
+      );
       return false;
     }
   }
@@ -341,6 +366,8 @@ final class DefaultMobileAuthService implements MobileAuthService {
       _resolvedStorageKey(),
       _storageKey,
     };
+    Object? firstError;
+    StackTrace? firstStackTrace;
     for (final String key in keysToDelete) {
       try {
         await _credentialStore.delete(key: key);
@@ -351,7 +378,20 @@ final class DefaultMobileAuthService implements MobileAuthService {
           error,
           stackTrace,
         );
+        firstError ??= error;
+        firstStackTrace ??= stackTrace;
       }
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStackTrace!);
+    }
+  }
+
+  Future<void> _clearStoredCredentialBestEffort() async {
+    try {
+      await clearStoredCredential();
+    } on Object {
+      // Already logged by clearStoredCredential.
     }
   }
 
@@ -364,10 +404,11 @@ final class DefaultMobileAuthService implements MobileAuthService {
     }
 
     try {
-      final bool available = await isBiometricAvailable();
+      final bool available = await _probeBiometricAvailability();
       if (!available) {
-        await clearStoredCredential();
-        return const BiometricAuthInvalidated();
+        return const BiometricAuthFailure(
+          'Biometric authentication is currently unavailable',
+        );
       }
 
       final String scopedKey = _resolvedStorageKey();
@@ -389,7 +430,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
         key: scopedKey,
       );
       if (storedPassword == null || storedPassword.isEmpty) {
-        await clearStoredCredential();
+        await _clearStoredCredentialBestEffort();
         return const BiometricAuthInvalidated();
       }
 
@@ -404,8 +445,8 @@ final class DefaultMobileAuthService implements MobileAuthService {
       if (_isCancellationError(error)) {
         return const BiometricAuthCancelled();
       }
-      if (_isInvalidationError(error)) {
-        await clearStoredCredential();
+      if (_isCredentialInvalidatedError(error)) {
+        await _clearStoredCredentialBestEffort();
         return const BiometricAuthInvalidated();
       }
       return BiometricAuthFailure(error.message ?? error.code);
@@ -416,8 +457,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
         error,
         stackTrace,
       );
-      await clearStoredCredential();
-      return const BiometricAuthInvalidated();
+      return BiometricAuthFailure(error.toString());
     }
   }
 
@@ -429,14 +469,25 @@ final class DefaultMobileAuthService implements MobileAuthService {
     return lowerMessage.contains('cancel');
   }
 
-  bool _isInvalidationError(PlatformException error) {
-    if (_invalidationErrorCodes.contains(error.code)) {
+  bool _isCredentialInvalidatedError(PlatformException error) {
+    final String normalizedCode = error.code.trim().toLowerCase();
+    for (final String code in _credentialInvalidatedErrorCodes) {
+      if (normalizedCode == code.toLowerCase()) {
+        return true;
+      }
+    }
+    final String combined =
+        '${error.code} ${error.message ?? ''} ${error.details ?? ''}'
+            .toLowerCase();
+    if (_errSecItemNotFoundStatusPattern.hasMatch(combined)) {
       return true;
     }
-    final String lowerMessage = (error.message ?? '').toLowerCase();
-    return lowerMessage.contains('invalidated') ||
-        lowerMessage.contains('not enrolled') ||
-        lowerMessage.contains('biometric');
+    for (final String token in _credentialInvalidatedMessageTokens) {
+      if (combined.contains(token)) {
+        return true;
+      }
+    }
+    return false;
   }
 }
 

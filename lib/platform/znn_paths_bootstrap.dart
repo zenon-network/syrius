@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
@@ -22,6 +23,9 @@ Future<ZnnPaths> configureAppZnnDataDirectories({
   Future<Directory> Function()? getAppSupportDirectory,
   Directory Function()? getDesktopDefaultDirectory,
   Future<void> Function(String directoryPath)? excludeFromIosBackup,
+  void Function(String directoryPath)? onIosBackupExclusionDegraded,
+  @visibleForTesting MethodChannel? platformChannel,
+  @visibleForTesting bool? isTestBinding,
 }) async {
   if (capabilities.isMobile) {
     final Directory supportDir =
@@ -38,10 +42,21 @@ Future<ZnnPaths> configureAppZnnDataDirectories({
     configureZnnPaths(paths);
     ensureDirectoriesExist();
     if (capabilities.isIOS) {
-      await _excludeRootDirectoryFromBackup(
+      final bool excluded = await _excludeRootDirectoryFromBackup(
         paths.main.path,
         excludeFromIosBackup: excludeFromIosBackup,
+        platformChannel: platformChannel,
+        isTestBinding: isTestBinding,
       );
+      if (!excluded) {
+        final bool inTest = isTestBinding ?? _isFlutterTestBinding();
+        Logger('MobileBootstrap').log(
+          inTest ? Level.FINE : Level.WARNING,
+          'Continuing iOS startup with degraded backup exclusion for '
+          'znn root directory (excluded=false)',
+        );
+        onIosBackupExclusionDegraded?.call(paths.main.path);
+      }
     }
     return paths;
   }
@@ -88,12 +103,15 @@ Future<Directory> resolveHydratedStorageDirectory({
 /// Encodes [walletPath] for persistent storage.
 ///
 /// On mobile (especially iOS, where the sandbox container UUID changes across
-/// app updates and reinstalls), only the wallet filename is persisted so
-/// startup resolves it dynamically against the active
-/// [znnDefaultWalletDirectory]. On desktop, the full path is preserved.
+/// app updates and reinstalls), wallets located directly inside
+/// [walletDirectory] (defaulting to [znnDefaultWalletDirectory]) are collapsed
+/// to their filename so startup resolves them dynamically against the active
+/// wallet directory. Wallets outside [walletDirectory] (and all desktop paths)
+/// preserve their full path.
 String encodePersistedWalletPath(
   String walletPath, {
   required PlatformCapabilities capabilities,
+  Directory? walletDirectory,
 }) {
   if (!capabilities.isMobile) {
     return walletPath;
@@ -102,17 +120,26 @@ String encodePersistedWalletPath(
   if (trimmed.isEmpty) {
     return trimmed;
   }
-  return path.basename(trimmed);
+  if (!path.isAbsolute(trimmed)) {
+    return path.dirname(trimmed) == '.' ? path.basename(trimmed) : trimmed;
+  }
+  final String normalizedWalletDir = path.normalize(
+    (walletDirectory ?? znnDefaultWalletDirectory).path,
+  );
+  final String normalizedParent = path.normalize(path.dirname(trimmed));
+  if (normalizedParent == normalizedWalletDir) {
+    return path.basename(trimmed);
+  }
+  return trimmed;
 }
 
 /// Resolves a previously persisted [storedPath] against the active
 /// [walletDirectory].
 ///
-/// On mobile, relative filenames are joined onto [walletDirectory]. Legacy
-/// absolute paths (for example from a prior iOS container UUID) prefer the
-/// matching filename inside [walletDirectory] if it exists, falling back to
-/// [storedPath] if it still exists on disk, or otherwise returning the
-/// current container's expected path.
+/// On mobile, relative filenames are joined onto [walletDirectory]. Absolute
+/// paths that still exist on disk are preserved (supporting external wallets
+/// outside [walletDirectory]); legacy absolute paths whose container UUID
+/// changed fall back to the matching filename inside [walletDirectory].
 String resolvePersistedWalletPath(
   String storedPath, {
   required Directory walletDirectory,
@@ -136,30 +163,66 @@ String resolvePersistedWalletPath(
   }
   final bool Function(String) exists =
       fileExists ?? (String candidate) => File(candidate).existsSync();
-  if (exists(inCurrentWalletDir)) {
-    return inCurrentWalletDir;
-  }
   if (exists(trimmed)) {
     return trimmed;
+  }
+  if (exists(inCurrentWalletDir)) {
+    return inCurrentWalletDir;
   }
   return inCurrentWalletDir;
 }
 
-Future<void> _excludeRootDirectoryFromBackup(
+bool _isFlutterTestBinding() {
+  if (Platform.environment.containsKey('FLUTTER_TEST')) {
+    return true;
+  }
+  try {
+    return ServicesBinding.instance.runtimeType.toString().contains('Test');
+  } on Object {
+    return false;
+  }
+}
+
+/// Excludes [rootDirectoryPath] from iOS iCloud/iTunes backups via the native
+/// platform channel. Exposed for unit tests.
+@visibleForTesting
+Future<bool> excludeRootDirectoryFromBackupForTesting(
   String rootDirectoryPath, {
   Future<void> Function(String directoryPath)? excludeFromIosBackup,
+  MethodChannel? platformChannel,
+  bool? isTestBinding,
+}) => _excludeRootDirectoryFromBackup(
+  rootDirectoryPath,
+  excludeFromIosBackup: excludeFromIosBackup,
+  platformChannel: platformChannel,
+  isTestBinding: isTestBinding,
+);
+
+Future<bool> _excludeRootDirectoryFromBackup(
+  String rootDirectoryPath, {
+  Future<void> Function(String directoryPath)? excludeFromIosBackup,
+  MethodChannel? platformChannel,
+  bool? isTestBinding,
 }) async {
   try {
     if (excludeFromIosBackup != null) {
       await excludeFromIosBackup(rootDirectoryPath);
-      return;
+      return true;
     }
-    await _mobilePlatformChannel.invokeMethod<void>(
+    await (platformChannel ?? _mobilePlatformChannel).invokeMethod<void>(
       'excludeFromBackup',
       <String, Object>{'path': rootDirectoryPath},
     );
-  } on MissingPluginException {
-    // Expected in unit/widget tests without a native iOS channel handler.
+    return true;
+  } on MissingPluginException catch (error, stackTrace) {
+    final bool inTest = isTestBinding ?? _isFlutterTestBinding();
+    Logger('MobileBootstrap').log(
+      inTest ? Level.FINE : Level.WARNING,
+      'Native iOS backup exclusion channel unavailable for znn root directory',
+      error,
+      stackTrace,
+    );
+    return false;
   } on Object catch (error, stackTrace) {
     Logger('MobileBootstrap').log(
       Level.WARNING,
@@ -167,5 +230,6 @@ Future<void> _excludeRootDirectoryFromBackup(
       error,
       stackTrace,
     );
+    return false;
   }
 }

@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
+import 'dart:ui' show Rect;
 
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
@@ -33,6 +35,7 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
     Future<ShareResult> Function({
       required String filePath,
       required String suggestedName,
+      Rect? sharePositionOrigin,
     })?
     shareKeyStore,
     Future<Directory> Function()? getTempDirectory,
@@ -49,6 +52,9 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
     on<ExportWalletRequested>(_onRequested);
   }
 
+  static int _exportNonceCounter = 0;
+  static final Random _nonceRandom = Random.secure();
+
   final PlatformCapabilities _capabilities;
   final Future<String?> Function({required String suggestedName}) _pickSavePath;
   final Future<void> Function({
@@ -60,6 +66,7 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
   final Future<ShareResult> Function({
     required String filePath,
     required String suggestedName,
+    Rect? sharePositionOrigin,
   })
   _shareKeyStore;
   final Future<Directory> Function() _getTempDirectory;
@@ -104,17 +111,15 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
   static Future<ShareResult> _defaultShareKeyStore({
     required String filePath,
     required String suggestedName,
+    Rect? sharePositionOrigin,
   }) async {
     return await SharePlus.instance.share(
       ShareParams(
         files: <XFile>[
-          XFile(
-            filePath,
-            mimeType: 'application/json',
-            name: suggestedName,
-          ),
+          XFile(filePath, mimeType: 'application/json', name: suggestedName),
         ],
         subject: suggestedName,
+        sharePositionOrigin: sharePositionOrigin,
       ),
     );
   }
@@ -188,24 +193,26 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
     final Directory exportDir = Directory(
       path.join(tempRoot.path, 'syrius_export'),
     );
-    // Clean up any leftover temporary backup files from prior interrupted
-    // exports (for example on Android if the app was terminated mid-share).
-    _cleanupDirectoryFiles(exportDir);
     if (!exportDir.existsSync()) {
       exportDir.createSync(recursive: true);
     }
-    final String tempPath = path.join(exportDir.path, suggestedName);
+    final String tempFileName = _buildUniqueTempFileName(suggestedName);
+    final File tempFile = File(path.join(exportDir.path, tempFileName));
+    final Rect? shareOrigin =
+        event.sharePositionOrigin ??
+        (_capabilities.isIOS ? const Rect.fromLTWH(0, 0, 1, 1) : null);
 
     try {
       await _saveKeyStore(
         seed: event.seed,
         password: event.password,
-        filePath: tempPath,
+        filePath: tempFile.path,
       );
 
       final ShareResult shareResult = await _shareKeyStore(
-        filePath: tempPath,
+        filePath: tempFile.path,
         suggestedName: suggestedName,
+        sharePositionOrigin: shareOrigin,
       );
       switch (shareResult.status) {
         case ShareResultStatus.dismissed:
@@ -237,32 +244,36 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
         ),
       );
     } finally {
-      _cleanupDirectoryFiles(exportDir, removeEmptyDirectory: true);
+      _cleanupTempFile(tempFile, exportDir: exportDir);
     }
   }
 
-  static void _cleanupDirectoryFiles(
-    Directory directory, {
-    bool removeEmptyDirectory = false,
-  }) {
-    if (!directory.existsSync()) {
-      return;
-    }
+  String _buildUniqueTempFileName(String suggestedName) {
+    final String baseName = path.basenameWithoutExtension(suggestedName);
+    final String extension = path.extension(suggestedName);
+    final int timestampMicros = _now().microsecondsSinceEpoch;
+    final int counter = _exportNonceCounter++;
+    final String randomHex = _nonceRandom
+        .nextInt(1 << 32)
+        .toRadixString(16)
+        .padLeft(8, '0');
+    return '$baseName-$timestampMicros-$counter-$randomHex$extension';
+  }
+
+  static void _cleanupTempFile(File tempFile, {required Directory exportDir}) {
     try {
-      for (final FileSystemEntity entity in directory.listSync()) {
-        if (entity is File) {
-          try {
-            entity.deleteSync();
-          } on Object {
-            // Best-effort cleanup of temporary exported keystore file.
-          }
-        }
-      }
-      if (removeEmptyDirectory && directory.listSync().isEmpty) {
-        directory.deleteSync();
+      if (tempFile.existsSync()) {
+        tempFile.deleteSync();
       }
     } on Object {
-      // Best-effort cleanup of temporary export directory.
+      // Best-effort cleanup of this export's temporary keystore file.
+    }
+    try {
+      if (exportDir.existsSync() && exportDir.listSync().isEmpty) {
+        exportDir.deleteSync();
+      }
+    } on Object {
+      // Best-effort removal of empty temporary export directory.
     }
   }
 

@@ -60,6 +60,7 @@ class MobilePrivacyScreenService {
   final ValueNotifier<bool> _resumeEvaluationPending = ValueNotifier<bool>(
     false,
   );
+  int _resumeHoldCount = 0;
 
   PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
 
@@ -95,18 +96,28 @@ class MobilePrivacyScreenService {
     }
   }
 
-  /// Holds the privacy curtain across `AppLifecycleState.resumed` until
-  /// [completeResumeEvaluation] is called.
+  /// Holds the privacy curtain across `AppLifecycleState.resumed` until a
+  /// matching [completeResumeEvaluation] call releases every active hold.
   void markResumeEvaluationPending() {
-    if (_caps.isMobile && !_resumeEvaluationPending.value) {
+    if (!_caps.isMobile) {
+      return;
+    }
+    _resumeHoldCount += 1;
+    if (!_resumeEvaluationPending.value) {
       _resumeEvaluationPending.value = true;
     }
   }
 
-  /// Releases the privacy curtain hold once resume auto-lock evaluation (and
+  /// Releases one privacy curtain hold once resume auto-lock evaluation (and
   /// any resulting transition to the lock screen) has finished.
+  ///
+  /// When multiple holds overlap, the curtain stays visible until every hold
+  /// has completed.
   void completeResumeEvaluation() {
-    if (_resumeEvaluationPending.value) {
+    if (_resumeHoldCount > 0) {
+      _resumeHoldCount -= 1;
+    }
+    if (_resumeHoldCount == 0 && _resumeEvaluationPending.value) {
       _resumeEvaluationPending.value = false;
     }
   }
@@ -125,15 +136,26 @@ class MobilePrivacyScreenService {
   }
 
   /// Applies the persisted privacy screen preference to the host OS.
-  Future<void> applyPersistedSetting() => _apply(isEnabled);
+  ///
+  /// Returns `true` on desktop/non-mobile or when the native flag succeeded,
+  /// and `false` if the native call failed on mobile.
+  Future<bool> applyPersistedSetting() => _apply(isEnabled);
 
-  /// Updates and applies the privacy screen preference.
-  Future<void> setEnabled({required bool enabled}) async {
+  /// Applies the native privacy screen flag first and persists the preference
+  /// only when the native call succeeds.
+  ///
+  /// Returns `true` if applied (and persisted when prefs are available), or
+  /// `false` if applying the native flag failed on mobile.
+  Future<bool> setEnabled({required bool enabled}) async {
+    final bool applied = await _apply(enabled);
+    if (!applied) {
+      return false;
+    }
     final SharedPrefsService? prefs = _prefs;
     if (prefs != null) {
       await prefs.put(kMobilePrivacyScreenEnabledKey, enabled);
     }
-    await _apply(enabled);
+    return true;
   }
 
   /// Enables or disables native capture protection while sensitive screens
@@ -142,23 +164,33 @@ class MobilePrivacyScreenService {
   /// On iOS this engages the `UITextField(isSecureTextEntry: true)` secure
   /// canvas blanking and screenshot observation; on Android this cooperates
   /// with `setPrivacyScreenEnabled` to maintain `FLAG_SECURE`.
-  Future<void> setSecureCaptureProtection({required bool enabled}) async {
+  ///
+  /// Returns `true` when applied (or on desktop/non-mobile) and `false` when
+  /// the native channel call fails on mobile.
+  Future<bool> setSecureCaptureProtection({required bool enabled}) async {
     if (!_caps.isMobile) {
-      return;
+      return true;
     }
     try {
       final Future<void> Function({required bool enabled})? handler =
           _applySecureCaptureProtection;
       if (handler != null) {
         await handler(enabled: enabled);
-        return;
+        return true;
       }
       await _effectiveChannel.invokeMethod<void>(
         'setSecureCaptureProtection',
         <String, Object>{'enabled': enabled},
       );
-    } on MissingPluginException {
-      // Expected in unit/widget tests without a native mobile channel handler.
+      return true;
+    } on MissingPluginException catch (error, stackTrace) {
+      Logger('MobilePrivacyScreenService').log(
+        Level.WARNING,
+        'Native secure capture protection channel unavailable',
+        error,
+        stackTrace,
+      );
+      return false;
     } on Object catch (error, stackTrace) {
       Logger('MobilePrivacyScreenService').log(
         Level.WARNING,
@@ -166,16 +198,27 @@ class MobilePrivacyScreenService {
         error,
         stackTrace,
       );
+      return false;
     }
   }
 
   /// Copies sensitive [text] to the clipboard with OS privacy protections
-  /// (`localOnly` + expiration TTL on iOS, `EXTRA_IS_SENSITIVE` on Android 13+)
-  /// and falls back to [Clipboard.setData] on non-mobile platforms or when the
-  /// native channel is unavailable.
-  Future<void> copySensitiveToClipboard({
+  /// (`localOnly` + expiration TTL on iOS, `EXTRA_IS_SENSITIVE` on Android
+  /// 13+).
+  ///
+  /// On mobile, returns `true` when copied via the protected native channel
+  /// (or an injected handler), and `false` when the native channel fails. When
+  /// the native channel fails on mobile, this does NOT fall back to
+  /// unprotected [Clipboard.setData] unless [allowUnprotectedFallback] is
+  /// explicitly `true` (in which case it writes via [Clipboard.setData] and
+  /// still returns `false` to signal that OS clipboard protection was not
+  /// applied).
+  ///
+  /// On non-mobile platforms, uses [Clipboard.setData] and returns `true`.
+  Future<bool> copySensitiveToClipboard({
     required String text,
     int ttlSeconds = 120,
+    bool allowUnprotectedFallback = false,
   }) async {
     final Future<void> Function({
       required String text,
@@ -183,8 +226,18 @@ class MobilePrivacyScreenService {
     })?
     handler = _copySensitiveToClipboardHandler;
     if (handler != null) {
-      await handler(text: text, ttlSeconds: ttlSeconds);
-      return;
+      try {
+        await handler(text: text, ttlSeconds: ttlSeconds);
+        return true;
+      } on Object catch (error, stackTrace) {
+        Logger('MobilePrivacyScreenService').log(
+          Level.WARNING,
+          'Failed to copy sensitive text via custom handler',
+          error,
+          stackTrace,
+        );
+        return false;
+      }
     }
     if (_caps.isMobile) {
       try {
@@ -192,20 +245,30 @@ class MobilePrivacyScreenService {
           'copySensitiveToClipboard',
           <String, Object>{'text': text, 'ttlSeconds': ttlSeconds},
         );
-        return;
-      } on MissingPluginException {
-        // Fall through to standard Flutter clipboard below.
+        return true;
+      } on MissingPluginException catch (error, stackTrace) {
+        Logger('MobilePrivacyScreenService').log(
+          Level.WARNING,
+          'Native sensitive clipboard channel unavailable',
+          error,
+          stackTrace,
+        );
       } on Object catch (error, stackTrace) {
         Logger('MobilePrivacyScreenService').log(
           Level.WARNING,
-          'Failed to copy sensitive text via native channel; '
-          'falling back to standard clipboard',
+          'Failed to copy sensitive text via native channel',
           error,
           stackTrace,
         );
       }
+      if (!allowUnprotectedFallback) {
+        return false;
+      }
+      await Clipboard.setData(ClipboardData(text: text));
+      return false;
     }
     await Clipboard.setData(ClipboardData(text: text));
+    return true;
   }
 
   void _onScreenshotStreamListen() {
@@ -247,21 +310,28 @@ class MobilePrivacyScreenService {
     _platformScreenshotSub = null;
   }
 
-  Future<void> _apply(bool enabled) async {
+  Future<bool> _apply(bool enabled) async {
     if (!_caps.isMobile) {
-      return;
+      return true;
     }
     try {
       if (_applyNativeFlag != null) {
         await _applyNativeFlag(enabled: enabled);
-        return;
+        return true;
       }
       await _effectiveChannel.invokeMethod<void>(
         'setPrivacyScreenEnabled',
         <String, Object>{'enabled': enabled},
       );
-    } on MissingPluginException {
-      // Expected in unit/widget tests without a native mobile channel handler.
+      return true;
+    } on MissingPluginException catch (error, stackTrace) {
+      Logger('MobilePrivacyScreenService').log(
+        Level.WARNING,
+        'Native privacy screen channel unavailable',
+        error,
+        stackTrace,
+      );
+      return false;
     } on Object catch (error, stackTrace) {
       Logger('MobilePrivacyScreenService').log(
         Level.WARNING,
@@ -269,6 +339,7 @@ class MobilePrivacyScreenService {
         error,
         stackTrace,
       );
+      return false;
     }
   }
 }

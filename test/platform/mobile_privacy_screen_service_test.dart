@@ -33,14 +33,23 @@ void main() {
             MobilePrivacyScreenService(
               capabilities: const RuntimePlatformCapabilities.ios(),
             );
-        await iosService.setSecureCaptureProtection(enabled: true);
-        await iosService.setSecureCaptureProtection(enabled: false);
+        expect(
+          await iosService.setSecureCaptureProtection(enabled: true),
+          isTrue,
+        );
+        expect(
+          await iosService.setSecureCaptureProtection(enabled: false),
+          isTrue,
+        );
 
         final MobilePrivacyScreenService androidService =
             MobilePrivacyScreenService(
               capabilities: const RuntimePlatformCapabilities.android(),
             );
-        await androidService.setSecureCaptureProtection(enabled: true);
+        expect(
+          await androidService.setSecureCaptureProtection(enabled: true),
+          isTrue,
+        );
 
         expect(calls, hasLength(3));
         expect(calls[0].method, 'setSecureCaptureProtection');
@@ -83,28 +92,44 @@ void main() {
         final MobilePrivacyScreenService service = MobilePrivacyScreenService(
           capabilities: caps,
         );
-        await service.setSecureCaptureProtection(enabled: true);
-        await service.setSecureCaptureProtection(enabled: false);
+        expect(await service.setSecureCaptureProtection(enabled: true), isTrue);
+        expect(
+          await service.setSecureCaptureProtection(enabled: false),
+          isTrue,
+        );
       }
 
       expect(calls, isEmpty);
     });
 
-    test('swallows MissingPluginException cleanly', () async {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(platformChannel, (MethodCall call) async {
-            throw MissingPluginException('not registered');
-          });
+    test(
+      'returns false cleanly on MissingPluginException and PlatformException',
+      () async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(platformChannel, (MethodCall call) async {
+              throw MissingPluginException('not registered');
+            });
 
-      final MobilePrivacyScreenService service = MobilePrivacyScreenService(
-        capabilities: const RuntimePlatformCapabilities.ios(),
-      );
+        final MobilePrivacyScreenService service = MobilePrivacyScreenService(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+        );
 
-      await expectLater(
-        service.setSecureCaptureProtection(enabled: true),
-        completes,
-      );
-    });
+        await expectLater(
+          service.setSecureCaptureProtection(enabled: true),
+          completion(isFalse),
+        );
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(platformChannel, (MethodCall call) async {
+              throw PlatformException(code: 'ERR', message: 'channel failed');
+            });
+
+        expect(
+          await service.setSecureCaptureProtection(enabled: true),
+          isFalse,
+        );
+      },
+    );
   });
 
   group('MobilePrivacyScreenService onScreenshotDetected', () {
@@ -208,10 +233,16 @@ void main() {
           capabilities: const RuntimePlatformCapabilities.ios(),
         );
 
-        await service.copySensitiveToClipboard(text: 'secret-value');
-        await service.copySensitiveToClipboard(
-          text: 'short-ttl',
-          ttlSeconds: 30,
+        expect(
+          await service.copySensitiveToClipboard(text: 'secret-value'),
+          isTrue,
+        );
+        expect(
+          await service.copySensitiveToClipboard(
+            text: 'short-ttl',
+            ttlSeconds: 30,
+          ),
+          isTrue,
         );
 
         expect(nativeCalls, hasLength(2));
@@ -249,7 +280,10 @@ void main() {
         capabilities: const RuntimePlatformCapabilities.windows(),
       );
 
-      await service.copySensitiveToClipboard(text: 'desktop-secret');
+      expect(
+        await service.copySensitiveToClipboard(text: 'desktop-secret'),
+        isTrue,
+      );
 
       expect(nativeCalls, isEmpty);
       expect(clipboardCalls, hasLength(1));
@@ -260,8 +294,8 @@ void main() {
     });
 
     test(
-      'falls back to Clipboard.setData on mobile when MissingPluginException '
-      'occurs',
+      'returns false without unprotected Clipboard.setData fallback on mobile '
+      'by default when native channel fails',
       () async {
         final List<MethodCall> clipboardCalls = <MethodCall>[];
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -280,15 +314,46 @@ void main() {
           capabilities: const RuntimePlatformCapabilities.android(),
         );
 
-        await service.copySensitiveToClipboard(text: 'fallback-secret');
+        final bool copied = await service.copySensitiveToClipboard(
+          text: 'do-not-leak-secret',
+        );
 
-        expect(clipboardCalls, hasLength(1));
-        expect(clipboardCalls.first.method, 'Clipboard.setData');
-        expect(clipboardCalls.first.arguments, <String, Object>{
-          'text': 'fallback-secret',
-        });
+        expect(copied, isFalse);
+        expect(clipboardCalls, isEmpty);
       },
     );
+
+    test('falls back to Clipboard.setData on mobile only when '
+        'allowUnprotectedFallback is explicitly true', () async {
+      final List<MethodCall> clipboardCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(platformChannel, (MethodCall call) async {
+            throw MissingPluginException('missing');
+          });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (
+            MethodCall call,
+          ) async {
+            clipboardCalls.add(call);
+            return null;
+          });
+
+      final MobilePrivacyScreenService service = MobilePrivacyScreenService(
+        capabilities: const RuntimePlatformCapabilities.android(),
+      );
+
+      final bool protectedCopy = await service.copySensitiveToClipboard(
+        text: 'fallback-secret',
+        allowUnprotectedFallback: true,
+      );
+
+      expect(protectedCopy, isFalse);
+      expect(clipboardCalls, hasLength(1));
+      expect(clipboardCalls.first.method, 'Clipboard.setData');
+      expect(clipboardCalls.first.arguments, <String, Object>{
+        'text': 'fallback-secret',
+      });
+    });
 
     test('supports injectable copySensitiveToClipboardHandler', () async {
       String? capturedText;
@@ -302,9 +367,12 @@ void main() {
             },
       );
 
-      await service.copySensitiveToClipboard(
-        text: 'injected-secret',
-        ttlSeconds: 45,
+      expect(
+        await service.copySensitiveToClipboard(
+          text: 'injected-secret',
+          ttlSeconds: 45,
+        ),
+        isTrue,
       );
 
       expect(capturedText, 'injected-secret');

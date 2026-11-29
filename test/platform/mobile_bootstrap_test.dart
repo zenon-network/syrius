@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart'
     show pruneSyriusLogDirectory, redactSensitiveLogText;
@@ -58,28 +61,25 @@ void main() {
       },
     );
 
-    test(
-      'configures iOS paths inside app support and excludes znn root from '
-      'backup',
-      () async {
-        final List<String> excludedPaths = <String>[];
+    test('configures iOS paths inside app support and excludes znn root from '
+        'backup', () async {
+      final List<String> excludedPaths = <String>[];
 
-        final ZnnPaths paths = await configureAppZnnDataDirectories(
-          capabilities: const RuntimePlatformCapabilities.ios(),
-          customDirectoryName: '',
-          getAppSupportDirectory: () async => tempRoot,
-          getDesktopDefaultDirectory: () => throw StateError(
-            'Desktop default path getter must not be invoked on mobile',
-          ),
-          excludeFromIosBackup: (String dirPath) async {
-            excludedPaths.add(dirPath);
-          },
-        );
+      final ZnnPaths paths = await configureAppZnnDataDirectories(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        customDirectoryName: '',
+        getAppSupportDirectory: () async => tempRoot,
+        getDesktopDefaultDirectory: () => throw StateError(
+          'Desktop default path getter must not be invoked on mobile',
+        ),
+        excludeFromIosBackup: (String dirPath) async {
+          excludedPaths.add(dirPath);
+        },
+      );
 
-        expect(paths.wallet.existsSync(), isTrue);
-        expect(excludedPaths, <String>[paths.main.path]);
-      },
-    );
+      expect(paths.wallet.existsSync(), isTrue);
+      expect(excludedPaths, <String>[paths.main.path]);
+    });
 
     test(
       'uses persistent cache directory for HydratedBloc on mobile',
@@ -134,57 +134,205 @@ void main() {
       },
     );
 
-    test(
-      'persists filename on mobile and migrates legacy iOS container UUID '
-      'paths',
-      () {
-        final Directory newContainerWalletDir = Directory(
-          path.join(tempRoot.path, 'NEW-UUID', 'znn', 'wallet'),
-        )..createSync(recursive: true);
-        final File migratedFile = File(
-          path.join(newContainerWalletDir.path, 'main_wallet'),
-        )..writeAsStringSync('{}');
-        const String legacyIosPath =
-            '/var/mobile/Containers/Data/Application/OLD-UUID/'
-            'Library/Application Support/znn/wallet/main_wallet';
+    test('collapses wallet filename only inside znnDefaultWalletDirectory and '
+        'preserves full paths outside it while migrating legacy iOS container '
+        'UUID paths', () {
+      final Directory newContainerWalletDir = Directory(
+        path.join(tempRoot.path, 'NEW-UUID', 'znn', 'wallet'),
+      )..createSync(recursive: true);
+      final File migratedFile = File(
+        path.join(newContainerWalletDir.path, 'main_wallet'),
+      )..writeAsStringSync('{}');
+      final Directory externalDir = Directory(
+        path.join(tempRoot.path, 'external_storage'),
+      )..createSync(recursive: true);
+      final File externalWalletFile = File(
+        path.join(externalDir.path, 'main_wallet'),
+      )..writeAsStringSync('{}');
+      const String legacyIosPath =
+          '/var/mobile/Containers/Data/Application/OLD-UUID/'
+          'Library/Application Support/znn/wallet/main_wallet';
 
-        expect(
-          encodePersistedWalletPath(
-            legacyIosPath,
-            capabilities: const RuntimePlatformCapabilities.ios(),
+      configureZnnPaths(
+        ZnnPaths(
+          main: Directory(path.join(tempRoot.path, 'NEW-UUID', 'znn')),
+          wallet: newContainerWalletDir,
+          cache: Directory(
+            path.join(tempRoot.path, 'NEW-UUID', 'znn', 'syrius'),
           ),
-          'main_wallet',
-        );
-        expect(
-          encodePersistedWalletPath(
-            '/Users/alice/Library/znn/wallet/main_wallet',
-            capabilities: const RuntimePlatformCapabilities.macOS(),
-          ),
+        ),
+      );
+
+      // Wallet inside znnDefaultWalletDirectory collapses to filename.
+      expect(
+        encodePersistedWalletPath(
+          migratedFile.path,
+          capabilities: const RuntimePlatformCapabilities.ios(),
+        ),
+        'main_wallet',
+      );
+      // Normalized parent matching handles redundant dot segments.
+      expect(
+        encodePersistedWalletPath(
+          path.join(newContainerWalletDir.path, '.', 'main_wallet'),
+          capabilities: const RuntimePlatformCapabilities.android(),
+        ),
+        'main_wallet',
+      );
+      // Wallet outside znnDefaultWalletDirectory preserves its full path.
+      expect(
+        encodePersistedWalletPath(
+          externalWalletFile.path,
+          capabilities: const RuntimePlatformCapabilities.ios(),
+        ),
+        externalWalletFile.path,
+      );
+      expect(
+        encodePersistedWalletPath(
+          legacyIosPath,
+          capabilities: const RuntimePlatformCapabilities.ios(),
+        ),
+        legacyIosPath,
+      );
+      expect(
+        encodePersistedWalletPath(
           '/Users/alice/Library/znn/wallet/main_wallet',
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+        ),
+        '/Users/alice/Library/znn/wallet/main_wallet',
+      );
+
+      // Relative filename resolves to current container wallet directory.
+      expect(
+        resolvePersistedWalletPath(
+          'main_wallet',
+          walletDirectory: newContainerWalletDir,
+          capabilities: const RuntimePlatformCapabilities.ios(),
+        ),
+        migratedFile.path,
+      );
+
+      // Existing external wallet outside znnDefaultWalletDirectory keeps its
+      // full path even when a same-named wallet exists inside walletDirectory.
+      expect(
+        resolvePersistedWalletPath(
+          externalWalletFile.path,
+          walletDirectory: newContainerWalletDir,
+          capabilities: const RuntimePlatformCapabilities.ios(),
+        ),
+        externalWalletFile.path,
+      );
+
+      // Legacy absolute path with stale iOS container UUID (missing on disk)
+      // migrates to the matching filename inside the active container wallet
+      // directory.
+      expect(
+        resolvePersistedWalletPath(
+          legacyIosPath,
+          walletDirectory: newContainerWalletDir,
+          capabilities: const RuntimePlatformCapabilities.ios(),
+        ),
+        migratedFile.path,
+      );
+    });
+
+    test(
+      'returns false and logs MissingPluginException at WARNING outside '
+      'Flutter test bindings while surfacing degraded iOS backup exclusion',
+      () async {
+        final List<LogRecord> logs = <LogRecord>[];
+        final StreamSubscription<LogRecord> logSub = Logger(
+          'MobileBootstrap',
+        ).onRecord.listen(logs.add);
+        addTearDown(logSub.cancel);
+
+        final bool excluded = await excludeRootDirectoryFromBackupForTesting(
+          path.join(tempRoot.path, 'znn'),
+          excludeFromIosBackup: (_) async =>
+              throw MissingPluginException('channel missing'),
+          isTestBinding: false,
+        );
+        expect(excluded, isFalse);
+        expect(
+          logs.any(
+            (LogRecord r) =>
+                r.level == Level.WARNING && r.error is MissingPluginException,
+          ),
+          isTrue,
         );
 
-        // Relative filename resolves to current container wallet directory.
-        expect(
-          resolvePersistedWalletPath(
-            'main_wallet',
-            walletDirectory: newContainerWalletDir,
-            capabilities: const RuntimePlatformCapabilities.ios(),
-          ),
-          migratedFile.path,
+        logs.clear();
+        final List<String> degradedDirs = <String>[];
+        final ZnnPaths configured = await configureAppZnnDataDirectories(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          customDirectoryName: '',
+          getAppSupportDirectory: () async => tempRoot,
+          excludeFromIosBackup: (_) async =>
+              throw MissingPluginException('channel missing'),
+          onIosBackupExclusionDegraded: degradedDirs.add,
+          isTestBinding: false,
         );
-
-        // Legacy absolute path with stale iOS container UUID migrates to the
-        // matching filename inside the active container wallet directory.
+        expect(degradedDirs, <String>[configured.main.path]);
         expect(
-          resolvePersistedWalletPath(
-            legacyIosPath,
-            walletDirectory: newContainerWalletDir,
-            capabilities: const RuntimePlatformCapabilities.ios(),
+          logs.any(
+            (LogRecord r) =>
+                r.level == Level.WARNING &&
+                r.message.contains('degraded backup exclusion'),
           ),
-          migratedFile.path,
+          isTrue,
         );
       },
     );
+
+    test('Android build.gradle.kts applies Kotlin plugin and AppCompat themes '
+        'for local_auth compatibility', () {
+      final String gradleSource = File(
+        'android/app/build.gradle.kts',
+      ).readAsStringSync();
+      final int kotlinIndex = gradleSource.indexOf(
+        'id("org.jetbrains.kotlin.android")',
+      );
+      final int flutterIndex = gradleSource.indexOf(
+        'id("dev.flutter.flutter-gradle-plugin")',
+      );
+      expect(kotlinIndex, greaterThanOrEqualTo(0));
+      expect(flutterIndex, greaterThan(kotlinIndex));
+      expect(gradleSource, contains('androidx.appcompat:appcompat:'));
+
+      final String lightStyles = File(
+        'android/app/src/main/res/values/styles.xml',
+      ).readAsStringSync();
+      expect(
+        lightStyles,
+        contains(
+          '<style name="LaunchTheme" '
+          'parent="Theme.AppCompat.Light.NoActionBar">',
+        ),
+      );
+      expect(
+        lightStyles,
+        contains(
+          '<style name="NormalTheme" '
+          'parent="Theme.AppCompat.Light.NoActionBar">',
+        ),
+      );
+
+      final String nightStyles = File(
+        'android/app/src/main/res/values-night/styles.xml',
+      ).readAsStringSync();
+      expect(
+        nightStyles,
+        contains(
+          '<style name="LaunchTheme" parent="Theme.AppCompat.NoActionBar">',
+        ),
+      );
+      expect(
+        nightStyles,
+        contains(
+          '<style name="NormalTheme" parent="Theme.AppCompat.NoActionBar">',
+        ),
+      );
+    });
 
     test(
       'SplashBloc routes to accessWallet on mobile when persisted wallet file '
