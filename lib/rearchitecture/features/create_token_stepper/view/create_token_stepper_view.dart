@@ -133,8 +133,31 @@ class _CreateTokenStepperViewState extends State<CreateTokenStepperView> {
                         ),
                         child: ValueListenableBuilder<NewTokenData>(
                           valueListenable: _tokenData,
-                          builder: (_, _, _) =>
-                              _buildActiveStep(currentStep, accountInfo),
+                          builder: (_, _, _) => AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 220),
+                            transitionBuilder:
+                                (Widget child, Animation<double> anim) {
+                                  return FadeTransition(
+                                    opacity: anim,
+                                    child: SlideTransition(
+                                      position: Tween<Offset>(
+                                        begin: const Offset(0.03, 0),
+                                        end: Offset.zero,
+                                      ).animate(
+                                        CurvedAnimation(
+                                          parent: anim,
+                                          curve: Curves.easeOutCubic,
+                                        ),
+                                      ),
+                                      child: child,
+                                    ),
+                                  );
+                                },
+                            child: KeyedSubtree(
+                              key: ValueKey<_Step>(currentStep),
+                              child: _buildActiveStep(currentStep, accountInfo),
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -150,89 +173,66 @@ class _CreateTokenStepperViewState extends State<CreateTokenStepperView> {
               );
             }
 
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Container(
-                  width: 260,
-                  decoration: BoxDecoration(
-                    border: Border(right: BorderSide(color: tokens.border)),
-                  ),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(22),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        SyriusVerticalStepRail(
-                          steps: steps,
-                          currentStep: stepIndex,
+            return SyriusSplitStepperScaffold(
+              steps: steps,
+              currentStep: stepIndex,
+              summaryRows: <Widget>[
+                SyriusKeyValueRow(
+                  label: context.l10n.fee,
+                  labelWidth: 54,
+                  value: Text.rich(
+                    TextSpan(
+                      children: <InlineSpan>[
+                        TextSpan(
+                          text: '1 ${kZnnCoin.symbol} ',
+                          style: tokens.monoStyle(
+                            fontSize: 12.5,
+                            color: tokens.textPrimary,
+                          ),
                         ),
-                        const SizedBox(height: 20),
-                        Divider(height: 1, color: tokens.border),
-                        const SizedBox(height: 16),
-                        Row(
-                          children: <Widget>[
-                            SizedBox(
-                              width: 54,
-                              child: Text(
-                                context.l10n.fee.toUpperCase(),
-                                style: tokens.microLabelStyle(),
-                              ),
-                            ),
-                            Expanded(
-                              child: Text.rich(
-                                TextSpan(
-                                  children: <InlineSpan>[
-                                    TextSpan(
-                                      text: '1 ${kZnnCoin.symbol} ',
-                                      style: tokens.monoStyle(
-                                        fontSize: 12.5,
-                                        color: tokens.textPrimary,
-                                      ),
-                                    ),
-                                    TextSpan(
-                                      text: context.l10n.burned,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: tokens.textMuted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
+                        TextSpan(
+                          text: context.l10n.burned,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.textMuted,
+                          ),
                         ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: <Widget>[
-                            SizedBox(
-                              width: 54,
-                              child: Text(
-                                context.l10n.have.toUpperCase(),
-                                style: tokens.microLabelStyle(),
-                              ),
-                            ),
-                            Expanded(
-                              child: Text(
-                                haveValue,
-                                style: tokens.monoStyle(
-                                  fontSize: 12.5,
-                                  color: tokens.textPrimary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        _buildTokenPreviewCard(context, tokens),
                       ],
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                SyriusKeyValueRow(
+                  label: context.l10n.have,
+                  labelWidth: 54,
+                  value: Text(
+                    haveValue,
+                    style: tokens.monoStyle(
+                      fontSize: 12.5,
+                      color: tokens.textPrimary,
                     ),
                   ),
                 ),
-                Expanded(child: stepPane),
               ],
+              railFooter: _buildTokenPreviewCard(context, tokens),
+              contentPadding: const EdgeInsets.all(28),
+              stepContent: completed
+                  ? TokenCreatedSuccess(
+                      tokenName: _tokenNameController.text,
+                      onCreateAnotherTokenPressed: _onCreateAnotherTokenPressed,
+                      onViewTokensPressed: () => Navigator.of(context).pop(),
+                    )
+                  : Align(
+                      alignment: Alignment.topLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 600),
+                        child: ValueListenableBuilder<NewTokenData>(
+                          valueListenable: _tokenData,
+                          builder: (_, _, _) =>
+                              _buildActiveStep(currentStep, accountInfo),
+                        ),
+                      ),
+                    ),
             );
           },
         );

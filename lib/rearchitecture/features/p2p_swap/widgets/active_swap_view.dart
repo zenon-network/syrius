@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_vector_icons/flutter_vector_icons.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/complete_swap/widgets/complete_swap_button.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swap/model/p2p_swap.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -23,64 +22,97 @@ class _ActiveSwapViewState extends State<ActiveSwapView> {
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     return Column(
-      spacing: kVerticalGap16.height!,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         HtlcCard.sending(context: context, swap: widget._swap),
-        const Icon(
-          AntDesign.arrowdown,
-          color: Colors.white,
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Center(
+            child: Container(
+              width: 28,
+              height: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: tokens.surfaceLevel3,
+                shape: BoxShape.circle,
+                border: Border.all(color: tokens.border),
+              ),
+              child: Icon(
+                Icons.arrow_downward_rounded,
+                size: 15,
+                color: tokens.textPrimary,
+              ),
+            ),
+          ),
         ),
         HtlcCard.receiving(context: context, swap: widget._swap),
-        _buildBottomSection(widget._swap),
+        const SizedBox(height: 14),
+        _buildBottomSection(tokens, widget._swap),
       ],
     );
   }
 
-  Widget _buildBottomSection(HtlcSwap swap) {
+  Widget _buildBottomSection(SyriusThemeTokens tokens, HtlcSwap swap) {
     if (swap.counterHtlcId == null) {
       return Column(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
             child: Text(
               context.l10n.shareDepositIdWithCounterparty,
               textAlign: TextAlign.center,
-              style: context.textTheme.bodyLarge,
+              style: TextStyle(
+                fontSize: 13.5,
+                color: tokens.textSecondary,
+                height: 1.45,
+              ),
             ),
           ),
-          kVerticalGap16,
-          TextButton.icon(
-            label: Text(context.l10n.copyDepositId),
+          const SizedBox(height: 14),
+          SyriusPillButton(
+            label: context.l10n.copyDepositId,
+            icon: Icons.copy_rounded,
             onPressed: () =>
                 ClipboardUtils.copyToClipboard(swap.initialHtlcId, context),
-            icon: const Icon(Icons.copy),
           ),
         ],
       );
     }
 
     return Column(
-      spacing: kVerticalGap16.height!,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           child: _buildExchangeRateWidget(swap),
         ),
+        const SizedBox(height: 12),
         if (swap.direction == P2pSwapDirection.outgoing)
           Column(
-            spacing: kVerticalGap16.height!,
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               if (swap.toToken != null &&
-                  !isTrustedToken(swap.toToken!.tokenStandard.toString()))
-                Warning(
-                  text: context.l10n.verifyNonFavoriteToken(
+                  !isTrustedToken(swap.toToken!.tokenStandard.toString())) ...<
+                Widget
+              >[
+                _buildWarningBanner(
+                  tokens,
+                  context.l10n.verifyNonFavoriteToken(
                     swap.toToken?.tokenStandard.toString() ?? '',
                   ),
                 ),
-              _buildExpirationWarningForOutgoingSwap(swap),
+                const SizedBox(height: 10),
+              ],
+              _buildExpirationWarningForOutgoingSwap(tokens, swap),
               CompleteSwapButton(swap: swap),
-              _buildIncorrectAmountButton(swap),
+              const SizedBox(height: 10),
+              Center(child: _buildIncorrectAmountButton(tokens, swap)),
             ],
           ),
         if (swap.direction == P2pSwapDirection.incoming)
@@ -92,7 +124,38 @@ class _ActiveSwapViewState extends State<ActiveSwapView> {
     );
   }
 
-  Widget _buildExpirationWarningForOutgoingSwap(HtlcSwap swap) {
+  Widget _buildWarningBanner(SyriusThemeTokens tokens, String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: tokens.warningSurface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: tokens.warning.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(Icons.warning_amber_rounded, size: 16, color: tokens.warning),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: tokens.textPrimary,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExpirationWarningForOutgoingSwap(
+    SyriusThemeTokens tokens,
+    HtlcSwap swap,
+  ) {
     const Duration warningThreshold = Duration(minutes: 10);
     final Duration timeToCompleteSwap =
         Duration(
@@ -102,32 +165,35 @@ class _ActiveSwapViewState extends State<ActiveSwapView> {
         kMinSafeTimeToCompleteSwap;
     return TweenAnimationBuilder<Duration>(
       duration: timeToCompleteSwap,
-      tween: .new(begin: timeToCompleteSwap, end: Duration.zero),
+      tween: Tween<Duration>(begin: timeToCompleteSwap, end: Duration.zero),
       onEnd: () => setState(() {}),
       builder: (_, Duration duration, _) {
-        return Visibility(
-          visible: timeToCompleteSwap <= warningThreshold,
-          child: Warning(
-            text: context.l10n.swapExpiresIn(
-              duration.toString().split('.').first,
-            ),
+        if (timeToCompleteSwap > warningThreshold) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: _buildWarningBanner(
+            tokens,
+            context.l10n.swapExpiresIn(duration.toString().split('.').first),
           ),
         );
       },
     );
   }
 
-  Widget _buildIncorrectAmountButton(HtlcSwap swap) {
+  Widget _buildIncorrectAmountButton(SyriusThemeTokens tokens, HtlcSwap swap) {
     return AnimatedCrossFade(
-      duration: const Duration(milliseconds: 50),
+      duration: const Duration(milliseconds: 120),
       firstCurve: Curves.easeInOut,
-      firstChild: TextButton(
+      firstChild: SyriusGhostButton(
+        label: context.l10n.receivingWrongTokenOrAmount,
         onPressed: () => setState(() {
           _shouldShowIncorrectAmountInstructions = true;
         }),
-        child: Text(context.l10n.receivingWrongTokenOrAmount),
       ),
       secondChild: _buildIncorrectAmountInstructions(
+        tokens,
         swap.initialHtlcExpirationTime,
       ),
       crossFadeState: _shouldShowIncorrectAmountInstructions
@@ -136,7 +202,10 @@ class _ActiveSwapViewState extends State<ActiveSwapView> {
     );
   }
 
-  Widget _buildIncorrectAmountInstructions(int expirationTime) {
+  Widget _buildIncorrectAmountInstructions(
+    SyriusThemeTokens tokens,
+    int expirationTime,
+  ) {
     return Text(
       context.l10n.waitToReclaimIncorrectDeposit(
         FormatUtils.formatDate(
@@ -145,6 +214,11 @@ class _ActiveSwapViewState extends State<ActiveSwapView> {
         ),
       ),
       textAlign: TextAlign.center,
+      style: TextStyle(
+        fontSize: 12.5,
+        color: tokens.textSecondary,
+        height: 1.4,
+      ),
     );
   }
 

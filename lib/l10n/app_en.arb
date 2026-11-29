@@ -10,9 +10,28 @@
   "accepted": "Accepted",
   "accessWallet": "Access wallet",
   "accountChainHeight": "Account-chain height",
+  "accountChainOf": "Account chain of {label}",
+  "@accountChainOf": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
   "accountChainStats": "Account-chain Stats",
   "acknowledged": "Acknowledged",
+  "actionCannotBeUndoneConfirmOnceMore": "This action cannot be undone. Confirm once more to proceed.",
   "actionsLabel": "Actions",
+  "activate": "Activate",
+  "activateSpork": "Activate spork",
+  "activatedAtHeight": "Activated #{height}",
+  "@activatedAtHeight": {
+    "placeholders": {
+      "height": {
+        "type": "String"
+      }
+    }
+  },
   "active": "Active",
   "activePillars": "Active Pillars",
   "activeSentinels": "Active Sentinels",
@@ -60,14 +79,16 @@
   "all": "All",
   "allAddresses": "All addresses",
   "allDonatedFundsGoToAccelerator": "All donated funds go directly into the Accelerator address",
-  "allLabel": "All",
   "allWalletDataErasedPermanently": "All your wallet data will be erased permanently. Make sure you have a backup of your mnemonic or Seed Vault & Seed Vault Key before you proceed with erasing the wallet",
   "alphanetChainIdentifier": "Alphanet chain identifier",
   "alreadyVoted": "Already voted",
+  "alsoTheEyeOnHome": "Also the eye on Home",
   "amount": "Amount",
   "anotherAddress": "Another address",
+  "anyFileNameAcceptedAsSyriusKeyfile": "Any file name. It is accepted if it decrypts as a Syrius keyfile.",
   "approve": "Approve",
   "apps": "Apps",
+  "aprEst": "APR est.",
   "areYouSureTranfer": "Are you sure you want to transfer {amount} {symbol} to {recipient} ?",
   "article": "Article",
   "asset": "Asset",
@@ -81,6 +102,7 @@
       }
     }
   },
+  "auto": "Auto",
   "autoEraseLimitChanged": "Auto-erase attempts limit successfully changed",
   "autoEraseLimitNowAttempts": "The auto-erase limit has now {attempts} attempt(s)",
   "@autoEraseLimitNowAttempts": {
@@ -91,8 +113,8 @@
     }
   },
   "autoEraseWallet": "Auto-erase wallet",
-  "autoLabel": "Auto",
   "autoLockWallet": "Auto-lock wallet",
+  "autoReceive": "Auto-receive",
   "autoReceiveOff": "Auto-receive off",
   "autoReceiveOn": "Auto-receive on",
   "autoReceiver": "Auto-receiver",
@@ -112,6 +134,8 @@
       }
     }
   },
+  "autoShownWhenSelectedAddressOwnsOne": "Auto: shown when the selected address owns one",
+  "automaticUpdateChecks": "Automatic update checks",
   "automaticallyReceiveTransactions": "Automatically receive transactions",
   "available": "Available",
   "availableBalanceMustBeAtLeast": "Your available balance must be at least {minValue}",
@@ -122,6 +146,7 @@
       }
     }
   },
+  "avgCaps": "AVG",
   "back": "Back",
   "backedUpSeedInSafeLocation": "I have backed up my seed in a safe location",
   "backup": "Backup",
@@ -129,9 +154,32 @@
   "backupWallet": "Backup wallet",
   "balance": "Balance",
   "balanceUnavailableForAddress": "Balance is unavailable for the selected address",
+  "beneficiary": "Beneficiary",
   "beneficiaryAddress": "Beneficiary address",
+  "block": "Block",
+  "blockAndDelegateShare": "{block}% block · {delegate}% delegate",
+  "@blockAndDelegateShare": {
+    "placeholders": {
+      "block": {
+        "type": "int"
+      },
+      "delegate": {
+        "type": "int"
+      }
+    }
+  },
   "blockHash": "Block hash",
+  "blockPublished": "Block published",
+  "blocksCount": "{count} blocks",
+  "@blocksCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "budget": "Budget",
+  "build": "Build",
   "burn": "Burn",
   "burnTokenIssueFee": "You will need to burn {amount} {symbol} to issue a token",
   "burnable": "Burnable",
@@ -142,8 +190,39 @@
   "cameraQrScanner": "Camera QR Scanner",
   "cancel": "Cancel",
   "cancelAndWithdraw": "Cancel and withdraw",
+  "cancelFusesCount": "{count, plural, =1{Cancel 1 fuse} other{Cancel {count} fuses}}",
+  "@cancelFusesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "cancelPlasmaConfirmation": "Are you sure you want to cancel the Plasma fusion?",
+  "cancelUnlockedStakeAndWithdrawZnn": "Cancel this unlocked stake and withdraw the ZNN back to this address?",
   "cancelable": "Cancelable",
+  "cancelledFusesCount": "{count, plural, =1{Cancelled 1 fuse} other{Cancelled {count} fuses}}",
+  "@cancelledFusesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "cancelledOfTotalFusesFailed": "Cancelled {succeeded} of {total} fuses; {failed} failed.",
+  "@cancelledOfTotalFusesFailed": {
+    "placeholders": {
+      "succeeded": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
   "cannotJoinOwnSwap": "Cannot join a swap that you have started.",
   "cannotJoinSwapExpiresTooSoon": "Cannot join swap. The swap will expire too soon for a safe swap.",
   "cannotReuseAddressForSentinel": "If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.",
@@ -161,6 +240,14 @@
     }
   },
   "chainIdentifierPreventsReplayAttacks": "The chain identifier is used in transaction signing to prevent replay attacks",
+  "chainNumber": "Chain {id}",
+  "@chainNumber": {
+    "placeholders": {
+      "id": {
+        "type": "int"
+      }
+    }
+  },
   "change": "Change",
   "changePassword": "Change password",
   "changeWalletPassword": "Change wallet password",
@@ -184,10 +271,13 @@
       }
     }
   },
+  "checkGithubReleasesPeriodically": "Check GitHub releases periodically for Syrius and embedded node updates.",
   "checkPillarStatus": " to check the Pillar status",
   "checkSentinelStatus": " to check the Sentinel status",
   "checkUpdate": "Check update",
   "checkUpdatesForSyriusWallet": "Check updates for the Syrius wallet",
+  "checked": "Checked",
+  "checking": "Checking...",
   "chooseYourDevice": "Choose your device",
   "classicAnimationsSubtitle": "The animations from the original Syrius wallet.",
   "classicAnimationsTitle": "Originals",
@@ -200,6 +290,17 @@
   "clickToRemoveFromFavorites": "Click to remove from favorites",
   "clientAndNodeChainIdentifiers": "Client chain identifier: {clientChainId}\nNode chain identifier: {nodeChainId}",
   "@clientAndNodeChainIdentifiers": {
+    "placeholders": {
+      "clientChainId": {
+        "type": "int"
+      },
+      "nodeChainId": {
+        "type": "int"
+      }
+    }
+  },
+  "clientChainDiffersFromNode": "Client chain {clientChainId} differs from connected node chain {nodeChainId}.",
+  "@clientChainDiffersFromNode": {
     "placeholders": {
       "clientChainId": {
         "type": "int"
@@ -254,14 +355,26 @@
     }
   },
   "confirmNode": "Confirm node",
+  "confirmOnLedgerAfterSend": "Confirm on the Ledger after Send.",
   "confirmPassword": "Confirm password",
   "confirmScale": "Confirm scale",
+  "confirmSeedWordsToContinue": "Confirm these words from your seed phrase to continue:",
   "confirmTheme": "Confirm theme",
   "confirmYourSeed": "Confirm your seed",
+  "confirmedInMomentum": "Confirmed in momentum {height}",
+  "@confirmedInMomentum": {
+    "placeholders": {
+      "height": {
+        "type": "String"
+      }
+    }
+  },
   "connect": "Connect",
   "connectAndUnlockYourDevice": "Please connect and unlock your device",
   "connectByLink": "Connect by link",
+  "connectDeviceOverUsbAndScan": "Connect your device over USB and scan to verify address 1.",
   "connected": "Connected",
+  "connecting": "Connecting...",
   "connectionCouldNotBeEstablished": "Connection could not be established to {node}",
   "@connectionCouldNotBeEstablished": {
     "placeholders": {
@@ -284,10 +397,13 @@
   },
   "contacts": "Contacts",
   "continueText": "Continue",
+  "copiedToClipboard": "Copied to clipboard",
+  "copy": "Copy",
   "copyAddress": "Copy address",
   "copyDepositId": "Copy deposit ID",
   "copyForThem": "Copy for them",
   "copyImage": "Copy image",
+  "copyPaymentLink": "Copy payment link",
   "copyPaymentRequest": "Copy payment request",
   "couldNotReconnectToNode": "Could not reconnect to {node}",
   "@couldNotReconnectToNode": {
@@ -298,6 +414,28 @@
     }
   },
   "couldNotSend": "Couldn't send {amount} {symbol} to {recipient}",
+  "countOfTotal": "{count} of {total}",
+  "@countOfTotal": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "countOfTotalDone": "{count} of {total} done.",
+  "@countOfTotalDone": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
   "counterparty": "Counterparty",
   "counterpartyAddress": "Counterparty address",
   "counterpartyDepositId": "Counterparty deposit ID",
@@ -350,6 +488,7 @@
       }
     }
   },
+  "creatingYourWallet": "Creating your wallet…",
   "currentAmounts": "This card displays the current {kZnnCoinSymbol} and {kQsrCoinSymbol} amounts for the selected address",
   "currentClientChainIdentifier": "Current client chain identifier is {chainId}",
   "@currentClientChainIdentifier": {
@@ -362,10 +501,28 @@
   "currentPassword": "Current password",
   "currentPillarSlotFee": "Current Pillar Slot fee\n{coins} {kQsrCoinSymbol}",
   "currentSentinelSlotFee": "Current Sentinel Slot fee\n{coins} {kQsrCoinSymbol}",
+  "customId": "Custom ID",
   "dark": "Dark",
+  "data": "Data",
   "date": "Date",
+  "daysAgo": "{count} d ago",
+  "@daysAgo": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "daysCount": "{count} days",
   "@daysCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "daysShortCount": "{count} d",
+  "@daysShortCount": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -377,6 +534,7 @@
   "decline": "Decline",
   "defaultLabel": "Default",
   "delegateKey": "DELEGATE",
+  "delegateToPillar": "Delegate to a pillar",
   "delegated": "Delegated",
   "delegatedTo": "Delegated to",
   "delegation": "Delegation",
@@ -401,6 +559,7 @@
   "deleteSwap": "Delete swap",
   "deleteSwapCannotBeUndone": "Are you sure you want to delete this swap? This action cannot be undone.",
   "deleteWalletCacheAndCloseApp": "This option will delete the wallet cache and close the application",
+  "deletesEncryptedWalletFileFromComputer": "This deletes the encrypted wallet file from this computer. You will need the seed phrase or a Seed Vault to recover it.",
   "deposit": "Deposit",
   "depositAddressNotInWalletAddresses": "The deposit address is not in your wallet addresses. If you created this deposit from another address in this wallet, generate additional addresses in Settings and try again.",
   "depositAlreadyUsedInSwap": "This deposit is already used in another swap.",
@@ -433,6 +592,8 @@
   "depositedAmount": "Deposited amount",
   "depositedAmountReclaimed": "Deposited amount (reclaimed)",
   "depositedCoinWillBurn": "All the deposited {kQsrCoinSymbol} will be burned in order to create the Pillar Slot",
+  "depositedLowercase": "deposited",
+  "depositedText": "Deposited",
   "description": "Description",
   "desktopNotifications": "Desktop notifications",
   "desktopNotificationsPreferenceStatus": "Desktop notifications preference was {status}",
@@ -454,10 +615,31 @@
   "detailedInfoAboutWalletComponents": "Detailed information about wallet components",
   "detailedInfoAboutYourProject": "Detailed information about your project",
   "details": "Details",
+  "device": "Device",
   "deviceNotConnectedTryAgain": "Not connected, please connect the device and try again.",
+  "disableMinting": "Disable minting",
+  "disableMintingForSymbolPermanent": "Disabling minting for {symbol} is permanent and cannot be undone. Once disabled, minting cannot be re-enabled on-chain.",
+  "@disableMintingForSymbolPermanent": {
+    "placeholders": {
+      "symbol": {
+        "type": "String"
+      }
+    }
+  },
+  "disableMintingPermanently": "Disable minting permanently?",
   "disabled": "disabled",
+  "disablingMintingCannotBeUndone": "Disabling minting is permanent and cannot be undone.",
   "disassemble": "DISASSEMBLE",
+  "disassemblePillarPermanentlyRevokes": "Disassemble Pillar \"{name}\"? This permanently revokes the Pillar and unlocks the 15,000 ZNN collateral. Burned QSR is not returned.",
+  "@disassemblePillarPermanentlyRevokes": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "disassemblePillarToUnlockCoin": "You will be able to unlock the {kZnnCoinSymbol} if you choose to disassemble the Pillar",
+  "disassembleSentinelPermanentlyRevokes": "Disassemble this Sentinel? This permanently revokes the Sentinel and unlocks its 5,000 ZNN and 50,000 QSR. This address cannot be reused to register another Sentinel.",
   "disassembleSentinelToUnlockCoin": "You will be able to unlock the {kZnnCoinSymbol} if you choose to disassemble the Sentinel",
   "disconnect": "Disconnect",
   "disconnectedFromNode": "Disconnected from node",
@@ -467,6 +649,7 @@
   "displaysConnectedNetworkPeers": "This card displays information about connected network peers",
   "displaysWalletNotificationsDetails": "This card displays detailed information regarding the wallet notifications",
   "displaysZenonCommunityResources": "This card displays information about Zenon community resources",
+  "docsExplorersCommunity": "Docs, explorers, community",
   "documentation": "Documentation",
   "dollarValues": "Dollar values",
   "domain": "Domain",
@@ -477,14 +660,25 @@
   "donationSubmitted": "Donation submitted",
   "done": "Done",
   "down": "Down",
+  "downloadAndVerify": "Download and verify",
   "dragAndDropWordsCorrectOrder": "Drag & drop the words in the correct order",
   "dragAndDropWordsOnEmptyOrIncorrect": "You can drag & drop words on empty boxes or incorrect words",
   "dualCoinStats": "Dual Coin Stats",
   "dualCoinStatsDescription": "This card displays the circulating {kZnnCoinSymbol} and {kQsrCoinSymbol} supply from the network",
   "dumpMnemonic": "Dump Mnemonic",
   "duration": "Duration",
+  "dustTransferArrivedAgo": "A dust transfer from this address arrived {when} ago.",
+  "@dustTransferArrivedAgo": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
   "eachProjectComprisedOfPhases": "Each project can be comprised of one or more phases. Each phase needs to be voted. Phases can be updated by the owner of the project to reflect current progress of the project.",
+  "earlier": "Earlier",
   "edit": "Edit",
+  "editContact": "Edit contact",
   "editNode": "Edit node",
   "embeddedNode": "Embedded node",
   "embeddedNodeSyncExplanation": "By default Syrius connects to its own built-in full node, which is called the Embedded Node. It may take up to 24 hours to fully sync the network via the embedded node. During this time, you cannot send or receive transactions.\n\nIf you want to get started right away, please connect to a community node.",
@@ -497,10 +691,14 @@
   "enableDesktopNotifications": "Enable desktop notifications",
   "enabled": "enabled",
   "encryptedConnection": "Encrypted connection",
+  "encryptedFileOfSeed": "An encrypted file of the seed",
+  "encryptingKeystoreDerivingFirstAddress": "Encrypting your keystore and deriving your first address.",
   "english": "English",
+  "englishOnlyLanguageAvailable": "English is the only language currently available",
   "enoughForAboutSends": "Enough for about {count} sends",
   "enterAddress": "Enter an address",
   "enterMessage": "Enter message",
+  "enterNomAddress": "Enter NoM address",
   "enterPasswordToAccessWallet": "Enter the password to access the wallet",
   "enterPublicKey": "Enter public key",
   "enterSignature": "Enter signature",
@@ -522,6 +720,7 @@
   "eraseWalletFilesMakeSureBackup": "This option will erase the wallet files. Make sure you have a backup first",
   "error": "Error",
   "errorAccessingWalletForBackup": "Error while accessing wallet for backup",
+  "errorActivatingSpork": "Error activating spork",
   "errorAddingNewNode": "Error while adding new node",
   "errorAddingTokenToFavorites": "Error adding {name} token to favorites",
   "errorBurningZts": "Error while trying to burn ZTS",
@@ -559,6 +758,7 @@
   "errorMintingToken": "Error while trying to mint {symbol}",
   "errorReclaimingDeposit": "Error while reclaiming deposit",
   "errorRemovingTokenFromFavorites": "Error removing {name} token from favorites",
+  "errorRemovingWalletFile": "Error removing wallet file",
   "errorSettingAutoReceivePreference": "Something went wrong while setting automatic receive preference",
   "errorSettingClientChainIdentifier": "Error while setting the new client chain identifier",
   "errorSettingDesktopNotifications": "Something went wrong while setting desktop notifications preference",
@@ -571,6 +771,7 @@
   "errorUndelegating": "Error while undelegating",
   "errorUpdatingPhase": "Error while updating phase",
   "errorUpdatingPillar": "Error while updating Pillar",
+  "errorUpdatingTokenFlags": "Error updating token flags",
   "errorVerifyingFileHash": "Error while verifying file hash",
   "errorVerifyingMessage": "Error while verifying message",
   "errorVotingProject": "Error while voting project",
@@ -592,6 +793,7 @@
       }
     }
   },
+  "estimate": "Estimate",
   "exchangeRate": "Exchange Rate",
   "expectedProducedMomentums": "Expected/produced momentums",
   "experimentalSwapWarning": "Experimental. Funds can be lost; split a large swap. The wallet does not auto-lock during a swap.",
@@ -604,6 +806,14 @@
   "export": "Export",
   "exportSeed": "Export Seed",
   "exportSeedVault": "Export Seed Vault",
+  "failedToCancelFusesCount": "{count, plural, =1{Failed to cancel 1 fuse.} other{Failed to cancel {count} fuses.}}",
+  "@failedToCancelFusesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "failedToClearLocalWalletData": "Failed to clear local wallet data:\n{error}\n\nWould you like to retry?",
   "@failedToClearLocalWalletData": {
     "description": "Error dialog body shown when clearing local wallet or cache data fails and offers a retry.",
@@ -650,10 +860,40 @@
       }
     }
   },
+  "firstTimeSendingToAddress": "First time sending to this address.",
   "flags": "Flags",
+  "followNodeChain": "Follow node ({chainId})",
+  "@followNodeChain": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
+  "followsTheNode": "{chainId} · follows the node",
+  "@followsTheNode": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
+  "forText": "For",
   "forgotPassword": "Forgot the password",
   "forgotThePassword": "Forgot the password",
   "from": "From",
+  "fromAddressToAddress": "From {from} to {to}",
+  "@fromAddressToAddress": {
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "fromFusedQsrNoWait": "From fused QSR, no wait",
   "fuelForTheMothership": "Fuel for the Mothership",
   "fund": "Fund",
   "fuse": "Fuse",
@@ -679,6 +919,7 @@
   "hideBalances": "Hide balances",
   "hideDetails": "Hide details",
   "hideQr": "Hide QR",
+  "highCaps": "HIGH",
   "home": "Home",
   "hoursAgo": "{count} h ago",
   "@hoursAgo": {
@@ -697,8 +938,10 @@
     }
   },
   "howItWorks": "How it works",
+  "htlcFundingLocksOnlySentAmount": "Funding only locks your sent amount in an HTLC. It does not enforce what the counterparty deposits — verify their HTLC before completing the swap.",
   "huge": "Huge",
   "icons": "Icons",
+  "iconsOnlyLabelsOnHover": "Icons only, labels on hover",
   "idWithValue": "ID {id}",
   "@idWithValue": {
     "placeholders": {
@@ -707,10 +950,58 @@
       }
     }
   },
+  "idle": "Idle",
   "importWallet": "Import wallet",
   "importYourWallet": "Import your wallet",
   "importingSeed": "Importing seed",
+  "inDaysAndHours": "in {days} d {hours} h",
+  "@inDaysAndHours": {
+    "placeholders": {
+      "days": {
+        "type": "int"
+      },
+      "hours": {
+        "type": "int"
+      }
+    }
+  },
+  "inEntriesCount": "{count, plural, =1{in 1 entry} other{in {count} entries}}",
+  "@inEntriesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "inHours": "in {hours} h",
+  "@inHours": {
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      }
+    }
+  },
+  "incomingAmount": "Incoming {amount} {symbol}",
+  "@incomingAmount": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      },
+      "symbol": {
+        "type": "String"
+      }
+    }
+  },
+  "incomingFundsAndZapsInTray": "Incoming funds and zaps when the window is in the tray",
   "incorrectPassword": "Incorrect password",
+  "incorrectPasswordTriesLeftRemoved": "{count, plural, =1{Incorrect password. 1 try left, then this wallet is removed from this computer.} other{Incorrect password. {count} tries left, then this wallet is removed from this computer.}}",
+  "@incorrectPasswordTriesLeftRemoved": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "initializingWalletPleaseWait": "Initializing wallet, please wait",
   "innovateInspireBuild": "Innovate. Inspire. Build.",
   "inputAmountToSend": "Input an amount to send",
@@ -719,6 +1010,8 @@
   "inputSeedOrImportSeedVault": "Input your seed or import the Seed Vault",
   "inputSeedVaultKeyToContinue": "Input the Seed Vault Key to continue",
   "inputtedNumberHasTooManyDecimals": "Inputted number has too many decimals",
+  "installFromFile": "Install from file",
+  "installRestartNode": "Install, restart node",
   "integratedFullNodeEnhancedSecurity": "Integrated Full Node: enhanced security and privacy",
   "invalidAddress": "Invalid address",
   "invalidAmount": "Invalid amount",
@@ -738,7 +1031,10 @@
   "issuedByYou": "Issued by you",
   "joinSwap": "Join swap",
   "joinTheAliensBuildingNom": "Join the Aliens building the future on Network of Momentum",
+  "joinsProducersWithinAFewMomentums": "It joins the producers within a few momentums.",
+  "keepLedgerUnlockedZenonAppOpen": "Keep your Ledger unlocked with the Zenon app open.",
   "keptOnThisComputerUntilTheyJoin": "Kept on this computer until they join",
+  "keystoreDoesNotContainRecoveryPhrase": "This keystore file does not contain a recovery phrase.",
   "labelAlreadyExists": "Label already exists",
   "labelAlreadyExistsInDatabase": "Label {label} already exists in the database",
   "@labelAlreadyExistsInDatabase": {
@@ -775,6 +1071,14 @@
   "language": "Language",
   "large": "Large",
   "lastAttemptWalletWillReset": "Last attempt. The wallet will be reset if this attempt fails",
+  "lastSentAgo": "Last sent {when} ago.",
+  "@lastSentAgo": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
   "lastSevenDays": "Last 7 days",
   "latestTransactionsDescription": "This card displays the latest transactions (including ZTS tokens) of your selected address",
   "latestTransactionsTitle": "Latest Transactions",
@@ -817,12 +1121,16 @@
       }
     }
   },
+  "ledgerWithZenonAppOpen": "Ledger, with the Zenon app open",
   "leftUnderMaxSupply": "{amount} left under the max supply.",
+  "lettersNumbersThreeToForty": "Letters, numbers, 3 to 40.",
+  "lettersNumbersThreeToFortyFree": "Letters, numbers, 3 to 40. Free.",
   "level": "Level",
   "licences": "Licences",
   "light": "Light",
   "linkToProjectArticle": "Link to project article",
   "links": "Links",
+  "linksFollowChainNoneOffChainOne": "Links follow the chain. None off chain 1.",
   "listContainsAllProjects": "This card displays a list that contains all the projects",
   "listensClipboardForWalletConnectUri": "Listens to the values passed to the clipboard and sends a notification when a WalletConnect URI has been copied",
   "localTimeDiscrepancyDetected": "Local time discrepancy detected. Please confirm your operating system's time is correct before conducting P2P swaps.",
@@ -837,9 +1145,14 @@
       }
     }
   },
+  "lockLowercase": "lock",
   "locked": "{kQsrCoinSymbol} locked",
+  "lockedText": "Locked",
   "locks": "Locks",
   "looksLikeContactButIsNot": "Looks like {name}, but is not",
+  "lowCaps": "LOW",
+  "main": "Main",
+  "mainOptional": "Main (optional)",
   "makeAnotherDonation": "Make another donation",
   "manageReceivingFunds": "Manage receiving funds",
   "manageSendingFunds": "Manage sending funds",
@@ -867,6 +1180,8 @@
   "mint": "Mint",
   "mintable": "Mintable",
   "mintableToken": "Mintable token",
+  "mintingDisabledCannotBeReEnabled": "Minting is disabled and cannot be re-enabled.",
+  "mintingDisabledForThisToken": "Minting is disabled for this token.",
   "minutesAgo": "{count} min ago",
   "@minutesAgo": {
     "placeholders": {
@@ -900,6 +1215,34 @@
   "momentumHeight": "Momentum height",
   "momentumPercentageGiven": "Momentum percentage given: {percentage}",
   "momentumReward": "Momentum reward",
+  "momentums": "Momentums",
+  "monthsAgo": "{count} mo ago",
+  "@monthsAgo": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "monthsAndDaysCount": "{months} mo {days} d",
+  "@monthsAndDaysCount": {
+    "placeholders": {
+      "months": {
+        "type": "int"
+      },
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "monthsCount": "{count, plural, =1{1 month} other{{count} months}}",
+  "@monthsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "morePlasmaRequired": "More Plasma is required to perform complex transactions. Please fuse enough QSR before proceeding.",
   "moreVotesNeededForQuorum": "{count} more votes needed to achieve quorum",
   "@moreVotesNeededForQuorum": {
@@ -910,18 +1253,38 @@
     }
   },
   "moreYesThanNoVotes": "More yes than no votes",
+  "move": "move",
   "mustBeAddressFromWallet": "Must be an address from your wallet",
   "myProjects": "My projects",
   "name": "Name",
   "nameAndAddresses": "Name and addresses",
   "nameAndSymbol": "Name and symbol",
+  "nameIsRegistered": "{name} is registered",
+  "@nameIsRegistered": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "nameUpdated": "{name} updated",
+  "@nameUpdated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "necessaryBudgetToCompletePhase": "Necessary budget to successfully complete this phase",
   "needYourPillar": "need your pillar",
   "needsQuorumAndMoreYes": "Needs {quorum} votes and more yes than no.",
+  "needsSeedOrSeedVault": "Needs the seed or a Seed Vault",
   "needsVoting": "Needs voting",
   "needsYou": "Needs you",
+  "networkProtocolUpgradesOnChain": "Network protocol upgrades published on-chain.",
   "newOwnerAddress": "New owner address",
   "newPassword": "New password",
+  "newSeedOfTwelveOrTwentyFourWords": "A new seed of 12 or 24 words",
   "newest": "Newest",
   "next": "Next",
   "nice": "Nice",
@@ -965,6 +1328,8 @@
       }
     }
   },
+  "nodeAndChainChangedLaterInSettings": "Node and chain can be changed later in Settings.",
+  "nodeDataAndNotificationsLabelsStay": "Node data and notifications. Labels, contacts, favorites, and paired apps stay.",
   "nodeHasDifferentChainIdentifier": "The node {node} you are connecting to has a different chain identifier {nodeChainId} than the current client chain identifier {currentChainId}",
   "@nodeHasDifferentChainIdentifier": {
     "placeholders": {
@@ -989,10 +1354,20 @@
   },
   "nodeInformationUnavailable": "Node information is unavailable",
   "nodeManagement": "Node Management",
+  "nodeMomentumsBehind": "Node is {count} momentums behind.",
+  "@nodeMomentumsBehind": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "nodeNotSynced": "Node is not synced",
   "nodeSelection": "Node selection",
   "nodes": "Nodes",
   "nonAlphanetChainIdentifier": "Non-alphanet chain identifier",
+  "noneCaps": "NONE",
+  "noneOffChainOne": "None (off chain 1)",
   "noneYet": "None yet",
   "normal": "Normal",
   "notAValidKeystoreFile": "Not a valid keystore file",
@@ -1000,19 +1375,54 @@
   "notEnoughMomentums": "Not enough momentums",
   "notEnoughYesVotes": "Not enough yes votes",
   "notifications": "Notifications",
+  "now": "now",
   "numberOfDecimals": "Number of decimals: {number}",
   "numberRequired": "Number required",
+  "ofAmount": "of {amount}",
+  "@ofAmount": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "ofAmountSymbol": "of {amount} {symbol}",
+  "@ofAmountSymbol": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      },
+      "symbol": {
+        "type": "String"
+      }
+    }
+  },
+  "ofInactivity": "Of inactivity",
   "off": "Off",
-  "offLabel": "Off",
+  "offReceiveEachTransactionByHand": "Off: receive each transaction by hand",
+  "offline": "Offline",
   "ok": "OK",
   "oldest": "Oldest",
   "oldestSwapDeletedWhenFull": "The oldest swap entry will be deleted when a new swap is started.",
+  "on": "On",
+  "onByDefaultWalletDeletedAfterLimit": "On by default. The wallet file is deleted after the limit. Back up the seed first.",
   "onClose": "On close",
-  "onLabel": "On",
   "onScreenQrScanner": "On-screen QR Scanner",
+  "oneBlockWithOptionalMessage": "One account block with optional UTF-8 message",
   "oneWalletEveryAddress": "One wallet, every address you will need.",
   "onlyAccepted": "Only accepted",
   "onlyMacOsSupported": "Only macOS is supported at the moment",
+  "open": "open",
+  "openDataFolder": "Open data folder",
+  "openReleasePage": "Open release page",
+  "openSettingsAppsToConnect": "Open Settings · Apps to connect to {uri}",
+  "@openSettingsAppsToConnect": {
+    "placeholders": {
+      "uri": {
+        "type": "String"
+      }
+    }
+  },
   "openWallet": "Open wallet",
   "options": "Options",
   "originals": "Originals",
@@ -1028,7 +1438,6 @@
       }
     }
   },
-  "p2pSwapAddressHint": "Enter NoM address",
   "p2pSwapCounterpartyAddressDescription": "The address of the trading partner for the swap.",
   "p2pSwapFillDetails": "Fill in the swap details",
   "p2pSwapGeneratingPlasma": "Please wait while Plasma is generated",
@@ -1056,15 +1465,19 @@
   "p2pSwaps": "P2P Swaps",
   "p2pSwapsConductedWithWallet": "This card displays a list of P2P swaps that have been conducted with this wallet.",
   "pages": "Pages",
+  "pagesLowercase": "pages",
+  "pagesOnThisComputerMayConnect": "Pages on this computer may ask to connect.",
   "paid": "Paid",
   "pairingFailed": "Pairing failed",
   "pairingTopic": "Pairing Topic",
   "password": "Password",
   "passwordNotStrongEnough": "Password not strong enough",
   "passwordRequiredToUnlockWallet": "This is the password that will be required to unlock the wallet",
+  "passwordStillWorksLater": "The password still works. Later.",
   "passwordsDoNotMatch": "Passwords do not match",
   "pasteFromClipboard": "Paste from clipboard",
   "pasteWalletConnectLinkHere": "Paste the WalletConnect link here",
+  "pathsPlatformWalletType": "Paths, platform, wallet type",
   "peers": "Peers",
   "peersAvailable": "Peers available",
   "peersConnected": "Peers connected",
@@ -1090,6 +1503,7 @@
   "phaseUrl": "Phase URL",
   "phases": "Phases",
   "pickAnother": "Pick another",
+  "pickedFromWhatYourNodeReports": "Picked from what your node reports, so the node can steer it. Two blocks, two confirmations on a hardware wallet.",
   "pillar": "Pillar",
   "pillarCollectDescription": "This card displays your current Pillar rewards (either from your Pillar Node or from your delegation) that are ready to be collected. If there are any rewards available, you will be able to collect them. In order to receive rewards, the Pillar Node needs to be not only registered in the network, but also deployed (use znn-controller for this operation) and it must produce momentums",
   "pillarCollectTitle": "Pillar Collect",
@@ -1123,6 +1537,7 @@
   "pillarsListTitle": "Pillars List",
   "pillarsTitle": "Pillars",
   "pillarsWithNumber": "Pillars: {number}",
+  "plannedRate": "Planned rate",
   "plasma": "Plasma",
   "plasmaCheck": "Plasma Check",
   "plasmaFusingError": "Error while fusing Plasma",
@@ -1131,12 +1546,29 @@
   "plasmaStatsTitle": "Plasma Stats",
   "playLaunch": "Play launch",
   "pleaseScanValidWalletConnectQr": "Please scan a valid WalletConnect QR code",
+  "powWillBeGenerated": "PoW will be generated (usually about 25 s)",
   "preferences": "Preferences",
   "pressToReceive": "Press to receive the transaction",
   "preview": "Preview",
   "proceedAnyway": "Proceed anyway",
+  "producedOfExpectedMomentums": "{produced} of {expected} · {uptime}%",
+  "@producedOfExpectedMomentums": {
+    "placeholders": {
+      "produced": {
+        "type": "String"
+      },
+      "expected": {
+        "type": "String"
+      },
+      "uptime": {
+        "type": "String"
+      }
+    }
+  },
+  "producer": "Producer",
   "producerAddress": "Producer Address",
   "producing": "Producing",
+  "project": "Project",
   "projectCreation": "Project creation",
   "projectDescription": "Project description",
   "projectDetails": "Project details",
@@ -1148,6 +1580,7 @@
   "projectUrl": "Project URL",
   "projects": "Projects",
   "publicKey": "Public Key",
+  "qrCarriesAmount": "The QR carries the amount. Syrius and the extension read it.",
   "qrCodeScanFailed": "QR code scan failed",
   "qsrAmount": "QSR Amount",
   "quasarTransactions": "{quasar} transactions",
@@ -1156,7 +1589,9 @@
   "quorumAchieved": "Quorum achieved",
   "quorumNotAchieved": "Quorum not achieved",
   "randomAlien": "A random alien",
+  "rank": "Rank",
   "rate": "Rate",
+  "ratePlannerNotLockedInHtlc": "Rate planner only — not locked in your HTLC deposit.",
   "reachable": "Reachable",
   "ready": "Ready",
   "realtimeStats": "Realtime Stats",
@@ -1165,7 +1600,16 @@
   "receiveSwappedFundsToAddress": "You will receive the swapped funds to this address.",
   "receiveTransactionFailed": "Receive transaction failed",
   "received": "Received",
+  "receivedInLastSevenDaysFound": "Received something in the last 7 days · {count} found",
+  "@receivedInLastSevenDaysFound": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "receiver": "Receiver",
+  "receiving": "Receiving",
   "receivingWrongTokenOrAmount": "I'm receiving the wrong token or amount.",
   "recent": "Recent",
   "recipient": "Recipient",
@@ -1175,15 +1619,18 @@
   "reclaimFunds": "Reclaim funds",
   "reclaimFundsIfCounterpartyFails": "You can reclaim your funds if the counterparty fails to complete the swap.",
   "reclaimTransactionSentFundsShortly": "Reclaim transaction sent. You will receive the funds shortly.",
+  "reclaimable": "Reclaimable",
   "reclaimableFunds": "Reclaimable funds",
   "reclaimed": "Reclaimed",
   "reclaimingFundsPleaseWait": "Reclaiming. This will take a moment.",
   "reconnect": "Reconnect",
   "refresh": "Refresh",
+  "refreshLowercase": "refresh",
   "register": "Register",
   "registerAnotherPillar": "Register another Pillar",
   "registerPillar": "Register Pillar",
   "registerSentinel": "Register Sentinel",
+  "registered": "Registered",
   "registeredUse": " registered. Use ",
   "rejected": "Rejected",
   "remaining": "Remaining",
@@ -1204,8 +1651,21 @@
       }
     }
   },
+  "remove": "Remove",
+  "removeName": "Remove {name}?",
+  "@removeName": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "removeWallet": "Remove wallet",
   "removeWalletAfterWrongPasswords": "Remove this wallet after wrong passwords",
+  "rename": "Rename",
+  "renameRemoveAdd": "Rename, remove, add",
+  "renameWallet": "Rename wallet",
+  "renameWalletFile": "Rename wallet file",
   "repeatNewPassword": "Repeat new password",
   "requestSpecificAmount": "Request a specific amount",
   "requiredForPillarSlot": "{coins} {kQsrCoinSymbol} required for a Pillar slot",
@@ -1215,10 +1675,23 @@
   "resolvingAddressConfirmOnDevice": "Resolving address, please confirm the address on your hardware device",
   "retry": "Retry",
   "returnToProjectList": "Return to project list",
+  "revocable": "Revocable",
+  "revocableIn": "Revocable {when}",
+  "@revocableIn": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
   "revocationWindowOpen": "Revocation window is open",
+  "revoked": "Revoked",
+  "reward": "Reward",
   "rewardAddress": "Reward address",
   "rewardSharing": "Reward sharing",
   "rewards": "Rewards",
+  "running": "Running",
+  "sameFirstAndLastDifferentMiddle": "Same first and last characters, different middle.",
   "save": "Save",
   "saveQr": "Save QR",
   "scanDevices": "Scan devices",
@@ -1254,6 +1727,7 @@
   "seeMore": "See more",
   "seed": "Seed",
   "seedOrFile": "Seed or file",
+  "seedOrWalletFileDroppedHere": "A seed, or a wallet file dropped here",
   "seedPhrase": "Seed phrase",
   "seedVault": "Seed Vault",
   "seedVaultBackupExplanation": "A Seed Vault is an encrypted file for backing up your Seed. The Seed is encrypted with a Seed Vault Key and cannot be accessed without it. Make sure you backup your Seed Vault in multiple offline locations (e.g. USB, external HDD) and do not lose your Seed Vault Key. If you lose the Seed Vault file or you don't remember the Seed Vault Key you lose access to your funds.",
@@ -1273,10 +1747,23 @@
   "selectToConnectDevice": "Select to connect the device",
   "selected": "selected",
   "send": "Send",
+  "sendTo": "Send to",
   "sendToTypedAddressAnyway": "Send to the typed address anyway",
   "sendTransaction": "send transaction",
+  "sendWaitsUntilCaughtUp": "A send waits until it catches up.",
   "sender": "Sender",
   "senderAddressDescription": "The address from which the transaction will be sent",
+  "sendingAmount": "Sending {amount} {symbol}",
+  "@sendingAmount": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      },
+      "symbol": {
+        "type": "String"
+      }
+    }
+  },
   "sendingTransaction": "Sending transaction",
   "sent": "Sent",
   "sentDetails": "Sent {amount} {symbol} from {sender} to {recipient}",
@@ -1295,21 +1782,38 @@
   "sentinelsListDescription": "This card displays information about the Sentinels that are currently active in the network",
   "sentinelsListTitle": "Sentinels List",
   "sessionTopic": "Session Topic",
+  "sessionsAndPairingsCount": "{sessions, plural, =1{1 session} other{{sessions} sessions}} · {pairings, plural, =1{1 pairing} other{{pairings} pairings}}",
+  "@sessionsAndPairingsCount": {
+    "placeholders": {
+      "sessions": {
+        "type": "int"
+      },
+      "pairings": {
+        "type": "int"
+      }
+    }
+  },
   "setBudgetForProject": "Set a budget for the project",
   "setZnnNodeToConnect": "This card allows one to set the ZNN Node used to connect to. By default the wallet is connected to the Embedded Node. If you are running a local ZNN Node, please use the localhost option",
+  "settingUpHardwareWallet": "Setting up hardware wallet…",
   "settings": "Settings",
   "shareDepositIdWithCounterparty": "Send your deposit ID to the counterparty via a messaging service so that they can join the swap.",
   "shareQr": "Share QR",
+  "shares": "Shares",
+  "sharing": "Sharing",
   "show": "Show",
   "showDetails": "Show details",
   "showQr": "Show QR",
   "showcaseProgressOfProject": "Showcase the progress of your project (e.g. Git PR/commit)",
+  "shownInClearAnyoneCanAccessFunds": "Shown on screen, in clear. Anyone with these words can access your funds.",
+  "shownOnScreenInClear": "Shown on screen, in clear",
   "sign": "Sign",
   "signAMessage": "Sign a message",
   "signFile": "Sign file",
   "signMessage": "Sign a message",
   "signature": "Signature",
   "signedHash": "Signed hash",
+  "site": "Site",
   "slotFee": "Slot fee",
   "small": "Small",
   "socialMedia": "Social Media",
@@ -1321,6 +1825,7 @@
   "spawnASentinel": "Spawn a sentinel",
   "spawnPillar": "Spawn a pillar",
   "sporks": "Sporks",
+  "sporksMode": "Sporks mode",
   "stake": "Stake",
   "stakeCollectDescription": "This card displays your current staking rewards that are ready to be collected. If there are any rewards available, you will be able to collect them",
   "stakeCollectTitle": "Stake Collect",
@@ -1341,6 +1846,14 @@
   "starting": "Starting",
   "startingSwapPleaseWait": "Starting swap. This will take a moment.",
   "status": "Status",
+  "stopDelegatingToPillar": "Stop delegating this address to \"{name}\"? Your ZNN remains unlocked and you can delegate again anytime.",
+  "@stopDelegatingToPillar": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "storeSeedVaultOfflineLocations": "Store your Seed Vault and Seed Vault Key in secure and separate offline locations. You will need both to access your funds",
   "submit": "Submit",
   "submitDonation": "Submit donation",
@@ -1395,13 +1908,24 @@
   "swapUnsuccessfulWaitForExpiration": "The swap was unsuccessful.\nPlease wait for your deposit to expire to reclaim your funds.",
   "swapping": "Swapping",
   "swaps": "Swaps",
+  "switchOrLockToRenameActiveWallet": "Switch wallet or lock to rename active wallet",
+  "switchPillar": "Switch pillar",
   "synced": "Synced",
+  "syncing": "Syncing",
   "syriusCachePath": "Syrius cache path",
   "syriusGitBranchName": "Syrius git branch name",
   "syriusGitCommitDate": "Syrius git commit date",
   "syriusGitCommitHash": "Syrius git commit hash",
   "syriusGitCommitMessage": "Syrius git commit message",
   "syriusGitOriginUrl": "Syrius git origin url",
+  "syriusVersionIsOut": "Syrius {version} is out",
+  "@syriusVersionIsOut": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
   "syriusWalletPath": "Syrius wallet path",
   "syriusWalletType": "Syrius wallet type",
   "syriusWalletVersion": "Syrius wallet version",
@@ -1430,6 +1954,22 @@
       }
     }
   },
+  "theyJoinWithinOrDepositComesBack": "They join within {window}, or your deposit comes back.",
+  "@theyJoinWithinOrDepositComesBack": {
+    "placeholders": {
+      "window": {
+        "type": "String"
+      }
+    }
+  },
+  "theyJoinWithinWindow": "They join within {window}",
+  "@theyJoinWithinWindow": {
+    "placeholders": {
+      "window": {
+        "type": "String"
+      }
+    }
+  },
   "thisAddress": "This address",
   "thisComputer": "This computer",
   "thisIsYourWordsSeed": "This is your {wordCount} words seed",
@@ -1442,11 +1982,20 @@
       }
     }
   },
+  "thisText": "this",
   "time": "Time",
   "timestamp": "Timestamp",
   "to": "To",
   "toCollect": "To collect",
   "toReceive": "To receive",
+  "toRecipient": "to {recipient}",
+  "@toRecipient": {
+    "placeholders": {
+      "recipient": {
+        "type": "String"
+      }
+    }
+  },
   "toReclaim": "To reclaim",
   "today": "Today",
   "token": "Token",
@@ -1454,6 +2003,7 @@
   "tokenBalanceDescription": "This card displays information about ZTS tokens that you currently hold in your wallet",
   "tokenBalanceTitle": "Token Balance",
   "tokenBurnTooltip": "When enabled, any holder can burn tokens from their own balance. When disabled, only the token owner can burn.",
+  "tokenCreated": "Token created",
   "tokenCreation": "ZNN Check",
   "tokenDetails": "Details",
   "tokenDomain": "Token Domain",
@@ -1561,17 +2111,32 @@
   "transferredTokenOwnership": "Successfully transferred ownership of {name} token",
   "transferredTokenOwnershipToAddress": "Successfully transferred ownership of {name} token to address {address}",
   "twelveOrTwentyFourWords": "12 or 24 words",
+  "twoBlocksOnePerCoin": "Two blocks, one per coin",
   "type": "Type",
   "typeSeedOrDropWalletFile": "Type your seed, or drop a wallet file",
+  "typeSporkNameToConfirm": "Type \"{name}\" to confirm activating this spork from the selected address.",
+  "@typeSporkNameToConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "typed": "Typed",
   "unableToAddDepositAddressToWallet": "Unable to add the deposit address to your wallet addresses. Generate additional addresses in Settings and try again.",
   "unableToRetrieveTokenInformation": "Unable to retrieve token information.",
   "unableToVerifyDepositCreationTime": "Unable to verify the deposit creation time.",
+  "unableToVerifySeedPhrase": "Unable to verify seed phrase.",
   "unavailable": "Unavailable",
   "uncheckToDisableAutoReceiver": "Uncheck to disable the auto-receiver and receive transactions manually",
   "undelegate": "UNDELEGATE",
   "unencryptedConnection": "Unencrypted connection",
+  "unknownAddress": "Unknown address",
   "unlock": "Unlock",
   "unlockFailed": "Unlock failed",
+  "unlockWithBiometrics": "Unlock with biometrics",
+  "unlockWithTouchId": "Unlock with Touch ID",
+  "unlockWithWindowsHello": "Unlock with Windows Hello",
   "unlockYourSeedVault": "Unlock your Seed Vault",
   "unlocked": "Unlocked",
   "unlocks": "Unlocks",
@@ -1582,14 +2147,33 @@
   "updatePhase": "Update phase",
   "updatePillar": "Update Pillar",
   "updatePillarSettings": "Update Pillar settings",
+  "updatedAddressesAndSharesNextMomentum": "Your updated addresses and reward shares take effect on the next momentum.",
   "updatingPhaseResetsVotes": "Updating this phase will reset all current votes",
   "uptime": "Uptime",
   "uriInvalid": "URI invalid",
   "url": "URL",
   "usDateFormat": "MM/dd/yyyy",
+  "useBundledNode": "Use bundled node",
+  "useName": "Use {name}",
+  "@useName": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "useStrongPasswordRequirements": "Use a password that has at least 8 characters, one number, one uppercase letter, one lowercase letter and one symbol",
+  "useZnnControllerDeploySentinel": "Use znn-controller to deploy your Sentinel node and check its status.",
   "userCanceledQrScanning": "User canceled the QR scanning operation",
   "userQrScanCanceled": "User QR scan canceled",
+  "usuallyAboutSeconds": "usually about {seconds} s",
+  "@usuallyAboutSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
   "utility": "Utility",
   "utilityToken": "Utility token",
   "valueCannotBeEmpty": "Value can't be empty",
@@ -1628,6 +2212,15 @@
     }
   },
   "verifySignature": "Verify a signature",
+  "versionIsOut": "{version} is out",
+  "@versionIsOut": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "via": "Via",
   "viewMyTokens": "View my Tokens",
   "viewOnExplorer": "View on explorer",
   "viewPhases": "View phases",
@@ -1649,6 +2242,28 @@
       }
     }
   },
+  "votingClosesInDaysHours": "Voting closes in {days} d {hours} h.",
+  "@votingClosesInDaysHours": {
+    "placeholders": {
+      "days": {
+        "type": "int"
+      },
+      "hours": {
+        "type": "int"
+      }
+    }
+  },
+  "votingClosesInHoursMinutes": "Voting closes in {hours} h {minutes} m.",
+  "@votingClosesInHoursMinutes": {
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      },
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
   "votingLabel": "Voting",
   "votingOpen": "Voting open",
   "votingResults": "Voting results",
@@ -1667,11 +2282,21 @@
   "waitingForCounterpartyKeepSyriusOpen": "Waiting for the counterparty. Keep Syrius open.",
   "waitingForCounterpartyToJoin": "Waiting for the counterparty to join the swap.",
   "waitingForDataFetching": "Waiting for data fetching",
+  "waitingForMomentum": "waiting for a momentum",
   "waitingForNode": "Waiting for the node",
   "wallet": "Wallet",
+  "walletAlreadyOnThisComputer": "This wallet is already on this computer ({walletName}).",
+  "@walletAlreadyOnThisComputer": {
+    "placeholders": {
+      "walletName": {
+        "type": "String"
+      }
+    }
+  },
   "walletAppearanceAndThemeSettings": "Wallet appearance and theme settings",
   "walletConnect": "WalletConnect",
   "walletConnectLink": "WalletConnect Link",
+  "walletConnectLinkDetected": "WalletConnect link detected",
   "walletConnectPairingDescription": "A pairing refers to the initial process of establishing a secure connection between a wallet and the dApp. Once the pairing is complete, a session is established, which allows the dApp to communicate with the wallet securely over the Internet",
   "walletConnectPairingList": "WalletConnect Pairing List",
   "walletConnectSessionDescription": "A session refers to a live connection between a user's wallet and a dApp. A session allows the dApp to communicate with the wallet securely over the Internet",
@@ -1679,6 +2304,10 @@
   "walletConnectUri": "WalletConnect URI",
   "walletFileDoesNotExist": "Wallet file does not exist",
   "walletFileTooLarge": "Wallet file is too large to be a valid keystore file",
+  "walletName": "Wallet name",
+  "walletNameAlreadyExists": "A wallet with that name already exists",
+  "walletNameCannotBeEmpty": "Wallet name cannot be empty",
+  "walletNameInvalidCharacters": "Wallet name contains invalid characters",
   "walletNotAutoLocked": "Your wallet will not be auto-locked while the swap is in progress.",
   "walletNotUnlocked": "Wallet is not unlocked.",
   "walletOptions": "Wallet Options",
@@ -1686,17 +2315,45 @@
   "walletResetFailed": "Wallet reset failed",
   "walletSuccessfullyCreated": "The wallet has been successfully created",
   "walletsOnThisComputer": "Wallets on this computer",
+  "webApp": "Web app",
   "webApps": "Web apps",
   "websites": "Websites",
   "weight": "Weight",
   "welcome": "Welcome",
   "welcomeBack": "Welcome Back",
   "whatChanged": "What changed",
+  "whereTheTokenIsDescribed": "Where the token is described.",
   "willSecurelyStoreSeedVault": "I will securely store the Seed Vault & Seed Vault Key",
   "withdraw": "Withdraw",
+  "withdrawQsr": "Withdraw QSR",
+  "wordDoesNotMatchTryAgain": "That word does not match. Try again.",
+  "wordNumber": "Word {number}",
+  "@wordNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "wordsCount": "{count} words",
+  "@wordsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "writeDownAndExportSeedSafely": "Please carefully write down your seed and export it to a safe location",
   "writtenBySenderNotSyrius": "Written by the sender, not by Syrius.",
   "writtenDownMySeed": "I have written down my seed",
+  "yearsAgo": "{count} y ago",
+  "@yearsAgo": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "yes": "yes",
   "yesByOwner": "Yes, by owner",
   "yesVotesCount": "{count} Yes votes",
@@ -1712,6 +2369,7 @@
   "youAreAllSet": "You're all set",
   "youAreReceiving": "You are receiving",
   "youAreSending": "You are sending",
+  "youGotZappedHaveAGreatDay": "You got zapped. Have a great day, alien.",
   "youHaveDeposited": "You have deposited {coins} {kQsrCoinSymbol}",
   "youHold": "You hold",
   "youReceive": "You receive",
@@ -1758,6 +2416,7 @@
   "zenonWiki": "Zenon Wiki",
   "zenonYoutube": "Zenon Youtube",
   "znnAmount": "ZNN Amount",
+  "znnAndQsrAtCoingeckoPrice": "ZNN and QSR at CoinGecko's price, asked once a minute while a value is on screen. Mainnet's price on every chain.",
   "znnController": "znn-controller ",
   "znnDonationSubmittedQsrFailed": "ZNN donation was submitted, but the QSR donation failed. Retry to submit only the remaining QSR donation.",
   "ztsAnimation": "ZTS",

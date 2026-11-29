@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:flutter_svg/svg.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/bloc/export_wallet_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -57,136 +56,230 @@ class _ViewState extends State<_View> {
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
     return Scaffold(
-      body: BlocConsumer<ExportWalletBloc, ExportWalletState>(
-        listener: (BuildContext context, ExportWalletState state) {
-          if (state is ExportWalletSuccess) {
-            if (!state.backupWalletFlow) {
-              _updateExportedSeedList(context);
+      body: SyriusAmbientBackdrop(
+        child: BlocConsumer<ExportWalletBloc, ExportWalletState>(
+          listener: (BuildContext context, ExportWalletState state) {
+            if (state is ExportWalletSuccess) {
+              if (!state.backupWalletFlow) {
+                _updateExportedSeedList(context);
+              }
+              NavigationUtils.popRepeated(context, 2);
             }
-            NavigationUtils.popRepeated(context, 2);
-          }
-        },
-        builder: (BuildContext context, ExportWalletState state) {
-          final bool isLoading = state is ExportWalletLoading;
-          return Container(
-            padding: const EdgeInsets.symmetric(vertical: 30),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                _buildHeaderAndForm(context),
-                DottedBorderInfoWidget(
-                  text: context.l10n.storeSeedVaultOfflineLocations,
+          },
+          builder: (BuildContext context, ExportWalletState state) {
+            final bool isLoading = state is ExportWalletLoading;
+            final bool canExport = !isLoading && _arePasswordsValid();
+
+            return Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 580),
+                  child: SyriusCard(
+                    bordered: true,
+                    borderRadius: 12,
+                    padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            SyriusGhostButton(
+                              label: context.l10n.back,
+                              icon: Icons.chevron_left,
+                              onPressed: isLoading
+                                  ? null
+                                  : () => Navigator.of(context).pop(),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                context.l10n.exportSeedVault,
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        SyriusHorizontalStepper(
+                          steps: <String>[
+                            context.l10n.seedVault,
+                            context.l10n.password,
+                          ],
+                          currentStep: 1,
+                        ),
+                        const SizedBox(height: 18),
+                        Text(
+                          context.l10n.enterStrongSeedVaultKey,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        Text(
+                          context.l10n.password.toUpperCase(),
+                          style: tokens.microLabelStyle(),
+                        ),
+                        const SizedBox(height: 6),
+                        Form(
+                          key: _passwordKey,
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
+                          child: PasswordInputField(
+                            hintText: context.l10n.password,
+                            controller: _passwordController,
+                            expand: true,
+                            validator: (String? value) =>
+                                InputValidators.validatePassword(
+                                  value,
+                                  l10n: context.l10n,
+                                ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          context.l10n.confirmPassword.toUpperCase(),
+                          style: tokens.microLabelStyle(),
+                        ),
+                        const SizedBox(height: 6),
+                        Form(
+                          key: _confirmPasswordKey,
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
+                          child: PasswordInputField(
+                            hintText: context.l10n.confirmPassword,
+                            controller: _confirmPasswordController,
+                            expand: true,
+                            validator: (String? value) =>
+                                InputValidators.checkPasswordMatch(
+                                  _passwordController.text,
+                                  value,
+                                  l10n: context.l10n,
+                                ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        _buildStrengthMeter(tokens),
+                        const SizedBox(height: 14),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: Icon(
+                                Icons.info_outline_rounded,
+                                size: 15,
+                                color: tokens.textMuted,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                context.l10n.storeSeedVaultOfflineLocations,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: tokens.textMuted,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 22),
+                        Row(
+                          children: <Widget>[
+                            SyriusPillButton(
+                              label: context.l10n.goBack,
+                              onPressed: isLoading
+                                  ? null
+                                  : () => Navigator.of(context).pop(),
+                            ),
+                            const Spacer(),
+                            SyriusGradientButton(
+                              key: const Key(
+                                'export_wallet_password_submit_button',
+                              ),
+                              label: context.l10n.export,
+                              isLoading: isLoading,
+                              onPressed: canExport
+                                  ? () {
+                                      context.read<ExportWalletBloc>().add(
+                                        ExportWalletRequested(
+                                          seed: widget._seed,
+                                          password: _passwordController.text,
+                                          backupWalletFlow:
+                                              widget._backupWalletFlow,
+                                          successTitle:
+                                              context.l10n.seedVaultExported,
+                                          successDetailsBuilder: context
+                                              .l10n
+                                              .seedVaultExportedToPath,
+                                          errorTitle: context
+                                              .l10n
+                                              .errorExportingSeedVault,
+                                        ),
+                                      );
+                                    }
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                _buildActionButtons(context, isLoading: isLoading),
-              ],
-            ),
-          );
-        },
+              ),
+            );
+          },
+        ),
       ),
     );
   }
 
-  Widget _buildHeaderAndForm(BuildContext context) {
-    return Column(
-      children: <Widget>[
-        const ProgressBar(currentLevel: 2, numLevels: 2),
-        kVerticalSpacing,
-        SvgPicture.asset(
-          'assets/svg/ic_export_seed.svg',
-          colorFilter: const ColorFilter.mode(
-            AppColors.znnColor,
-            BlendMode.srcIn,
-          ),
-          height: 55,
-        ),
-        kVerticalSpacing,
-        Text(
-          context.l10n.exportSeedVault,
-          style: Theme.of(context).textTheme.headlineLarge,
-        ),
-        kVerticalSpacing,
-        Text(
-          context.l10n.enterStrongSeedVaultKey,
-          style: Theme.of(context).textTheme.headlineMedium,
-        ),
-        const SizedBox(height: 50),
-        Column(
-          children: <Widget>[
-            Form(
-              key: _passwordKey,
-              autovalidateMode: AutovalidateMode.onUserInteraction,
-              child: PasswordInputField(
-                hintText: context.l10n.password,
-                controller: _passwordController,
-                validator: (String? value) =>
-                    InputValidators.validatePassword(value, l10n: context.l10n),
-                onChanged: (String value) {
-                  setState(() {});
-                },
-              ),
-            ),
-            kVerticalSpacing,
-            Form(
-              key: _confirmPasswordKey,
-              autovalidateMode: AutovalidateMode.onUserInteraction,
-              child: PasswordInputField(
-                hintText: context.l10n.confirmPassword,
-                controller: _confirmPasswordController,
-                validator: (String? value) =>
-                    InputValidators.checkPasswordMatch(
-                      _passwordController.text,
-                      value,
-                      l10n: context.l10n,
-                    ),
-                onChanged: (String value) {
-                  setState(() {});
-                },
-              ),
-            ),
-            kVerticalSpacing,
-            PasswordProgressBar(
-              password: _passwordController.text,
-              passwordKey: _passwordKey,
-            ),
-          ],
-        ),
-      ],
+  Widget _buildStrengthMeter(SyriusThemeTokens tokens) {
+    final PasswordStrengthTier tier = classifyPasswordStrength(
+      _passwordController.text,
+      isValid:
+          InputValidators.validatePassword(_passwordController.text) == null,
     );
-  }
+    final int activeSegments = switch (tier) {
+      PasswordStrengthTier.empty => 0,
+      PasswordStrengthTier.weak => 1,
+      PasswordStrengthTier.medium => 2,
+      PasswordStrengthTier.strong => 3,
+    };
+    final Color activeColor = switch (tier) {
+      PasswordStrengthTier.empty => tokens.border,
+      PasswordStrengthTier.weak => tokens.error,
+      PasswordStrengthTier.medium => tokens.warning,
+      PasswordStrengthTier.strong => tokens.znnGreen,
+    };
 
-  Widget _buildActionButtons(BuildContext context, {required bool isLoading}) {
     return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        OnboardingButton(
-          onPressed: isLoading
-              ? null
-              : () {
-                  Navigator.of(context).pop();
-                },
-          text: context.l10n.goBack,
-        ),
-        kSpacingBetweenActionButtons,
-        OnboardingButton(
-          onPressed: !isLoading && _arePasswordsValid()
-              ? () {
-                  context.read<ExportWalletBloc>().add(
-                    ExportWalletRequested(
-                      seed: widget._seed,
-                      password: _passwordController.text,
-                      backupWalletFlow: widget._backupWalletFlow,
-                      successTitle: context.l10n.seedVaultExported,
-                      successDetailsBuilder:
-                          context.l10n.seedVaultExportedToPath,
-                      errorTitle: context.l10n.errorExportingSeedVault,
-                    ),
-                  );
-                }
-              : null,
-          text: context.l10n.export,
-        ),
-      ],
+      children: List<Widget>.generate(3, (int index) {
+        return Expanded(
+          child: Padding(
+            padding: EdgeInsets.only(right: index < 2 ? 8 : 0),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              height: 5,
+              decoration: BoxDecoration(
+                color: index < activeSegments ? activeColor : tokens.border,
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+          ),
+        );
+      }),
     );
   }
 

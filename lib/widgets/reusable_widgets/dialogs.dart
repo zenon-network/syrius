@@ -3,10 +3,11 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_colors.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_buttons.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_modal.dart';
 
-/// Displays a non-dismissible warning dialog and returns whether the user
-/// confirmed the action.
+/// Displays a non-dismissible redesigned warning dialog and returns whether
+/// the user confirmed the action.
 Future<bool> showWarningDialog({
   required BuildContext context,
   required String title,
@@ -14,108 +15,82 @@ Future<bool> showWarningDialog({
   required String buttonText,
   VoidCallback? onActionButtonPressed,
 }) async {
+  final SyriusThemeTokens tokens = context.syriusTheme;
   bool isPressed = false;
-  await showDialog<void>(
+  await showSyriusBlurredDialog<void>(
     context: context,
-    builder: (BuildContext context) => AlertDialog(
-      icon: const Icon(
-        Icons.warning,
-        size: 24,
-        color: Colors.orange,
-      ),
-      title: Text(title),
-      content: Text(description),
+    maxWidth: 440,
+    barrierDismissible: false,
+    builder: (BuildContext dialogContext) => SyriusModalShell(
+      title: title,
+      leadingIcon: Icons.warning_amber_rounded,
+      leadingIconColor: tokens.warning,
+      showCloseButton: false,
       actions: <Widget>[
-        TextButton(
-          onPressed:
-              onActionButtonPressed ??
-              () {
-                Navigator.pop(context);
-              },
-          style: const ButtonStyle(
-            backgroundColor: WidgetStatePropertyAll<Color>(Colors.amber),
-          ),
-          child: Text(
-            'Cancel',
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
+        SyriusPillButton(
+          key: const Key('dialog_cancel_button'),
+          label: context.l10n.cancel,
+          onPressed: () => Navigator.of(dialogContext).pop(),
         ),
-        TextButton(
-          onPressed:
-              onActionButtonPressed ??
-              () {
-                isPressed = true;
-                Navigator.pop(context);
-              },
-          style: const ButtonStyle(
-            backgroundColor: WidgetStatePropertyAll<Color>(Colors.orange),
-          ),
-          child: Text(
-            buttonText.isEmpty ? 'OK' : buttonText,
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
+        SyriusPillButton(
+          key: const Key('dialog_confirm_button'),
+          label: buttonText.isEmpty ? 'OK' : buttonText,
+          destructive: true,
+          onPressed: () {
+            isPressed = true;
+            if (onActionButtonPressed != null) {
+              onActionButtonPressed();
+            } else {
+              Navigator.of(dialogContext).pop();
+            }
+          },
         ),
       ],
+      child: Text(
+        description,
+        style: TextStyle(
+          fontSize: 13.5,
+          height: 1.45,
+          color: tokens.textSecondary,
+        ),
+      ),
     ),
-    barrierDismissible: false,
   );
   return isPressed;
 }
 
-/// Displays a confirmation dialog with "No" and "Yes" actions.
+/// Displays a redesigned confirmation dialog with "No" and "Yes" actions
+/// (preserving `dialog_no_button` and `dialog_yes_button` keys).
 Future<bool?> showDialogWithNoAndYesOptions({
   required BuildContext context,
   required String title,
   required bool isBarrierDismissible,
   Widget? content,
   String? description,
-}) => showDialog<bool>(
-  barrierDismissible: isBarrierDismissible,
+}) => showSyriusConfirmDialog(
   context: context,
-  builder: (BuildContext context) => AlertDialog(
-    title: Text(title),
-    content: content ?? Text(description!),
-    actions: <Widget>[
-      TextButton(
-        key: const Key('dialog_no_button'),
-        style: TextButton.styleFrom(
-          backgroundColor: AppColors.znnColor,
-        ),
-        onPressed: () {
-          Navigator.pop(context, false);
-        },
-        child: Text(
-          'No',
-          style: Theme.of(context).textTheme.bodyLarge,
-        ),
-      ),
-      TextButton(
-        key: const Key('dialog_yes_button'),
-        style: TextButton.styleFrom(
-          backgroundColor: AppColors.errorColor,
-        ),
-        onPressed: () {
-          Navigator.pop(context, true);
-        },
-        child: Text(
-          'Yes',
-          style: Theme.of(context).textTheme.bodyLarge,
-        ),
-      ),
-    ],
-  ),
+  title: title,
+  content: content,
+  description: description,
+  cancelLabel: 'No',
+  confirmLabel: 'Yes',
+  cancelKey: const Key('dialog_no_button'),
+  confirmKey: const Key('dialog_yes_button'),
+  destructive: true,
+  barrierDismissible: isBarrierDismissible,
 );
 
-/// Displays a centered card dialog styled with the redesigned theme and blurred
-/// backdrop.
+/// Displays a centered card dialog styled with the redesigned glass theme and
+/// blurred backdrop.
 Future<T?> showCustomDialog<T>({
   required BuildContext context,
   required Widget content,
 }) => showGeneralDialog<T>(
   context: context,
-  barrierLabel: '',
+  barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
   barrierDismissible: true,
   barrierColor: context.syriusTheme.modalBarrierColor,
+  transitionDuration: const Duration(milliseconds: 220),
   pageBuilder:
       (
         BuildContext context,
@@ -124,7 +99,7 @@ Future<T?> showCustomDialog<T>({
       ) {
         final SyriusThemeTokens tokens = context.syriusTheme;
         return BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+          filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
           child: Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(
@@ -133,16 +108,22 @@ Future<T?> showCustomDialog<T>({
               ),
               child: Theme(
                 data: context.newThemeData,
-                child: Container(
-                  clipBehavior: Clip.antiAlias,
-                  decoration: BoxDecoration(
-                    color: tokens.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: tokens.border),
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: SingleChildScrollView(child: content),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                    child: Container(
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        color: tokens.glassSurface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: tokens.border),
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: SingleChildScrollView(child: content),
+                      ),
+                    ),
                   ),
                 ),
               ),

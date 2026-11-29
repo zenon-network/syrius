@@ -412,7 +412,12 @@ void setup() {
     instanceName: 'embeddedStoppedStream',
   );
 
-  sl.registerSingleton<PowGeneratingStatusBloc>(PowGeneratingStatusBloc());
+  sl
+    ..registerSingleton<PowGeneratingStatusBloc>(PowGeneratingStatusBloc())
+    ..registerSingleton<AppUiPreferencesNotifier>(AppUiPreferencesNotifier())
+    ..registerSingleton<FiatPriceService>(FiatPriceService())
+    ..registerSingleton<InFlightTxTracker>(InFlightTxTracker())
+    ..registerSingleton<ReleaseUpdateService>(ReleaseUpdateService());
 }
 
 /// Builds the root [MultiBlocProvider] list for [MyApp].
@@ -498,9 +503,38 @@ class _MyAppState extends State<MyApp> with WindowListener {
           ChangeNotifierProvider<AppThemeNotifier>(
             create: (_) => AppThemeNotifier(),
           ),
-          ChangeNotifierProvider<AppUiPreferencesNotifier>(
-            create: (_) => AppUiPreferencesNotifier(),
-          ),
+          if (sl.isRegistered<AppUiPreferencesNotifier>())
+            ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+              value: sl<AppUiPreferencesNotifier>(),
+            )
+          else
+            ChangeNotifierProvider<AppUiPreferencesNotifier>(
+              create: (_) => AppUiPreferencesNotifier(),
+            ),
+          if (sl.isRegistered<FiatPriceService>())
+            ChangeNotifierProvider<FiatPriceService>.value(
+              value: sl<FiatPriceService>(),
+            )
+          else
+            ChangeNotifierProvider<FiatPriceService>(
+              create: (_) => FiatPriceService(),
+            ),
+          if (sl.isRegistered<InFlightTxTracker>())
+            ChangeNotifierProvider<InFlightTxTracker>.value(
+              value: sl<InFlightTxTracker>(),
+            )
+          else
+            ChangeNotifierProvider<InFlightTxTracker>(
+              create: (_) => InFlightTxTracker(),
+            ),
+          if (sl.isRegistered<ReleaseUpdateService>())
+            ChangeNotifierProvider<ReleaseUpdateService>.value(
+              value: sl<ReleaseUpdateService>(),
+            )
+          else
+            ChangeNotifierProvider<ReleaseUpdateService>(
+              create: (_) => ReleaseUpdateService(),
+            ),
           ChangeNotifierProvider<ValueNotifier<List<String>>>(
             create: (_) => ValueNotifier<List<String>>(
               <String>[],
@@ -622,6 +656,15 @@ class _MyAppState extends State<MyApp> with WindowListener {
     );
     await sl<HtlcSwapSyncService>().stop();
     await sl<HtlcSwapLocalStorageApi>().close();
+    if (sl.isRegistered<FiatPriceService>()) {
+      sl<FiatPriceService>().dispose();
+    }
+    if (sl.isRegistered<InFlightTxTracker>()) {
+      sl<InFlightTxTracker>().dispose();
+    }
+    if (sl.isRegistered<ReleaseUpdateService>()) {
+      sl<ReleaseUpdateService>().dispose();
+    }
     await NodeUtils.closeEmbeddedNode();
     await sl.reset();
     super.onWindowClose();

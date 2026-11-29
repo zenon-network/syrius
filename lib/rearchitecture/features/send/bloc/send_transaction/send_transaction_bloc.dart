@@ -4,6 +4,7 @@ import 'package:equatable/equatable.dart';
 import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:json_annotation/json_annotation.dart';
 import 'package:logging/logging.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -24,6 +25,7 @@ class SendTransactionBloc
   SendTransactionBloc({
     AccountBlockUtils? accountBlockUtilsHelper,
     ZenonAddressUtils? zenonAddressUtils,
+    this.inFlightTxTracker,
   }) : accountBlockUtilsHelper = accountBlockUtilsHelper ?? AccountBlockUtils(),
        zenonAddressUtilsHelper = zenonAddressUtils ?? ZenonAddressUtils(),
        super(const SendTransactionState()) {
@@ -37,12 +39,25 @@ class SendTransactionBloc
   /// Helper class with the purpose of facilitating dependency injections.
   final ZenonAddressUtils zenonAddressUtilsHelper;
 
+  /// Optional [InFlightTxTracker] override for deterministic testing.
+  final InFlightTxTracker? inFlightTxTracker;
+
+  InFlightTxTracker? _resolveTracker() =>
+      inFlightTxTracker ??
+      (sl.isRegistered<InFlightTxTracker>() ? sl<InFlightTxTracker>() : null);
+
   Future<void> _onSendTransfer(
     SendTransactionInitiate event,
     Emitter<SendTransactionState> emit,
   ) async {
+    final String? requestId = event.effectiveRequestId;
     try {
-      emit(state.copyWith(status: SendTransactionStatus.loading));
+      emit(
+        state.copyWith(
+          status: SendTransactionStatus.loading,
+          requestId: requestId,
+        ),
+      );
 
       final AccountBlockTemplate accountBlock = AccountBlockTemplate.send(
         Address.parse(event.toAddress),
@@ -59,27 +74,43 @@ class SendTransactionBloc
             waitForRequiredPlasma: true,
           );
 
+      if (event.inFlightTrackerId != null) {
+        _resolveTracker()?.markBroadcast(
+          event.inFlightTrackerId!,
+          hash: response.hash,
+        );
+      }
+
       zenonAddressUtilsHelper.refreshBalance();
       emit(
         state.copyWith(
           status: SendTransactionStatus.success,
           data: response,
+          requestId: requestId,
         ),
       );
     } on SyriusException catch (error, stackTrace) {
+      if (event.inFlightTrackerId != null) {
+        _resolveTracker()?.markFailed(event.inFlightTrackerId!, error: error);
+      }
       addError(error, stackTrace);
       emit(
         state.copyWith(
           status: SendTransactionStatus.failure,
           error: error,
+          requestId: requestId,
         ),
       );
     } on Exception catch (error, stackTrace) {
+      if (event.inFlightTrackerId != null) {
+        _resolveTracker()?.markFailed(event.inFlightTrackerId!, error: error);
+      }
       addError(error, stackTrace);
       emit(
         state.copyWith(
           status: SendTransactionStatus.failure,
           error: FailureException(),
+          requestId: requestId,
         ),
       );
     }
@@ -89,8 +120,14 @@ class SendTransactionBloc
     SendTransactionInitiateFromBlock event,
     Emitter<SendTransactionState> emit,
   ) async {
+    final String? requestId = event.effectiveRequestId;
     try {
-      emit(state.copyWith(status: SendTransactionStatus.loading));
+      emit(
+        state.copyWith(
+          status: SendTransactionStatus.loading,
+          requestId: requestId,
+        ),
+      );
       final AccountBlockTemplate response = await accountBlockUtilsHelper
           .createAccountBlock(
             event.block,
@@ -99,26 +136,42 @@ class SendTransactionBloc
             waitForRequiredPlasma: true,
           );
 
+      if (event.inFlightTrackerId != null) {
+        _resolveTracker()?.markBroadcast(
+          event.inFlightTrackerId!,
+          hash: response.hash,
+        );
+      }
+
       zenonAddressUtilsHelper.refreshBalance();
       emit(
         state.copyWith(
           status: SendTransactionStatus.success,
           data: response,
+          requestId: requestId,
         ),
       );
     } on SyriusException catch (error, stackTrace) {
+      if (event.inFlightTrackerId != null) {
+        _resolveTracker()?.markFailed(event.inFlightTrackerId!, error: error);
+      }
       emit(
         state.copyWith(
           status: SendTransactionStatus.failure,
           error: error,
+          requestId: requestId,
         ),
       );
       addError(error, stackTrace);
     } on Exception catch (error, stackTrace) {
+      if (event.inFlightTrackerId != null) {
+        _resolveTracker()?.markFailed(event.inFlightTrackerId!, error: error);
+      }
       emit(
         state.copyWith(
           status: SendTransactionStatus.failure,
           error: FailureException(),
+          requestId: requestId,
         ),
       );
       addError(error, stackTrace);
@@ -134,11 +187,9 @@ class SendTransactionBloc
 
   @override
   void onError(Object error, StackTrace stackTrace) {
-    Logger('SendTransactionBloc').warning(
-      'onError triggered',
-      error,
-      stackTrace,
-    );
+    Logger(
+      'SendTransactionBloc',
+    ).warning('onError triggered', error, stackTrace);
     super.onError(error, stackTrace);
   }
 }

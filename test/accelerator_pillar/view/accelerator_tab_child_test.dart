@@ -249,9 +249,9 @@ void main() {
       },
     );
 
-    testWidgets('shows voting filter chips for producer pillar account', (
-      WidgetTester tester,
-    ) async {
+    testWidgets(
+      'shows pillar voting prompt count for producer pillar account',
+      (WidgetTester tester) async {
       final PillarInfo pillar = _pillar('prod-pillar', owner, producer);
       kSelectedAddress = producer.toString();
       when(() => pillarBloc.state).thenReturn(
@@ -264,8 +264,9 @@ void main() {
 
       await pumpTab(tester);
 
-      expect(find.text('Needs voting'), findsOneWidget);
-      expect(find.text('Already voted'), findsOneWidget);
+      expect(find.text('need your pillar'), findsOneWidget);
+      expect(find.text('Needs voting'), findsNothing);
+      expect(find.text('Already voted'), findsNothing);
     });
 
     testWidgets(

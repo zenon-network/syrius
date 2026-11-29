@@ -26,3 +26,25 @@ final class TransferTokenRequested extends TransferTokenEvent {
   @override
   List<Object?> get props => <Object?>[newOwnerAddress, token];
 }
+
+/// Requests updating a ZTS token's mintable and burnable flags on-chain.
+final class UpdateTokenFlagsRequested extends TransferTokenEvent {
+  /// Creates an [UpdateTokenFlagsRequested] event.
+  const UpdateTokenFlagsRequested({
+    required this.token,
+    required this.isMintable,
+    required this.isBurnable,
+  });
+
+  /// Token whose flags will be updated.
+  final Token token;
+
+  /// Updated mintable flag.
+  final bool isMintable;
+
+  /// Updated burnable flag.
+  final bool isBurnable;
+
+  @override
+  List<Object?> get props => <Object?>[token, isMintable, isBurnable];
+}

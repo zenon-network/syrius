@@ -25,10 +25,13 @@ class LedgerWalletFileBloc
       String? walletName,
     })?
     createLedgerWalletFile,
+    Future<void> Function()? clearCachedAddresses,
     Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
     WalletFile? Function()? getWalletFile,
   }) : _createLedgerWalletFile =
            createLedgerWalletFile ?? WalletUtils.createLedgerWalletFile,
+       _clearCachedAddresses =
+           clearCachedAddresses ?? WalletUtils.clearCachedWalletAddresses,
        _initWalletAfterDecryption =
            initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
        _getWalletFile = getWalletFile ?? _defaultGetWalletFile,
@@ -45,6 +48,7 @@ class LedgerWalletFileBloc
     String? walletName,
   })
   _createLedgerWalletFile;
+  final Future<void> Function() _clearCachedAddresses;
   final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
   final WalletFile? Function() _getWalletFile;
 
@@ -59,6 +63,7 @@ class LedgerWalletFileBloc
         event.password,
         walletName: event.walletName,
       );
+      await _clearCachedAddresses();
       await _initWalletAfterDecryption(
         Crypto.digest(utf8.encode(event.password)),
       );

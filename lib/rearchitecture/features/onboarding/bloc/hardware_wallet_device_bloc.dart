@@ -3,13 +3,12 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
-import 'package:hive_ce/hive_ce.dart';
-import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/wallet_notification.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -23,20 +22,26 @@ class HardwareWalletDeviceBloc
   /// Creates a [HardwareWalletDeviceBloc].
   HardwareWalletDeviceBloc({
     List<WalletManager>? walletManagers,
-    Future<void> Function()? clearAddressesBox,
     Future<void> Function(WalletNotification notification)? sendNotification,
+    Future<WalletFileMetadata?> Function(String baseAddress)?
+    findExistingWalletByAddress,
   }) : _walletManagers =
            walletManagers ?? <WalletManager>[LedgerWalletManager()],
-       _clearAddressesBox = clearAddressesBox ?? _defaultClearAddressesBox,
        _sendNotification = sendNotification ?? _defaultSendNotification,
+       _findExistingWalletByAddress =
+           findExistingWalletByAddress ??
+           (walletManagers == null
+               ? WalletFile.findExistingWalletWithBaseAddress
+               : null),
        super(const HardwareWalletDeviceState()) {
     on<HardwareWalletDeviceEvent>(_onEvent, transformer: sequential());
   }
 
   final List<WalletManager> _walletManagers;
-  final Future<void> Function() _clearAddressesBox;
   final Future<void> Function(WalletNotification notification)
   _sendNotification;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   Future<void> _onEvent(
     HardwareWalletDeviceEvent event,
@@ -53,13 +58,10 @@ class HardwareWalletDeviceBloc
   }
 
   Future<void> _onInitialized() async {
-    try {
-      await _clearAddressesBox();
-    } on Object catch (error, stackTrace) {
-      Logger(
-        'HardwareWalletDeviceBloc',
-      ).log(Level.WARNING, '_onInitialized', error, stackTrace);
-    }
+    // Do not wipe cached addresses on screen open: the user may have entered
+    // hardware onboarding from "Add a wallet" and back out without creating a
+    // new wallet. Cached addresses are replaced only when Ledger creation
+    // succeeds inside LedgerWalletFileBloc.
   }
 
   Future<void> _onScanRequested(Emitter<HardwareWalletDeviceState> emit) async {
@@ -145,6 +147,29 @@ class HardwareWalletDeviceBloc
       }
 
       final Address walletAddress = await _getWalletAddress(wallet, event);
+      final Future<WalletFileMetadata?> Function(String)? duplicateFinder =
+          _findExistingWalletByAddress;
+      if (duplicateFinder != null) {
+        final WalletFileMetadata? existing = await duplicateFinder(
+          walletAddress.toString(),
+        );
+        if (existing != null) {
+          final String duplicateMessage =
+              event.duplicateWalletMessageBuilder?.call(existing.displayName) ??
+              'This wallet is already on this computer '
+                  '(${existing.displayName}).';
+          final Map<String, String?> updatedMessages =
+              Map<String, String?>.of(state.deviceMessages)
+                ..[event.device.walletId] = duplicateMessage;
+          emit(
+            HardwareWalletDeviceState(
+              devices: state.devices,
+              deviceMessages: updatedMessages,
+            ),
+          );
+          return;
+        }
+      }
       final Map<String, String?> updatedMessages = Map<String, String?>.of(
         state.deviceMessages,
       )..[event.device.walletId] = walletAddress.toString();
@@ -197,16 +222,6 @@ class HardwareWalletDeviceBloc
       return await account.getAddress(true);
     }
     return await account.getAddress();
-  }
-
-  static Future<void> _defaultClearAddressesBox() async {
-    final bool addressesBoxExists = await Hive.boxExists(kAddressesBox);
-    if (addressesBoxExists) {
-      final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
-        kAddressesBox,
-      );
-      await addressesBox.clear();
-    }
   }
 
   static Future<void> _defaultSendNotification(

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 
 void main() {
   group('TokenMetricsStep', () {
@@ -71,12 +72,9 @@ void _changeDecimalsSlider(WidgetTester tester, double value) {
   slider.onChanged!(value);
 }
 
-OutlinedButton _continueButton(WidgetTester tester) {
-  return tester.widget<OutlinedButton>(
-    find.descendant(
-      of: find.byKey(const Key('token_metrics_next_button')),
-      matching: find.byType(OutlinedButton),
-    ),
+SyriusGradientButton _continueButton(WidgetTester tester) {
+  return tester.widget<SyriusGradientButton>(
+    find.byKey(const Key('token_metrics_next_button')),
   );
 }
 

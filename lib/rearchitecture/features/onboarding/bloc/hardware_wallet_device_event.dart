@@ -32,6 +32,7 @@ final class HardwareWalletDeviceSelected extends HardwareWalletDeviceEvent {
     required this.confirmAddressDetails,
     required this.notConnectedMessage,
     required this.errorMessageBuilder,
+    this.duplicateWalletMessageBuilder,
   });
 
   /// Selected hardware wallet device definition.
@@ -48,6 +49,9 @@ final class HardwareWalletDeviceSelected extends HardwareWalletDeviceEvent {
 
   /// Formats unexpected non-Ledger error text.
   final String Function(String details) errorMessageBuilder;
+
+  /// Formats error text when the device's base address is already on disk.
+  final String Function(String walletName)? duplicateWalletMessageBuilder;
 
   @override
   List<Object?> get props => <Object?>[

@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class MockReclaimDepositBloc
@@ -35,7 +36,7 @@ void main() {
       ),
     );
 
-    await tester.tap(find.byType(ElevatedButton));
+    await tester.tap(find.byType(SyriusGradientButton));
 
     verify(
       () => bloc.add(ReclaimDepositRequested(depositId: htlcId)),

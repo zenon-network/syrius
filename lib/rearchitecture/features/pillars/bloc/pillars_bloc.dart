@@ -12,6 +12,11 @@ class PillarsBloc extends InfiniteListBloc<PillarInfo> {
         toJsonT: (PillarInfo pillarInfo) => pillarInfo.toJson(),
       );
 
+  int? _totalCount;
+
+  /// The authoritative total Pillar count across all pages from the last fetch.
+  int? get totalCount => _totalCount;
+
   @override
   Future<List<PillarInfo>> paginationFetch({
     required int pageIndex,
@@ -22,7 +27,17 @@ class PillarsBloc extends InfiniteListBloc<PillarInfo> {
       pageIndex: pageIndex,
       pageSize: pageSize,
     );
+    final List<PillarInfo> items = List<PillarInfo>.of(pillarInfoList.list);
+    int? count;
+    try {
+      count = pillarInfoList.count;
+    } on Object {
+      count = null;
+    }
+    registerPageCommit(items, () {
+      _totalCount = count;
+    });
 
-    return pillarInfoList.list;
+    return items;
   }
 }

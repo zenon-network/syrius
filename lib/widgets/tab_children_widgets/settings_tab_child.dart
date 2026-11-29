@@ -1,29 +1,35 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:ai_barcode_scanner/ai_barcode_scanner.dart' hide Address;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
-import 'package:lottie/lottie.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
-import 'package:reown_walletkit/reown_walletkit.dart' hide Address;
+import 'package:reown_walletkit/reown_walletkit.dart' hide Address, Wallet;
+import 'package:screen_capturer/screen_capturer.dart';
+import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/metadata.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+import 'package:zxing2/qrcode.dart';
 
 part 'settings_sections.dart';
 
-/// Redesigned split-pane Settings screen matching mockups Screens 30–38.
+/// Redesigned split-pane Settings screen matching mockups Screens 30–37.
 class SettingsTabChild extends StatelessWidget {
   /// Creates a [SettingsTabChild].
   const SettingsTabChild(
@@ -176,16 +182,16 @@ class _SettingsWorkspaceViewState extends State<_SettingsWorkspaceView> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         SizedBox(
-          width: 196,
+          width: 200,
           child: SyriusCard(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 _buildNavItem(
                   tokens,
                   section: SettingsSection.addresses,
-                  icon: Icons.bookmark_border_rounded,
+                  icon: Icons.menu_book_outlined,
                   label: context.l10n.addresses,
                 ),
                 _buildNavItem(
@@ -209,7 +215,7 @@ class _SettingsWorkspaceViewState extends State<_SettingsWorkspaceView> {
                 _buildNavItem(
                   tokens,
                   section: SettingsSection.wallet,
-                  icon: Icons.wb_sunny_outlined,
+                  icon: Icons.settings_outlined,
                   label: context.l10n.wallet,
                 ),
                 _buildNavItem(
@@ -228,7 +234,7 @@ class _SettingsWorkspaceViewState extends State<_SettingsWorkspaceView> {
             ),
           ),
         ),
-        const SizedBox(width: 16),
+        const SizedBox(width: 12),
         Expanded(
           child: IndexedStack(
             index: _section.index,
@@ -263,10 +269,7 @@ class _SettingsWorkspaceViewState extends State<_SettingsWorkspaceView> {
                 padding: const EdgeInsets.only(bottom: 16),
                 child: _AppsSettingsPane(hasWeb3: widget.hasWeb3),
               ),
-              const SingleChildScrollView(
-                padding: EdgeInsets.only(bottom: 16),
-                child: _AboutSettingsPane(),
-              ),
+              const _AboutSettingsPane(),
             ],
           ),
         ),
@@ -282,16 +285,16 @@ class _SettingsWorkspaceViewState extends State<_SettingsWorkspaceView> {
   }) {
     final bool selected = _section == section;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 3),
       child: InkWell(
         onTap: () => _selectSection(section),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(6),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
             color: selected ? tokens.surfaceElevated : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(6),
           ),
           child: Row(
             children: <Widget>[

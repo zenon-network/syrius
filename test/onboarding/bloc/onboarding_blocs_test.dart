@@ -98,6 +98,106 @@ void main() {
     );
 
     blocTest<KeyStoreFileBloc, KeyStoreFileState>(
+      'passes optional walletName to createNamedKeyStoreWalletFile and clears '
+      'cached addresses before init',
+      build: () {
+        String? capturedName;
+        int clearCalls = 0;
+        return KeyStoreFileBloc(
+          createNamedKeyStoreWalletFile:
+              (String mnemonic, String password, {String? name}) async {
+                capturedName = name;
+              },
+          clearCachedAddresses: () async {
+            clearCalls += 1;
+          },
+          initWalletAfterDecryption: (_) async {
+            expect(capturedName, 'Main');
+            expect(clearCalls, 1);
+          },
+          getWalletFile: () => walletFile,
+        );
+      },
+      act: (KeyStoreFileBloc bloc) => bloc.add(
+        const KeyStoreFileCreateRequested(
+          mnemonic: 'seed words',
+          password: 'StrongPass1!',
+          walletName: '  Main  ',
+        ),
+      ),
+      expect: () => <KeyStoreFileState>[
+        const KeyStoreFileLoading(),
+        KeyStoreFileSuccess(walletFile: walletFile),
+      ],
+    );
+
+    blocTest<KeyStoreFileBloc, KeyStoreFileState>(
+      'rejects invalid (.hidden, .., .tmp.) and duplicate wallet names before '
+      'writing (C1)',
+      build: () {
+        bool creatorCalled = false;
+        return KeyStoreFileBloc(
+            createNamedKeyStoreWalletFile:
+                (String mnemonic, String password, {String? name}) async {
+                  creatorCalled = true;
+                },
+            walletNameExists: (String name) async =>
+                name.toLowerCase() == 'main',
+            initWalletAfterDecryption: (_) async {},
+            getWalletFile: () => walletFile,
+          )
+          ..stream.listen((_) {
+            expect(creatorCalled, isFalse);
+          });
+      },
+      act: (KeyStoreFileBloc bloc) async {
+        bloc.add(
+          const KeyStoreFileCreateRequested(
+            mnemonic: 'seed words',
+            password: 'StrongPass1!',
+            walletName: '.hidden',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(
+          const KeyStoreFileCreateRequested(
+            mnemonic: 'seed words',
+            password: 'StrongPass1!',
+            walletName: 'wallet.tmp.1',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(
+          const KeyStoreFileCreateRequested(
+            mnemonic: 'seed words',
+            password: 'StrongPass1!',
+            walletName: 'MAIN',
+          ),
+        );
+      },
+      expect: () => <Matcher>[
+        isA<KeyStoreFileLoading>(),
+        isA<KeyStoreFileFailure>().having(
+          (KeyStoreFileFailure s) => s.error.toString(),
+          'error',
+          contains('invalid characters'),
+        ),
+        isA<KeyStoreFileLoading>(),
+        isA<KeyStoreFileFailure>().having(
+          (KeyStoreFileFailure s) => s.error.toString(),
+          'error',
+          contains('invalid characters'),
+        ),
+        isA<KeyStoreFileLoading>(),
+        isA<KeyStoreFileFailure>().having(
+          (KeyStoreFileFailure s) => s.error.toString(),
+          'error',
+          contains('already exists'),
+        ),
+      ],
+    );
+
+    blocTest<KeyStoreFileBloc, KeyStoreFileState>(
       'emits [loading, failure] when wallet file is not a KeyStoreWalletFile',
       build: () => KeyStoreFileBloc(
         createKeyStoreWalletFile: (_, _) async {},
@@ -188,7 +288,6 @@ void main() {
     late _MockWalletManager walletManager;
     late _MockLedgerWallet ledgerWallet;
     late _MockLedgerWalletAccount ledgerAccount;
-    late int clearBoxCalls;
     late List<WalletNotification> notifications;
     final _FakeWalletDefinition device1 = _FakeWalletDefinition(
       walletId: 'usb-1',
@@ -198,7 +297,6 @@ void main() {
     HardwareWalletDeviceBloc buildBloc() {
       return HardwareWalletDeviceBloc(
         walletManagers: <WalletManager>[walletManager],
-        clearAddressesBox: () async => clearBoxCalls += 1,
         sendNotification: (WalletNotification n) async => notifications.add(n),
       );
     }
@@ -207,7 +305,6 @@ void main() {
       walletManager = _MockWalletManager();
       ledgerWallet = _MockLedgerWallet();
       ledgerAccount = _MockLedgerWalletAccount();
-      clearBoxCalls = 0;
       notifications = <WalletNotification>[];
 
       when(
@@ -228,13 +325,14 @@ void main() {
       when(() => ledgerWallet.disconnect()).thenAnswer((_) async {});
     });
 
-    test('HardwareWalletDeviceInitialized clears addresses box', () async {
+    test('HardwareWalletDeviceInitialized preserves cached addresses and keeps '
+        'initial state untouched', () async {
       final HardwareWalletDeviceBloc bloc = buildBloc()
         ..add(const HardwareWalletDeviceInitialized());
       addTearDown(bloc.close);
 
       await Future<void>.delayed(Duration.zero);
-      expect(clearBoxCalls, 1);
+      expect(bloc.state, const HardwareWalletDeviceState());
     });
 
     blocTest<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(
@@ -356,6 +454,78 @@ void main() {
         );
         verify(() => ledgerWallet.disconnect()).called(1);
       },
+    );
+
+    blocTest<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(
+      'rejects Ledger device whose baseAddress already exists on this computer '
+      'and disconnects cleanly (Minor h)',
+      build: () => HardwareWalletDeviceBloc(
+        walletManagers: <WalletManager>[walletManager],
+        sendNotification: (WalletNotification n) async => notifications.add(n),
+        findExistingWalletByAddress: (String addr) async => WalletFileMetadata(
+          walletPath: '/wallets/LedgerMain',
+          displayName: 'LedgerMain',
+          walletType: ledgerWalletType,
+          baseAddress: addr,
+        ),
+      ),
+      act: (HardwareWalletDeviceBloc bloc) => bloc
+        ..add(const HardwareWalletDevicesScanRequested())
+        ..add(
+          HardwareWalletDeviceSelected(
+            device: device1,
+            confirmAddressTitle: 'Confirm on device',
+            confirmAddressDetails: 'Index 0',
+            notConnectedMessage: 'Not connected',
+            errorMessageBuilder: (String e) => 'Error: $e',
+          ),
+        ),
+      verify: (HardwareWalletDeviceBloc bloc) {
+        expect(bloc.state.selectedDevice, isNull);
+        expect(
+          bloc.state.deviceMessages[device1.walletId],
+          'This wallet is already on this computer (LedgerMain).',
+        );
+        verify(() => ledgerWallet.disconnect()).called(1);
+      },
+    );
+
+    blocTest<KeyStoreFileBloc, KeyStoreFileState>(
+      'KeyStoreFileBloc rejects duplicate baseAddress before writing keystore '
+      '(Major 3 / Minor h)',
+      build: () {
+        final _MockKeyStoreWalletFile mockFile = _MockKeyStoreWalletFile();
+        return KeyStoreFileBloc(
+          createNamedKeyStoreWalletFile: (_, _, {String? name}) async {
+            fail('creator should not be invoked for duplicate baseAddress');
+          },
+          findExistingWalletByAddress: (String addr) async =>
+              WalletFileMetadata(
+                walletPath: '/wallets/Primary',
+                displayName: 'Primary',
+                walletType: keyStoreWalletType,
+                baseAddress: addr,
+              ),
+          clearCachedAddresses: () async {},
+          initWalletAfterDecryption: (_) async {},
+          getWalletFile: () => mockFile,
+        );
+      },
+      act: (KeyStoreFileBloc bloc) => bloc.add(
+        KeyStoreFileCreateRequested(
+          mnemonic: Mnemonic.generateMnemonic(128),
+          password: 'StrongPass1!',
+          walletName: 'DuplicateName',
+        ),
+      ),
+      expect: () => <Matcher>[
+        isA<KeyStoreFileLoading>(),
+        isA<KeyStoreFileFailure>().having(
+          (KeyStoreFileFailure s) => s.error.toString(),
+          'error',
+          contains('Primary'),
+        ),
+      ],
     );
   });
 }

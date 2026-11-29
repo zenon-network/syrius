@@ -3,21 +3,32 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_balance/multiple_balance.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/revoke_sentinel/bloc/revoke_sentinel_bloc.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/sentinels_by_owner/sentinels_by_owner.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Button that handles the sentinel revoke/disassemble flow.
 class RevokeSentinelButton extends StatelessWidget {
   /// Creates a [RevokeSentinelButton].
   const RevokeSentinelButton({
     required this.onRevoked,
+    this.enabled = true,
+    this.disabledTooltip,
     super.key,
   });
 
   /// Called after the sentinel revoke operation succeeds.
   final VoidCallback onRevoked;
+
+  /// Whether disassembling is currently permitted.
+  final bool enabled;
+
+  /// Optional tooltip displayed when [enabled] is `false`.
+  final String? disabledTooltip;
 
   @override
   Widget build(BuildContext context) {
@@ -27,66 +38,97 @@ class RevokeSentinelButton extends StatelessWidget {
         zenon: zenon!,
         zenonAddressUtils: ZenonAddressUtils(),
       ),
-      child: Row(
-        mainAxisAlignment: .center,
-        mainAxisSize: .min,
-        children: <Widget>[
-          BlocConsumer<RevokeSentinelBloc, RevokeSentinelState>(
-            listener: (BuildContext context, RevokeSentinelState state) {
-              if (state is RevokeSentinelDone) {
-                onRevoked();
-              } else if (state is RevokeSentinelFailure) {
-                unawaited(
-                  NotificationUtils.sendNotificationError(
-                    state.exception,
-                    context.l10n.errorDisassemblingSentinel,
-                  ),
+      child: BlocConsumer<RevokeSentinelBloc, RevokeSentinelState>(
+        listener: (BuildContext context, RevokeSentinelState state) {
+          if (state is RevokeSentinelDone) {
+            final String? selected = kSelectedAddress;
+            if (selected != null && selected.isNotEmpty) {
+              try {
+                context.read<SentinelsByOwnerBloc>().add(
+                  FetchRequestData(address: Address.parse(selected)),
                 );
+              } on ProviderNotFoundException {
+                // Optional ancestor bloc in standalone usages.
               }
-            },
-            builder: (BuildContext context, RevokeSentinelState state) {
-              return switch (state) {
-                RevokeSentinelLoading() => const SyriusLoadingWidget(size: 25),
-                _ => _buildButton(context),
-              };
-            },
-          ),
-        ],
+            }
+            if (sl.isRegistered<MultipleBalanceBloc>()) {
+              sl<MultipleBalanceBloc>().add(
+                MultipleBalanceFetch(
+                  addresses: kDefaultAddressList.whereType<String>().toList(),
+                ),
+              );
+            }
+            onRevoked();
+          } else if (state is RevokeSentinelFailure) {
+            unawaited(
+              NotificationUtils.sendNotificationError(
+                state.exception,
+                context.l10n.errorDisassemblingSentinel,
+              ),
+            );
+          }
+        },
+        builder: (BuildContext context, RevokeSentinelState state) {
+          final bool loading = state is RevokeSentinelLoading;
+          final Widget button = SyriusPillButton(
+            label: context.l10n.disassemble,
+            icon: Icons.delete_outline_rounded,
+            destructive: enabled,
+            compact: true,
+            isLoading: loading,
+            onPressed: enabled && !loading
+                ? () => _confirmAndRevoke(context)
+                : null,
+          );
+          if (!enabled &&
+              disabledTooltip != null &&
+              disabledTooltip!.isNotEmpty) {
+            return Tooltip(message: disabledTooltip, child: button);
+          }
+          return button;
+        },
       ),
     );
   }
 
-  OutlinedButton _buildButton(BuildContext context) {
-    return OutlinedButton.icon(
-      style: OutlinedButton.styleFrom(
-        iconColor: AppColors.errorColor,
-        side: const BorderSide(color: AppColors.errorColor),
-      ),
-      onPressed: () async {
-        final RevokeSentinelBloc revokeSentinelBloc = context
-            .read<RevokeSentinelBloc>();
-        final bool? revocationConfirmed = await showDialogWithNoAndYesOptions(
-          isBarrierDismissible: false,
-          context: context,
-          title: context.l10n.disassemble,
-          // TODO(maznnwell): localize if the description is okay
-          description: 'Are you sure you want to revoke the sentinel?',
-        );
-
-        if (revocationConfirmed ?? false) {
-          revokeSentinelBloc.add(
-            const RevokeSentinelRequested(),
-          );
-        }
-      },
-      icon: const Icon(Icons.close),
-      iconAlignment: .end,
-      label: Text(
-        context.l10n.disassemble,
-        style: TextStyle(
-          color: context.newThemeData.textTheme.titleSmall!.color,
-        ),
-      ),
+  Future<void> _confirmAndRevoke(BuildContext context) async {
+    final RevokeSentinelBloc revokeSentinelBloc = context
+        .read<RevokeSentinelBloc>();
+    final bool confirmed = await showSyriusPasswordConfirmDialog(
+      context: context,
+      title: context.l10n.disassemble,
+      description: context.l10n.disassembleSentinelPermanentlyRevokes,
+      confirmLabel: context.l10n.disassemble,
+      wrongPasswordText: context.l10n.incorrectPassword,
+      requireDoubleConfirm: true,
+      secondStepTitle: context.l10n.disassemble,
+      secondStepDescription: context.l10n.actionCannotBeUndoneConfirmOnceMore,
+      secondStepConfirmLabel: context.l10n.disassemble,
+      verifyPassword: _verifyWalletPassword,
     );
+
+    if (confirmed) {
+      revokeSentinelBloc.add(const RevokeSentinelRequested());
+    }
+  }
+
+  static Future<bool> _verifyWalletPassword(String password) async {
+    final String? walletPath = kWalletPath;
+    if (walletPath == null || walletPath.isEmpty) {
+      return false;
+    }
+    try {
+      final WalletFile walletFile = await WalletUtils.decryptWalletFile(
+        walletPath,
+        password,
+      );
+      try {
+        return true;
+      } finally {
+        await walletFile.close();
+      }
+    } on Object {
+      return false;
+    }
   }
 }

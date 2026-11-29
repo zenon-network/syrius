@@ -1,43 +1,34 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:hive_ce/hive_ce.dart';
-import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-/// Redesigned wallet import screen matching mockup Screen 45.
+/// Redesigned wallet import screen matching mockup Screen 44 (`#import`).
 class ImportWalletSeedChoiceScreen extends StatelessWidget {
   /// Creates an [ImportWalletSeedChoiceScreen].
-  const ImportWalletSeedChoiceScreen({this._clearAddressesBox, super.key});
+  const ImportWalletSeedChoiceScreen({
+    this._findExistingWalletByAddress,
+    super.key,
+  });
 
-  final Future<void> Function()? _clearAddressesBox;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   @override
   Widget build(BuildContext context) {
-    return _View(
-      clearAddressesBox: _clearAddressesBox ?? _defaultClearAddressesBox,
-    );
-  }
-
-  static Future<void> _defaultClearAddressesBox() async {
-    final bool addressesBoxExists = await Hive.boxExists(kAddressesBox);
-    if (addressesBoxExists) {
-      final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
-        kAddressesBox,
-      );
-      await addressesBox.clear();
-    }
+    return _View(findExistingWalletByAddress: _findExistingWalletByAddress);
   }
 }
 
 class _View extends StatefulWidget {
-  const _View({required this._clearAddressesBox});
+  const _View({this._findExistingWalletByAddress});
 
-  final Future<void> Function() _clearAddressesBox;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   @override
   State<_View> createState() => _ViewState();
@@ -45,8 +36,12 @@ class _View extends StatefulWidget {
 
 class _ViewState extends State<_View> {
   bool _isSeed12Selected = true;
+  bool _isCheckingDuplicate = false;
   String? _walletFilePath;
+  String? _inlineError;
   final TextEditingController _seedController = TextEditingController();
+  final GlobalKey<SelectFileWidgetState> _selectFileKey =
+      GlobalKey<SelectFileWidgetState>();
 
   int get _expectedWordCount => _isSeed12Selected ? 12 : 24;
 
@@ -54,23 +49,8 @@ class _ViewState extends State<_View> {
       .trim()
       .split(RegExp(r'\s+'))
       .where((String w) => w.isNotEmpty)
+      .map((String w) => w.toLowerCase())
       .toList();
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_clearCachedAddresses());
-  }
-
-  Future<void> _clearCachedAddresses() async {
-    try {
-      await widget._clearAddressesBox();
-    } on Object catch (error, stackTrace) {
-      Logger(
-        'ImportWalletSeedChoiceScreen',
-      ).log(Level.WARNING, '_clearCachedAddresses', error, stackTrace);
-    }
-  }
 
   @override
   void dispose() {
@@ -78,201 +58,304 @@ class _ViewState extends State<_View> {
     super.dispose();
   }
 
+  void _onSeedChanged(String value) {
+    final List<String> words = value
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((String w) => w.isNotEmpty)
+        .toList();
+    setState(() {
+      _inlineError = null;
+      if (words.isNotEmpty && _walletFilePath != null) {
+        _walletFilePath = null;
+        _selectFileKey.currentState?.resetMessageToUser();
+      }
+      if (words.length > 12 && _isSeed12Selected) {
+        _isSeed12Selected = false;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final List<String> words = _enteredWords;
     final bool hasFullSeed = words.length == _expectedWordCount;
-    final bool canContinue = hasFullSeed || _walletFilePath != null;
+    final bool hasFile = _walletFilePath != null;
+    final bool canContinue = hasFullSeed || hasFile;
+    final bool overLimit = words.length > _expectedWordCount;
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
-        child: Stack(
-          children: <Widget>[
-            Positioned(
-              top: 16,
-              left: 18,
-              child: Text(
-                'S Y R I U S',
-                style: TextStyle(
-                  fontSize: 11,
-                  letterSpacing: 3.5,
-                  color: tokens.textMuted,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 560),
-                  child: SyriusCard(
-                    borderRadius: 14,
-                    padding: const EdgeInsets.all(26),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620),
+              child: SyriusCard(
+                bordered: true,
+                borderRadius: 12,
+                padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
                       children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            SyriusGhostButton(
-                              label: context.l10n.back,
-                              icon: Icons.chevron_left,
-                              onPressed: () {
-                                Navigator.popUntil(
-                                  context,
-                                  ModalRoute.withName(AccessWalletScreen.route),
-                                );
-                              },
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              context.l10n.importYourWallet,
-                              style: TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.textPrimary,
-                              ),
-                            ),
-                          ],
+                        SyriusGhostButton(
+                          label: context.l10n.back,
+                          icon: Icons.chevron_left,
+                          onPressed: () => Navigator.of(context).pop(),
                         ),
-                        const SizedBox(height: 18),
-                        SyriusHorizontalStepper(
-                          steps: <String>[
-                            context.l10n.seedOrFile,
-                            context.l10n.password,
-                            context.l10n.ready,
-                          ],
-                          currentStep: 0,
-                        ),
-                        const SizedBox(height: 22),
-                        Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: tokens.surfaceSubtle,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: tokens.borderStrong),
+                        const SizedBox(width: 10),
+                        Text(
+                          context.l10n.importYourWallet,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
                           ),
-                          child: SelectFileWidget(
-                            fileExtension: 'json',
-                            onPathFoundCallback: (String path) {
-                              setState(() {
-                                _walletFilePath = path;
-                              });
-                            },
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        Stack(
-                          children: <Widget>[
-                            TextField(
-                              controller: _seedController,
-                              maxLines: 3,
-                              onChanged: (_) => setState(() {}),
-                              style: tokens.monoStyle(
-                                color: tokens.textPrimary,
-                              ),
-                              decoration: InputDecoration(
-                                hintText:
-                                    context.l10n.inputSeedOrImportSeedVault,
-                                contentPadding: const EdgeInsets.fromLTRB(
-                                  14,
-                                  14,
-                                  14,
-                                  30,
-                                ),
-                              ),
-                            ),
-                            Positioned(
-                              right: 12,
-                              bottom: 8,
-                              child: Text(
-                                '${words.length} of $_expectedWordCount',
-                                style: tokens.monoStyle(
-                                  fontSize: 11.5,
-                                  color: hasFullSeed
-                                      ? tokens.znnGreen
-                                      : tokens.textMuted,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 20),
-                        Row(
-                          children: <Widget>[
-                            SyriusSegmentedControl<bool>(
-                              selected: _isSeed12Selected,
-                              onChanged: (bool is12) {
-                                setState(() => _isSeed12Selected = is12);
-                              },
-                              options: const <SyriusSegmentOption<bool>>[
-                                SyriusSegmentOption<bool>(
-                                  value: true,
-                                  label: '12 words',
-                                ),
-                                SyriusSegmentOption<bool>(
-                                  value: false,
-                                  label: '24 words',
-                                ),
-                              ],
-                            ),
-                            const Spacer(),
-                            OnboardingButton(
-                              onPressed: canContinue
-                                  ? () => _onContinuePressed(context)
-                                  : null,
-                              text: context.l10n.continueText,
-                            ),
-                          ],
                         ),
                       ],
                     ),
-                  ),
+                    const SizedBox(height: 16),
+                    SyriusHorizontalStepper(
+                      steps: <String>[
+                        context.l10n.seedOrFile,
+                        context.l10n.password,
+                        context.l10n.ready,
+                      ],
+                      currentStep: 0,
+                    ),
+                    const SizedBox(height: 18),
+                    SelectFileWidget(
+                      key: _selectFileKey,
+                      title: context.l10n.typeSeedOrDropWalletFile,
+                      subtitle: context.l10n.anyFileNameAcceptedAsSyriusKeyfile,
+                      onPathFoundCallback: (String path) {
+                        setState(() {
+                          _walletFilePath = path;
+                          _inlineError = null;
+                        });
+                      },
+                      onClearedCallback: () {
+                        setState(() {
+                          _walletFilePath = null;
+                          _inlineError = null;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    Stack(
+                      children: <Widget>[
+                        TextField(
+                          key: const Key('import_seed_text_field'),
+                          controller: _seedController,
+                          maxLines: 3,
+                          onChanged: _onSeedChanged,
+                          style: tokens.monoStyle(
+                            fontSize: 13.5,
+                            color: tokens.textPrimary,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: context.l10n.inputSeedOrImportSeedVault,
+                            contentPadding: const EdgeInsets.fromLTRB(
+                              14,
+                              12,
+                              14,
+                              30,
+                            ),
+                            enabledBorder: _inlineError != null
+                                ? OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: BorderSide(
+                                      color: tokens.error,
+                                      width: 1.5,
+                                    ),
+                                  )
+                                : null,
+                            focusedBorder: _inlineError != null
+                                ? OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: BorderSide(
+                                      color: tokens.error,
+                                      width: 1.5,
+                                    ),
+                                  )
+                                : null,
+                          ),
+                        ),
+                        Positioned(
+                          right: 12,
+                          bottom: 8,
+                          child: Text(
+                            context.l10n.countOfTotal(
+                              words.length,
+                              _expectedWordCount,
+                            ),
+                            style: tokens.monoStyle(
+                              fontSize: 11.5,
+                              color: overLimit || _inlineError != null
+                                  ? tokens.error
+                                  : hasFullSeed
+                                  ? tokens.znnGreen
+                                  : tokens.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_inlineError != null) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Icon(
+                            Icons.warning_amber_rounded,
+                            size: 15,
+                            color: tokens.error,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _inlineError!,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: tokens.error,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    Row(
+                      children: <Widget>[
+                        SyriusSegmentedControl<bool>(
+                          selected: _isSeed12Selected,
+                          onChanged: (bool is12) {
+                            setState(() {
+                              _isSeed12Selected = is12;
+                              _inlineError = null;
+                            });
+                          },
+                          options: <SyriusSegmentOption<bool>>[
+                            SyriusSegmentOption<bool>(
+                              value: true,
+                              label: context.l10n.wordsCount(12),
+                            ),
+                            SyriusSegmentOption<bool>(
+                              value: false,
+                              label: context.l10n.wordsCount(24),
+                            ),
+                          ],
+                        ),
+                        const Spacer(),
+                        SyriusGradientButton(
+                          key: const Key('import_wallet_continue_button'),
+                          label: context.l10n.continueText,
+                          isLoading: _isCheckingDuplicate,
+                          onPressed: canContinue && !_isCheckingDuplicate
+                              ? () => unawaited(_onContinuePressed(context))
+                              : null,
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  void _onContinuePressed(BuildContext context) {
+  Future<WalletFileMetadata?> _findExistingWallet(String baseAddress) async {
+    final Future<WalletFileMetadata?> Function(String)? injected =
+        widget._findExistingWalletByAddress;
+    if (injected != null) {
+      return await injected(baseAddress);
+    }
+    if (WidgetsBinding.instance is! WidgetsFlutterBinding) {
+      return null;
+    }
+    return await WalletFile.findExistingWalletWithBaseAddress(baseAddress);
+  }
+
+  Future<void> _onContinuePressed(BuildContext context) async {
+    if (_isCheckingDuplicate) {
+      return;
+    }
     if (_walletFilePath != null) {
+      final String selectedPath = _walletFilePath!;
+      setState(() => _isCheckingDuplicate = true);
+      WalletFileMetadata? existing;
+      try {
+        final WalletFileMetadata? droppedMeta =
+            WidgetsBinding.instance is WidgetsFlutterBinding ||
+                widget._findExistingWalletByAddress != null
+            ? await WalletFile.peekMetadata(selectedPath)
+            : null;
+        final String? droppedBaseAddress = droppedMeta?.baseAddress;
+        if (droppedBaseAddress != null && droppedBaseAddress.isNotEmpty) {
+          existing = await _findExistingWallet(droppedBaseAddress);
+        }
+      } on Object catch (_) {
+        existing = null;
+      }
+      if (!context.mounted) {
+        return;
+      }
+      if (existing != null) {
+        final String existingName = existing.displayName;
+        setState(() {
+          _isCheckingDuplicate = false;
+          _inlineError = context.l10n.walletAlreadyOnThisComputer(existingName);
+        });
+        return;
+      }
+      setState(() => _isCheckingDuplicate = false);
       NavigationUtils.push(
         context,
-        ImportWalletDecryptScreen(_walletFilePath!),
+        ImportWalletDecryptScreen(
+          selectedPath,
+          findExistingWalletByAddress: widget._findExistingWalletByAddress,
+        ),
       );
       return;
     }
 
     final List<String> words = _enteredWords;
-    if (Mnemonic.validateMnemonic(words)) {
-      NavigationUtils.push(
-        context,
-        ImportWalletPasswordScreen(words.join(' '), progressBarNumLevels: 4),
-      );
-    } else {
-      unawaited(
-        showSyriusBlurredDialog<void>(
-          context: context,
-          maxWidth: 400,
-          builder: (BuildContext dialogContext) => SyriusModalShell(
-            title: context.l10n.importingSeed,
-            actions: <Widget>[
-              SyriusGradientButton(
-                label: context.l10n.ok,
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 22),
-                onPressed: () => Navigator.of(dialogContext).pop(),
-              ),
-            ],
-            child: Text(context.l10n.mnemonicIsNotValid),
-          ),
-        ),
-      );
+    if (!Mnemonic.validateMnemonic(words)) {
+      setState(() {
+        _inlineError = context.l10n.mnemonicIsNotValid;
+      });
+      return;
     }
+
+    final String mnemonic = words.join(' ');
+    setState(() => _isCheckingDuplicate = true);
+    WalletFileMetadata? existing;
+    try {
+      final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);
+      final Address baseAddress = await (await keyStore.getAccount())
+          .getAddress();
+      existing = await _findExistingWallet(baseAddress.toString());
+    } on Object catch (_) {
+      existing = null;
+    }
+    if (!context.mounted) {
+      return;
+    }
+    if (existing != null) {
+      final String existingName = existing.displayName;
+      setState(() {
+        _isCheckingDuplicate = false;
+        _inlineError = context.l10n.walletAlreadyOnThisComputer(existingName);
+      });
+      return;
+    }
+    setState(() => _isCheckingDuplicate = false);
+    NavigationUtils.push(context, ImportWalletPasswordScreen(mnemonic));
   }
 }

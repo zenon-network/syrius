@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -52,6 +53,64 @@ class WalletFileReadException extends WalletException {
   final Object? walletType;
 }
 
+/// Reasons why a proposed wallet filename is rejected before creation.
+enum WalletNameValidationError {
+  /// The name contains disallowed characters, is `.` / `..`, starts with `.`,
+  /// or contains `.tmp.`.
+  invalidCharacters,
+
+  /// A file with the same name (case-insensitive) already exists in the wallet
+  /// directory.
+  alreadyExists,
+}
+
+/// Unencrypted metadata peeked from a wallet file on disk without decrypting.
+class WalletFileMetadata {
+  /// Creates a [WalletFileMetadata] entry.
+  const WalletFileMetadata({
+    required this.walletPath,
+    required this.displayName,
+    required this.walletType,
+    this.baseAddress,
+  });
+
+  /// Formats a raw wallet filename for display, shortening raw `z1…` address
+  /// filenames to `z1qq9n…g0mq`.
+  static String formatDisplayName(String rawName) {
+    final String trimmed = rawName.trim();
+    if (trimmed.startsWith('z1') && trimmed.length >= 30) {
+      final String prefix = trimmed.substring(0, 6);
+      final String suffix = trimmed.substring(trimmed.length - 4);
+      return '$prefix…$suffix';
+    }
+    return trimmed;
+  }
+
+  /// Absolute filesystem path to the wallet file.
+  final String walletPath;
+
+  /// Human-readable wallet label derived from the file name.
+  final String displayName;
+
+  /// Wallet type metadata (`keyStore` or `ledger`).
+  final String walletType;
+
+  /// Base address stored in unencrypted wallet metadata, if present.
+  final String? baseAddress;
+
+  /// Whether this wallet file represents a hardware device wallet.
+  bool get isHardwareWallet => walletType == ledgerWalletType;
+
+  /// Shortened `z1qq9n…g0mq` representation of [baseAddress], or empty string.
+  String get shortBaseAddress {
+    final String? addr = baseAddress;
+    if (addr == null || addr.length < 14) {
+      return '';
+    }
+    return '${addr.substring(0, 6)}…${addr.substring(addr.length - 4)}';
+  }
+}
+
 /// Abstract handle for an encrypted software or hardware wallet file.
 abstract class WalletFile {
   /// Creates a [WalletFile] bound to filesystem path [_path].
@@ -62,6 +121,224 @@ abstract class WalletFile {
   /// Keystore files are a few KB; anything far larger is a mistaken
   /// drop/pick and would freeze the UI thread in readAsStringSync.
   static const int maxWalletFileSizeBytes = 1024 * 1024;
+
+  /// Bounded upper limit for asynchronous metadata peeking during wallet
+  /// discovery so unrelated large files never stall the UI isolate.
+  static const int maxMetadataPeekBytes = 64 * 1024;
+
+  /// Maximum allowed UTF-8 byte length for a wallet filename, leaving safe
+  /// headroom under the 255-byte filesystem component limit for atomic `.tmp.`
+  /// suffixes.
+  static const int maxWalletNameUtf8Bytes = 200;
+
+  static final RegExp _invalidWalletNameChars = RegExp(
+    r'[/\\:*?"<>|\x00-\x1F]',
+  );
+
+  static final RegExp _windowsReservedDeviceName = RegExp(
+    '^(CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|'
+    'LPT[1-9\u00B9\u00B2\u00B3])\$',
+    caseSensitive: false,
+  );
+
+  /// Validates the syntax of a user-entered wallet filename.
+  ///
+  /// Returns `null` when [name] is empty (caller handles optional vs required)
+  /// or syntactically safe; returns
+  /// [WalletNameValidationError.invalidCharacters] for `.`, `..`, leading-dot
+  /// hidden names, names containing `.tmp.`, trailing dots, names exceeding
+  /// [maxWalletNameUtf8Bytes] UTF-8 bytes, Windows reserved device names
+  /// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `COM¹`–`COM³`, `LPT1`–`LPT9`,
+  /// `LPT¹`–`LPT³`), or OS-disallowed filename characters.
+  static WalletNameValidationError? validateWalletNameSyntax(String name) {
+    final String trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    final String stem = trimmed.split('.').first;
+    if (trimmed == '.' ||
+        trimmed == '..' ||
+        trimmed.startsWith('.') ||
+        trimmed.endsWith('.') ||
+        trimmed.toLowerCase().contains('.tmp.') ||
+        utf8.encode(trimmed).length > maxWalletNameUtf8Bytes ||
+        _invalidWalletNameChars.hasMatch(trimmed) ||
+        _windowsReservedDeviceName.hasMatch(stem) ||
+        path.basename(trimmed) != trimmed) {
+      return WalletNameValidationError.invalidCharacters;
+    }
+    return null;
+  }
+
+  /// Scans [walletDirectory] (defaulting to [znnDefaultWalletDirectory]) for
+  /// an existing wallet file whose unencrypted metadata matches [baseAddress]
+  /// (case-insensitive).
+  static Future<WalletFileMetadata?> findExistingWalletWithBaseAddress(
+    String baseAddress, {
+    Directory? walletDirectory,
+  }) async {
+    final String normalizedTarget = baseAddress.trim().toLowerCase();
+    if (normalizedTarget.isEmpty) {
+      return null;
+    }
+    final Directory dir = walletDirectory ?? znnDefaultWalletDirectory;
+    if (!dir.existsSync()) {
+      return null;
+    }
+    try {
+      await for (final FileSystemEntity entity in dir.list()) {
+        if (entity is! File) {
+          continue;
+        }
+        final String fileName = path.basename(entity.path);
+        if (fileName.startsWith('.') || fileName.contains('.tmp.')) {
+          continue;
+        }
+        final WalletFileMetadata? meta = await peekMetadata(entity.path);
+        final String? existingAddress = meta?.baseAddress;
+        if (meta != null &&
+            existingAddress != null &&
+            existingAddress.trim().toLowerCase() == normalizedTarget) {
+          return meta;
+        }
+      }
+    } on FileSystemException {
+      return null;
+    }
+    return null;
+  }
+
+  /// Returns whether any entry in [walletDirectory] (defaulting to
+  /// [znnDefaultWalletDirectory]) matches [name] case-insensitively.
+  static Future<bool> walletNameExistsCaseInsensitive(
+    String name, {
+    Directory? walletDirectory,
+  }) async {
+    final String targetLower = name.trim().toLowerCase();
+    if (targetLower.isEmpty) {
+      return false;
+    }
+    final Directory dir = walletDirectory ?? znnDefaultWalletDirectory;
+    if (!dir.existsSync()) {
+      return false;
+    }
+    try {
+      await for (final FileSystemEntity entity in dir.list()) {
+        if (path.basename(entity.path).toLowerCase() == targetLower) {
+          return true;
+        }
+      }
+    } on FileSystemException {
+      return false;
+    }
+    return false;
+  }
+
+  /// Validates a proposed new wallet filename for both syntax safety and
+  /// case-insensitive uniqueness inside [walletDirectory].
+  static Future<WalletNameValidationError?> validateNewWalletName(
+    String? rawName, {
+    Directory? walletDirectory,
+    String? fallbackFileName,
+  }) async {
+    final String? trimmed = rawName?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) {
+      final WalletNameValidationError? syntaxError = validateWalletNameSyntax(
+        trimmed,
+      );
+      if (syntaxError != null) {
+        return syntaxError;
+      }
+      if (await walletNameExistsCaseInsensitive(
+        trimmed,
+        walletDirectory: walletDirectory,
+      )) {
+        return WalletNameValidationError.alreadyExists;
+      }
+      return null;
+    }
+
+    final String? fallback = fallbackFileName?.trim();
+    if (fallback != null && fallback.isNotEmpty) {
+      if (await walletNameExistsCaseInsensitive(
+        fallback,
+        walletDirectory: walletDirectory,
+      )) {
+        return WalletNameValidationError.alreadyExists;
+      }
+    }
+    return null;
+  }
+
+  /// Reads unencrypted wallet metadata (`baseAddress`, `walletType`, name)
+  /// from [walletPath] asynchronously with a bounded read, without decrypting
+  /// the payload.
+  ///
+  /// Returns `null` if [walletPath] is missing, unreadable, exceeds
+  /// [maxMetadataPeekBytes], or is not a valid Syrius wallet file.
+  static Future<WalletFileMetadata?> peekMetadata(String walletPath) async {
+    try {
+      final FileSystemEntityType entityType = FileSystemEntity.typeSync(
+        walletPath,
+      );
+      if (entityType != FileSystemEntityType.file) {
+        return null;
+      }
+      final RandomAccessFile reader = await File(walletPath).open();
+      final Uint8List bytes;
+      try {
+        final BytesBuilder builder = BytesBuilder();
+        int total = 0;
+        while (total <= maxMetadataPeekBytes) {
+          final Uint8List chunk = await reader.read(
+            maxMetadataPeekBytes + 1 - total,
+          );
+          if (chunk.isEmpty) {
+            break;
+          }
+          builder.add(chunk);
+          total += chunk.length;
+        }
+        bytes = builder.toBytes();
+      } finally {
+        await reader.close();
+      }
+      if (bytes.length > maxMetadataPeekBytes) {
+        return null;
+      }
+      final Object? decoded = json.decode(utf8.decode(bytes));
+      if (decoded is! Map<String, dynamic>) {
+        return null;
+      }
+      _validateEncryptedFileJson(decoded);
+      final EncryptedFile encrypted = EncryptedFile.fromJson(decoded);
+      final Map<String, dynamic>? meta = encrypted.metadata;
+      final Object? rawType = meta?[walletTypeKey];
+      final String walletType = rawType is String && rawType.isNotEmpty
+          ? rawType
+          : keyStoreWalletType;
+      if (walletType != keyStoreWalletType && walletType != ledgerWalletType) {
+        return null;
+      }
+      final Object? rawBaseAddress = meta?[baseAddressKey];
+      final String? baseAddress =
+          rawBaseAddress is String && rawBaseAddress.isNotEmpty
+          ? rawBaseAddress
+          : null;
+      final String baseName = path.basenameWithoutExtension(walletPath);
+      final String rawName = baseName.isNotEmpty
+          ? baseName
+          : path.basename(walletPath);
+      return WalletFileMetadata(
+        walletPath: walletPath,
+        displayName: WalletFileMetadata.formatDisplayName(rawName),
+        walletType: walletType,
+        baseAddress: baseAddress,
+      );
+    } on Object catch (_) {
+      return null;
+    }
+  }
 
   /// Reads and decrypts the wallet file at [walletPath] using [password].
   static Future<WalletFile> decrypt(String walletPath, String password) async {
@@ -193,17 +470,20 @@ abstract class WalletFile {
     }
   }
 
-  /// Encrypts [data] with [password] and atomically writes it to [walletPath].
+  /// Encrypts [data] with [password] in a background isolate and atomically
+  /// writes it to [walletPath].
   static Future<void> write(
     String walletPath,
     String password,
     List<int> data, {
     Map<String, dynamic>? metadata,
   }) async {
-    final EncryptedFile encrypted = await EncryptedFile.encrypt(
-      data,
-      password,
-      metadata: metadata,
+    final List<int> payload = List<int>.of(data);
+    final Map<String, dynamic>? copiedMetadata = metadata != null
+        ? Map<String, dynamic>.of(metadata)
+        : null;
+    final EncryptedFile encrypted = await Isolate.run<EncryptedFile>(
+      () => EncryptedFile.encrypt(payload, password, metadata: copiedMetadata),
     );
     final int timestamp = DateTime.now().microsecondsSinceEpoch;
     final File tmpFile = File(
@@ -321,19 +601,63 @@ class KeyStoreWalletFile extends WalletFile {
   );
 
   /// Creates and saves a new encrypted keystore wallet from [mnemonic] and
-  /// [password].
+  /// [password], refusing invalid or duplicate (case-insensitive) filenames.
   static Future<KeyStoreWalletFile> create(
     String mnemonic,
     String password, {
     String? name,
+    @visibleForTesting Directory? walletDirectory,
   }) async {
+    final Directory targetDir = walletDirectory ?? znnDefaultWalletDirectory;
     final KeyStore wallet = KeyStore.fromMnemonic(mnemonic);
-    final KeyStoreDefinition walletDefinition = await keyStoreWalletManager
-        .saveKeyStore(wallet, password, name: name);
-    return KeyStoreWalletFile._internal(
-      walletDefinition.walletId,
-      wallet.entropy,
+    final Address baseAddr = await (await wallet.getAccount()).getAddress();
+    final String? trimmedName = name?.trim();
+    final String? effectiveName = trimmedName != null && trimmedName.isNotEmpty
+        ? trimmedName
+        : null;
+
+    final WalletNameValidationError? validationError =
+        await WalletFile.validateNewWalletName(
+          effectiveName,
+          walletDirectory: targetDir,
+          fallbackFileName: baseAddr.toString(),
+        );
+    switch (validationError) {
+      case WalletNameValidationError.invalidCharacters:
+        throw WalletException('Wallet name contains invalid characters');
+      case WalletNameValidationError.alreadyExists:
+        throw WalletException('A wallet with that name already exists');
+      case null:
+        break;
+    }
+
+    final WalletFileMetadata? existingWallet =
+        await WalletFile.findExistingWalletWithBaseAddress(
+          baseAddr.toString(),
+          walletDirectory: targetDir,
+        );
+    if (existingWallet != null) {
+      throw WalletException(
+        'This wallet is already on this computer '
+        '(${existingWallet.displayName})',
+      );
+    }
+
+    if (walletDirectory == null && !targetDir.existsSync()) {
+      await targetDir.create(recursive: true);
+    }
+    final String resolvedName = effectiveName ?? baseAddr.toString();
+    final String walletPath = path.join(targetDir.path, resolvedName);
+    await WalletFile.write(
+      walletPath,
+      password,
+      HEX.decode(wallet.entropy),
+      metadata: <String, dynamic>{
+        baseAddressKey: baseAddr.toString(),
+        walletTypeKey: keyStoreWalletType,
+      },
     );
+    return KeyStoreWalletFile._internal(walletPath, wallet.entropy);
   }
 
   /// Decrypts an existing keystore wallet at [walletPath] using [password].
@@ -443,31 +767,62 @@ class LedgerWalletFile extends WalletFile {
   }
 
   /// Connects to the Ledger device [walletId] and writes its encrypted
-  /// metadata file secured with [password].
+  /// metadata file secured with [password], refusing invalid or duplicate
+  /// (case-insensitive) filenames.
   static Future<LedgerWalletFile> create(
     String walletId,
     String password, {
     String? walletName,
+    @visibleForTesting Directory? walletDirectory,
   }) async {
+    final Directory targetDir = walletDirectory ?? znnDefaultWalletDirectory;
     final LedgerWallet wallet = await _connect(walletId);
     try {
       final Address baseAddress = await (await wallet.getAccount())
           .getAddress();
-      walletName ??= baseAddress.toString();
-      final String walletPath = path.join(
-        znnDefaultWalletDirectory.path,
-        walletName,
-      );
+      final String? trimmedName = walletName?.trim();
+      final String? effectiveName =
+          trimmedName != null && trimmedName.isNotEmpty ? trimmedName : null;
+
+      final WalletNameValidationError? validationError =
+          await WalletFile.validateNewWalletName(
+            effectiveName,
+            walletDirectory: targetDir,
+            fallbackFileName: baseAddress.toString(),
+          );
+      switch (validationError) {
+        case WalletNameValidationError.invalidCharacters:
+          throw WalletException('Wallet name contains invalid characters');
+        case WalletNameValidationError.alreadyExists:
+          throw WalletException('A wallet with that name already exists');
+        case null:
+          break;
+      }
+
+      final WalletFileMetadata? existingWallet =
+          await WalletFile.findExistingWalletWithBaseAddress(
+            baseAddress.toString(),
+            walletDirectory: targetDir,
+          );
+      if (existingWallet != null) {
+        throw WalletException(
+          'This wallet is already on this computer '
+          '(${existingWallet.displayName})',
+        );
+      }
+
+      final String resolvedName = effectiveName ?? baseAddress.toString();
+      final String walletPath = path.join(targetDir.path, resolvedName);
       await WalletFile.write(
         walletPath,
         password,
-        utf8.encode(walletName),
+        utf8.encode(resolvedName),
         metadata: <String, String>{
           baseAddressKey: baseAddress.toString(),
           walletTypeKey: ledgerWalletType,
         },
       );
-      return LedgerWalletFile._internal(walletPath, walletName);
+      return LedgerWalletFile._internal(walletPath, resolvedName);
     } finally {
       await wallet.disconnect();
     }

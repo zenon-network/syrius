@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_colors.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart' show Mnemonic;
 
-/// Interactive grid of mnemonic seed word inputs with validation indicators.
+/// Responsive themed grid of mnemonic seed words supporting both clean
+/// read-only display (New Wallet / Dump Mnemonic) and interactive editing.
 class SeedGrid extends StatefulWidget {
   /// Creates a [SeedGrid].
   const SeedGrid(
@@ -13,6 +13,7 @@ class SeedGrid extends StatefulWidget {
     this.isContinueButtonDisabled = false,
     this.enableSeedInputFields = true,
     this.onTextFieldChangedCallback,
+    this.obscureWords = false,
     super.key,
   });
 
@@ -28,26 +29,25 @@ class SeedGrid extends StatefulWidget {
   /// Optional callback invoked whenever any seed word field changes.
   final VoidCallback? onTextFieldChangedCallback;
 
+  /// When `true` in read-only mode, hides word text until hovered or toggled.
+  final bool obscureWords;
+
   @override
-  State createState() {
-    return SeedGridState();
-  }
+  State<SeedGrid> createState() => SeedGridState();
 }
 
-/// State object for [SeedGrid] providing access to the edited mnemonic words.
+/// State object for [SeedGrid] providing access to the displayed/edited words.
 class SeedGridState extends State<SeedGrid> {
   final List<SeedGridElement> _seedGridElements = <SeedGridElement>[];
+  List<TextEditingController> _controllers = <TextEditingController>[];
+  List<FocusNode> _focusNodes = <FocusNode>[];
 
-  int? _textCursor;
-  int? _onHoverText;
-
-  bool? _seedError;
+  int? _hoveredIndex;
+  bool _seedError = false;
 
   /// Whether the parent continue action should remain disabled due to invalid
   /// seed words.
   bool? continueButtonDisabled;
-
-  late List<FocusNode> _focusNodes;
 
   Map<Type, Action<Intent>>? _actionMap;
   Map<LogicalKeySet, Intent>? _shortcutMap;
@@ -55,8 +55,7 @@ class SeedGridState extends State<SeedGrid> {
   @override
   void initState() {
     super.initState();
-    _initSeedGridElements(widget.seedWords);
-    _initFocusNodes(_seedGridElements.length);
+    _rebuildStateForWords(widget.seedWords);
     continueButtonDisabled = widget.isContinueButtonDisabled;
     _actionMap = <Type, Action<Intent>>{
       ActivateIntent: CallbackAction<Intent>(
@@ -69,285 +68,280 @@ class SeedGridState extends State<SeedGrid> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return _getSeedInputWidgetsGrid();
+  void didUpdateWidget(covariant SeedGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enableSeedInputFields &&
+        !_listsEqual(oldWidget.seedWords, widget.seedWords)) {
+      _rebuildStateForWords(widget.seedWords);
+    }
   }
 
-  Widget _getSeedInputWidgetsGrid() {
-    final int divider = widget.seedWords.length ~/ kSeedGridNumOfRows;
+  bool _listsEqual(List<String> a, List<String> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
 
-    List<Widget> columnChildren = <Widget>[];
-
-    for (int i = 0; i <= widget.seedWords.length / divider - 1; i++) {
-      columnChildren.add(
-        _getSeedRow(
-          List<int>.generate(
-            divider,
-            (int index) => index + (divider * i),
-          ),
+  void _rebuildStateForWords(List<String> words) {
+    _disposeControllersAndFocusNodes();
+    _seedGridElements.clear();
+    _controllers = <TextEditingController>[];
+    _focusNodes = <FocusNode>[];
+    for (final String word in words) {
+      _seedGridElements.add(
+        SeedGridElement(
+          word: word,
+          isValid: Mnemonic.isValidWord(word),
+          isShown: !widget.obscureWords,
         ),
       );
+      _controllers.add(TextEditingController(text: word));
+      _focusNodes.add(FocusNode());
     }
-
-    columnChildren = columnChildren.zip<Widget>(
-      List<Widget>.generate(
-        kSeedGridNumOfRows - 1,
-        (int index) => const SizedBox(
-          height: 10,
-        ),
-      ),
-    );
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: columnChildren,
-    );
   }
 
-  Widget _getSeedRow(List<int> rangeIndexes) {
-    final List<Widget> children = rangeIndexes.fold<List<Widget>>(
-      <Widget>[],
-      (List<Widget> previousValue, int index) {
-        previousValue.add(_seedWordWidget(index));
-        if (rangeIndexes.last != index) {
-          previousValue.add(const SizedBox(
-            width: 10,
-          ),);
-        }
-        return previousValue;
+  void _disposeControllersAndFocusNodes() {
+    for (final TextEditingController controller in _controllers) {
+      controller.dispose();
+    }
+    for (final FocusNode focusNode in _focusNodes) {
+      focusNode.dispose();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double availableWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 560;
+        final int columns = _columnCountFor(
+          wordCount: _seedGridElements.length,
+          availableWidth: availableWidth,
+        );
+        final int rowCount = (_seedGridElements.length / columns).ceil();
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: List<Widget>.generate(rowCount, (int rowIndex) {
+            final int start = rowIndex * columns;
+            return Padding(
+              padding: EdgeInsets.only(bottom: rowIndex < rowCount - 1 ? 8 : 0),
+              child: Row(
+                children: List<Widget>.generate(columns, (int colIndex) {
+                  final int index = start + colIndex;
+                  final Widget cell = index < _seedGridElements.length
+                      ? (widget.enableSeedInputFields
+                            ? _buildEditableCell(context, tokens, index)
+                            : _buildReadOnlyCell(context, tokens, index))
+                      : const SizedBox.shrink();
+                  return Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        right: colIndex < columns - 1 ? 8 : 0,
+                      ),
+                      child: cell,
+                    ),
+                  );
+                }),
+              ),
+            );
+          }),
+        );
       },
     );
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: children,
-    );
   }
 
-  Widget _seedWordWidget(int seedWordIndex) {
-    final String seedWord = _seedGridElements[seedWordIndex].word;
-
-    final TextEditingController controller = TextEditingController()
-      ..text = seedWord;
-
-    if (_textCursor == seedWordIndex) {
-      controller.selection = TextSelection.collapsed(
-        offset: controller.text.length,
-      );
+  int _columnCountFor({
+    required int wordCount,
+    required double availableWidth,
+  }) {
+    if (availableWidth < 360) {
+      return 2;
     }
-    return SizedBox(
-      width: kSeedWordCellWidth,
-      height: 30,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          GestureDetector(
-            onTap: () {
-              _seedGridElements[seedWordIndex].isShown =
-                  !_seedGridElements[seedWordIndex].isShown;
-            },
-            child: FocusableActionDetector(
-              mouseCursor: SystemMouseCursors.click,
-              onShowHoverHighlight: (bool x) {
-                if (x) {
-                  setState(() {
-                    _onHoverText = seedWordIndex;
-                  });
-                } else {
-                  setState(() {
-                    _onHoverText = null;
-                  });
-                }
-              },
-              child: Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  border: Border.all(
-                    width: 2,
-                    color: _getSeedNumberBorderColor(seedWordIndex, seedWord),
-                  ),
-                  color: _getSeedNumberColor(seedWordIndex, seedWord),
-                  shape: BoxShape.circle,
-                ),
-                child: Center(
-                  child: Text(
-                    (seedWordIndex + 1).toString(),
-                    style: Theme.of(context).textTheme.bodyLarge!.copyWith(
-                          color: Colors.white,
-                        ),
+    if (wordCount <= 12) {
+      return 3;
+    }
+    return availableWidth >= 500 ? 4 : 3;
+  }
+
+  Widget _buildReadOnlyCell(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    int index,
+  ) {
+    final SeedGridElement element = _seedGridElements[index];
+    final bool isHovered = _hoveredIndex == index;
+    final bool visible = !widget.obscureWords || element.isShown || isHovered;
+
+    return MouseRegion(
+      cursor: widget.obscureWords
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hoveredIndex = index),
+      onExit: (_) => setState(() => _hoveredIndex = null),
+      child: GestureDetector(
+        onTap: widget.obscureWords
+            ? () {
+                setState(() {
+                  element.isShown = !element.isShown;
+                });
+              }
+            : null,
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: isHovered ? tokens.surfaceElevated : tokens.surfaceSubtle,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: isHovered ? tokens.borderStrong : tokens.border,
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              SizedBox(
+                width: 22,
+                child: Text(
+                  '${index + 1}',
+                  style: tokens.monoStyle(
+                    fontSize: 11,
+                    color: tokens.textMuted,
                   ),
                 ),
               ),
-            ),
-          ),
-          const SizedBox(
-            width: 10,
-          ),
-          Expanded(
-            child: FocusableActionDetector(
-              actions: _actionMap,
-              shortcuts: _shortcutMap,
-              onShowHoverHighlight: (bool x) {
-                if (x) {
-                  setState(() {
-                    _onHoverText = seedWordIndex;
-                  });
-                } else {
-                  setState(() {
-                    _onHoverText = null;
-                  });
-                }
-              },
-              child: Material(
-                color: Colors.transparent,
-                child: TextField(
-                  focusNode: _focusNodes[seedWordIndex],
-                  onChanged: (String text) {
-                    controller.text = text;
-                    _seedGridElements[seedWordIndex].word = text;
-                    _seedGridElements[seedWordIndex].isValid =
-                        Mnemonic.isValidWord(text);
-                    setState(() {
-                      _textCursor = seedWordIndex;
-                    });
-                    _checkIfSeedIsValid();
-                    widget.onTextFieldChangedCallback?.call();
-                  },
-                  inputFormatters: <TextInputFormatter>[
-                    LengthLimitingTextInputFormatter(8),
-                  ],
-                  enabled: widget.enableSeedInputFields,
-                  controller: controller,
-                  obscureText:
-                      _onHoverText != seedWordIndex &&
-                      _seedGridElements[seedWordIndex].isShown,
-                  cursorColor: Colors.white,
-                  style: TextStyle(
-                    color:
-                        !_seedGridElements[seedWordIndex].isShown ||
-                            _onHoverText == seedWordIndex
-                        ? Colors.white
-                        : getIndicatorColor(seedWord),
-                    fontSize: 12,
-                  ),
-                  decoration: InputDecoration(
-                    contentPadding: const EdgeInsets.all(8),
-                    isDense: true,
-                    filled: true,
-                    fillColor: Theme.of(context)
-                        .colorScheme
-                        .secondaryContainer
-                        .withValues(alpha: 0.9),
-                    border: _getBorder(
-                      seedWord,
-                      !_seedGridElements[seedWordIndex].isShown ||
-                          _onHoverText == seedWordIndex,
-                    ),
-                    focusedBorder: _getBorder(
-                      seedWord,
-                      !_seedGridElements[seedWordIndex].isShown ||
-                          _onHoverText == seedWordIndex,
-                    ),
-                    enabledBorder: _getBorder(
-                      seedWord,
-                      !_seedGridElements[seedWordIndex].isShown ||
-                          _onHoverText == seedWordIndex,
-                    ),
-                    disabledBorder: _getBorder(
-                      seedWord,
-                      !_seedGridElements[seedWordIndex].isShown ||
-                          _onHoverText == seedWordIndex,
-                    ),
-                    hintText: '',
+              Expanded(
+                child: Text(
+                  visible ? element.word : '••••••',
+                  overflow: TextOverflow.ellipsis,
+                  style: tokens.monoStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: visible ? tokens.textPrimary : tokens.textMuted,
                   ),
                 ),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 
-  Color _getSeedNumberColor(int seedIndex, String seedValue) {
-    return !_seedGridElements[seedIndex].isShown
-        ? getIndicatorColor(seedValue)
-        : Theme.of(context).colorScheme.secondaryContainer;
+  Widget _buildEditableCell(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    int index,
+  ) {
+    final SeedGridElement element = _seedGridElements[index];
+    final TextEditingController controller = _controllers[index];
+    final Color statusColor = _indicatorColor(tokens, element.word);
+
+    return FocusableActionDetector(
+      actions: _actionMap,
+      shortcuts: _shortcutMap,
+      onShowHoverHighlight: (bool hovering) {
+        setState(() {
+          _hoveredIndex = hovering ? index : null;
+        });
+      },
+      child: Container(
+        height: 38,
+        padding: const EdgeInsets.only(left: 10, right: 6),
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: statusColor),
+        ),
+        child: Row(
+          children: <Widget>[
+            SizedBox(
+              width: 22,
+              child: Text(
+                '${index + 1}',
+                style: tokens.monoStyle(
+                  fontSize: 11,
+                  color: element.isValid ? tokens.znnGreen : tokens.textMuted,
+                ),
+              ),
+            ),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                focusNode: _focusNodes[index],
+                cursorColor: tokens.znnGreen,
+                inputFormatters: <TextInputFormatter>[
+                  LengthLimitingTextInputFormatter(12),
+                ],
+                style: tokens.monoStyle(
+                  fontSize: 12.5,
+                  color: tokens.textPrimary,
+                ),
+                decoration: const InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: EdgeInsets.symmetric(vertical: 8),
+                  filled: false,
+                ),
+                onChanged: (String text) {
+                  final String trimmed = text.trim();
+                  element
+                    ..word = trimmed
+                    ..isValid = Mnemonic.isValidWord(trimmed);
+                  _checkIfSeedIsValid();
+                  widget.onTextFieldChangedCallback?.call();
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Color _indicatorColor(SyriusThemeTokens tokens, String seedValue) {
+    if (Mnemonic.isValidWord(seedValue)) {
+      return tokens.znnGreen;
+    }
+    if (seedValue.isNotEmpty || _seedError) {
+      return tokens.error;
+    }
+    return tokens.border;
   }
 
   /// Returns the validation status indicator color for [seedValue].
   Color getIndicatorColor(String seedValue) {
-    if (Mnemonic.isValidWord(seedValue)) {
-      return AppColors.znnColor;
-    } else if (!Mnemonic.isValidWord(seedValue) && seedValue != '' ||
-        (seedValue == '' && _seedError == true)) {
-      return AppColors.errorColor;
-    } else {
-      return AppColors.seedUnderlineBorderColor;
-    }
-  }
-
-  Color _getSeedNumberBorderColor(int seedIndex, String seedValue) {
-    return _onHoverText == seedIndex || !_seedGridElements[seedIndex].isShown
-        ? getIndicatorColor(seedValue)
-        : Theme.of(context).colorScheme.secondaryContainer;
-  }
-
-  UnderlineInputBorder _getBorder(String seedValue, bool normal) {
-    if (!normal) {
-      return const UnderlineInputBorder(
-        borderSide: BorderSide(
-          color: AppColors.seedUnderlineBorderColor,
-          width: 3,
-        ),
-      );
-    } else if (Mnemonic.isValidWord(seedValue)) {
-      return const UnderlineInputBorder(
-        borderSide: BorderSide(
-          color: AppColors.znnColor,
-          width: 3,
-        ),
-      );
-    } else if (!Mnemonic.isValidWord(seedValue) && seedValue != '' ||
-        (seedValue == '' && _seedError == true)) {
-      return const UnderlineInputBorder(
-        borderSide: BorderSide(
-          color: AppColors.errorColor,
-          width: 3,
-        ),
-      );
-    } else {
-      return const UnderlineInputBorder(
-        borderSide: BorderSide(
-          color: AppColors.seedUnderlineBorderColor,
-          width: 3,
-        ),
-      );
-    }
+    return _indicatorColor(context.syriusTheme, seedValue);
   }
 
   void _checkIfSeedIsValid() {
-    _seedError = false;
-    continueButtonDisabled = false;
-    if (_foundInvalidSeedGridElement()) {
-      _seedError = true;
-      continueButtonDisabled = true;
-    }
-    setState(() {});
-  }
-
-  bool _foundInvalidSeedGridElement() {
-    return _seedGridElements.any((SeedGridElement element) => !element.isValid);
+    final bool hasInvalid = _seedGridElements.any(
+      (SeedGridElement element) => !element.isValid,
+    );
+    setState(() {
+      _seedError = hasInvalid;
+      continueButtonDisabled = hasInvalid;
+    });
   }
 
   /// Replaces the displayed seed words with [newSeed].
   void changedSeed(List<String> newSeed) {
     setState(() {
-      _seedGridElements.clear();
-      _initFocusNodes(newSeed.length);
-      _initSeedGridElements(newSeed);
+      _rebuildStateForWords(newSeed);
+      _seedError = false;
+      continueButtonDisabled = false;
     });
   }
 
@@ -358,41 +352,24 @@ class SeedGridState extends State<SeedGrid> {
   /// Returns the current seed words joined by spaces.
   String get getSeed => getSeedWords.join(' ');
 
-  void _initFocusNodes(int length) => _focusNodes = List<FocusNode>.generate(
-        length,
-        (int index) => FocusNode(),
-      );
-
   void _changeFocusToNextNode() {
-    final int indexOfFocusedNode = _focusNodes.indexOf(
-      _focusNodes.firstWhere(
-        (FocusNode node) => node.hasFocus,
-      ),
-    );
-    if (indexOfFocusedNode + 1 < _focusNodes.length) {
-      _focusNodes[indexOfFocusedNode + 1].requestFocus();
-    } else {
-      _focusNodes[0].requestFocus();
+    if (_focusNodes.isEmpty) {
+      return;
     }
-  }
-
-  void _initSeedGridElements(List<String> seed) {
-    for (final String word in seed) {
-      _seedGridElements.add(
-        SeedGridElement(
-          word: word,
-          isValid: Mnemonic.isValidWord(word),
-          isShown: true,
-        ),
-      );
+    final int indexOfFocusedNode = _focusNodes.indexWhere(
+      (FocusNode node) => node.hasFocus,
+    );
+    if (indexOfFocusedNode == -1 ||
+        indexOfFocusedNode + 1 >= _focusNodes.length) {
+      _focusNodes.first.requestFocus();
+    } else {
+      _focusNodes[indexOfFocusedNode + 1].requestFocus();
     }
   }
 
   @override
   void dispose() {
-    for (final FocusNode focusNode in _focusNodes) {
-      focusNode.dispose();
-    }
+    _disposeControllersAndFocusNodes();
     super.dispose();
   }
 }
@@ -412,6 +389,6 @@ class SeedGridElement {
   /// Whether [word] is a valid BIP-39 mnemonic word.
   bool isValid;
 
-  /// Whether the cell currently obscures [word].
+  /// Whether the cell currently reveals [word] when obscured mode is enabled.
   bool isShown;
 }

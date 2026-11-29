@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:intl/intl.dart';
 import 'package:logging/logging.dart';
 import 'package:nested/nested.dart';
 import 'package:provider/provider.dart';
@@ -16,21 +17,22 @@ import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/blocs.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/redesign.dart';
+import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/clipboard_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/in_flight_tx_tracker.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/text_scaling_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/release_update_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_connect_uri_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/tab_children_widgets/wallet_connect_tab_child.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -45,7 +47,7 @@ enum Tabs {
   /// Help and support information tab.
   help,
 
-  /// Wallet notifications history tab.
+  /// Wallet notifications history tab (legacy slot routed to drawer).
   notifications,
 
   /// Application settings tab.
@@ -81,7 +83,7 @@ enum Tabs {
   /// Accelerator-Z proposals tab.
   accelerator,
 
-  /// WalletConnect sessions and pairings tab.
+  /// WalletConnect sessions and pairings tab (routed to Settings -> Apps).
   walletConnect,
 }
 
@@ -107,6 +109,124 @@ void requestInitialTransactionsForAddress(String? selectedAddress) {
       pendingTransactionsBloc.add(InfiniteListRequested(address: address));
     }
   }
+}
+
+/// Returns the platform-appropriate shortcut activator for toggling balance
+/// privacy (`Cmd+Shift+H` on macOS to avoid colliding with system `Cmd+H`
+/// Hide App in `MainMenu.xib`, and `Ctrl+H` on Windows/Linux).
+@visibleForTesting
+SingleActivator hideBalancesShortcutActivator() {
+  if (defaultTargetPlatform == TargetPlatform.macOS) {
+    return const SingleActivator(
+      LogicalKeyboardKey.keyH,
+      meta: true,
+      shift: true,
+    );
+  }
+  return const SingleActivator(LogicalKeyboardKey.keyH, control: true);
+}
+
+/// Handles terminal [SendTransactionBloc] states at the root shell level,
+/// matching each outcome strictly to the originating [PendingSendRecord] so
+/// stale pre-lock sends finishing after unlock cannot hijack or corrupt a
+/// newer send.
+@visibleForTesting
+void handleRootSendStateChanged({
+  required BuildContext context,
+  required ShellNavigationController shellNavigation,
+  required AppUiPreferencesNotifier uiPrefs,
+  required SendTransactionState state,
+  InFlightTxTracker? tracker,
+  NotificationsBloc? notificationsBloc,
+  Future<void> Function(Object error, String title)? onErrorNotification,
+  bool isWalletLocked = false,
+}) {
+  if (isWalletLocked) {
+    return;
+  }
+  if (state.status == SendTransactionStatus.success) {
+    final PendingSendRecord? summary = shellNavigation
+        .takePendingSendForRequest(state.requestId);
+    final AccountBlockTemplate? block = state.data;
+    if (summary == null) {
+      return;
+    }
+    if (summary.recipient.isNotEmpty) {
+      unawaited(uiPrefs.recordRecipientUsed(summary.recipient));
+    }
+    if (block != null && tracker != null) {
+      final String? trackerId = summary.trackerId;
+      if (trackerId != null) {
+        tracker.markBroadcast(trackerId, hash: block.hash);
+      }
+    }
+    if (block != null && notificationsBloc != null) {
+      unawaited(
+        notificationsBloc.addNotification(
+          WalletNotification(
+            title: context.l10n.sentDetails(
+              summary.amount,
+              ZenonAddressUtils.getLabel(summary.recipient),
+              ZenonAddressUtils.getLabel(summary.sender),
+              summary.symbol,
+            ),
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: context.l10n.hashValue(block.hash.toString()),
+            type: NotificationType.paymentSent,
+          ),
+        ),
+      );
+    }
+  } else if (state.status == SendTransactionStatus.failure) {
+    final PendingSendRecord? summary = shellNavigation
+        .takePendingSendForRequest(state.requestId);
+    if (summary == null) {
+      return;
+    }
+    if (tracker != null) {
+      final String? trackerId = summary.trackerId;
+      if (trackerId != null) {
+        tracker.markFailed(trackerId, error: state.error);
+      }
+    }
+    if (state.error != null) {
+      final String title = context.l10n.couldNotSend(
+        summary.amount,
+        ZenonAddressUtils.getLabel(summary.recipient),
+        summary.symbol,
+      );
+      unawaited(
+        (onErrorNotification ?? NotificationUtils.sendNotificationError)(
+          state.error!,
+          title,
+        ),
+      );
+    }
+  }
+}
+
+/// Records a detected WalletConnect URI and navigates to Settings -> Apps only
+/// if the shell stays mounted and unlocked across [addNotification].
+@visibleForTesting
+Future<bool> handleWalletConnectUriNavigation({
+  required String uri,
+  required bool Function() isMounted,
+  required bool Function() isWalletLocked,
+  required Future<void> Function() addNotification,
+  required ShellNavigationController shellNavigation,
+  required void Function(Tabs tab) navigateTo,
+}) async {
+  kLastWalletConnectUriNotifier.value = uri;
+  if (isWalletLocked() || !isMounted()) {
+    return false;
+  }
+  await addNotification();
+  if (!isMounted() || isWalletLocked()) {
+    return false;
+  }
+  shellNavigation.requestSettingsSection(SettingsSection.apps);
+  navigateTo(Tabs.settings);
+  return true;
 }
 
 /// Builds the [MultiBlocProvider] list for [MainAppContainer].
@@ -166,14 +286,19 @@ class MainAppContainer extends StatefulWidget {
 
 class _MainAppContainerState extends State<MainAppContainer>
     with TickerProviderStateMixin, ClipboardListener, WindowListener {
+  static final NumberFormat _momentumFormat = NumberFormat.decimalPattern();
+
   late StreamSubscription<WalletLockState> _lockBlockStreamSubscription;
-  late StreamSubscription<Uri> _incomingLinkSubscription;
+  StreamSubscription<Uri>? _incomingLinkSubscription;
   late LockBloc _lockBloc;
 
   Timer? _navigateToLockTimer;
   TabController? _tabController;
+  AppUiPreferencesNotifier? _uiPrefsNotifier;
   bool _initialUriIsHandled = false;
   bool _notificationsDrawerOpen = false;
+  bool _hasUnreadNotifications = false;
+  int _lastReadNotificationRevision = 0;
 
   final AppLinks _appLinks = AppLinks();
   final ShellNavigationController _shellNavigation =
@@ -191,6 +316,7 @@ class _MainAppContainerState extends State<MainAppContainer>
     ClipboardUtils.toggleClipboardWatcherStatus();
 
     _initTabController();
+    _shellNavigation.rootHandlesSendCompletion = true;
     _shellNavigation.transferRequest.addListener(
       _onTransferNavigationRequested,
     );
@@ -203,8 +329,133 @@ class _MainAppContainerState extends State<MainAppContainer>
     if (kIsWeb || Platform.isLinux) {
       unawaited(_handleInitialUri());
     }
+    if (sl.isRegistered<InFlightTxTracker>()) {
+      sl<InFlightTxTracker>().onAnyConfirmed = _onInFlightTxConfirmed;
+    }
 
     super.initState();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    AppUiPreferencesNotifier? uiPrefs;
+    try {
+      uiPrefs = Provider.of<AppUiPreferencesNotifier>(context, listen: false);
+    } on Object {
+      uiPrefs = null;
+    }
+    if (!identical(uiPrefs, _uiPrefsNotifier)) {
+      _uiPrefsNotifier?.removeListener(_syncAutoUpdateChecks);
+      _uiPrefsNotifier = uiPrefs;
+      _uiPrefsNotifier?.addListener(_syncAutoUpdateChecks);
+    }
+    _syncAutoUpdateChecks();
+  }
+
+  void _syncAutoUpdateChecks() {
+    if (!sl.isRegistered<ReleaseUpdateService>()) {
+      return;
+    }
+    final ReleaseUpdateService updates = sl<ReleaseUpdateService>();
+    if (_uiPrefsNotifier?.autoCheckUpdates ?? false) {
+      updates.startPeriodicChecks();
+    } else {
+      updates.stopPeriodicChecks();
+    }
+  }
+
+  void _onInFlightTxConfirmed(InFlightTx confirmed) {
+    if (!mounted || _isWalletLocked()) {
+      return;
+    }
+    _refreshCurrentData();
+    if (sl.isRegistered<NotificationsBloc>() &&
+        confirmed.momentumHeight != null &&
+        context.mounted) {
+      final String heightStr = _momentumFormat.format(confirmed.momentumHeight);
+      final String recipientLabel = (confirmed.recipientLabel ?? '').isNotEmpty
+          ? confirmed.recipientLabel!
+          : (confirmed.recipientAddress != null &&
+                    confirmed.recipientAddress!.isNotEmpty
+                ? ZenonAddressUtils.getLabel(confirmed.recipientAddress!)
+                : '');
+      final String headline =
+          confirmed.amountDisplay != null &&
+              confirmed.symbol != null &&
+              recipientLabel.isNotEmpty
+          ? context.l10n.sentDetails(
+              confirmed.amountDisplay!,
+              recipientLabel,
+              ZenonAddressUtils.getLabel(confirmed.fromAddress),
+              confirmed.symbol!,
+            )
+          : confirmed.label;
+      unawaited(
+        sl<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: headline,
+            details: context.l10n.confirmedInMomentum(heightStr),
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            type: NotificationType.paymentSent,
+          ),
+        ),
+      );
+    }
+  }
+
+  void _onRootSendStateChanged(
+    BuildContext context,
+    AppUiPreferencesNotifier uiPrefs,
+    SendTransactionState state,
+  ) {
+    handleRootSendStateChanged(
+      context: context,
+      shellNavigation: _shellNavigation,
+      uiPrefs: uiPrefs,
+      state: state,
+      tracker: sl.isRegistered<InFlightTxTracker>()
+          ? sl<InFlightTxTracker>()
+          : null,
+      notificationsBloc: sl.isRegistered<NotificationsBloc>()
+          ? sl<NotificationsBloc>()
+          : null,
+      isWalletLocked: _isWalletLocked(),
+    );
+  }
+
+  bool _hasPendingApprovals() {
+    if (!sl.isRegistered<IWeb3WalletService>()) {
+      return false;
+    }
+    try {
+      final IWeb3WalletService wc = sl<IWeb3WalletService>();
+      return wc.getPendingSessionRequests().isNotEmpty ||
+          wc.getPendingSessionProposals().isNotEmpty;
+    } on Object {
+      return false;
+    }
+  }
+
+  void _openNotificationsDrawer() {
+    if (!mounted) {
+      return;
+    }
+    final int currentRev = sl.isRegistered<NotificationsBloc>()
+        ? sl<NotificationsBloc>().state.revision
+        : _lastReadNotificationRevision;
+    setState(() {
+      _notificationsDrawerOpen = true;
+      _hasUnreadNotifications = false;
+      _lastReadNotificationRevision = currentRev;
+    });
+  }
+
+  void _closeNotificationsDrawer() {
+    if (!mounted || !_notificationsDrawerOpen) {
+      return;
+    }
+    setState(() => _notificationsDrawerOpen = false);
   }
 
   @override
@@ -228,13 +479,22 @@ class _MainAppContainerState extends State<MainAppContainer>
                   textScalingNotifier.getTextScaleFactor(context),
                 ),
               ),
-              child: CallbackShortcuts(
-                bindings: _buildKeyboardShortcuts(context),
-                child: Focus(
-                  autofocus: true,
-                  child: Scaffold(
-                    backgroundColor: context.syriusTheme.shellBackground,
-                    body: _buildShellBody(context, uiPrefs),
+              child: BlocListener<SendTransactionBloc, SendTransactionState>(
+                listenWhen:
+                    (SendTransactionState prev, SendTransactionState curr) =>
+                        prev.status != curr.status ||
+                        prev.requestId != curr.requestId ||
+                        prev.data?.hash != curr.data?.hash,
+                listener: (BuildContext ctx, SendTransactionState sendState) =>
+                    _onRootSendStateChanged(ctx, uiPrefs, sendState),
+                child: CallbackShortcuts(
+                  bindings: _buildKeyboardShortcuts(context, uiPrefs),
+                  child: Focus(
+                    autofocus: true,
+                    child: Scaffold(
+                      backgroundColor: context.syriusTheme.shellBackground,
+                      body: _buildShellBody(context, uiPrefs),
+                    ),
                   ),
                 ),
               ),
@@ -245,41 +505,74 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   Map<ShortcutActivator, VoidCallback> _buildKeyboardShortcuts(
     BuildContext context,
+    AppUiPreferencesNotifier uiPrefs,
   ) {
     if (_isOnLockScreen()) {
       return const <ShortcutActivator, VoidCallback>{};
     }
-    return <ShortcutActivator, VoidCallback>{
-      const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
-          unawaited(_openQuickNav(context)),
-      const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
-          unawaited(_openQuickNav(context)),
-      const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
-          _navigateFromShortcut(Tabs.dashboard),
-      const SingleActivator(LogicalKeyboardKey.digit2, control: true): () =>
-          _navigateFromShortcut(Tabs.transfer),
-      const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
-          _navigateFromShortcut(Tabs.staking),
-      const SingleActivator(LogicalKeyboardKey.digit4, control: true): () =>
-          _navigateFromShortcut(Tabs.pillars),
-      const SingleActivator(LogicalKeyboardKey.digit5, control: true): () =>
-          _navigateFromShortcut(Tabs.plasma),
-      const SingleActivator(LogicalKeyboardKey.digit6, control: true): () =>
-          _navigateFromShortcut(Tabs.tokens),
-      const SingleActivator(LogicalKeyboardKey.digit7, control: true): () =>
-          _navigateFromShortcut(Tabs.p2pSwap),
-      const SingleActivator(LogicalKeyboardKey.digit8, control: true): () =>
-          _navigateFromShortcut(Tabs.accelerator),
-      const SingleActivator(LogicalKeyboardKey.keyL, control: true): _lockNow,
-      const SingleActivator(LogicalKeyboardKey.keyR, control: true):
-          _refreshCurrentData,
-    };
+    final Map<ShortcutActivator, VoidCallback> bindings =
+        <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.escape):
+              _closeNotificationsDrawer,
+        };
+
+    void bindCtrlAndCmd(LogicalKeyboardKey key, VoidCallback action) {
+      bindings[SingleActivator(key, control: true)] = action;
+      bindings[SingleActivator(key, meta: true)] = action;
+    }
+
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.keyK,
+      () => unawaited(_openQuickNav(context)),
+    );
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.digit1,
+      () => _navigateFromShortcut(Tabs.dashboard),
+    );
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.digit2,
+      () => _navigateFromShortcut(Tabs.transfer),
+    );
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.digit3,
+      () => _navigateFromShortcut(Tabs.staking),
+    );
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.digit4,
+      () => _navigateFromShortcut(Tabs.pillars),
+    );
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.digit5,
+      () => _navigateFromShortcut(Tabs.plasma),
+    );
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.digit6,
+      () => _navigateFromShortcut(Tabs.tokens),
+    );
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.digit7,
+      () => _navigateFromShortcut(Tabs.p2pSwap),
+    );
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.digit8,
+      () => _navigateFromShortcut(Tabs.accelerator),
+    );
+    bindCtrlAndCmd(
+      LogicalKeyboardKey.comma,
+      () => _navigateFromShortcut(Tabs.settings),
+    );
+    bindings[hideBalancesShortcutActivator()] = uiPrefs.toggleHideBalances;
+    bindCtrlAndCmd(LogicalKeyboardKey.keyL, _lockNow);
+    bindCtrlAndCmd(LogicalKeyboardKey.keyR, _refreshCurrentData);
+
+    return bindings;
   }
 
   void _navigateFromShortcut(Tabs target) {
     if (!mounted || _isWalletLocked()) {
       return;
     }
+    _closeNotificationsDrawer();
     _navigateTo(target);
   }
 
@@ -294,105 +587,73 @@ class _MainAppContainerState extends State<MainAppContainer>
     BuildContext context,
     AppUiPreferencesNotifier uiPrefs,
   ) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
     final Tabs currentTab = kTabs[_tabController!.index];
 
     // Render Lock screen full-window without the navigation rail
-    // (Screens 41–43).
+    // (Screens 40–42).
     if (currentTab == Tabs.lock) {
       return LockTabChild(_mainLockCallback, _afterAppInitCallback);
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _buildTopBrandBar(tokens),
-        Expanded(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              BlocBuilder<NotificationsBloc, NotificationsState>(
-                builder: (_, NotificationsState nState) {
-                  return SyriusNavigationRail(
-                    activeTab: currentTab,
-                    isExpanded: uiPrefs.sidebarExpanded,
-                    hasUnreadNotifications: nState.hasActiveNotification,
-                    isNotificationsOpen: _notificationsDrawerOpen,
-                    onToggleExpanded: uiPrefs.toggleSidebarExpanded,
-                    onTabSelected: (Tabs target) {
-                      if (_notificationsDrawerOpen) {
-                        setState(() => _notificationsDrawerOpen = false);
-                      }
-                      _navigateTo(target);
-                    },
-                    onNotificationsPressed: () {
-                      setState(() {
-                        _notificationsDrawerOpen = !_notificationsDrawerOpen;
-                      });
-                    },
-                    onLockPressed: _lockNow,
-                  );
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          BlocConsumer<NotificationsBloc, NotificationsState>(
+            listenWhen: (NotificationsState prev, NotificationsState curr) =>
+                curr.revision > prev.revision && curr.hasActiveNotification,
+            listener: (_, NotificationsState state) {
+              if (!_notificationsDrawerOpen &&
+                  state.revision > _lastReadNotificationRevision &&
+                  !_hasUnreadNotifications) {
+                setState(() => _hasUnreadNotifications = true);
+              }
+            },
+            builder: (_, NotificationsState nState) {
+              final bool showDot =
+                  !_notificationsDrawerOpen &&
+                  (_hasUnreadNotifications ||
+                      nState.revision > _lastReadNotificationRevision ||
+                      _hasPendingApprovals());
+              return SyriusNavigationRail(
+                activeTab: currentTab,
+                isExpanded: uiPrefs.sidebarExpanded,
+                hasUnreadNotifications: showDot,
+                isNotificationsOpen: _notificationsDrawerOpen,
+                onToggleExpanded: uiPrefs.toggleSidebarExpanded,
+                onTabSelected: (Tabs target) {
+                  _closeNotificationsDrawer();
+                  _navigateTo(target);
                 },
-              ),
-              Expanded(
-                child: Column(
+                onNotificationsPressed: () {
+                  if (_notificationsDrawerOpen) {
+                    _closeNotificationsDrawer();
+                  } else {
+                    _openNotificationsDrawer();
+                  }
+                },
+                onLockPressed: _lockNow,
+              );
+            },
+          ),
+          Expanded(
+            child: Stack(
+              children: <Widget>[
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     Expanded(
-                      child: Stack(
-                        children: <Widget>[
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(4, 0, 14, 10),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: <Widget>[
-                                NotificationWidget(
-                                  onSeeMorePressed: () {
-                                    setState(() {
-                                      _notificationsDrawerOpen = true;
-                                    });
-                                  },
-                                  onDismissPressed: () {
-                                    setState(() {});
-                                  },
-                                  onNewNotificationCallback: () {
-                                    setState(() {});
-                                  },
-                                  popBeforeSeeMoreIsPressed: false,
-                                ),
-                                Expanded(child: _getCurrentPageContainer()),
-                              ],
-                            ),
-                          ),
-                          if (_notificationsDrawerOpen) ...<Widget>[
-                            Positioned.fill(
-                              child: GestureDetector(
-                                onTap: () => setState(
-                                  () => _notificationsDrawerOpen = false,
-                                ),
-                                child: ColoredBox(
-                                  color: Colors.black.withValues(alpha: 0.25),
-                                ),
-                              ),
-                            ),
-                            Positioned(
-                              top: 0,
-                              bottom: 0,
-                              right: 0,
-                              child: SyriusNotificationDrawer(
-                                onClose: () => setState(
-                                  () => _notificationsDrawerOpen = false,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 0, 16, 12),
+                        child: _getCurrentPageContainer(),
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 0, 14, 12),
+                      padding: const EdgeInsets.fromLTRB(4, 0, 16, 14),
                       child: SyriusStatusStrip(
                         onNodePressed: () {
+                          _closeNotificationsDrawer();
                           _shellNavigation.requestSettingsSection(
                             SettingsSection.node,
                           );
@@ -401,6 +662,7 @@ class _MainAppContainerState extends State<MainAppContainer>
                         onQuickNavPressed: () =>
                             unawaited(_openQuickNav(context)),
                         onUpdatePressed: () {
+                          _closeNotificationsDrawer();
                           _shellNavigation.requestSettingsSection(
                             SettingsSection.about,
                           );
@@ -410,35 +672,51 @@ class _MainAppContainerState extends State<MainAppContainer>
                     ),
                   ],
                 ),
-              ),
-            ],
+                if (_notificationsDrawerOpen) ...<Widget>[
+                  Positioned.fill(
+                    child: GestureDetector(
+                      onTap: _closeNotificationsDrawer,
+                      child: ColoredBox(
+                        color: Colors.black.withValues(alpha: 0.25),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 0,
+                    bottom: 0,
+                    right: 0,
+                    child: SyriusNotificationDrawer(
+                      onClose: _closeNotificationsDrawer,
+                      onOpenAppsSettings: () {
+                        _shellNavigation.requestSettingsSection(
+                          SettingsSection.apps,
+                        );
+                        _navigateTo(Tabs.settings);
+                      },
+                    ),
+                  ),
+                ],
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 220),
+                  curve: const Cubic(0.2, 0.8, 0.2, 1),
+                  top: 12,
+                  right: _notificationsDrawerOpen ? 404 : 24,
+                  child: NotificationWidget(
+                    floating: true,
+                    onSeeMorePressed: _openNotificationsDrawer,
+                    popBeforeSeeMoreIsPressed: false,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildTopBrandBar(SyriusThemeTokens tokens) {
-    return Container(
-      height: 28,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      alignment: Alignment.centerLeft,
-      child: Text(
-        'S Y R I U S',
-        style: TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w500,
-          letterSpacing: 3.2,
-          color: tokens.textMuted,
-        ),
+        ],
       ),
     );
   }
 
   void _lockNow() {
-    if (_notificationsDrawerOpen) {
-      setState(() => _notificationsDrawerOpen = false);
-    }
+    _closeNotificationsDrawer();
     unawaited(_onNavigateToLock());
     _navigateTo(Tabs.lock);
   }
@@ -503,6 +781,11 @@ class _MainAppContainerState extends State<MainAppContainer>
       uiPrefs.toggleHideBalances();
       return;
     }
+    if (selected.id == 'action_delete_cache') {
+      _shellNavigation.requestSettingsSection(SettingsSection.wallet);
+      _navigateTo(Tabs.settings);
+      return;
+    }
     if (selected.address != null) {
       _shellNavigation.requestTransfer(
         mode: TransferMode.send,
@@ -521,8 +804,13 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _onNavigateToLock() async {
-    _shellNavigation.clearTransferRequest();
+    _shellNavigation
+      ..clearTransferRequest()
+      ..clearPendingSend();
     _shellNavigation.dashboardAllAddressesFilter.value = false;
+    if (sl.isRegistered<InFlightTxTracker>()) {
+      sl<InFlightTxTracker>().clear();
+    }
     final WalletFile? walletFile = kWalletFile;
     kWalletFile = null;
     _navigateToLockTimer?.cancel();
@@ -543,31 +831,26 @@ class _MainAppContainerState extends State<MainAppContainer>
         DashboardTabChild(changePage: _navigateTo),
         const TransferTabChild(),
         PillarsTabChild(
-          onStepperNotificationSeeMorePressed: () =>
-              _navigateTo(Tabs.notifications),
+          onStepperNotificationSeeMorePressed: _openNotificationsDrawer,
         ),
         SentinelsTabChild(
-          onStepperNotificationSeeMorePressed: () =>
-              _navigateTo(Tabs.notifications),
+          onStepperNotificationSeeMorePressed: _openNotificationsDrawer,
         ),
         const StakingTabChild(),
         const PlasmaTabChild(),
         TokensTabChild(
-          onStepperNotificationSeeMorePressed: () =>
-              _navigateTo(Tabs.notifications),
+          onStepperNotificationSeeMorePressed: _openNotificationsDrawer,
         ),
         const P2pSwapTabChild(),
-        if (kWcProjectId.isNotEmpty) const WalletConnectTabChild(),
+        if (kWcProjectId.isNotEmpty) const SizedBox(),
         AcceleratorTabChild(
-          onStepperNotificationSeeMorePressed: () =>
-              _navigateTo(Tabs.notifications),
+          onStepperNotificationSeeMorePressed: _openNotificationsDrawer,
         ),
         const HelpTabChild(),
-        const NotificationsCard(),
+        const SizedBox(),
         SettingsTabChild(
           _onChangeAutoLockTime,
-          onStepperNotificationSeeMorePressed: () =>
-              _navigateTo(Tabs.notifications),
+          onStepperNotificationSeeMorePressed: _openNotificationsDrawer,
           onNodeChangedCallback: () => _navigateTo(Tabs.dashboard),
         ),
         const SizedBox(),
@@ -588,15 +871,20 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   @override
   void dispose() {
+    _uiPrefsNotifier?.removeListener(_syncAutoUpdateChecks);
     windowManager.removeListener(this);
     _shellNavigation.transferRequest.removeListener(
       _onTransferNavigationRequested,
     );
+    if (sl.isRegistered<InFlightTxTracker>() &&
+        sl<InFlightTxTracker>().onAnyConfirmed == _onInFlightTxConfirmed) {
+      sl<InFlightTxTracker>().onAnyConfirmed = null;
+    }
     unawaited(_nodeSyncStatusCubit.close());
     _shellNavigation.dispose();
     _navigateToLockTimer?.cancel();
     unawaited(_lockBlockStreamSubscription.cancel());
-    unawaited(_incomingLinkSubscription.cancel());
+    unawaited(_incomingLinkSubscription?.cancel());
     _tabController?.dispose();
     super.dispose();
   }
@@ -640,6 +928,10 @@ class _MainAppContainerState extends State<MainAppContainer>
   int _getTabChildIndex(Tabs page) => kTabs.indexOf(page);
 
   void _navigateTo(Tabs page) {
+    if (page == Tabs.notifications) {
+      _openNotificationsDrawer();
+      return;
+    }
     Tabs target = page;
     if (target == Tabs.walletConnect) {
       _shellNavigation.requestSettingsSection(SettingsSection.apps);
@@ -1094,24 +1386,24 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _updateWalletConnectUri(String text) async {
-    kLastWalletConnectUriNotifier.value = text;
-    if (!_isWalletLocked()) {
-      if (kCurrentPage != Tabs.walletConnect) {
-        await sl<NotificationsBloc>().addNotification(
+    await handleWalletConnectUriNavigation(
+      uri: text,
+      isMounted: () => mounted,
+      isWalletLocked: _isWalletLocked,
+      addNotification: () {
+        final String title = context.l10n.walletConnectLinkDetected;
+        final String details = context.l10n.openSettingsAppsToConnect(text);
+        return sl<NotificationsBloc>().addNotification(
           WalletNotification(
-            title:
-                'WalletConnect link detected. '
-                'Go to WalletConnect tab to connect.',
+            title: title,
             timestamp: DateTime.now().millisecondsSinceEpoch,
-            details:
-                'A WalletConnect link has been copied to clipboard. '
-                'Go to the WalletConnect tab to connect to the dApp through '
-                '$text',
+            details: details,
             type: NotificationType.copiedToClipboard,
           ),
         );
-        _navigateTo(Tabs.walletConnect);
-      }
-    }
+      },
+      shellNavigation: _shellNavigation,
+      navigateTo: _navigateTo,
+    );
   }
 }

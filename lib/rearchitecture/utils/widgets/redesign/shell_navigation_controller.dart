@@ -62,6 +62,44 @@ class TransferNavigationRequest {
   final int nonce;
 }
 
+/// Metadata for an active Send submitted from Transfer so `MainAppContainer`
+/// can complete notifications, recipient recency, and `InFlightTxTracker`
+/// updates even if the user navigates away from Transfer mid-PoW.
+@immutable
+class PendingSendRecord {
+  /// Creates a [PendingSendRecord].
+  const PendingSendRecord({
+    required this.amount,
+    required this.recipient,
+    required this.sender,
+    required this.symbol,
+    this.trackerId,
+    this.requestId,
+  });
+
+  /// Formatted transfer amount string.
+  final String amount;
+
+  /// Recipient address.
+  final String recipient;
+
+  /// Sender address.
+  final String sender;
+
+  /// Token symbol (e.g. `ZNN`).
+  final String symbol;
+
+  /// Associated `InFlightTxTracker` entry ID, if tracked.
+  final String? trackerId;
+
+  /// Correlation ID matching the originating `SendTransactionEvent`.
+  final String? requestId;
+
+  /// Effective correlation ID, falling back to [trackerId] when [requestId] is
+  /// omitted.
+  String? get effectiveRequestId => requestId ?? trackerId;
+}
+
 /// Shared navigation intent controller linking Home, Shell, Transfer, and
 /// Settings without tight coupling.
 class ShellNavigationController {
@@ -81,7 +119,42 @@ class ShellNavigationController {
     false,
   );
 
+  /// Set to `true` by `MainAppContainer` so `TransferTabChild` avoids emitting
+  /// duplicate send-completion notifications when the root listener is mounted.
+  bool rootHandlesSendCompletion = false;
+
+  /// Metadata for an in-flight Send initiated on Transfer.
+  PendingSendRecord? pendingSend;
+
   int _nonce = 0;
+
+  /// Returns and clears the currently recorded pending Send metadata, if any.
+  PendingSendRecord? takePendingSend() {
+    final PendingSendRecord? current = pendingSend;
+    pendingSend = null;
+    return current;
+  }
+
+  /// Returns and clears [pendingSend] only when its correlation ID matches
+  /// [requestId]. Leaves [pendingSend] untouched and returns `null` when a
+  /// stale or mismatched result arrives.
+  PendingSendRecord? takePendingSendForRequest(String? requestId) {
+    final PendingSendRecord? current = pendingSend;
+    if (current == null) {
+      return null;
+    }
+    final String? expectedId = current.effectiveRequestId;
+    if (expectedId != null && expectedId != requestId) {
+      return null;
+    }
+    pendingSend = null;
+    return current;
+  }
+
+  /// Clears any pending Send record (e.g. when locking the wallet).
+  void clearPendingSend() {
+    pendingSend = null;
+  }
 
   /// Requests switching the Transfer tab to [mode] with an optional
   /// [recipientAddress] and [token].

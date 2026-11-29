@@ -52,7 +52,7 @@ void main() {
       ),
     );
 
-    await tester.tap(find.byType(ElevatedButton));
+    await tester.tap(find.byKey(const Key('complete_p2p_swap_button')));
 
     verify(
       () => bloc.add(CompleteSwapRequested(swap: swap)),

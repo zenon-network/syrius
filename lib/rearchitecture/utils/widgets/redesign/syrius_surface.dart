@@ -1,14 +1,19 @@
+import 'dart:math' as math;
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 
-/// Standard crisp flat card surface matching the Syrius redesign language.
+/// Standard crisp flat card surface matching the Syrius redesign language
+/// (`--card`, `--r: 8px`, borderless by default unless [bordered] is set).
 class SyriusCard extends StatelessWidget {
   /// Creates a [SyriusCard].
   const SyriusCard({
     required this.child,
     this.padding,
-    this.borderRadius = 12,
+    this.borderRadius = 8,
+    this.bordered = false,
     this.backgroundColor,
     this.borderColor,
     this.gradient,
@@ -22,13 +27,16 @@ class SyriusCard extends StatelessWidget {
   /// Optional internal padding around [child].
   final EdgeInsetsGeometry? padding;
 
-  /// Corner radius in logical pixels.
+  /// Corner radius in logical pixels (defaults to `8`).
   final double borderRadius;
+
+  /// Whether to draw a 1px hairline border around the card.
+  final bool bordered;
 
   /// Optional override for the card surface color.
   final Color? backgroundColor;
 
-  /// Optional override for the hairline border color.
+  /// Optional override for the hairline border color (implies [bordered]).
   final Color? borderColor;
 
   /// Optional background gradient (overrides [backgroundColor] when set).
@@ -40,13 +48,16 @@ class SyriusCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool showBorder = bordered || borderColor != null;
     return Container(
       clipBehavior: clipBehavior,
       decoration: BoxDecoration(
         color: gradient == null ? (backgroundColor ?? tokens.surface) : null,
         gradient: gradient,
         borderRadius: BorderRadius.circular(borderRadius),
-        border: Border.all(color: borderColor ?? tokens.border),
+        border: showBorder
+            ? Border.all(color: borderColor ?? tokens.border)
+            : null,
       ),
       padding: padding,
       child: child,
@@ -54,12 +65,95 @@ class SyriusCard extends StatelessWidget {
   }
 }
 
-/// Top full-width hero banner with subtle green-to-blue radial wash.
-class SyriusHeroBanner extends StatelessWidget {
+/// Frosted glass card surface (`--glass` + `BackdropFilter` blur + 1px border)
+/// used on Lock, Wallet Ready, drawers, modals, and toasts.
+class SyriusGlassCard extends StatelessWidget {
+  /// Creates a [SyriusGlassCard].
+  const SyriusGlassCard({
+    required this.child,
+    this.padding,
+    this.borderRadius = 12,
+    this.blurSigma = 10,
+    this.backgroundColor,
+    this.borderColor,
+    this.boxShadow,
+    this.clipBehavior = Clip.antiAlias,
+    super.key,
+  });
+
+  /// Content rendered inside the frosted card.
+  final Widget child;
+
+  /// Optional inner padding.
+  final EdgeInsetsGeometry? padding;
+
+  /// Corner radius in logical pixels (defaults to `12`).
+  final double borderRadius;
+
+  /// Backdrop Gaussian blur sigma in logical pixels.
+  final double blurSigma;
+
+  /// Optional fill color override (defaults to
+  /// [SyriusThemeTokens.glassSurface]).
+  final Color? backgroundColor;
+
+  /// Optional border color override (defaults to [SyriusThemeTokens.border]).
+  final Color? borderColor;
+
+  /// Optional custom drop shadow list.
+  final List<BoxShadow>? boxShadow;
+
+  /// Clip behavior applied to the glass container.
+  final Clip clipBehavior;
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isDark = context.isDarkMode;
+    final BorderRadius radius = BorderRadius.circular(borderRadius);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow:
+            boxShadow ??
+            <BoxShadow>[
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.14),
+                blurRadius: 36,
+                offset: const Offset(0, 16),
+              ),
+            ],
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        clipBehavior: clipBehavior,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+          child: Container(
+            padding: padding,
+            decoration: BoxDecoration(
+              color: backgroundColor ?? tokens.glassSurface,
+              borderRadius: radius,
+              border: Border.all(color: borderColor ?? tokens.border),
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Top full-width hero banner with a subtle 3-blob drifting green/blue/pink
+/// light-field matching `.hero::before` in `syrius-redesign.html`.
+class SyriusHeroBanner extends StatefulWidget {
   /// Creates a [SyriusHeroBanner].
   const SyriusHeroBanner({
     required this.child,
     this.padding = const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+    this.borderRadius = 8,
+    this.animate,
     super.key,
   });
 
@@ -69,13 +163,151 @@ class SyriusHeroBanner extends StatelessWidget {
   /// Inner padding around [child].
   final EdgeInsetsGeometry padding;
 
+  /// Corner radius in logical pixels.
+  final double borderRadius;
+
+  /// Explicitly enables or disables the slow light-field drift animation.
+  /// Defaults to animating in production desktop runs while staying still
+  /// when reduced motion is enabled or under headless widget test bindings.
+  final bool? animate;
+
+  @override
+  State<SyriusHeroBanner> createState() => _SyriusHeroBannerState();
+}
+
+class _SyriusHeroBannerState extends State<SyriusHeroBanner>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+
+  bool _resolveShouldAnimate(BuildContext context) {
+    if (widget.animate != null) {
+      return widget.animate!;
+    }
+    if (MediaQuery.disableAnimationsOf(context)) {
+      return false;
+    }
+    return WidgetsBinding.instance is WidgetsFlutterBinding;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool shouldAnimate = _resolveShouldAnimate(context);
+    if (shouldAnimate && _controller == null) {
+      _controller = AnimationController(
+        vsync: this,
+        duration: const Duration(seconds: 18),
+      )..repeat(reverse: true);
+    } else if (!shouldAnimate && _controller != null) {
+      _controller!.dispose();
+      _controller = null;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SyriusHeroBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      final bool shouldAnimate = _resolveShouldAnimate(context);
+      if (shouldAnimate && _controller == null) {
+        _controller = AnimationController(
+          vsync: this,
+          duration: const Duration(seconds: 18),
+        )..repeat(reverse: true);
+      } else if (!shouldAnimate && _controller != null) {
+        _controller!.dispose();
+        _controller = null;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    return SyriusCard(
-      gradient: tokens.heroBannerGradient,
-      padding: padding,
-      child: child,
+    final bool isDark = context.isDarkMode;
+    final double greenAlpha = isDark ? 0.24 : 0.20;
+    final double blueAlpha = isDark ? 0.24 : 0.18;
+    final double pinkAlpha = isDark ? 0.18 : 0.13;
+
+    Widget buildLightField(double t) {
+      final double dx = (t - 0.5) * 0.14;
+      final double dy = (t - 0.5) * 0.10;
+      final double angle = t * (6 * math.pi / 180);
+
+      return Transform.rotate(
+        angle: angle,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(-0.42 + dx, -0.22 + dy),
+                  radius: 0.85,
+                  colors: <Color>[
+                    tokens.znnBrand.withValues(alpha: greenAlpha),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(0.44 - dx, 0.22 - dy),
+                  radius: 0.88,
+                  colors: <Color>[
+                    tokens.qsrBlue.withValues(alpha: blueAlpha),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(0.0 + dx * 0.6, 0.85 - dy),
+                  radius: 0.80,
+                  colors: <Color>[
+                    tokens.ztsMagenta.withValues(alpha: pinkAlpha),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(widget.borderRadius),
+      child: ColoredBox(
+        color: tokens.surface,
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: IgnorePointer(
+                child: _controller != null
+                    ? AnimatedBuilder(
+                        animation: _controller!,
+                        builder: (_, _) => buildLightField(
+                          Curves.easeInOut.transform(_controller!.value),
+                        ),
+                      )
+                    : buildLightField(0.35),
+              ),
+            ),
+            Padding(padding: widget.padding, child: widget.child),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -87,25 +319,27 @@ class SyriusAmbientBackdrop extends StatelessWidget {
   const SyriusAmbientBackdrop({
     required this.child,
     this.showBrandHeader = true,
+    this.showTitleBar = true,
     super.key,
   });
 
   /// Foreground content positioned above the ambient glow.
   final Widget child;
 
-  /// Whether to render the subtle top-left `S Y R I U S` wordmark bar.
+  /// Legacy flag controlling whether the top-left `S Y R I U S` wordmark bar
+  /// is rendered.
   final bool showBrandHeader;
+
+  /// Controls whether the single top-left `S Y R I U S` title chrome is shown.
+  final bool showTitleBar;
 
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final bool isDark = context.isDarkMode;
-    final Color baseBg = isDark
-        ? const Color(0xFF141514)
-        : const Color(0xFFECEEEC);
+    final bool renderHeader = showBrandHeader && showTitleBar;
 
     return ColoredBox(
-      color: baseBg,
+      color: tokens.shellBackground,
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
@@ -114,7 +348,7 @@ class SyriusAmbientBackdrop extends StatelessWidget {
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: RadialGradient(
-                    center: const Alignment(-0.75, -0.35),
+                    center: const Alignment(-0.55, -0.35),
                     radius: 0.95,
                     colors: <Color>[tokens.ambientGreen, Colors.transparent],
                   ),
@@ -127,8 +361,8 @@ class SyriusAmbientBackdrop extends StatelessWidget {
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: RadialGradient(
-                    center: const Alignment(0.35, -0.8),
-                    radius: 0.9,
+                    center: const Alignment(0.18, -0.65),
+                    radius: 0.88,
                     colors: <Color>[tokens.ambientViolet, Colors.transparent],
                   ),
                 ),
@@ -140,26 +374,34 @@ class SyriusAmbientBackdrop extends StatelessWidget {
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: RadialGradient(
-                    center: const Alignment(0.7, 0.75),
-                    radius: 1,
+                    center: const Alignment(0.55, 0.55),
+                    radius: 0.98,
                     colors: <Color>[tokens.ambientBlue, Colors.transparent],
                   ),
                 ),
               ),
             ),
           ),
-          if (showBrandHeader)
+          if (renderHeader)
             Positioned(
-              top: 12,
-              left: 16,
+              top: 0,
+              left: 0,
+              right: 0,
+              height: 32,
               child: IgnorePointer(
-                child: Text(
-                  'S Y R I U S',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 3.2,
-                    color: tokens.textMuted,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'SYRIUS',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        letterSpacing: 4,
+                        color: tokens.textMuted,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -180,6 +422,7 @@ class SyriusMetricBlock extends StatelessWidget {
     this.valueSuffix,
     this.suffixColor,
     this.secondaryText,
+    this.dimValue = false,
     super.key,
   });
 
@@ -198,6 +441,9 @@ class SyriusMetricBlock extends StatelessWidget {
   /// Optional secondary muted annotation (e.g. fiat equivalent or note).
   final String? secondaryText;
 
+  /// Uses muted/secondary color when the metric is zero or inactive.
+  final bool dimValue;
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
@@ -206,7 +452,7 @@ class SyriusMetricBlock extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         Text(label.toUpperCase(), style: tokens.microLabelStyle()),
-        const SizedBox(height: 5),
+        const SizedBox(height: 4),
         Row(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -215,9 +461,9 @@ class SyriusMetricBlock extends StatelessWidget {
             Text(
               value,
               style: tokens.monoStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w600,
-                color: tokens.textPrimary,
+                fontSize: 19,
+                fontWeight: FontWeight.w500,
+                color: dimValue ? tokens.textSecondary : tokens.textPrimary,
               ),
             ),
             if (valueSuffix != null) ...<Widget>[
@@ -225,17 +471,20 @@ class SyriusMetricBlock extends StatelessWidget {
               Text(
                 valueSuffix!,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13,
                   fontWeight: FontWeight.w600,
                   color: suffixColor ?? tokens.textSecondary,
                 ),
               ),
             ],
             if (secondaryText != null) ...<Widget>[
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Text(
                 secondaryText!,
-                style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
+                style: tokens.monoStyle(
+                  fontSize: 12.5,
+                  color: tokens.textMuted,
+                ),
               ),
             ],
           ],

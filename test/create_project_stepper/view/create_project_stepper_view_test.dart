@@ -10,7 +10,6 @@ import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/create_project_stepper/create_project_stepper.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_balance/multiple_balance.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/buttons/loading_button.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockMultipleBalanceBloc
@@ -171,7 +170,9 @@ void main() {
         await tester.pump();
 
         // Step 1 -> Step 2 (Continue)
-        await tester.tap(find.text('Continue').first);
+        await tester.tap(
+          find.byKey(const Key('create_project_step1_continue_button')),
+        );
         await tester.pumpAndSettle();
 
         // Fill project details (name, description, URL, ZNN, QSR).
@@ -184,13 +185,17 @@ void main() {
         await tester.pumpAndSettle();
 
         // Step 2 -> Step 3 (Continue)
-        final Finder step2Continue = find.text('Continue').at(1);
+        final Finder step2Continue = find.byKey(
+          const Key('create_project_step2_continue_button'),
+        );
         await tester.ensureVisible(step2Continue);
         await tester.tap(step2Continue);
         await tester.pumpAndSettle();
 
         // Submit project.
-        final Finder submitButton = find.byType(LoadingButton);
+        final Finder submitButton = find.byKey(
+          const Key('create_project_submit_button'),
+        );
         await tester.ensureVisible(submitButton);
         await tester.tap(submitButton);
         await tester.pump();

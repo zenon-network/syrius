@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:big_decimal/big_decimal.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
@@ -9,6 +11,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 enum _SwapFilter { all, active, completed, reclaimable }
 
@@ -73,57 +76,21 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
   _SwapFilter _filter = _SwapFilter.all;
   String? _expandedSwapId;
 
-  Future<bool> _confirmUserWarningIfNeeded(BuildContext context) async {
-    final bool hasReadWarning =
-        sharedPrefsService?.get(
-              kHasReadP2pSwapWarningKey,
-              defaultValue: kHasReadP2pSwapWarningDefaultValue,
-            )
-            as bool? ??
-        true;
-
-    if (hasReadWarning) {
-      return true;
-    }
-
-    final bool? result = await showCustomDialog<bool>(
-      context: context,
-      content: const P2pSwapWarningModal(),
-    );
-
-    if (result == true) {
-      await sharedPrefsService?.put(kHasReadP2pSwapWarningKey, true);
-      return true;
-    }
-
-    return false;
-  }
-
   Future<void> _onStartSwapPressed(BuildContext context) async {
-    final bool canContinue = await _confirmUserWarningIfNeeded(context);
-    if (!canContinue || !context.mounted) {
-      return;
-    }
-    unawaited(
-      showCustomDialog<void>(
-        context: context,
-        content: BlocProvider<StartP2pSwapBloc>.value(
-          value: context.read<StartP2pSwapBloc>(),
-          child: const StartP2pSwapModal(),
-        ),
+    final StartP2pSwapBloc startSwapBloc = context.read<StartP2pSwapBloc>();
+    await showSyriusBlurredDialog<void>(
+      context: context,
+      builder: (_) => BlocProvider<StartP2pSwapBloc>.value(
+        value: startSwapBloc,
+        child: const StartP2pSwapModal(),
       ),
     );
   }
 
   Future<void> _onJoinSwapPressed(BuildContext context) async {
-    final bool canContinue = await _confirmUserWarningIfNeeded(context);
-    if (!canContinue || !context.mounted) {
-      return;
-    }
-
-    final String? swapId = await showCustomDialog<String>(
+    final String? swapId = await showSyriusBlurredDialog<String>(
       context: context,
-      content: const JoinP2pSwapModal(),
+      builder: (_) => const JoinP2pSwapModal(),
     );
 
     if (swapId == null || !context.mounted) {
@@ -146,9 +113,10 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
 
   void _openSwapDetailsModal(BuildContext context, String swapId) {
     unawaited(
-      showCustomDialog<void>(
+      showSyriusBlurredDialog<void>(
         context: context,
-        content: P2pSwapModal(swapId: swapId),
+        maxWidth: 500,
+        builder: (_) => P2pSwapModal(swapId: swapId),
       ),
     );
   }
@@ -228,7 +196,7 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
                     reclaimCount: reclaimCount,
                     isGeneratingPlasma: isGeneratingPlasma,
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   Expanded(
                     child: _buildSwapsTableCard(
                       context,
@@ -269,6 +237,7 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
           SyriusMetricBlock(
             label: context.l10n.toReclaim,
             value: '$reclaimCount',
+            dimValue: reclaimCount == 0,
           ),
           const Spacer(),
           SyriusPillButton(
@@ -289,7 +258,7 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
           SyriusGradientButton(
             label: context.l10n.startSwap,
             icon: Icons.add,
-            height: 36,
+            height: 38,
             padding: const EdgeInsets.symmetric(horizontal: 18),
             onPressed: () {
               if (isGeneratingPlasma) {
@@ -322,7 +291,7 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 14, 14, 12),
+            padding: const EdgeInsets.fromLTRB(18, 13, 14, 12),
             child: Row(
               children: <Widget>[
                 Text(
@@ -335,55 +304,63 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  '${visible.length}',
-                  style: tokens.monoStyle(
-                    color: tokens.textMuted,
-                  ),
+                  '${allSwaps.length}',
+                  style: tokens.monoStyle(color: tokens.textMuted),
                 ),
                 const Spacer(),
                 _buildFilterDropdown(context, tokens),
                 const SizedBox(width: 6),
-                PopupMenuButton<String>(
+                SyriusPopupMenuButton<String>(
                   tooltip: context.l10n.options,
-                  icon: Icon(
-                    Icons.more_horiz,
-                    size: 18,
-                    color: tokens.textSecondary,
-                  ),
                   onSelected: (String action) {
                     if (action == 'reclaim') {
                       unawaited(
-                        showCustomDialog<void>(
+                        showSyriusBlurredDialog<void>(
                           context: context,
-                          content: const ReclaimDepositModal(),
+                          builder: (_) => const ReclaimDepositModal(),
                         ),
                       );
                     } else if (action == 'tutorial') {
                       unawaited(NavigationUtils.openUrl(kP2pSwapTutorialLink));
                     }
                   },
-                  itemBuilder: (BuildContext context) =>
-                      <PopupMenuEntry<String>>[
-                        PopupMenuItem<String>(
-                          value: 'reclaim',
-                          child: Text(context.l10n.reclaimDeposit),
-                        ),
-                        PopupMenuItem<String>(
-                          value: 'tutorial',
-                          child: Text(context.l10n.howItWorks),
-                        ),
-                      ],
+                  options: <SyriusPopupMenuOption<String>>[
+                    SyriusPopupMenuOption<String>(
+                      value: 'reclaim',
+                      label: context.l10n.reclaimDeposit,
+                      icon: Icons.undo_rounded,
+                    ),
+                    SyriusPopupMenuOption<String>(
+                      value: 'tutorial',
+                      label: context.l10n.howItWorks,
+                      icon: Icons.open_in_new_rounded,
+                    ),
+                  ],
+                  child: Container(
+                    width: 30,
+                    height: 30,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Icon(
+                      Icons.more_horiz,
+                      size: 18,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
                 ),
               ],
             ),
           ),
-          Divider(height: 1, color: tokens.border),
+          const SyriusDivider(),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
             child: Row(
               children: <Widget>[
                 SizedBox(
-                  width: 126,
+                  width: 128,
                   child: Text(
                     context.l10n.status.toUpperCase(),
                     style: tokens.microLabelStyle(),
@@ -421,7 +398,7 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
               ],
             ),
           ),
-          Divider(height: 1, color: tokens.border),
+          const SyriusDivider(),
           Expanded(
             child: switch (state) {
               P2pSwapsLoading() => const SyriusLoadingWidget(),
@@ -432,8 +409,7 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
               ),
               P2pSwapsPopulated() => ListView.separated(
                 itemCount: visible.length,
-                separatorBuilder: (_, _) =>
-                    Divider(height: 1, color: tokens.border),
+                separatorBuilder: (_, _) => const SyriusDivider(),
                 itemBuilder: (BuildContext context, int index) {
                   final P2pSwap swap = visible[index];
                   final bool expanded = _expandedSwapId == swap.id;
@@ -467,32 +443,35 @@ class _P2pSwapWorkspaceViewState extends State<_P2pSwapWorkspaceView> {
       _SwapFilter.reclaimable => context.l10n.toReclaim,
     };
 
-    return PopupMenuButton<_SwapFilter>(
-      initialValue: _filter,
+    return SyriusPopupMenuButton<_SwapFilter>(
       onSelected: (_SwapFilter value) => setState(() => _filter = value),
-      itemBuilder: (BuildContext context) => <PopupMenuEntry<_SwapFilter>>[
-        PopupMenuItem<_SwapFilter>(
+      options: <SyriusPopupMenuOption<_SwapFilter>>[
+        SyriusPopupMenuOption<_SwapFilter>(
           value: _SwapFilter.all,
-          child: Text(context.l10n.all),
+          label: context.l10n.all,
+          selected: _filter == _SwapFilter.all,
         ),
-        PopupMenuItem<_SwapFilter>(
+        SyriusPopupMenuOption<_SwapFilter>(
           value: _SwapFilter.active,
-          child: Text(context.l10n.active),
+          label: context.l10n.active,
+          selected: _filter == _SwapFilter.active,
         ),
-        PopupMenuItem<_SwapFilter>(
+        SyriusPopupMenuOption<_SwapFilter>(
           value: _SwapFilter.completed,
-          child: Text(context.l10n.completed),
+          label: context.l10n.completed,
+          selected: _filter == _SwapFilter.completed,
         ),
-        PopupMenuItem<_SwapFilter>(
+        SyriusPopupMenuOption<_SwapFilter>(
           value: _SwapFilter.reclaimable,
-          child: Text(context.l10n.toReclaim),
+          label: context.l10n.toReclaim,
+          selected: _filter == _SwapFilter.reclaimable,
         ),
       ],
       child: Container(
         height: 30,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
-          color: tokens.surfaceSubtle,
+          color: tokens.surfaceElevated,
           borderRadius: BorderRadius.circular(999),
           border: Border.all(color: tokens.border),
         ),
@@ -542,11 +521,19 @@ class _SwapExpandableRow extends StatelessWidget {
     super.key,
   });
 
+  static final NumberFormat _amountFormat = NumberFormat('#,##0.########');
+
   final P2pSwap swap;
   final AppUiPreferencesNotifier uiPrefs;
   final bool expanded;
   final VoidCallback onToggle;
   final VoidCallback onOpenDetails;
+
+  String _formatAmount(BigInt raw, int decimals) {
+    final String plain = raw.addDecimals(decimals);
+    final double? parsed = double.tryParse(plain);
+    return parsed != null ? _amountFormat.format(parsed) : plain;
+  }
 
   String _shortHash(String value) {
     if (value.length <= 14) {
@@ -567,7 +554,7 @@ class _SwapExpandableRow extends StatelessWidget {
     return _shortHash(address);
   }
 
-  String _formatTiming(P2pSwap s) {
+  String _formatTiming(BuildContext context, P2pSwap s) {
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     if (s.state == P2pSwapState.active || s.state == P2pSwapState.pending) {
       final HtlcSwap htlc = s as HtlcSwap;
@@ -583,12 +570,29 @@ class _SwapExpandableRow extends StatelessWidget {
     }
     final int elapsed = (nowSec - s.startTime).clamp(0, 1 << 30);
     if (elapsed < 3600) {
-      return '${(elapsed ~/ 60).clamp(1, 59)} min ago';
+      return context.l10n.minutesAgo((elapsed ~/ 60).clamp(1, 59));
     }
     if (elapsed < 86400) {
-      return '${elapsed ~/ 3600} h ago';
+      return context.l10n.hoursAgo(elapsed ~/ 3600);
     }
-    return '${elapsed ~/ 86400} d ago';
+    return context.l10n.daysAgo(elapsed ~/ 86400);
+  }
+
+  String _formatJoinWindow(P2pSwap s) {
+    final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final HtlcSwap htlc = s as HtlcSwap;
+    final int expirationTime =
+        htlc.counterHtlcExpirationTime ?? htlc.initialHtlcExpirationTime;
+    final int remaining = expirationTime - nowSec;
+    if (remaining <= 0) {
+      return '0 m';
+    }
+    final int hours = remaining ~/ 3600;
+    if (hours >= 1) {
+      return '$hours h';
+    }
+    final int mins = (remaining ~/ 60).clamp(1, 59);
+    return '$mins m';
   }
 
   bool get _isReadyToComplete {
@@ -621,7 +625,7 @@ class _SwapExpandableRow extends StatelessWidget {
         icon: Icons.check,
       ),
       P2pSwapState.reclaimable => SyriusStatusBadge(
-        label: context.l10n.toReclaim,
+        label: context.l10n.reclaimable,
         tone: SyriusBadgeTone.warning,
       ),
       P2pSwapState.unsuccessful => SyriusStatusBadge(
@@ -639,12 +643,12 @@ class _SwapExpandableRow extends StatelessWidget {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final String sendText = uiPrefs.hideBalances
         ? '•••• ${swap.fromToken.symbol}'
-        : '${swap.fromAmount.addDecimals(swap.fromToken.decimals)} '
+        : '${_formatAmount(swap.fromAmount, swap.fromToken.decimals)} '
               '${swap.fromToken.symbol}';
     final String receiveText = swap.toAmount != null && swap.toToken != null
         ? (uiPrefs.hideBalances
               ? '•••• ${swap.toToken!.symbol}'
-              : '${swap.toAmount!.addDecimals(swap.toToken!.decimals)} '
+              : '${_formatAmount(swap.toAmount!, swap.toToken!.decimals)} '
                     '${swap.toToken!.symbol}')
         : '—';
 
@@ -663,7 +667,7 @@ class _SwapExpandableRow extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   SizedBox(
-                    width: 126,
+                    width: 128,
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: _buildBadge(context),
@@ -683,9 +687,7 @@ class _SwapExpandableRow extends StatelessWidget {
                     flex: 2,
                     child: Text(
                       receiveText,
-                      style: tokens.monoStyle(
-                        color: tokens.textPrimary,
-                      ),
+                      style: tokens.monoStyle(color: tokens.textPrimary),
                     ),
                   ),
                   Expanded(
@@ -702,7 +704,7 @@ class _SwapExpandableRow extends StatelessWidget {
                   SizedBox(
                     width: 110,
                     child: Text(
-                      _formatTiming(swap),
+                      _formatTiming(context, swap),
                       style: tokens.monoStyle(
                         fontSize: 12,
                         color: tokens.textMuted,
@@ -711,19 +713,29 @@ class _SwapExpandableRow extends StatelessWidget {
                   ),
                   SizedBox(
                     width: 24,
-                    child: Icon(
-                      expanded
-                          ? Icons.keyboard_arrow_up
-                          : Icons.keyboard_arrow_down,
-                      size: 16,
-                      color: tokens.textMuted,
+                    child: AnimatedRotation(
+                      turns: expanded ? 0.5 : 0,
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      child: Icon(
+                        Icons.keyboard_arrow_down,
+                        size: 16,
+                        color: tokens.textMuted,
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
           ),
-          if (expanded) _buildExpandedPanel(context, tokens),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: expanded
+                ? _buildExpandedPanel(context, tokens)
+                : const SizedBox.shrink(),
+          ),
         ],
       ),
     );
@@ -734,10 +746,10 @@ class _SwapExpandableRow extends StatelessWidget {
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final int elapsed = (nowSec - swap.startTime).clamp(0, 1 << 30);
     final String startedLabel = elapsed < 3600
-        ? '${(elapsed ~/ 60).clamp(1, 59)} min ago'
+        ? context.l10n.minutesAgo((elapsed ~/ 60).clamp(1, 59))
         : elapsed < 86400
-        ? '${elapsed ~/ 3600} h ago'
-        : '${elapsed ~/ 86400} d ago';
+        ? context.l10n.hoursAgo(elapsed ~/ 3600)
+        : context.l10n.daysAgo(elapsed ~/ 86400);
     final bool isReadyToComplete = _isReadyToComplete;
     final bool isWaiting =
         !isReadyToComplete &&
@@ -750,7 +762,7 @@ class _SwapExpandableRow extends StatelessWidget {
         '${uiPrefs.selectedExplorer}transaction/$yourDepositId';
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 2, 18, 18),
+      padding: const EdgeInsets.fromLTRB(18, 2, 18, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -758,10 +770,10 @@ class _SwapExpandableRow extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: tokens.znnGreen.withValues(alpha: 0.1),
+                color: tokens.successSurface,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                  color: tokens.znnGreen.withValues(alpha: 0.35),
+                  color: tokens.znnBrand.withValues(alpha: 0.35),
                 ),
               ),
               child: Row(
@@ -769,34 +781,35 @@ class _SwapExpandableRow extends StatelessWidget {
                   Icon(
                     Icons.check_circle_outline,
                     size: 15,
-                    color: tokens.znnGreen,
+                    color: tokens.znnInk,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       context.l10n.counterpartyFundedOpenDetailsToComplete,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13,
                         color: tokens.textPrimary,
                       ),
                     ),
                   ),
+                  const SizedBox(width: 10),
                   Text(
-                    _formatTiming(swap),
+                    _formatTiming(context, swap),
                     style: tokens.monoStyle(
                       fontSize: 12,
-                      color: tokens.znnGreen,
+                      color: tokens.znnInk,
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
           ] else if (isWaiting) ...<Widget>[
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: tokens.surfaceSubtle,
+                color: tokens.surfaceLevel3,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: tokens.border),
               ),
@@ -805,29 +818,32 @@ class _SwapExpandableRow extends StatelessWidget {
                   Icon(
                     Icons.info_outline,
                     size: 15,
-                    color: tokens.textSecondary,
+                    color: tokens.qsrBlue,
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       context.l10n.waitingForCounterpartyKeepSyriusOpen,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13,
                         color: tokens.textPrimary,
                       ),
                     ),
                   ),
+                  const SizedBox(width: 12),
                   Text(
-                    _formatTiming(swap),
-                    style: tokens.monoStyle(
-                      fontSize: 12,
-                      color: tokens.textMuted,
+                    context.l10n.theyJoinWithinOrDepositComesBack(
+                      _formatJoinWindow(swap),
+                    ),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: tokens.textSecondary,
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
           ],
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -838,7 +854,10 @@ class _SwapExpandableRow extends StatelessWidget {
                     SyriusKeyValueRow(
                       label: context.l10n.yourDepositId,
                       labelWidth: 118,
-                      value: Row(
+                      value: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 6,
                         children: <Widget>[
                           Text(
                             _shortHash(yourDepositId),
@@ -847,19 +866,21 @@ class _SwapExpandableRow extends StatelessWidget {
                               color: tokens.textPrimary,
                             ),
                           ),
-                          const SizedBox(width: 6),
                           InkWell(
+                            borderRadius: BorderRadius.circular(4),
                             onTap: () => ClipboardUtils.copyToClipboard(
                               yourDepositId,
                               context,
                             ),
-                            child: Icon(
-                              Icons.copy_rounded,
-                              size: 13,
-                              color: tokens.textMuted,
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(
+                                Icons.copy_rounded,
+                                size: 13,
+                                color: tokens.textMuted,
+                              ),
                             ),
                           ),
-                          const SizedBox(width: 10),
                           SyriusPillButton(
                             label: context.l10n.copyForThem,
                             compact: true,
@@ -876,7 +897,7 @@ class _SwapExpandableRow extends StatelessWidget {
                       SyriusKeyValueRow(
                         label: context.l10n.rate,
                         labelWidth: 118,
-                        value: ExchangeRate(
+                        value: _InlineSwapRate(
                           fromAmount: swap.fromAmount,
                           fromToken: swap.fromToken,
                           toAmount: swap.toAmount!,
@@ -897,25 +918,32 @@ class _SwapExpandableRow extends StatelessWidget {
                           ),
                           const SizedBox(width: 10),
                           InkWell(
+                            borderRadius: BorderRadius.circular(4),
                             onTap: () =>
                                 unawaited(NavigationUtils.openUrl(explorerUrl)),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                Icon(
-                                  Icons.open_in_new,
-                                  size: 12,
-                                  color: tokens.textMuted,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  context.l10n.explorer.toLowerCase(),
-                                  style: TextStyle(
-                                    fontSize: 12,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 3,
+                                vertical: 1,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Icon(
+                                    Icons.open_in_new,
+                                    size: 12,
                                     color: tokens.textMuted,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    context.l10n.explorer.toLowerCase(),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: tokens.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ],
@@ -973,11 +1001,28 @@ class _SwapExpandableRow extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: <Widget>[
-              SyriusPillButton(
-                label: context.l10n.details,
-                compact: true,
-                onPressed: onOpenDetails,
-              ),
+              if (isReadyToComplete)
+                SyriusGradientButton(
+                  label: context.l10n.swap,
+                  height: 30,
+                  fontSize: 12.5,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  onPressed: onOpenDetails,
+                )
+              else if (swap.state == P2pSwapState.reclaimable)
+                SyriusGradientButton(
+                  label: context.l10n.reclaimDeposit,
+                  height: 30,
+                  fontSize: 12.5,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  onPressed: onOpenDetails,
+                )
+              else
+                SyriusPillButton(
+                  label: context.l10n.details,
+                  compact: true,
+                  onPressed: onOpenDetails,
+                ),
               if (swap.state == P2pSwapState.completed ||
                   swap.state == P2pSwapState.unsuccessful ||
                   swap.state == P2pSwapState.error) ...<Widget>[
@@ -988,6 +1033,83 @@ class _SwapExpandableRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _InlineSwapRate extends StatefulWidget {
+  const _InlineSwapRate({
+    required this.fromAmount,
+    required this.fromToken,
+    required this.toAmount,
+    required this.toToken,
+  });
+
+  final BigInt fromAmount;
+  final Token fromToken;
+  final BigInt toAmount;
+  final Token toToken;
+
+  @override
+  State<_InlineSwapRate> createState() => _InlineSwapRateState();
+}
+
+class _InlineSwapRateState extends State<_InlineSwapRate> {
+  bool _inverted = false;
+
+  String _formattedRate() {
+    if (widget.fromAmount <= BigInt.zero || widget.toAmount <= BigInt.zero) {
+      return '—';
+    }
+    final BigDecimal fromDec = BigDecimal.parse(
+      AmountUtils.addDecimals(widget.fromAmount, widget.fromToken.decimals),
+    );
+    final BigDecimal toDec = BigDecimal.parse(
+      AmountUtils.addDecimals(widget.toAmount, widget.toToken.decimals),
+    );
+    if (_inverted) {
+      final BigDecimal rate = fromDec.divide(
+        toDec,
+        scale: 5,
+        roundingMode: RoundingMode.DOWN,
+      );
+      return '1 ${widget.toToken.symbol} = '
+          '${rate.toDouble().toStringFixedNumDecimals(5)} '
+          '${widget.fromToken.symbol}';
+    }
+    final BigDecimal rate = toDec.divide(
+      fromDec,
+      scale: 5,
+      roundingMode: RoundingMode.DOWN,
+    );
+    return '1 ${widget.fromToken.symbol} = '
+        '${rate.toDouble().toStringFixedNumDecimals(5)} '
+        '${widget.toToken.symbol}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Flexible(
+          child: Text(
+            _formattedRate(),
+            overflow: TextOverflow.ellipsis,
+            style: tokens.monoStyle(fontSize: 12.5, color: tokens.textPrimary),
+          ),
+        ),
+        const SizedBox(width: 6),
+        InkWell(
+          borderRadius: BorderRadius.circular(4),
+          onTap: () => setState(() => _inverted = !_inverted),
+          child: Padding(
+            padding: const EdgeInsets.all(2),
+            child: Icon(Icons.swap_horiz, size: 14, color: tokens.textMuted),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -4,7 +4,6 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/settings_display/settings_display.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
@@ -14,21 +13,16 @@ class MockSharedPrefsService extends Mock implements SharedPrefsService {}
 void main() {
   group('SettingsDisplayCubit', () {
     late MockSharedPrefsService prefs;
-    late List<WalletNotification> notifications;
     late List<String> errorTitles;
 
     setUp(() {
       prefs = MockSharedPrefsService();
-      notifications = <WalletNotification>[];
       errorTitles = <String>[];
       when(() => prefs.put(any(), any<dynamic>())).thenAnswer((_) async {});
     });
 
     SettingsDisplayCubit buildCubit() => SettingsDisplayCubit(
       prefsService: prefs,
-      addNotification: (WalletNotification notification) async {
-        notifications.add(notification);
-      },
       reportError: (Object error, String title) async {
         errorTitles.add(title);
       },
@@ -42,12 +36,10 @@ void main() {
     });
 
     blocTest<SettingsDisplayCubit, SettingsDisplayState>(
-      'confirmThemeMode persists theme mode and sends notification',
+      'confirmThemeMode persists theme mode quietly without notification',
       build: buildCubit,
       act: (SettingsDisplayCubit cubit) => cubit.confirmThemeMode(
         themeMode: ThemeMode.light,
-        notificationTitle: 'Theme mode changed',
-        notificationDetails: 'Changed to Light',
         errorTitle: 'Theme mode change failed',
       ),
       expect: () => const <SettingsDisplayState>[
@@ -58,8 +50,7 @@ void main() {
         verify(
           () => prefs.put(kThemeModeKey, ThemeMode.light.toString()),
         ).called(1);
-        expect(notifications, hasLength(1));
-        expect(notifications.single.title, 'Theme mode changed');
+        expect(errorTitles, isEmpty);
       },
     );
 
@@ -83,7 +74,6 @@ void main() {
       ],
       verify: (_) {
         expect(errorTitles, <String>['Text scale change failed']);
-        expect(notifications, isEmpty);
       },
     );
 

@@ -4,12 +4,14 @@ import 'dart:convert';
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
+import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
@@ -30,27 +32,30 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     decryptWallet,
     Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
     String? Function()? getWalletPath,
+    Future<void> Function(String walletPath)? selectWalletPath,
     FutureOr<void> Function(WalletFile walletFile)? setWalletFile,
     bool Function()? isWalletInitCompleted,
     int Function()? getNumFailedAttempts,
     Future<void> Function(int numAttempts)? saveNumFailedAttempts,
     int Function()? getAutoEraseWalletLimit,
     void Function()? onFetchBalances,
+    Future<void> Function()? onCatchUpAutoReceive,
     Future<void> Function(Object error, String title)? sendErrorNotification,
   }) : _decryptWallet = decryptWallet ?? WalletUtils.decryptWalletFile,
        _initWalletAfterDecryption =
            initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
        _getWalletPath = getWalletPath ?? _defaultGetWalletPath,
+       _selectWalletPath = selectWalletPath ?? WalletUtils.selectWalletPath,
        _setWalletFile = setWalletFile ?? _defaultSetWalletFile,
        _isWalletInitCompleted =
            isWalletInitCompleted ?? _defaultIsWalletInitCompleted,
-       _getNumFailedAttempts =
-           getNumFailedAttempts ?? _defaultGetNumFailedAttempts,
-       _saveNumFailedAttempts =
-           saveNumFailedAttempts ?? _defaultSaveNumFailedAttempts,
+       _getNumFailedAttemptsOverride = getNumFailedAttempts,
+       _saveNumFailedAttemptsOverride = saveNumFailedAttempts,
        _getAutoEraseWalletLimit =
            getAutoEraseWalletLimit ?? _defaultGetAutoEraseWalletLimit,
        _onFetchBalances = onFetchBalances ?? _defaultFetchBalances,
+       _onCatchUpAutoReceive =
+           onCatchUpAutoReceive ?? NodeUtils.catchUpAutoReceiveAfterUnlock,
        _sendErrorNotification =
            sendErrorNotification ?? NotificationUtils.sendNotificationError,
        super(
@@ -62,11 +67,15 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
              limit:
                  (getAutoEraseWalletLimit ?? _defaultGetAutoEraseWalletLimit)(),
              failedAttempts:
-                 (getNumFailedAttempts ?? _defaultGetNumFailedAttempts)(),
+                 (getNumFailedAttempts ??
+                 (() => WalletUtils.getFailedUnlockAttemptsForWallet(
+                   (getWalletPath ?? _defaultGetWalletPath)(),
+                 )))(),
            ),
+           selectedWalletPath: (getWalletPath ?? _defaultGetWalletPath)(),
          ),
        ) {
-    on<WalletUnlockSubmitted>(_onUnlockSubmitted, transformer: droppable());
+    on<WalletUnlockEvent>(_onEvent, transformer: droppable());
   }
 
   final Future<void> Function(String password) _afterUnlockCallback;
@@ -75,14 +84,93 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   _decryptWallet;
   final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
   final String? Function() _getWalletPath;
+  final Future<void> Function(String walletPath) _selectWalletPath;
   final FutureOr<void> Function(WalletFile walletFile) _setWalletFile;
   final bool Function() _isWalletInitCompleted;
-  final int Function() _getNumFailedAttempts;
-  final Future<void> Function(int numAttempts) _saveNumFailedAttempts;
+  final int Function()? _getNumFailedAttemptsOverride;
+  final Future<void> Function(int numAttempts)? _saveNumFailedAttemptsOverride;
   final int Function() _getAutoEraseWalletLimit;
   final void Function() _onFetchBalances;
+  final Future<void> Function() _onCatchUpAutoReceive;
   final Future<void> Function(Object error, String title)
   _sendErrorNotification;
+
+  int _readNumFailedAttempts(String? walletPath) {
+    final int Function()? override = _getNumFailedAttemptsOverride;
+    if (override != null) {
+      return override();
+    }
+    return WalletUtils.getFailedUnlockAttemptsForWallet(walletPath);
+  }
+
+  Future<void> _writeNumFailedAttempts(
+    String? walletPath,
+    int numAttempts,
+  ) async {
+    final Future<void> Function(int numAttempts)? override =
+        _saveNumFailedAttemptsOverride;
+    if (override != null) {
+      await override(numAttempts);
+      return;
+    }
+    await WalletUtils.saveFailedUnlockAttemptsForWallet(
+      walletPath,
+      numAttempts,
+    );
+  }
+
+  Future<void> _onEvent(
+    WalletUnlockEvent event,
+    Emitter<WalletUnlockState> emit,
+  ) async {
+    switch (event) {
+      case WalletUnlockSubmitted():
+        await _onUnlockSubmitted(event, emit);
+      case WalletUnlockWalletSelected():
+        await _onWalletSelected(event, emit);
+    }
+  }
+
+  Future<void> _onWalletSelected(
+    WalletUnlockWalletSelected event,
+    Emitter<WalletUnlockState> emit,
+  ) async {
+    if (state.isBusy || event.walletPath.isEmpty) {
+      return;
+    }
+    emit(
+      WalletUnlockState(
+        status: WalletUnlockStatus.switching,
+        remainingAttempts: state.remainingAttempts,
+        autoEraseEnabled: state.autoEraseEnabled,
+        nonce: state.nonce + 1,
+        selectedWalletPath: state.selectedWalletPath,
+      ),
+    );
+
+    String? resolvedWalletPath = state.selectedWalletPath ?? _getWalletPath();
+    try {
+      await _selectWalletPath(event.walletPath);
+      resolvedWalletPath = event.walletPath;
+    } on Object catch (error, stackTrace) {
+      addError(error, stackTrace);
+    }
+
+    final int limit = _getAutoEraseWalletLimit();
+    final bool autoEraseEnabled = limit > 0;
+    final int attempts = _readNumFailedAttempts(resolvedWalletPath);
+    emit(
+      WalletUnlockState(
+        remainingAttempts: _computeRemainingAttempts(
+          limit: limit,
+          failedAttempts: attempts,
+        ),
+        autoEraseEnabled: autoEraseEnabled,
+        nonce: state.nonce + 1,
+        selectedWalletPath: resolvedWalletPath,
+      ),
+    );
+  }
 
   Future<void> _onUnlockSubmitted(
     WalletUnlockSubmitted event,
@@ -92,9 +180,19 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       return;
     }
 
+    final String? activeWalletPath =
+        state.selectedWalletPath ?? _getWalletPath();
+    if (event.walletPath != null &&
+        activeWalletPath != null &&
+        p.normalize(event.walletPath!) != p.normalize(activeWalletPath)) {
+      return;
+    }
+    final String? targetWalletPath =
+        event.walletPath ?? _getWalletPath() ?? state.selectedWalletPath;
+
     final int limit = _getAutoEraseWalletLimit();
     final bool autoEraseEnabled = limit > 0;
-    final int currentAttempts = _getNumFailedAttempts();
+    final int currentAttempts = _readNumFailedAttempts(targetWalletPath);
     final int currentRemaining = _computeRemainingAttempts(
       limit: limit,
       failedAttempts: currentAttempts,
@@ -106,11 +204,12 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         remainingAttempts: currentRemaining,
         autoEraseEnabled: autoEraseEnabled,
         nonce: state.nonce + 1,
+        selectedWalletPath: targetWalletPath,
       ),
     );
 
     try {
-      final String? walletPath = _getWalletPath();
+      final String? walletPath = targetWalletPath;
       if (walletPath == null) {
         throw StateError('Wallet path is not initialized');
       }
@@ -128,6 +227,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
             remainingAttempts: currentRemaining,
             autoEraseEnabled: autoEraseEnabled,
             nonce: state.nonce + 1,
+            selectedWalletPath: walletPath,
           ),
         );
         await _initWalletAfterDecryption(
@@ -135,10 +235,11 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         );
         _onFetchBalances();
         _afterInitCallback();
-        await _saveNumFailedAttempts(0);
+        await _writeNumFailedAttempts(walletPath, 0);
       } else {
-        await _saveNumFailedAttempts(0);
+        await _writeNumFailedAttempts(walletPath, 0);
         await _afterUnlockCallback(event.password);
+        unawaited(_onCatchUpAutoReceive());
       }
 
       emit(
@@ -147,6 +248,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
           remainingAttempts: autoEraseEnabled ? limit : 0,
           autoEraseEnabled: autoEraseEnabled,
           nonce: state.nonce + 1,
+          selectedWalletPath: walletPath,
         ),
       );
     } on IncorrectPasswordException catch (error, stackTrace) {
@@ -154,7 +256,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       await _safeSendErrorNotification(error, event.incorrectPasswordTitle);
       final int updatedAttempts = currentAttempts + 1;
       try {
-        await _saveNumFailedAttempts(updatedAttempts);
+        await _writeNumFailedAttempts(targetWalletPath, updatedAttempts);
       } on Object catch (persistError, persistStackTrace) {
         addError(persistError, persistStackTrace);
       }
@@ -169,6 +271,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
             remainingAttempts: 0,
             autoEraseEnabled: autoEraseEnabled,
             nonce: state.nonce + 1,
+            selectedWalletPath: targetWalletPath,
           ),
         );
       } else {
@@ -178,6 +281,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
             remainingAttempts: remaining,
             autoEraseEnabled: autoEraseEnabled,
             nonce: state.nonce + 1,
+            isIncorrectPassword: true,
+            selectedWalletPath: targetWalletPath,
           ),
         );
       }
@@ -193,6 +298,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
           remainingAttempts: currentRemaining,
           autoEraseEnabled: autoEraseEnabled,
           nonce: state.nonce + 1,
+          selectedWalletPath: targetWalletPath,
         ),
       );
     } on Object catch (error, stackTrace) {
@@ -204,6 +310,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
           remainingAttempts: currentRemaining,
           autoEraseEnabled: autoEraseEnabled,
           nonce: state.nonce + 1,
+          selectedWalletPath: targetWalletPath,
         ),
       );
     }
@@ -234,13 +341,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       WalletUtils.setWalletFile(walletFile);
 
   static bool _defaultIsWalletInitCompleted() => kWalletInitCompleted;
-
-  static int _defaultGetNumFailedAttempts() => kNumFailedUnlockAttempts ?? 0;
-
-  static Future<void> _defaultSaveNumFailedAttempts(int numAttempts) async {
-    kNumFailedUnlockAttempts = numAttempts;
-    await sharedPrefsService!.put(kNumUnlockFailedAttemptsKey, numAttempts);
-  }
 
   static int _defaultGetAutoEraseWalletLimit() {
     if (kAutoEraseWalletEnabled == false) {

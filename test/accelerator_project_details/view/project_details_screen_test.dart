@@ -173,7 +173,7 @@ void main() {
     });
 
     testWidgets(
-      'keeps phases mounted and shows RefreshButton loading during '
+      'keeps phases mounted and shows header refresh spinner during '
       'subsequent RefreshProjectLoading',
       (WidgetTester tester) async {
         final Project project = _project(projectId, owner);
@@ -190,11 +190,12 @@ void main() {
 
         await pumpScreen(tester, project);
 
+        const Key refreshButtonKey = Key('project_details_refresh_button');
         expect(find.text('Phases'), findsOneWidget);
         expect(
           find.descendant(
-            of: find.byType(RefreshButton),
-            matching: find.byIcon(Icons.refresh),
+            of: find.byKey(refreshButtonKey),
+            matching: find.byIcon(Icons.refresh_rounded),
           ),
           findsOneWidget,
         );
@@ -206,8 +207,8 @@ void main() {
         expect(find.text('Phases'), findsOneWidget);
         expect(
           find.descendant(
-            of: find.byType(RefreshButton),
-            matching: find.byType(SyriusLoadingWidget),
+            of: find.byKey(refreshButtonKey),
+            matching: find.byType(CircularProgressIndicator),
           ),
           findsOneWidget,
         );
@@ -218,8 +219,8 @@ void main() {
 
         expect(
           find.descendant(
-            of: find.byType(RefreshButton),
-            matching: find.byIcon(Icons.refresh),
+            of: find.byKey(refreshButtonKey),
+            matching: find.byIcon(Icons.refresh_rounded),
           ),
           findsOneWidget,
         );

@@ -11,12 +11,14 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Persistent bottom telemetry strip displaying node sync status, momentum
-/// height, node URL, chain ID, active PoW plasma generation, and pending tx.
+/// height, node URL, chain ID, peer count, active PoW plasma generation,
+/// in-flight momentum confirmation, and available app updates (Screens 01, 12,
+/// 21).
 class SyriusStatusStrip extends StatefulWidget {
   /// Creates a [SyriusStatusStrip].
   const SyriusStatusStrip({
     required this.onNodePressed,
-    required this.onQuickNavPressed,
+    this.onQuickNavPressed,
     this.onUpdatePressed,
     super.key,
   });
@@ -24,10 +26,10 @@ class SyriusStatusStrip extends StatefulWidget {
   /// Navigates to Settings -> Node when the node telemetry cluster is clicked.
   final VoidCallback onNodePressed;
 
-  /// Opens the Ctrl+K quick navigation modal.
-  final VoidCallback onQuickNavPressed;
+  /// Optional legacy callback for Ctrl+K quick navigation.
+  final VoidCallback? onQuickNavPressed;
 
-  /// Optional callback when an update action is tapped.
+  /// Optional callback when an available update action is tapped.
   final VoidCallback? onUpdatePressed;
 
   @override
@@ -36,14 +38,51 @@ class SyriusStatusStrip extends StatefulWidget {
 
 class _SyriusStatusStripState extends State<SyriusStatusStrip> {
   static final NumberFormat _intFormat = NumberFormat.decimalPattern();
+  static const int _kTypicalPowSeconds = 25;
+
   Timer? _powTicker;
   DateTime? _powStartedAt;
   int _powElapsedSeconds = 0;
 
+  Timer? _peersTimer;
+  int? _peerCount;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refreshPeerCount());
+    _peersTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => unawaited(_refreshPeerCount()),
+    );
+  }
+
   @override
   void dispose() {
     _powTicker?.cancel();
+    _peersTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _refreshPeerCount() async {
+    final Zenon? client = zenon;
+    if (client == null) {
+      return;
+    }
+    try {
+      if (client.wsClient.status() != WebsocketStatus.running) {
+        return;
+      }
+      final NetworkInfo info = await client.stats.networkInfo();
+      if (!mounted) {
+        return;
+      }
+      if (_peerCount != info.peers.length) {
+        setState(() => _peerCount = info.peers.length);
+      }
+    } on Object {
+      // Ignore transient RPC errors; keep last known peer count.
+    }
   }
 
   void _syncPowTimer(bool isGenerating) {
@@ -80,15 +119,14 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
         : null;
 
     return SyriusCard(
-      borderRadius: 10,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
       child: Row(
         children: <Widget>[
           _buildNodeTelemetry(context, tokens),
-          const SizedBox(width: 16),
+          const SizedBox(width: 22),
           Expanded(child: _buildLiveActivityStatus(context, tokens, powBloc)),
-          const SizedBox(width: 12),
-          _buildRightActions(context, tokens),
+          const SizedBox(width: 14),
+          _buildUpdateBanner(context, tokens),
         ],
       ),
     );
@@ -101,13 +139,16 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
         final SyncState syncState = info?.state ?? SyncState.unknown;
         final int height = info?.currentHeight ?? 0;
 
+        final bool isLive =
+            state.status == TimerStatus.success &&
+            (syncState == SyncState.syncDone || height > 0);
         final Color dotColor = switch (state.status) {
           TimerStatus.failure => tokens.error,
           TimerStatus.success when syncState == SyncState.syncDone =>
-            tokens.znnGreen,
+            tokens.znnBrand,
           TimerStatus.success when syncState == SyncState.syncing =>
             tokens.warning,
-          TimerStatus.success when height > 0 => tokens.znnGreen,
+          TimerStatus.success when height > 0 => tokens.znnBrand,
           _ => tokens.textMuted,
         };
 
@@ -124,39 +165,58 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: dotColor,
-                    shape: BoxShape.circle,
-                  ),
-                ),
+                _PulsingStatusDot(color: dotColor, pulse: isLive),
                 const SizedBox(width: 8),
                 Text(
                   height > 0 ? '#${_intFormat.format(height)}' : '—',
                   style: tokens.monoStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: tokens.textPrimary,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Text(
-                  '${context.l10n.node} $nodeDisplay',
-                  style: tokens.monoStyle(
-                    fontSize: 11.5,
                     color: tokens.textSecondary,
                   ),
                 ),
-                const SizedBox(width: 14),
-                Text(
-                  'Chain $chainId',
-                  style: tokens.monoStyle(
-                    fontSize: 11.5,
-                    color: tokens.textSecondary,
+                const SizedBox(width: 20),
+                Text.rich(
+                  TextSpan(
+                    style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+                    children: <InlineSpan>[
+                      TextSpan(text: '${context.l10n.node} '),
+                      TextSpan(
+                        text: nodeDisplay,
+                        style: tokens.monoStyle(color: tokens.textSecondary),
+                      ),
+                    ],
                   ),
                 ),
+                const SizedBox(width: 20),
+                Text.rich(
+                  TextSpan(
+                    style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+                    children: <InlineSpan>[
+                      const TextSpan(text: 'Chain '),
+                      TextSpan(
+                        text: '$chainId',
+                        style: tokens.monoStyle(color: tokens.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_peerCount != null) ...<Widget>[
+                  const SizedBox(width: 20),
+                  Text.rich(
+                    TextSpan(
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: tokens.textSecondary,
+                      ),
+                      children: <InlineSpan>[
+                        TextSpan(text: '${context.l10n.peers} '),
+                        TextSpan(
+                          text: '$_peerCount',
+                          style: tokens.monoStyle(color: tokens.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -170,9 +230,41 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
     SyriusThemeTokens tokens,
     PowGeneratingStatusBloc? powBloc,
   ) {
-    if (powBloc == null) {
-      return const SizedBox.shrink();
+    final InFlightTxTracker? txTracker = _tryWatch<InFlightTxTracker>(context);
+
+    Widget buildInFlightStatus() {
+      final InFlightTx? active = txTracker?.primaryActive;
+      if (active == null) {
+        return const SizedBox.shrink();
+      }
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _PulsingStatusDot(color: tokens.qsrBlue, pulse: true),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text.rich(
+              overflow: TextOverflow.ellipsis,
+              TextSpan(
+                style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+                children: <InlineSpan>[
+                  TextSpan(text: active.label),
+                  TextSpan(
+                    text: ' · ${context.l10n.waitingForMomentum}',
+                    style: TextStyle(color: tokens.textMuted),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
     }
+
+    if (powBloc == null) {
+      return buildInFlightStatus();
+    }
+
     return BlocConsumer<PowGeneratingStatusBloc, PowGeneratingStatusState>(
       bloc: powBloc,
       listener: (_, PowGeneratingStatusState state) =>
@@ -183,22 +275,36 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               SizedBox.square(
-                dimension: 16,
+                dimension: 18,
                 child: Lottie.asset(
                   'assets/lottie/ic_anim_plasma_generation.json',
-                  repeat: true,
+                  animate:
+                      !MediaQuery.disableAnimationsOf(context) &&
+                      WidgetsBinding.instance is WidgetsFlutterBinding,
                   errorBuilder: (_, _, _) =>
-                      Icon(Icons.bolt, size: 14, color: tokens.znnGreen),
+                      Icon(Icons.bolt, size: 15, color: tokens.znnInk),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               Flexible(
-                child: Text(
-                  '${context.l10n.generatingPlasma} ${_powElapsedSeconds}s',
+                child: Text.rich(
                   overflow: TextOverflow.ellipsis,
-                  style: tokens.monoStyle(
-                    fontSize: 11.5,
-                    color: tokens.textPrimary,
+                  TextSpan(
+                    style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+                    children: <InlineSpan>[
+                      TextSpan(text: '${context.l10n.generatingPlasma} '),
+                      TextSpan(
+                        text: '$_powElapsedSeconds s',
+                        style: tokens.monoStyle(color: tokens.textSecondary),
+                      ),
+                      TextSpan(
+                        text:
+                            ' · ${context.l10n.usuallyAboutSeconds(
+                              _kTypicalPowSeconds,
+                            )}',
+                        style: TextStyle(color: tokens.textMuted),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -206,81 +312,142 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
           );
         }
 
-        return BlocBuilder<
-          PendingTransactionsBloc,
-          InfiniteListState<AccountBlock>
-        >(
-          builder:
-              (BuildContext context, InfiniteListState<AccountBlock> pending) {
-                final List<AccountBlock> items =
-                    pending.data ?? const <AccountBlock>[];
-                if (items.isEmpty) {
-                  return const SizedBox.shrink();
-                }
-                final AccountBlock first = items.first;
-                final String symbol = first.token?.symbol ?? kZnnCoin.symbol;
-                final int decimals = first.token?.decimals ?? kZnnCoin.decimals;
-                final String amount = first.amount.addDecimals(decimals);
-                return Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        color: tokens.qsrBlue,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        '${context.l10n.pending}: $amount $symbol',
-                        overflow: TextOverflow.ellipsis,
-                        style: tokens.monoStyle(
-                          fontSize: 11.5,
-                          color: tokens.textSecondary,
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
-        );
+        return buildInFlightStatus();
       },
     );
   }
 
-  Widget _buildRightActions(BuildContext context, SyriusThemeTokens tokens) {
+  Widget _buildUpdateBanner(BuildContext context, SyriusThemeTokens tokens) {
+    final ReleaseUpdateService? updates = _tryWatch<ReleaseUpdateService>(
+      context,
+    );
+    if (updates == null ||
+        !updates.hasSyriusUpdate ||
+        updates.syriusRelease == null ||
+        widget.onUpdatePressed == null) {
+      return const SizedBox.shrink();
+    }
+    final ReleaseInfo release = updates.syriusRelease!;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        InkWell(
-          onTap: widget.onQuickNavPressed,
-          borderRadius: BorderRadius.circular(6),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: tokens.surfaceSubtle,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: tokens.border),
-            ),
-            child: Text(
-              'Ctrl K',
-              style: tokens.monoStyle(fontSize: 10.5, color: tokens.textMuted),
-            ),
-          ),
+        Icon(Icons.download_rounded, size: 14, color: tokens.warning),
+        const SizedBox(width: 6),
+        Text(
+          context.l10n.syriusVersionIsOut(release.version),
+          style: TextStyle(fontSize: 13, color: tokens.warning),
         ),
-        if (widget.onUpdatePressed != null) ...<Widget>[
-          const SizedBox(width: 8),
-          SyriusPillButton(
-            label: context.l10n.update,
-            compact: true,
-            height: 24,
-            onPressed: widget.onUpdatePressed,
-          ),
-        ],
+        const SizedBox(width: 8),
+        SyriusPillButton(
+          label: context.l10n.update,
+          compact: true,
+          height: 26,
+          onPressed: widget.onUpdatePressed,
+        ),
       ],
+    );
+  }
+
+  T? _tryWatch<T>(BuildContext context) {
+    try {
+      return context.watch<T>();
+    } on ProviderNotFoundException {
+      return null;
+    } on Object {
+      return null;
+    }
+  }
+}
+
+class _PulsingStatusDot extends StatefulWidget {
+  const _PulsingStatusDot({required this.color, required this.pulse});
+
+  final Color color;
+  final bool pulse;
+
+  @override
+  State<_PulsingStatusDot> createState() => _PulsingStatusDotState();
+}
+
+class _PulsingStatusDotState extends State<_PulsingStatusDot>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+
+  bool _shouldAnimate(BuildContext context) {
+    if (!widget.pulse || MediaQuery.disableAnimationsOf(context)) {
+      return false;
+    }
+    return WidgetsBinding.instance is WidgetsFlutterBinding;
+  }
+
+  void _syncController() {
+    final bool animate = _shouldAnimate(context);
+    if (animate && _controller == null) {
+      _controller = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 2400),
+      )..repeat();
+    } else if (!animate && _controller != null) {
+      _controller!.dispose();
+      _controller = null;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncController();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PulsingStatusDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pulse != widget.pulse) {
+      _syncController();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_controller == null) {
+      return Container(
+        width: 8,
+        height: 8,
+        decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
+      );
+    }
+
+    return AnimatedBuilder(
+      animation: _controller!,
+      builder: (_, _) {
+        final double t = Curves.easeOut.transform(
+          (_controller!.value / 0.7).clamp(0.0, 1.0),
+        );
+        final double spread = 6 * t;
+        final double alpha = (1 - t) * 0.55;
+        return Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            color: widget.color,
+            shape: BoxShape.circle,
+            boxShadow: alpha > 0.01
+                ? <BoxShadow>[
+                    BoxShadow(
+                      color: widget.color.withValues(alpha: alpha),
+                      spreadRadius: spread,
+                    ),
+                  ]
+                : null,
+          ),
+        );
+      },
     );
   }
 }
