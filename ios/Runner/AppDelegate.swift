@@ -128,12 +128,48 @@ final class SyriusSecureCaptureManager {
     protect(window: window)
   }
 
+  private func isEligibleWindow(_ window: UIWindow) -> Bool {
+    guard
+      window.windowLevel == .normal,
+      !window.isHidden,
+      window.rootViewController != nil
+    else {
+      return false
+    }
+    let className = String(describing: type(of: window))
+    if className.contains("UITextEffects") || className.contains("UIRemoteKeyboard") {
+      return false
+    }
+    return true
+  }
+
+  private func isDescendant(_ layer: CALayer, of ancestor: CALayer) -> Bool {
+    var current: CALayer? = layer
+    while let node = current {
+      if node === ancestor {
+        return true
+      }
+      current = node.superlayer
+    }
+    return false
+  }
+
   private func protect(window: UIWindow) {
+    guard isEligibleWindow(window) else { return }
+
     let id = ObjectIdentifier(window)
     if let existing = protectedWindows[id] {
-      existing.textField.isSecureTextEntry = true
-      existing.textField.frame = window.bounds
-      return
+      if existing.textField.superview === window,
+        let secureLayer = existing.textField.secureContainerLayer,
+        window.layer.superlayer === secureLayer,
+        existing.textField.layer.superlayer != nil
+      {
+        existing.textField.isSecureTextEntry = true
+        existing.textField.frame = window.bounds
+        return
+      }
+      protectedWindows.removeValue(forKey: id)
+      restore(entry: existing)
     }
 
     guard let superlayer = window.layer.superlayer else { return }
@@ -143,7 +179,12 @@ final class SyriusSecureCaptureManager {
     window.insertSubview(field, at: 0)
     field.layoutIfNeeded()
 
-    guard let secureLayer = field.secureContainerLayer else {
+    guard
+      let secureLayer = field.secureContainerLayer,
+      secureLayer !== window.layer,
+      superlayer !== field.layer,
+      !isDescendant(superlayer, of: field.layer)
+    else {
       field.removeFromSuperview()
       return
     }
@@ -166,11 +207,14 @@ final class SyriusSecureCaptureManager {
   private func restore(entry: ProtectedWindowEntry) {
     entry.textField.isSecureTextEntry = false
     if let window = entry.window {
-      let targetSuperlayer = entry.textField.layer.superlayer ?? entry.originalSuperlayer
-      if let targetSuperlayer = targetSuperlayer {
+      let candidateSuperlayer = entry.textField.layer.superlayer ?? entry.originalSuperlayer
+      if let targetSuperlayer = candidateSuperlayer,
+        targetSuperlayer !== window.layer,
+        !isDescendant(targetSuperlayer, of: window.layer)
+      {
         if let fieldIndex = targetSuperlayer.sublayers?.firstIndex(of: entry.textField.layer) {
           targetSuperlayer.insertSublayer(window.layer, at: UInt32(fieldIndex))
-        } else {
+        } else if window.layer.superlayer !== targetSuperlayer {
           targetSuperlayer.addSublayer(window.layer)
         }
       }
