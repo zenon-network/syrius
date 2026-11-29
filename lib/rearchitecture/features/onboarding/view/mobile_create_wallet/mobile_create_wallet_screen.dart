@@ -421,10 +421,7 @@ class _ViewState extends State<_View> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        CompactStepProgressBar(
-          currentLevel: isCreating ? 2 : 1,
-          numLevels: 2,
-        ),
+        CompactStepProgressBar(currentLevel: isCreating ? 2 : 1, numLevels: 2),
         const SizedBox(height: 18),
         Text(
           context.l10n.protectYourWallet,
@@ -440,19 +437,13 @@ class _ViewState extends State<_View> {
         Text(
           context.l10n.setPasswordToEncryptWallet,
           textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 13,
-            color: tokens.textSecondary,
-          ),
+          style: TextStyle(fontSize: 13, color: tokens.textSecondary),
         ),
       ],
     );
   }
 
-  Widget _buildCreatingState(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-  ) {
+  Widget _buildCreatingState(BuildContext context, SyriusThemeTokens tokens) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 28),
       child: Column(
@@ -479,10 +470,7 @@ class _ViewState extends State<_View> {
           Text(
             context.l10n.connectingToCommunityNode,
             textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 12.5,
-              color: tokens.textSecondary,
-            ),
+            style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
           ),
         ],
       ),
@@ -570,10 +558,7 @@ class _ViewState extends State<_View> {
     );
   }
 
-  Widget _buildBiometricToggle(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-  ) {
+  Widget _buildBiometricToggle(BuildContext context, SyriusThemeTokens tokens) {
     final IconData icon = widget._capabilities.isIOS
         ? Icons.face_rounded
         : Icons.fingerprint_rounded;
@@ -604,10 +589,7 @@ class _ViewState extends State<_View> {
                 const SizedBox(height: 2),
                 Text(
                   context.l10n.biometricUnlockDescription,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: tokens.textSecondary,
-                  ),
+                  style: TextStyle(fontSize: 11.5, color: tokens.textSecondary),
                 ),
               ],
             ),
@@ -755,10 +737,7 @@ class _ViewState extends State<_View> {
     );
   }
 
-  Widget _buildActionButtons(
-    BuildContext context, {
-    required bool isCreating,
-  }) {
+  Widget _buildActionButtons(BuildContext context, {required bool isCreating}) {
     final bool canSubmit = _arePasswordsValid() && !isCreating;
 
     return Column(

@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/export_wallet.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/view/new_wallet/new_wallet_confirm_seed_screen.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/cubit/wallet_backup_status_cubit.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/wallet_backup_store.dart';
@@ -16,15 +16,29 @@ import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 /// Injectable native capture-protection and screenshot-warning seam for
 /// [GuidedWalletBackupScreen].
 ///
-/// Defaults to safe no-op hooks so the flow can be tested in isolation and
-/// trivially wired to `MobilePrivacyScreenService.setSecureCaptureProtection`
-/// and `MobilePrivacyScreenService.onScreenshotDetected`.
+/// By default, [WalletBackupSecurityHooks.fromPrivacyService] delegates to
+/// [resolveMobilePrivacyScreenService] so mobile devices automatically get iOS
+/// secure capture blanking + screenshot warnings and Android `FLAG_SECURE`
+/// while preserving direct constructor injection for unit/widget tests.
 class WalletBackupSecurityHooks {
   /// Creates [WalletBackupSecurityHooks].
   const WalletBackupSecurityHooks({
     this._setSecureCaptureProtection,
     this._onScreenshotDetected,
   });
+
+  /// Creates [WalletBackupSecurityHooks] wired to [privacyService] (or
+  /// [resolveMobilePrivacyScreenService] when omitted).
+  factory WalletBackupSecurityHooks.fromPrivacyService([
+    MobilePrivacyScreenService? privacyService,
+  ]) {
+    final MobilePrivacyScreenService resolved =
+        privacyService ?? resolveMobilePrivacyScreenService();
+    return WalletBackupSecurityHooks(
+      setSecureCaptureProtection: resolved.setSecureCaptureProtection,
+      onScreenshotDetected: resolved.onScreenshotDetected,
+    );
+  }
 
   final Future<void> Function({required bool enabled})?
   _setSecureCaptureProtection;
@@ -101,6 +115,8 @@ Future<bool> openGuidedWalletBackup({
 }) async {
   final WalletBackupStatusCubit? resolvedCubit =
       backupStatusCubit ?? _tryReadBackupStatusCubit(context);
+  final WalletBackupSecurityHooks resolvedSecurityHooks =
+      securityHooks ?? WalletBackupSecurityHooks.fromPrivacyService();
   final bool? completed = await Navigator.of(context).push<bool>(
     MaterialPageRoute<bool>(
       builder: (_) => GuidedWalletBackupScreen(
@@ -110,7 +126,7 @@ Future<bool> openGuidedWalletBackup({
         walletPathProvider: walletPathProvider,
         mobileAuthService: mobileAuthService,
         decryptWalletFile: decryptWalletFile,
-        securityHooks: securityHooks,
+        securityHooks: resolvedSecurityHooks,
         confirmSeedBuilder: confirmSeedBuilder,
         exportVaultBuilder: exportVaultBuilder,
         initialStage: initialStage,
@@ -194,7 +210,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
   };
 
   late final WalletBackupSecurityHooks _securityHooks =
-      widget._securityHooks ?? const WalletBackupSecurityHooks();
+      widget._securityHooks ?? WalletBackupSecurityHooks.fromPrivacyService();
 
   List<String>? _revealedSeedWords;
   bool _isAuthenticating = false;
@@ -403,7 +419,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     }
   }
 
-  Future<void> _onBackupCompleted() async {
+  Future<void> _onBackupCompleted({bool triggerHaptic = true}) async {
     final WalletBackupStatusCubit? cubit =
         widget._backupStatusCubit ??
         (mounted ? _tryReadBackupStatusCubit(context) : null);
@@ -414,7 +430,9 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     } else {
       await (widget._backupStore ?? WalletBackupStore()).markBackedUp();
     }
-    unawaited(HapticFeedback.mediumImpact());
+    if (triggerHaptic) {
+      unawaited(HapticFeedback.mediumImpact());
+    }
     if (mounted) {
       setState(() {
         _screenshotWarningVisible = false;
@@ -440,11 +458,30 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
 
     if (_stage == _BackupStage.verify &&
         _revealedSeedWords != null &&
-        widget._confirmSeedBuilder != null) {
-      return widget._confirmSeedBuilder!(
-        context,
-        List<String>.unmodifiable(_revealedSeedWords!),
-        () => unawaited(_onBackupCompleted()),
+        _revealedSeedWords!.isNotEmpty) {
+      final List<String> words = List<String>.unmodifiable(_revealedSeedWords!);
+      final SeedSpotCheckQuizBuilder? customBuilder =
+          widget._confirmSeedBuilder;
+      final Widget verifyScreen = customBuilder != null
+          ? customBuilder(context, words, () => unawaited(_onBackupCompleted()))
+          : NewWalletConfirmSeedScreen(
+              words,
+              randomIndexes: widget._spotCheckIndexes,
+              onVerified: () => unawaited(
+                _onBackupCompleted(
+                  triggerHaptic: !platformCapabilities.isMobile,
+                ),
+              ),
+              onBack: () => setState(() => _stage = _BackupStage.reveal),
+            );
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (bool didPop, Object? _) {
+          if (!didPop && mounted) {
+            setState(() => _stage = _BackupStage.reveal);
+          }
+        },
+        child: verifyScreen,
       );
     }
 
@@ -472,8 +509,8 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
               child: switch (_stage) {
                 _BackupStage.choice => _buildChoiceStep(context, tokens),
                 _BackupStage.reminder => _buildReminderStep(context, tokens),
-                _BackupStage.reveal => _buildRevealStep(context, tokens),
-                _BackupStage.verify => _buildVerifyStep(context, tokens),
+                _BackupStage.reveal ||
+                _BackupStage.verify => _buildRevealStep(context, tokens),
                 _BackupStage.success => _buildSuccessStep(context, tokens),
               },
             ),
@@ -776,19 +813,6 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     );
   }
 
-  Widget _buildVerifyStep(BuildContext context, SyriusThemeTokens tokens) {
-    final List<String>? words = _revealedSeedWords;
-    if (words == null || words.isEmpty) {
-      return _buildRevealStep(context, tokens);
-    }
-    return _DeferredSeedSpotCheckView(
-      seedWords: words,
-      randomIndexes: widget._spotCheckIndexes,
-      onVerified: () => unawaited(_onBackupCompleted()),
-      onBack: () => setState(() => _stage = _BackupStage.reveal),
-    );
-  }
-
   Widget _buildSuccessStep(BuildContext context, SyriusThemeTokens tokens) {
     return SyriusCard(
       padding: const EdgeInsets.all(24),
@@ -874,226 +898,6 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
               message,
               style: TextStyle(fontSize: 12.5, color: fg, height: 1.35),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DeferredSeedSpotCheckView extends StatefulWidget {
-  const _DeferredSeedSpotCheckView({
-    required this._seedWords,
-    required this._onVerified,
-    required this._onBack,
-    this._randomIndexes,
-  });
-
-  final List<String> _seedWords;
-  final VoidCallback _onVerified;
-  final VoidCallback _onBack;
-  final List<int>? _randomIndexes;
-
-  @override
-  State<_DeferredSeedSpotCheckView> createState() =>
-      _DeferredSeedSpotCheckViewState();
-}
-
-class _DeferredSeedSpotCheckViewState
-    extends State<_DeferredSeedSpotCheckView> {
-  final List<int> _targetIndexes = <int>[];
-  final Map<int, List<String>> _choicesByIndex = <int, List<String>>{};
-  final Map<int, String> _selectedWords = <int, String>{};
-  bool _hasError = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final Random secureRandom = Random.secure();
-    _initIndexes(secureRandom);
-    _initChoices(secureRandom);
-  }
-
-  void _initIndexes(Random random) {
-    final List<int>? injected = widget._randomIndexes;
-    if (injected != null && injected.isNotEmpty) {
-      for (final int idx in injected) {
-        if (idx >= 0 &&
-            idx < widget._seedWords.length &&
-            !_targetIndexes.contains(idx)) {
-          _targetIndexes.add(idx);
-        }
-      }
-      if (_targetIndexes.isNotEmpty) {
-        return;
-      }
-    }
-    final int targetCount = min(3, widget._seedWords.length);
-    while (_targetIndexes.length < targetCount) {
-      final int pick = random.nextInt(widget._seedWords.length);
-      if (!_targetIndexes.contains(pick)) {
-        _targetIndexes.add(pick);
-      }
-    }
-    _targetIndexes.sort();
-  }
-
-  void _initChoices(Random random) {
-    for (final int idx in _targetIndexes) {
-      final String correct = widget._seedWords[idx];
-      final Set<String> options = <String>{correct};
-      final List<String> pool = List<String>.of(widget._seedWords)
-        ..shuffle(random);
-      for (final String word in pool) {
-        if (options.length >= 4) {
-          break;
-        }
-        options.add(word);
-      }
-      final List<String> shuffled = options.toList()..shuffle(random);
-      _choicesByIndex[idx] = shuffled;
-    }
-  }
-
-  void _verifySelection() {
-    for (final int idx in _targetIndexes) {
-      if (_selectedWords[idx] != widget._seedWords[idx]) {
-        unawaited(HapticFeedback.heavyImpact());
-        setState(() {
-          _hasError = true;
-          _selectedWords.clear();
-        });
-        return;
-      }
-    }
-    widget._onVerified();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
-    final bool allSelected = _selectedWords.length == _targetIndexes.length;
-
-    return SyriusCard(
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Text(
-            context.l10n.selectMatchingWordsToConfirm,
-            style: TextStyle(
-              fontSize: 13,
-              color: tokens.textSecondary,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (int i = 0; i < _targetIndexes.length; i++) ...<Widget>[
-            if (i > 0) Divider(height: 1, color: tokens.border),
-            _buildQuizRow(context, tokens, _targetIndexes[i]),
-          ],
-          const SizedBox(height: 16),
-          Text(
-            _hasError
-                ? context.l10n.selectedWordsDidNotMatch
-                : context.l10n.wordsConfirmedCount(
-                    _selectedWords.length,
-                    _targetIndexes.length,
-                  ),
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 12.5,
-              color: _hasError ? tokens.error : tokens.textMuted,
-            ),
-          ),
-          const SizedBox(height: 14),
-          SyriusGradientButton(
-            key: const Key('guided_backup_verify_button'),
-            label: context.l10n.verify,
-            height: 46,
-            expanded: true,
-            onPressed: allSelected ? _verifySelection : null,
-          ),
-          const SizedBox(height: 10),
-          Center(
-            child: SyriusGhostButton(
-              label: context.l10n.back,
-              onPressed: widget._onBack,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildQuizRow(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    int wordIndex,
-  ) {
-    final String? chosen = _selectedWords[wordIndex];
-    final List<String> options = _choicesByIndex[wordIndex] ?? const <String>[];
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            context.l10n.wordNumber(wordIndex + 1),
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600,
-              color: tokens.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: options
-                .map((String word) {
-                  final bool selected = chosen == word;
-                  return InkWell(
-                    key: Key('guided_backup_quiz_${wordIndex}_$word'),
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () {
-                      setState(() {
-                        _hasError = false;
-                        _selectedWords[wordIndex] = word;
-                      });
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 120),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 13,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: selected
-                            ? tokens.surfaceElevated
-                            : tokens.surfaceSubtle,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: selected ? tokens.znnGreen : tokens.border,
-                        ),
-                      ),
-                      child: Text(
-                        word,
-                        style: tokens.monoStyle(
-                          fontSize: 12.5,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                          color: selected
-                              ? tokens.textPrimary
-                              : tokens.textSecondary,
-                        ),
-                      ),
-                    ),
-                  );
-                })
-                .toList(growable: false),
           ),
         ],
       ),

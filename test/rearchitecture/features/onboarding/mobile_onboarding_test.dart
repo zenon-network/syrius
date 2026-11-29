@@ -159,10 +159,7 @@ Future<void> _pumpTransition(WidgetTester tester) async {
   await tester.pump();
 }
 
-Future<void> _closeBloc(
-  WidgetTester tester,
-  BlocBase<dynamic> bloc,
-) async {
+Future<void> _closeBloc(WidgetTester tester, BlocBase<dynamic> bloc) async {
   bool done = false;
   unawaited(bloc.close().whenComplete(() => done = true));
   for (int i = 0; i < 10 && !done; i++) {
@@ -423,44 +420,41 @@ void main() {
   });
 
   group('AccessWalletScreen desktop vs mobile routing and copy', () {
-    testWidgets(
-      'desktop keeps "12 or 24 words" subtitle and routes to '
-      'NewWalletSeedChoiceScreen unchanged',
-      (WidgetTester tester) async {
-        await _registerCapabilities(const RuntimePlatformCapabilities.macOS());
-        tester.view.physicalSize = const Size(1400, 950);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
+    testWidgets('desktop keeps "12 or 24 words" subtitle and routes to '
+        'NewWalletSeedChoiceScreen unchanged', (WidgetTester tester) async {
+      await _registerCapabilities(const RuntimePlatformCapabilities.macOS());
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
 
-        final _RecordingNavigatorObserver observer =
-            _RecordingNavigatorObserver();
+      final _RecordingNavigatorObserver observer =
+          _RecordingNavigatorObserver();
 
-        await _expectNoFlutterErrors(tester, () async {
-          await tester.pumpWidget(
-            _buildTestApp(
-              const AccessWalletScreen(),
-              navigatorObserver: observer,
-              textScaleFactor: 0.6,
-            ),
-          );
-          await tester.pump();
+      await _expectNoFlutterErrors(tester, () async {
+        await tester.pumpWidget(
+          _buildTestApp(
+            const AccessWalletScreen(),
+            navigatorObserver: observer,
+            textScaleFactor: 0.6,
+          ),
+        );
+        await tester.pump();
 
-          expect(find.text('12 or 24 words'), findsOneWidget);
-          expect(
-            find.text('Get started in seconds · Back up anytime'),
-            findsNothing,
-          );
-          expect(find.text('Hardware wallet'), findsOneWidget);
+        expect(find.text('12 or 24 words'), findsOneWidget);
+        expect(
+          find.text('Get started in seconds · Back up anytime'),
+          findsNothing,
+        );
+        expect(find.text('Hardware wallet'), findsOneWidget);
 
-          await tester.tap(find.text('Create wallet'));
-          await _pumpTransition(tester);
+        await tester.tap(find.text('Create wallet'));
+        await _pumpTransition(tester);
 
-          expect(observer.pushedRoutes.length, 2);
-          expect(find.byType(NewWalletSeedChoiceScreen), findsOneWidget);
-          expect(find.byType(MobileCreateWalletScreen), findsNothing);
-        });
-      },
-    );
+        expect(observer.pushedRoutes.length, 2);
+        expect(find.byType(NewWalletSeedChoiceScreen), findsOneWidget);
+        expect(find.byType(MobileCreateWalletScreen), findsNothing);
+      });
+    });
 
     testWidgets(
       'mobile shows fast setup subtitle, routes Create Wallet to '
@@ -671,29 +665,28 @@ void main() {
       },
     );
 
-    testWidgets(
-      'MobileCreateWalletScreen.defaultHomeBuilder constructs '
-      'MainAppContainer(redirectedFromWalletSuccess: true)',
-      (WidgetTester tester) async {
-        late Widget built;
-        await tester.pumpWidget(
-          Builder(
-            builder: (BuildContext context) {
-              built = MobileCreateWalletScreen.defaultHomeBuilder(context);
-              return const SizedBox.shrink();
-            },
-          ),
-        );
-        expect(
-          built,
-          isA<MainAppContainer>().having(
-            (MainAppContainer c) => c.redirectedFromWalletSuccess,
-            'redirectedFromWalletSuccess',
-            isTrue,
-          ),
-        );
-      },
-    );
+    testWidgets('MobileCreateWalletScreen.defaultHomeBuilder constructs '
+        'MainAppContainer(redirectedFromWalletSuccess: true)', (
+      WidgetTester tester,
+    ) async {
+      late Widget built;
+      await tester.pumpWidget(
+        Builder(
+          builder: (BuildContext context) {
+            built = MobileCreateWalletScreen.defaultHomeBuilder(context);
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+      expect(
+        built,
+        isA<MainAppContainer>().having(
+          (MainAppContainer c) => c.redirectedFromWalletSuccess,
+          'redirectedFromWalletSuccess',
+          isTrue,
+        ),
+      );
+    });
   });
 
   group('MobileCreateWalletScreen viewport, CTA order & advanced toggle', () {
@@ -939,9 +932,7 @@ void main() {
       _configureViewport(tester, _mobileViewports.first);
 
       final _MockMobileAuthService unavailableAuth = _MockMobileAuthService();
-      when(
-        unavailableAuth.isBiometricAvailable,
-      ).thenAnswer((_) async => false);
+      when(unavailableAuth.isBiometricAvailable).thenAnswer((_) async => false);
 
       final KeyStoreFileBloc idleBloc = KeyStoreFileBloc(
         createKeyStoreWalletFile: (_, _) async {},

@@ -46,10 +46,9 @@ class CreateKeyStoreScreen extends StatelessWidget {
     }
 
     return BlocProvider<KeyStoreFileBloc>(
-      create: (_) => KeyStoreFileBloc(onWalletCreated: _onWalletCreated)
-        ..add(
-          KeyStoreFileCreateRequested(mnemonic: _seed, password: _password),
-        ),
+      create: (_) => KeyStoreFileBloc(
+        onWalletCreated: _onWalletCreated,
+      )..add(KeyStoreFileCreateRequested(mnemonic: _seed, password: _password)),
       child: view,
     );
   }

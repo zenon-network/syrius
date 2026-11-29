@@ -400,6 +400,7 @@ class _MainAppContainerState extends State<MainAppContainer>
         onLockPressed: _lockNow,
         onRefreshRequested: _refreshCurrentDataAsync,
         onChangeAutoLockTime: _onChangeAutoLockTime,
+        mobilePrivacyScreenService: _privacyScreenService,
       );
     }
 

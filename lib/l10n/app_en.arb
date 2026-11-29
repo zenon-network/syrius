@@ -321,6 +321,20 @@
     }
   },
   "couldNotSend": "Couldn't send {amount} {symbol} to {recipient}",
+  "countOfTotalDone": "{count} of {total} done.",
+  "@countOfTotalDone": {
+    "description": "Progress counter showing how many items have been completed out of a total.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "2"
+      },
+      "total": {
+        "type": "int",
+        "example": "3"
+      }
+    }
+  },
   "counterparty": "Counterparty",
   "counterpartyAddress": "Counterparty address",
   "counterpartyDepositId": "Counterparty deposit ID",
@@ -1329,13 +1343,11 @@
   "selectAddress": "Select address",
   "selectDefaultAddressForOperations": "Select the default address that will be used throughout the wallet for any network operation",
   "selectDuration": "Select duration",
-  "selectMatchingWordsToConfirm": "Select the matching words to confirm your backup.",
   "selectOptionToAccessWallet": "Select an option to access your wallet",
   "selectRemoteNodeExplanation": "Connect to a remote Zenon node to synchronize your wallet with the Network of Momentum.",
   "selectRowsToCancelTogether": "Select rows to cancel together",
   "selectToConnectDevice": "Select to connect the device",
   "selected": "selected",
-  "selectedWordsDidNotMatch": "Selected words did not match. Please try again.",
   "send": "Send",
   "sendToTypedAddressAnyway": "Send to the typed address anyway",
   "sendTransaction": "send transaction",
@@ -1806,20 +1818,6 @@
       "index": {
         "type": "int",
         "example": "1"
-      }
-    }
-  },
-  "wordsConfirmedCount": "{selected} of {total} selected",
-  "@wordsConfirmedCount": {
-    "description": "Progress counter showing how many recovery words have been selected.",
-    "placeholders": {
-      "selected": {
-        "type": "int",
-        "example": "2"
-      },
-      "total": {
-        "type": "int",
-        "example": "3"
       }
     }
   },

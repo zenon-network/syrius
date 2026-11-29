@@ -420,7 +420,9 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       backupStore: widget.backupStore,
       mobileAuthService: _authService,
       decryptWalletFile: widget.decryptWalletFile,
-      securityHooks: widget.backupSecurityHooks,
+      securityHooks:
+          widget.backupSecurityHooks ??
+          WalletBackupSecurityHooks.fromPrivacyService(_privacyService),
       confirmSeedBuilder: widget.confirmSeedBuilder,
     );
     if (mounted && context.mounted) {

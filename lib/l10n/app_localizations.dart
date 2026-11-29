@@ -1156,6 +1156,12 @@ abstract class AppLocalizations {
   /// **'Couldn\'t send {amount} {symbol} to {recipient}'**
   String couldNotSend(Object amount, Object recipient, Object symbol);
 
+  /// Progress counter showing how many items have been completed out of a total.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} of {total} done.'**
+  String countOfTotalDone(int count, int total);
+
   /// No description provided for @counterparty.
   ///
   /// In en, this message translates to:
@@ -5041,12 +5047,6 @@ abstract class AppLocalizations {
   /// **'Select duration'**
   String get selectDuration;
 
-  /// No description provided for @selectMatchingWordsToConfirm.
-  ///
-  /// In en, this message translates to:
-  /// **'Select the matching words to confirm your backup.'**
-  String get selectMatchingWordsToConfirm;
-
   /// No description provided for @selectOptionToAccessWallet.
   ///
   /// In en, this message translates to:
@@ -5076,12 +5076,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'selected'**
   String get selected;
-
-  /// No description provided for @selectedWordsDidNotMatch.
-  ///
-  /// In en, this message translates to:
-  /// **'Selected words did not match. Please try again.'**
-  String get selectedWordsDidNotMatch;
 
   /// No description provided for @send.
   ///
@@ -6868,12 +6862,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Word {index}'**
   String wordNumber(int index);
-
-  /// Progress counter showing how many recovery words have been selected.
-  ///
-  /// In en, this message translates to:
-  /// **'{selected} of {total} selected'**
-  String wordsConfirmedCount(int selected, int total);
 
   /// No description provided for @writeDownAndExportSeedSafely.
   ///

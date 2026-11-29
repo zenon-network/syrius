@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/onboarding.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/wallet_backup.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
@@ -273,80 +275,171 @@ void main() {
       },
     );
 
-    testWidgets(
-      'completes Option A (choice -> reminder -> reveal -> 3-word spot-check '
-      '-> success) and marks backed up with mediumImpact haptic at 375x667',
-      (WidgetTester tester) async {
-        tester.view.physicalSize = const Size(375, 667);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.reset);
+    testWidgets('completes Option A (choice -> reminder -> reveal -> '
+        'NewWalletConfirmSeedScreen -> Back -> reveal -> verify -> success) '
+        'and marks backed up with mediumImpact haptic at 375x667', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(375, 667);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
 
-        await tester.pumpWidget(
-          _wrapApp(
-            GuidedWalletBackupScreen(
-              backupStatusCubit: cubit,
-              spotCheckIndexes: const <int>[0, 5, 11],
-              authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
-            ),
+      await tester.pumpWidget(
+        _wrapApp(
+          GuidedWalletBackupScreen(
+            backupStatusCubit: cubit,
+            spotCheckIndexes: const <int>[0, 5, 11],
+            authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
           ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Step 1: Choose Write Down Recovery Phrase.
+      await tester.tap(find.byKey(const Key('guided_backup_option_phrase')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      // No checkbox clutter on security reminder.
+      expect(find.byType(Checkbox), findsNothing);
+
+      // Step 2: Tap Reveal Recovery Phrase.
+      await tester.tap(find.byKey(const Key('guided_backup_reveal_cta')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('alpha'), findsOneWidget);
+
+      // Step 3: Proceed to 3-word spot-check quiz reusing
+      // NewWalletConfirmSeedScreen.
+      final Finder writtenDownButton = find.byKey(
+        const Key('guided_backup_written_down_button'),
+      );
+      await tester.ensureVisible(writtenDownButton);
+      await tester.tap(writtenDownButton);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(NewWalletConfirmSeedScreen), findsOneWidget);
+
+      // Tapping Back inside NewWalletConfirmSeedScreen returns cleanly to the
+      // reveal stage instead of exiting the guided backup flow.
+      final Finder confirmBackButton = find.byKey(
+        const Key('confirm_seed_back_button'),
+      );
+      await tester.ensureVisible(confirmBackButton);
+      await tester.tap(confirmBackButton);
+      await tester.pumpAndSettle();
+      expect(find.byType(GuidedWalletBackupScreen), findsOneWidget);
+      expect(find.byType(NewWalletConfirmSeedScreen), findsNothing);
+      expect(find.text('alpha'), findsOneWidget);
+
+      // Re-enter NewWalletConfirmSeedScreen and verify the 3 spot-checked
+      // words.
+      await tester.ensureVisible(writtenDownButton);
+      await tester.tap(writtenDownButton);
+      await tester.pumpAndSettle();
+      expect(find.byType(NewWalletConfirmSeedScreen), findsOneWidget);
+
+      for (final MapEntry<int, String> entry in const <int, String>{
+        0: 'alpha',
+        5: 'foxtrot',
+        11: 'lima',
+      }.entries) {
+        final Finder pill = find.byKey(
+          Key('confirm_seed_pill_${entry.key}_${entry.value}'),
         );
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
+        await tester.ensureVisible(pill);
+        await tester.tap(pill);
+        await tester.pump();
+      }
 
-        // Step 1: Choose Write Down Recovery Phrase.
-        await tester.tap(find.byKey(const Key('guided_backup_option_phrase')));
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-        // No checkbox clutter on security reminder.
-        expect(find.byType(Checkbox), findsNothing);
+      final Finder verifyButton = find.byKey(
+        const Key('confirm_seed_verify_button'),
+      );
+      await tester.ensureVisible(verifyButton);
+      await tester.tap(verifyButton);
+      await tester.pumpAndSettle();
 
-        // Step 2: Tap Reveal Recovery Phrase.
-        await tester.tap(find.byKey(const Key('guided_backup_reveal_cta')));
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-        expect(find.text('alpha'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(cubit.state.isBackedUp, isTrue);
+      expect(cubit.state.urgency, BackupUrgency.none);
+      expect(store.read()!.isBackedUp, isTrue);
+      expect(
+        find.byKey(const Key('guided_backup_done_button')),
+        findsOneWidget,
+      );
+      expect(haptics, contains('HapticFeedbackType.mediumImpact'));
+    });
 
-        // Step 3: Proceed to 3-word spot-check quiz.
-        final Finder writtenDownButton = find.byKey(
-          const Key('guided_backup_written_down_button'),
-        );
-        await tester.ensureVisible(writtenDownButton);
-        await tester.tap(writtenDownButton);
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
+    testWidgets('wires default WalletBackupSecurityHooks to '
+        'resolveMobilePrivacyScreenService() for capture protection and '
+        'screenshot warnings', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
 
-        // Select correct words for indexes 0, 5, and 11.
-        for (final MapEntry<int, String> entry in const <int, String>{
-          0: 'alpha',
-          5: 'foxtrot',
-          11: 'lima',
-        }.entries) {
-          final Finder pill = find.byKey(
-            Key('guided_backup_quiz_${entry.key}_${entry.value}'),
+      final List<bool> captureProtectionLog = <bool>[];
+      final MobilePrivacyScreenService privacyService =
+          MobilePrivacyScreenService(
+            capabilities: const RuntimePlatformCapabilities.ios(),
+            applySecureCaptureProtection: ({required bool enabled}) async {
+              captureProtectionLog.add(enabled);
+            },
           );
-          await tester.ensureVisible(pill);
-          await tester.tap(pill);
-          await tester.pump();
+      if (sl.isRegistered<MobilePrivacyScreenService>()) {
+        await sl.unregister<MobilePrivacyScreenService>();
+      }
+      sl.registerSingleton<MobilePrivacyScreenService>(privacyService);
+      addTearDown(() async {
+        if (sl.isRegistered<MobilePrivacyScreenService>()) {
+          await sl.unregister<MobilePrivacyScreenService>();
         }
+      });
 
-        final Finder verifyButton = find.byKey(
-          const Key('guided_backup_verify_button'),
-        );
-        await tester.ensureVisible(verifyButton);
-        await tester.tap(verifyButton);
-        await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        _wrapApp(
+          GuidedWalletBackupScreen(
+            backupStatusCubit: cubit,
+            initialStage: GuidedWalletBackupInitialStage.reveal,
+            authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(captureProtectionLog, isEmpty);
 
-        expect(tester.takeException(), isNull);
-        expect(cubit.state.isBackedUp, isTrue);
-        expect(cubit.state.urgency, BackupUrgency.none);
-        expect(store.read()!.isBackedUp, isTrue);
-        expect(
-          find.byKey(const Key('guided_backup_done_button')),
-          findsOneWidget,
-        );
-        expect(haptics, contains('HapticFeedbackType.mediumImpact'));
-      },
-    );
+      // Revealing engages MobilePrivacyScreenService capture protection.
+      await tester.tap(find.byKey(const Key('guided_backup_reauth_button')));
+      await tester.pumpAndSettle();
+      expect(captureProtectionLog, <bool>[true]);
+
+      // Native screenshot detection stream surfaces warning banner & SnackBar.
+      privacyService.notifyScreenshotDetected();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('guided_backup_screenshot_warning')),
+        findsOneWidget,
+      );
+
+      // Transitioning to verify and backgrounding wipes words, tears down
+      // NewWalletConfirmSeedScreen, and disables capture protection.
+      final Finder writtenDownButton = find.byKey(
+        const Key('guided_backup_written_down_button'),
+      );
+      await tester.ensureVisible(writtenDownButton);
+      await tester.tap(writtenDownButton);
+      await tester.pumpAndSettle();
+      expect(find.byType(NewWalletConfirmSeedScreen), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(NewWalletConfirmSeedScreen), findsNothing);
+      for (final String word in _kSampleSeed.split(' ')) {
+        expect(find.text(word), findsNothing);
+      }
+      expect(find.text('•••••'), findsWidgets);
+      expect(captureProtectionLog, <bool>[true, false]);
+    });
 
     testWidgets(
       'supports Option B encrypted Seed Vault export marking wallet backed up '

@@ -622,6 +622,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String countOfTotalDone(int count, int total) {
+    return '$count of $total done.';
+  }
+
+  @override
   String get counterparty => 'Counterparty';
 
   @override
@@ -2861,10 +2866,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get selectDuration => 'Select duration';
 
   @override
-  String get selectMatchingWordsToConfirm =>
-      'Select the matching words to confirm your backup.';
-
-  @override
   String get selectOptionToAccessWallet =>
       'Select an option to access your wallet';
 
@@ -2880,10 +2881,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get selected => 'selected';
-
-  @override
-  String get selectedWordsDidNotMatch =>
-      'Selected words did not match. Please try again.';
 
   @override
   String get send => 'Send';
@@ -3922,11 +3919,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String wordNumber(int index) {
     return 'Word $index';
-  }
-
-  @override
-  String wordsConfirmedCount(int selected, int total) {
-    return '$selected of $total selected';
   }
 
   @override

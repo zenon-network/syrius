@@ -24,7 +24,10 @@ String? walletBackupStatusStorageKey(String? walletPath) {
     return null;
   }
   final String fileName = path.basename(trimmed);
-  if (fileName.isEmpty || fileName == '.' || fileName == path.separator) {
+  if (fileName.isEmpty ||
+      fileName == '.' ||
+      fileName == '..' ||
+      fileName == path.separator) {
     return null;
   }
   return '$kWalletBackupStatusStorageKeyPrefix$fileName';
@@ -189,12 +192,12 @@ class WalletBackupStore {
 
   /// Marks a wallet as backed up (`isBackedUp: true`) and clears any active
   /// snooze timestamp.
-  Future<void> markBackedUp({String? walletPath}) async {
+  Future<void> markBackedUp({String? walletPath, DateTime? createdAt}) async {
     final WalletBackupRecord? existing = read(walletPath: walletPath);
     await _write(
       WalletBackupRecord(
         isBackedUp: true,
-        createdAtMs: existing?.createdAtMs,
+        createdAtMs: existing?.createdAtMs ?? createdAt?.millisecondsSinceEpoch,
         firstReceivePromptShown: existing?.firstReceivePromptShown ?? false,
       ),
       walletPath: walletPath,

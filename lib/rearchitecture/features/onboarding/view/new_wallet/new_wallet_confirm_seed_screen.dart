@@ -20,18 +20,24 @@ import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 /// successfully and the 4-step onboarding stepper is omitted. When omitted,
 /// verification unlocks the `Continue` CTA to advance to
 /// [NewWalletPasswordScreen].
+///
+/// When `onBack` is provided, tapping the `Back` button invokes it instead of
+/// popping the enclosing route (for example, returning to the reveal step
+/// inside `GuidedWalletBackupScreen`).
 class NewWalletConfirmSeedScreen extends StatelessWidget {
   /// Creates a [NewWalletConfirmSeedScreen].
   const NewWalletConfirmSeedScreen(
     this._seedWords, {
     this._randomIndexes,
     this._onVerified,
+    this._onBack,
     super.key,
   });
 
   final List<String> _seedWords;
   final List<int>? _randomIndexes;
   final VoidCallback? _onVerified;
+  final VoidCallback? _onBack;
 
   @override
   Widget build(BuildContext context) {
@@ -39,6 +45,7 @@ class NewWalletConfirmSeedScreen extends StatelessWidget {
       seedWords: _seedWords,
       randomIndexes: _randomIndexes,
       onVerified: _onVerified,
+      onBack: _onBack,
     );
   }
 }
@@ -48,11 +55,13 @@ class _View extends StatefulWidget {
     required this._seedWords,
     this._randomIndexes,
     this._onVerified,
+    this._onBack,
   });
 
   final List<String> _seedWords;
   final List<int>? _randomIndexes;
   final VoidCallback? _onVerified;
+  final VoidCallback? _onBack;
 
   @override
   State<_View> createState() => _ViewState();
@@ -204,6 +213,15 @@ class _ViewState extends State<_View> {
     );
   }
 
+  void _handleBack(BuildContext context) {
+    final VoidCallback? onBack = widget._onBack;
+    if (onBack != null) {
+      onBack();
+      return;
+    }
+    Navigator.of(context).pop();
+  }
+
   Widget _buildHeader(
     BuildContext context,
     SyriusThemeTokens tokens, {
@@ -223,9 +241,10 @@ class _ViewState extends State<_View> {
     return Row(
       children: <Widget>[
         SyriusGhostButton(
+          key: const Key('confirm_seed_back_button'),
           label: context.l10n.back,
           icon: Icons.chevron_left,
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => _handleBack(context),
         ),
         const SizedBox(width: 10),
         Expanded(
@@ -250,7 +269,7 @@ class _ViewState extends State<_View> {
   }) {
     final String statusText = _hasError
         ? context.l10n.mnemonicIsNotValid
-        : '$answeredCount of ${_randomIndexes.length} done.';
+        : context.l10n.countOfTotalDone(answeredCount, _randomIndexes.length);
     final TextStyle statusStyle = TextStyle(
       fontSize: 12.5,
       color: _hasError ? tokens.error : tokens.textMuted,
@@ -266,9 +285,10 @@ class _ViewState extends State<_View> {
           const SizedBox(height: 10),
           Center(
             child: SyriusGhostButton(
+              key: const Key('confirm_seed_back_button'),
               label: context.l10n.back,
               icon: Icons.chevron_left,
-              onPressed: () => Navigator.of(context).pop(),
+              onPressed: () => _handleBack(context),
             ),
           ),
         ],
@@ -301,7 +321,11 @@ class _ViewState extends State<_View> {
         },
       );
     }
-    return OnboardingButton(text: context.l10n.verify, onPressed: _checkSeed);
+    return OnboardingButton(
+      key: const Key('confirm_seed_verify_button'),
+      text: context.l10n.verify,
+      onPressed: _checkSeed,
+    );
   }
 
   Widget _buildQuizRow(
@@ -316,6 +340,7 @@ class _ViewState extends State<_View> {
     final List<Widget> pills = options.map((String word) {
       final bool selected = chosen == word;
       return InkWell(
+        key: Key('confirm_seed_pill_${wordIndex}_$word'),
         onTap: () {
           setState(() {
             _hasError = false;
@@ -361,7 +386,7 @@ class _ViewState extends State<_View> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  'Word ${wordIndex + 1}',
+                  context.l10n.wordNumber(wordIndex + 1),
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -382,7 +407,7 @@ class _ViewState extends State<_View> {
               SizedBox(
                 width: 96,
                 child: Text(
-                  'Word ${wordIndex + 1}',
+                  context.l10n.wordNumber(wordIndex + 1),
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w500,

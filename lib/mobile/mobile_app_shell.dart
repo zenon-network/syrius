@@ -91,6 +91,8 @@ class _MobileAppShellState extends State<MobileAppShell>
   late WalletNetwork _activeNetwork = widget.network;
   MobileEarnSection _earnSection = MobileEarnSection.staking;
   WalletBackupStatusCubit? _ownedBackupStatusCubit;
+  late MobilePrivacyScreenService _privacyScreenService =
+      widget.mobilePrivacyScreenService ?? resolveMobilePrivacyScreenService();
 
   WalletBackupStatusCubit get _backupStatusCubit =>
       widget.walletBackupStatusCubit ?? _ownedBackupStatusCubit!;
@@ -123,6 +125,12 @@ class _MobileAppShellState extends State<MobileAppShell>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.network != widget.network) {
       _activeNetwork = widget.network;
+    }
+    if (oldWidget.mobilePrivacyScreenService !=
+        widget.mobilePrivacyScreenService) {
+      _privacyScreenService =
+          widget.mobilePrivacyScreenService ??
+          resolveMobilePrivacyScreenService();
     }
     if (oldWidget.walletBackupStatusCubit != widget.walletBackupStatusCubit) {
       if (widget.walletBackupStatusCubit == null &&
@@ -162,12 +170,17 @@ class _MobileAppShellState extends State<MobileAppShell>
     await widget.onRefreshRequested();
   }
 
+  WalletBackupSecurityHooks _resolveBackupSecurityHooks() {
+    return widget.backupSecurityHooks ??
+        WalletBackupSecurityHooks.fromPrivacyService(_privacyScreenService);
+  }
+
   Future<void> _openGuidedBackup() async {
     await openGuidedWalletBackup(
       context: context,
       backupStatusCubit: _backupStatusCubit,
       mobileAuthService: widget.mobileAuthService,
-      securityHooks: widget.backupSecurityHooks,
+      securityHooks: _resolveBackupSecurityHooks(),
       confirmSeedBuilder: widget.confirmSeedBuilder,
     );
     if (mounted) {
@@ -327,7 +340,7 @@ class _MobileAppShellState extends State<MobileAppShell>
                     onRefreshRequested: _handleRefreshRequested,
                     onBackUpPressed: () => unawaited(_openGuidedBackup()),
                     backupStatusCubit: _backupStatusCubit,
-                    backupSecurityHooks: widget.backupSecurityHooks,
+                    backupSecurityHooks: _resolveBackupSecurityHooks(),
                     confirmSeedBuilder: widget.confirmSeedBuilder,
                   ),
                   1 => MobileActivityTab(
@@ -342,10 +355,9 @@ class _MobileAppShellState extends State<MobileAppShell>
                     network: _activeNetwork,
                     onChangeAutoLockTime: widget.onChangeAutoLockTime,
                     mobileAuthService: widget.mobileAuthService,
-                    mobilePrivacyScreenService:
-                        widget.mobilePrivacyScreenService,
+                    mobilePrivacyScreenService: _privacyScreenService,
                     backupStatusCubit: _backupStatusCubit,
-                    backupSecurityHooks: widget.backupSecurityHooks,
+                    backupSecurityHooks: _resolveBackupSecurityHooks(),
                     confirmSeedBuilder: widget.confirmSeedBuilder,
                     onOpenGuidedBackup: () => unawaited(_openGuidedBackup()),
                     onOpenNodeManagement: () =>

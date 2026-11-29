@@ -232,6 +232,62 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'invokes custom onBack callback on both compact and desktop viewports '
+      'without popping the enclosing route',
+      (WidgetTester tester) async {
+        for (final Size size in const <Size>[Size(390, 844), Size(1400, 950)]) {
+          _configureViewport(tester, size);
+          int backCalls = 0;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey<Size>(size),
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Builder(
+                builder: (BuildContext context) {
+                  return ElevatedButton(
+                    key: Key('open_confirm_${size.width.toInt()}'),
+                    onPressed: () {
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => NewWalletConfirmSeedScreen(
+                            _sample12Words,
+                            randomIndexes: const <int>[0, 1, 2],
+                            onVerified: () {},
+                            onBack: () => backCalls += 1,
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Open'),
+                  );
+                },
+              ),
+            ),
+          );
+
+          await tester.tap(
+            find.byKey(Key('open_confirm_${size.width.toInt()}')),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(NewWalletConfirmSeedScreen), findsOneWidget);
+
+          final Finder backButton = find.byKey(
+            const Key('confirm_seed_back_button'),
+          );
+          await tester.ensureVisible(backButton);
+          await tester.tap(backButton);
+          await tester.pumpAndSettle();
+
+          expect(backCalls, 1);
+          expect(find.byType(NewWalletConfirmSeedScreen), findsOneWidget);
+        }
+      },
+    );
   });
 
   group('NewWalletSeedChoiceScreen action button ordering', () {
