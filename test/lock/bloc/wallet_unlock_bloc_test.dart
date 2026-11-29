@@ -505,5 +505,54 @@ void main() {
         expect(failedAttempts, 6);
       },
     );
+
+    blocTest<WalletUnlockBloc, WalletUnlockState>(
+      'WalletUnlockWalletChanged clears transient failure status without '
+      'resetting failed attempts or weakening auto-erase threshold',
+      setUp: () {
+        failedAttempts = 1;
+        autoEraseLimit = 3;
+      },
+      build: () => buildBloc(
+        decryptWallet: (_, _) =>
+            Future<WalletFile>.error(IncorrectPasswordException()),
+      ),
+      act: (WalletUnlockBloc bloc) async {
+        bloc.add(buildEvent('bad-1'));
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(const WalletUnlockWalletChanged());
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(buildEvent('bad-2'));
+      },
+      expect: () => const <WalletUnlockState>[
+        WalletUnlockState(
+          status: WalletUnlockStatus.decrypting,
+          remainingAttempts: 2,
+          nonce: 1,
+        ),
+        WalletUnlockState(
+          status: WalletUnlockStatus.failure,
+          remainingAttempts: 1,
+          nonce: 2,
+        ),
+        WalletUnlockState(
+          remainingAttempts: 1,
+          nonce: 3,
+        ),
+        WalletUnlockState(
+          status: WalletUnlockStatus.decrypting,
+          remainingAttempts: 1,
+          nonce: 4,
+        ),
+        WalletUnlockState(
+          status: WalletUnlockStatus.autoEraseTriggered,
+          remainingAttempts: 0,
+          nonce: 5,
+        ),
+      ],
+      verify: (_) {
+        expect(failedAttempts, 3);
+      },
+    );
   });
 }

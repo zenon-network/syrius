@@ -5071,6 +5071,12 @@ abstract class AppLocalizations {
   /// **'Select to connect the device'**
   String get selectToConnectDevice;
 
+  /// No description provided for @selectWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Select wallet'**
+  String get selectWallet;
+
   /// No description provided for @selected.
   ///
   /// In en, this message translates to:
@@ -5724,6 +5730,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Swaps'**
   String get swaps;
+
+  /// No description provided for @switchWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch wallet'**
+  String get switchWallet;
 
   /// No description provided for @synced.
   ///
@@ -6802,6 +6814,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The wallet has been successfully created'**
   String get walletSuccessfullyCreated;
+
+  /// No description provided for @wallets.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallets'**
+  String get wallets;
+
+  /// Displays the number of wallets stored on this device.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 wallet} other{{count} wallets}}'**
+  String walletsCount(int count);
 
   /// No description provided for @walletsOnThisComputer.
   ///

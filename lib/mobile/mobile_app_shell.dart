@@ -39,6 +39,9 @@ class MobileAppShell extends StatefulWidget {
     this.confirmSeedBuilder,
     this.onShareText,
     this.onNodeChanged,
+    this.listWalletFiles,
+    this.selectWalletPath,
+    this.onAddWalletPressed,
     super.key,
   });
 
@@ -79,6 +82,15 @@ class MobileAppShell extends StatefulWidget {
   /// Optional callback invoked when the active node changes from Node
   /// Management.
   final VoidCallback? onNodeChanged;
+
+  /// Optional wallet discovery override for widget testing.
+  final Future<List<WalletFileEntry>> Function()? listWalletFiles;
+
+  /// Optional wallet selection override for widget testing.
+  final Future<void> Function(String walletPath)? selectWalletPath;
+
+  /// Optional callback invoked when the user taps "Add a wallet".
+  final VoidCallback? onAddWalletPressed;
 
   @override
   State<MobileAppShell> createState() => _MobileAppShellState();
@@ -314,6 +326,37 @@ class _MobileAppShellState extends State<MobileAppShell>
     });
   }
 
+  Future<void> _handleSwitchWallet(WalletFileEntry entry) async {
+    final Future<void> Function(String) select =
+        widget.selectWalletPath ?? WalletUtils.selectWalletPath;
+    try {
+      await select(entry.path);
+    } on Object catch (error) {
+      if (mounted) {
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            error,
+            context.l10n.unlockFailed,
+          ),
+        );
+      }
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    widget.onLockPressed();
+  }
+
+  void _handleAddWallet() {
+    final VoidCallback? override = widget.onAddWalletPressed;
+    if (override != null) {
+      override();
+      return;
+    }
+    NavigationUtils.push(context, const AccessWalletScreen());
+  }
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
@@ -342,6 +385,9 @@ class _MobileAppShellState extends State<MobileAppShell>
                     backupStatusCubit: _backupStatusCubit,
                     backupSecurityHooks: _resolveBackupSecurityHooks(),
                     confirmSeedBuilder: widget.confirmSeedBuilder,
+                    onSwitchWalletRequested: _handleSwitchWallet,
+                    onAddWalletPressed: _handleAddWallet,
+                    listWalletFiles: widget.listWalletFiles,
                   ),
                   1 => MobileActivityTab(
                     network: _activeNetwork,
@@ -362,6 +408,9 @@ class _MobileAppShellState extends State<MobileAppShell>
                     onOpenGuidedBackup: () => unawaited(_openGuidedBackup()),
                     onOpenNodeManagement: () =>
                         unawaited(_openNodeManagement()),
+                    onSwitchWalletRequested: _handleSwitchWallet,
+                    onAddWalletPressed: _handleAddWallet,
+                    listWalletFiles: widget.listWalletFiles,
                   ),
                 },
               ),

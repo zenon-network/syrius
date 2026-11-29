@@ -30,9 +30,11 @@ import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notifiers/default_address_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/text_scaling_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_connect_uri_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/tab_children_widgets/wallet_connect_tab_child.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -89,26 +91,34 @@ enum Tabs {
   walletConnect,
 }
 
-/// Dispatches the initial [InfiniteListRequested] event to the singleton
-/// transaction BLoCs when a wallet address is selected.
+/// Dispatches the initial [InfiniteListRequested] (or
+/// [InfiniteListRefreshRequested] when [reset] is `true` after switching or
+/// creating a wallet) event to the singleton transaction BLoCs when a wallet
+/// address is selected.
 @visibleForTesting
-void requestInitialTransactionsForAddress(String? selectedAddress) {
+void requestInitialTransactionsForAddress(
+  String? selectedAddress, {
+  bool reset = false,
+}) {
   if (selectedAddress == null || selectedAddress.isEmpty) {
     return;
   }
   final Address address = Address.parse(selectedAddress);
+  final InfiniteListEvent event = reset
+      ? InfiniteListRefreshRequested(address: address)
+      : InfiniteListRequested(address: address);
   if (sl.isRegistered<LatestTransactionsBloc>()) {
     final LatestTransactionsBloc latestTransactionsBloc = sl
         .get<LatestTransactionsBloc>();
     if (!latestTransactionsBloc.isClosed) {
-      latestTransactionsBloc.add(InfiniteListRequested(address: address));
+      latestTransactionsBloc.add(event);
     }
   }
   if (sl.isRegistered<PendingTransactionsBloc>()) {
     final PendingTransactionsBloc pendingTransactionsBloc = sl
         .get<PendingTransactionsBloc>();
     if (!pendingTransactionsBloc.isClosed) {
-      pendingTransactionsBloc.add(InfiniteListRequested(address: address));
+      pendingTransactionsBloc.add(event);
     }
   }
 }
@@ -191,6 +201,8 @@ class _MainAppContainerState extends State<MainAppContainer>
   bool _notificationsDrawerOpen = false;
   String? _lastHandledDeepLinkUri;
   DateTime? _lastHandledDeepLinkAt;
+  String? _lastInitializedWalletPath;
+  int _walletSessionVersion = 0;
   final List<BlocBase<dynamic>> _transientDeepLinkBlocs = <BlocBase<dynamic>>[];
 
   final AppLinks _appLinks = AppLinks();
@@ -217,7 +229,19 @@ class _MainAppContainerState extends State<MainAppContainer>
     );
     kCurrentPage = kWalletInitCompleted ? Tabs.dashboard : Tabs.lock;
     if (kWalletInitCompleted) {
-      requestInitialTransactionsForAddress(kSelectedAddress);
+      _lastInitializedWalletPath = kWalletPath;
+      requestInitialTransactionsForAddress(
+        kSelectedAddress,
+        reset: widget.redirectedFromWalletSuccess,
+      );
+      if (widget.redirectedFromWalletSuccess) {
+        _requestInitialBalancesForActiveWallet();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _notifySelectedAddressChanged(kSelectedAddress);
+          }
+        });
+      }
     }
     _initLockBlock();
     _handleIncomingLinks();
@@ -297,6 +321,7 @@ class _MainAppContainerState extends State<MainAppContainer>
   @override
   Widget build(BuildContext context) {
     return MultiBlocProvider(
+      key: ValueKey<int>(_walletSessionVersion),
       providers: <SingleChildWidget>[
         ...buildMainAppContainerBlocProviders(),
         BlocProvider<NodeSyncStatusCubit>.value(value: _nodeSyncStatusCubit),
@@ -684,6 +709,7 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _mainLockCallback(String password) async {
+    _navigateToLockTimer?.cancel();
     _navigateToLockTimer = _createAutoLockTimer();
     if (kLastWalletConnectUriNotifier.value != null) {
       _navigateTo(Tabs.walletConnect);
@@ -734,9 +760,53 @@ class _MainAppContainerState extends State<MainAppContainer>
     _lockBloc.add(const LockTimerResetRequested());
   }
 
+  void _requestInitialBalancesForActiveWallet() {
+    if (sl.isRegistered<MultipleBalanceBloc>() &&
+        kDefaultAddressList.isNotEmpty) {
+      final MultipleBalanceBloc balanceBloc = sl<MultipleBalanceBloc>();
+      if (!balanceBloc.isClosed) {
+        balanceBloc.add(
+          MultipleBalanceFetch(
+            addresses: kDefaultAddressList.whereType<String>().toList(),
+          ),
+        );
+      }
+    }
+  }
+
+  void _notifySelectedAddressChanged(String? address) {
+    if (!mounted || address == null || address.isEmpty) {
+      return;
+    }
+    try {
+      context.read<SelectedAddressNotifier>().changeSelectedAddress(address);
+    } on Object {
+      // SelectedAddressNotifier or WalletConnect service may be absent in
+      // tests.
+    }
+  }
+
   void _afterAppInitCallback() {
     unawaited(_nodeSyncStatusCubit.fetchDataPeriodically());
-    requestInitialTransactionsForAddress(kSelectedAddress);
+    final bool walletChanged =
+        _lastInitializedWalletPath != null &&
+        !WalletUtils.isSameWalletPath(
+          _lastInitializedWalletPath,
+          kWalletPath,
+          capabilities: _capabilities,
+        );
+    _lastInitializedWalletPath = kWalletPath;
+    if (walletChanged && mounted) {
+      setState(() {
+        _walletSessionVersion += 1;
+      });
+    }
+    _notifySelectedAddressChanged(kSelectedAddress);
+    requestInitialTransactionsForAddress(
+      kSelectedAddress,
+      reset: walletChanged,
+    );
+    _navigateToLockTimer?.cancel();
     _navigateToLockTimer = _createAutoLockTimer();
     if (kLastWalletConnectUriNotifier.value != null) {
       _navigateTo(Tabs.walletConnect);

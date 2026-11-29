@@ -1,17 +1,102 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive_ce.dart';
+import 'package:local_auth/local_auth.dart';
 import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/wallet_backup_store.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
+import 'package:znn_ledger_dart/znn_ledger_dart.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockWalletFile extends Mock implements WalletFile {}
 
 class _MockKeyStoreWalletFile extends Mock implements KeyStoreWalletFile {}
 
 class _MockLedgerWalletFile extends Mock implements LedgerWalletFile {}
+
+class _FakeSharedPrefsService extends SharedPrefsService {
+  final Map<String, dynamic> store = <String, dynamic>{};
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) {
+    return store.containsKey(key) ? store[key] : defaultValue;
+  }
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    store[key] = value;
+  }
+}
+
+class _InMemoryCredentialStore implements SecureCredentialStore {
+  final Map<String, String> values = <String, String>{};
+
+  @override
+  Future<bool> containsKey({required String key}) async =>
+      values.containsKey(key);
+
+  @override
+  Future<void> delete({required String key}) async {
+    values.remove(key);
+  }
+
+  @override
+  Future<String?> read({required String key}) async => values[key];
+
+  @override
+  Future<void> write({required String key, required String value}) async {
+    values[key] = value;
+  }
+}
+
+class _AlwaysPassAuthenticator implements BiometricAuthenticator {
+  @override
+  Future<bool> authenticate({required String localizedReason}) async => true;
+
+  @override
+  Future<bool> canCheckBiometrics() async => true;
+
+  @override
+  Future<List<BiometricType>> getAvailableBiometrics() async =>
+      const <BiometricType>[BiometricType.face];
+
+  @override
+  Future<bool> isDeviceSupported() async => true;
+}
+
+Map<String, dynamic> _validEncryptedFileJson({
+  String? baseAddress,
+  String? walletType = keyStoreWalletType,
+}) {
+  return <String, dynamic>{
+    if (baseAddress != null) baseAddressKey: baseAddress,
+    if (walletType != null) walletTypeKey: walletType,
+    'timestamp': 1700000000,
+    'version': 1,
+    'crypto': <String, dynamic>{
+      'argon2Params': <String, dynamic>{
+        'salt': '0x00112233445566778899aabbccddeeff',
+      },
+      'cipherData':
+          '0x00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff',
+      'cipherName': 'aes-256-gcm',
+      'kdf': 'argon2.IDKey',
+      'nonce': '0x00112233445566778899aabb',
+    },
+  };
+}
 
 void main() {
   group('WalletUtils WalletFile lifecycle', () {
@@ -219,6 +304,302 @@ void main() {
       expect(kWalletPath, '/tmp/old-wallet');
       verify(created.close).called(1);
       verifyNever(previous.close);
+    });
+  });
+
+  group('WalletUtils multi-wallet discovery & selection', () {
+    late WalletFile? originalWalletFile;
+    late String? originalWalletPath;
+    late bool originalInitCompleted;
+    late String? originalSelectedAddress;
+    late List<String?> originalAddressList;
+    late SharedPrefsService? originalSharedPrefs;
+
+    setUp(() {
+      originalWalletFile = kWalletFile;
+      originalWalletPath = kWalletPath;
+      originalInitCompleted = kWalletInitCompleted;
+      originalSelectedAddress = kSelectedAddress;
+      originalAddressList = List<String?>.of(kDefaultAddressList);
+      originalSharedPrefs = sharedPrefsService;
+      kWalletFile = null;
+      kWalletPath = null;
+      kWalletInitCompleted = false;
+      kSelectedAddress = null;
+      kDefaultAddressList = <String?>[];
+    });
+
+    tearDown(() async {
+      kWalletFile = originalWalletFile;
+      kWalletPath = originalWalletPath;
+      kWalletInitCompleted = originalInitCompleted;
+      kSelectedAddress = originalSelectedAddress;
+      kDefaultAddressList = originalAddressList;
+      sharedPrefsService = originalSharedPrefs;
+      if (sl.isRegistered<MobileAuthService>()) {
+        await sl.unregister<MobileAuthService>();
+      }
+    });
+
+    test('listWalletFiles discovers valid keystores, filters noise & hardware '
+        'wallets on mobile, and sorts active wallet first', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'wallet_list_test_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final File walletB = File(path.join(tempDir.path, 'Bravo'))
+        ..writeAsStringSync(
+          jsonEncode(
+            _validEncryptedFileJson(
+              baseAddress: 'z1qr4pexnnfaexqqz8nscjjcsajy5hdqf9vzmrv2',
+            ),
+          ),
+        );
+      final File walletA = File(path.join(tempDir.path, 'Alpha.json'))
+        ..writeAsStringSync(
+          jsonEncode(
+            _validEncryptedFileJson(
+              baseAddress: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+            ),
+          ),
+        );
+      final File ledgerWallet = File(path.join(tempDir.path, 'NanoX'))
+        ..writeAsStringSync(
+          jsonEncode(
+            _validEncryptedFileJson(
+              baseAddress: 'z1qxemdeddedxt0kenxxxxxxxxxxxxxxxxh9amk0',
+              walletType: ledgerWalletType,
+            ),
+          ),
+        );
+
+      // Noise files that must be ignored:
+      Directory(path.join(tempDir.path, 'subdir')).createSync();
+      File(path.join(tempDir.path, '.hidden_wallet')).writeAsStringSync(
+        jsonEncode(_validEncryptedFileJson()),
+      );
+      File(path.join(tempDir.path, 'Bravo.tmp')).writeAsStringSync(
+        jsonEncode(_validEncryptedFileJson()),
+      );
+      File(path.join(tempDir.path, 'Bravo.tmp.123.456.0')).writeAsStringSync(
+        jsonEncode(_validEncryptedFileJson()),
+      );
+      File(path.join(tempDir.path, 'corrupt.json')).writeAsStringSync('not{}');
+      File(path.join(tempDir.path, 'unsupported')).writeAsStringSync(
+        jsonEncode(_validEncryptedFileJson(walletType: 'unknown_type')),
+      );
+      File(path.join(tempDir.path, 'oversized')).writeAsBytesSync(
+        List<int>.filled(WalletFile.maxWalletFileSizeBytes + 16, 65),
+      );
+
+      // On mobile: excludes Ledger wallet, puts active wallet (Bravo) first.
+      final List<WalletFileEntry> mobileEntries =
+          await WalletUtils.listWalletFiles(
+            walletDirectory: tempDir,
+            capabilities: const RuntimePlatformCapabilities.ios(),
+            activeWalletPath: walletB.path,
+          );
+      expect(mobileEntries, hasLength(2));
+      expect(mobileEntries[0].path, walletB.path);
+      expect(mobileEntries[0].displayName, 'Bravo');
+      expect(
+        mobileEntries[0].baseAddress,
+        'z1qr4pexnnfaexqqz8nscjjcsajy5hdqf9vzmrv2',
+      );
+      expect(mobileEntries[0].isHardwareWallet, isFalse);
+      expect(mobileEntries[1].path, walletA.path);
+      expect(mobileEntries[1].displayName, 'Alpha');
+      expect(
+        mobileEntries[1].baseAddress,
+        'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+      );
+
+      // On desktop: includes Ledger wallet and sorts alphabetically after active.
+      final List<WalletFileEntry> desktopEntries =
+          await WalletUtils.listWalletFiles(
+            walletDirectory: tempDir,
+            capabilities: const RuntimePlatformCapabilities.macOS(),
+            activeWalletPath: walletB.path,
+          );
+      expect(desktopEntries, hasLength(3));
+      expect(
+        desktopEntries.map((WalletFileEntry e) => e.displayName).toList(),
+        <String>['Bravo', 'Alpha', 'NanoX'],
+      );
+      expect(desktopEntries[2].path, ledgerWallet.path);
+      expect(desktopEntries[2].isHardwareWallet, isTrue);
+    });
+
+    test('listWalletFiles returns empty list when directory does not exist', () async {
+      final Directory missing = Directory(
+        path.join(
+          Directory.systemTemp.path,
+          'syrius_nonexistent_wallets_${DateTime.now().microsecondsSinceEpoch}',
+        ),
+      );
+      final List<WalletFileEntry> entries = await WalletUtils.listWalletFiles(
+        walletDirectory: missing,
+      );
+      expect(entries, isEmpty);
+    });
+
+    test('selectWalletPath persists encoded path, closes open WalletFile, '
+        'flushes previous default address, resets init flag, and preserves '
+        'other wallets credentials and backup status', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'wallet_select_test_',
+      );
+      Hive.init(tempDir.path);
+      addTearDown(() async {
+        await Hive.close();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+      sharedPrefsService = fakePrefs;
+
+      final _InMemoryCredentialStore credStore = _InMemoryCredentialStore();
+      final DefaultMobileAuthService authService = DefaultMobileAuthService(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        authenticator: _AlwaysPassAuthenticator(),
+        credentialStore: credStore,
+      );
+      sl.registerSingleton<MobileAuthService>(authService);
+
+      final String walletAPath = path.join(tempDir.path, 'wallet_a');
+      final String walletBPath = path.join(tempDir.path, 'wallet_b');
+
+      kWalletPath = walletAPath;
+      await authService.enableBiometricUnlock(
+        password: 'PassA1!',
+        localizedReason: 'Unlock',
+      );
+      final WalletBackupStore backupStore = WalletBackupStore(
+        prefsService: fakePrefs,
+      );
+      await backupStore.markCreatedUnbacked(walletPath: walletAPath);
+      await backupStore.markBackedUp(walletPath: walletBPath);
+
+      const String addrA0 = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+      const String addrA1 = 'z1qr4pexnnfaexqqz8nscjjcsajy5hdqf9vzmrv2';
+      kDefaultAddressList = <String?>[addrA0, addrA1];
+      kSelectedAddress = addrA1;
+      kWalletInitCompleted = true;
+
+      final _MockWalletFile openWalletA = _MockWalletFile();
+      when(openWalletA.close).thenAnswer((_) async {});
+      when(() => openWalletA.walletPath).thenReturn(walletAPath);
+      kWalletFile = openWalletA;
+
+      int stopSyncCalls = 0;
+      int closeSwapDbCalls = 0;
+
+      await WalletUtils.selectWalletPath(
+        walletBPath,
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        stopHtlcSwapSync: () async => stopSyncCalls += 1,
+        closeHtlcSwapStorage: () async => closeSwapDbCalls += 1,
+      );
+
+      expect(kWalletPath, walletBPath);
+      expect(kWalletFile, isNull);
+      expect(kWalletInitCompleted, isFalse);
+      verify(openWalletA.close).called(1);
+      expect(stopSyncCalls, 1);
+      expect(closeSwapDbCalls, 1);
+
+      // Mobile persists basename only to kKeyStoreBox.
+      final Box<dynamic> keyStoreBox = Hive.box<dynamic>(kKeyStoreBox);
+      expect(keyStoreBox.get(0), 'wallet_b');
+
+      // Previous wallet's selected address was flushed to per-wallet key.
+      expect(
+        fakePrefs.get(ZenonAddressUtils.walletDefaultAddressStorageKey(addrA0)),
+        addrA1,
+      );
+
+      // Wallet A's biometric credential and both backup records remain intact.
+      expect(
+        credStore.values.containsKey(
+          '${kMobileBiometricCredentialStorageKey}_wallet_a',
+        ),
+        isTrue,
+      );
+      expect(backupStore.read(walletPath: walletAPath)?.isBackedUp, isFalse);
+      expect(backupStore.read(walletPath: walletBPath)?.isBackedUp, isTrue);
+    });
+
+    test('createKeyStoreWalletFile preserves previous wallet biometric '
+        'credential and backup status when creating a second wallet', () async {
+      final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+      sharedPrefsService = fakePrefs;
+
+      final _InMemoryCredentialStore credStore = _InMemoryCredentialStore();
+      final DefaultMobileAuthService authService = DefaultMobileAuthService(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        authenticator: _AlwaysPassAuthenticator(),
+        credentialStore: credStore,
+      );
+      sl.registerSingleton<MobileAuthService>(authService);
+
+      const String walletAPath = '/sandbox/wallet/wallet_a';
+      const String walletBPath = '/sandbox/wallet/wallet_b';
+
+      // Seed Wallet A credential + backup status AND a stale record for Wallet B.
+      kWalletPath = walletAPath;
+      await authService.enableBiometricUnlock(
+        password: 'PassA1!',
+        localizedReason: 'Unlock A',
+      );
+      credStore.values['${kMobileBiometricCredentialStorageKey}_wallet_b'] =
+          'StalePassB!';
+      final WalletBackupStore backupStore = WalletBackupStore(
+        prefsService: fakePrefs,
+      );
+      await backupStore.markBackedUp(walletPath: walletAPath);
+      await backupStore.markCreatedUnbacked(walletPath: walletBPath);
+
+      final _MockWalletFile previousWallet = _MockWalletFile();
+      final _MockKeyStoreWalletFile createdWalletB = _MockKeyStoreWalletFile();
+      when(previousWallet.close).thenAnswer((_) async {});
+      when(createdWalletB.close).thenAnswer((_) async {});
+      when(() => createdWalletB.walletPath).thenReturn(walletBPath);
+      kWalletFile = previousWallet;
+
+      await WalletUtils.createKeyStoreWalletFile(
+        'seed',
+        'PassB2!',
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        createWalletFile: (_, _, {String? name}) async => createdWalletB,
+        storeWalletPath: (_) async {},
+      );
+
+      expect(kWalletPath, walletBPath);
+      expect(kWalletFile, same(createdWalletB));
+      verify(previousWallet.close).called(1);
+
+      // Wallet A's biometric credential and backup status MUST remain untouched.
+      expect(
+        credStore.values['${kMobileBiometricCredentialStorageKey}_wallet_a'],
+        'PassA1!',
+      );
+      expect(backupStore.read(walletPath: walletAPath)?.isBackedUp, isTrue);
+
+      // Stale metadata for Wallet B's filename MUST have been cleared.
+      expect(
+        credStore.values.containsKey(
+          '${kMobileBiometricCredentialStorageKey}_wallet_b',
+        ),
+        isFalse,
+      );
+      expect(backupStore.read(walletPath: walletBPath), isNull);
     });
   });
 }

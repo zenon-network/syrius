@@ -122,7 +122,6 @@ class _ViewState extends State<_View> {
   final GlobalKey<FormState> _passwordKey = GlobalKey<FormState>();
   final GlobalKey<FormState> _confirmPasswordKey = GlobalKey<FormState>();
 
-  late final Future<void> _clearAddressesFuture;
   bool _biometricAvailable = false;
   bool _enableBiometrics = false;
   bool _advancedExpanded = false;
@@ -135,7 +134,6 @@ class _ViewState extends State<_View> {
   @override
   void initState() {
     super.initState();
-    _clearAddressesFuture = _clearCachedAddresses();
     unawaited(_loadBiometricAvailability());
   }
 
@@ -187,7 +185,7 @@ class _ViewState extends State<_View> {
     });
 
     try {
-      await _clearAddressesFuture;
+      await _clearCachedAddresses();
       try {
         await widget._autoNodeConnector.ensureDefaultNodeSelected();
       } on Object catch (error, stackTrace) {

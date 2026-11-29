@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
+import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -58,6 +59,157 @@ T? _tryReadBloc<T extends Object>(BuildContext context) {
   }
 }
 
+/// Discovers wallets on device for mobile wallet switcher sheets, always
+/// ensuring the active [kWalletPath] is represented when set.
+Future<List<WalletFileEntry>> loadMobileWalletEntries({
+  Future<List<WalletFileEntry>> Function()? listWalletFiles,
+}) async {
+  List<WalletFileEntry> entries;
+  try {
+    entries = List<WalletFileEntry>.of(
+      await (listWalletFiles ?? WalletUtils.listWalletFiles)(),
+    );
+  } on Object {
+    entries = <WalletFileEntry>[];
+  }
+
+  final String? currentPath = kWalletPath;
+  if (currentPath != null && currentPath.isNotEmpty) {
+    final bool hasActive = entries.any(
+      (WalletFileEntry entry) =>
+          WalletUtils.isSameWalletPath(entry.path, currentPath),
+    );
+    if (!hasActive) {
+      WalletFileEntry? fallback = await WalletUtils.readWalletFileEntry(
+        currentPath,
+      );
+      if (fallback == null) {
+        final String fileName = p.basename(currentPath);
+        final String displayName = p.basenameWithoutExtension(currentPath);
+        fallback = WalletFileEntry(
+          path: currentPath,
+          fileName: fileName.isNotEmpty ? fileName : currentPath,
+          displayName: displayName.isNotEmpty
+              ? displayName
+              : (fileName.isNotEmpty ? fileName : 'Main'),
+          baseAddress: kDefaultAddressList
+              .whereType<String>()
+              .where((String a) => a.isNotEmpty)
+              .firstOrNull,
+          isHardwareWallet: kWalletFile?.isHardwareWallet ?? false,
+        );
+      }
+      entries.insert(0, fallback);
+    }
+  }
+  return entries;
+}
+
+/// Formats a [WalletFileEntry]'s display label cleanly for compact mobile UI,
+/// shortening raw Zenon addresses used as default keystore filenames.
+String formatMobileWalletDisplayName(WalletFileEntry entry) {
+  if (entry.baseAddress != null &&
+      entry.displayName == entry.baseAddress &&
+      entry.displayName.length >= 14) {
+    return _shortenMobileAddress(entry.displayName);
+  }
+  if (entry.displayName.startsWith('z1') && entry.displayName.length >= 30) {
+    return _shortenMobileAddress(entry.displayName);
+  }
+  return entry.displayName;
+}
+
+String _shortenMobileAddress(String address) {
+  if (address.length <= 14) {
+    return address;
+  }
+  final String prefix = address.substring(0, 7);
+  final String suffix = address.substring(address.length - 5);
+  return '$prefix…$suffix';
+}
+
+sealed class _MobileSwitcherAction {
+  const _MobileSwitcherAction();
+}
+
+final class _SelectAddressAction extends _MobileSwitcherAction {
+  const _SelectAddressAction(this._address);
+
+  final String _address;
+}
+
+final class _SwitchWalletAction extends _MobileSwitcherAction {
+  const _SwitchWalletAction(this._entry);
+
+  final WalletFileEntry _entry;
+}
+
+final class _AddWalletAction extends _MobileSwitcherAction {
+  const _AddWalletAction();
+}
+
+/// Opens a touch-first mobile modal bottom sheet listing all wallets on this
+/// device plus an "Add a wallet" action.
+Future<void> showMobileWalletSwitcherSheet({
+  required BuildContext context,
+  Future<List<WalletFileEntry>> Function()? listWalletFiles,
+  Future<void> Function(WalletFileEntry entry)? onSwitchWalletRequested,
+  VoidCallback? onAddWalletPressed,
+  WalletBackupStore? backupStore,
+}) async {
+  final List<WalletFileEntry> wallets = await loadMobileWalletEntries(
+    listWalletFiles: listWalletFiles,
+  );
+  if (!context.mounted) {
+    return;
+  }
+  final SyriusThemeTokens tokens = context.syriusTheme;
+  final WalletBackupStore resolvedBackupStore =
+      backupStore ?? WalletBackupStore();
+
+  final _MobileSwitcherAction? action =
+      await showModalBottomSheet<_MobileSwitcherAction>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: tokens.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+          side: BorderSide(color: tokens.border),
+        ),
+        builder: (BuildContext sheetContext) => _MobileWalletSwitcherSheet(
+          const <String>[],
+          wallets,
+          resolvedBackupStore,
+          showAddressesSection: false,
+        ),
+      );
+
+  if (!context.mounted || action == null) {
+    return;
+  }
+
+  switch (action) {
+    case _SelectAddressAction():
+      break;
+    case _SwitchWalletAction():
+      if (WalletUtils.isSameWalletPath(action._entry.path, kWalletPath)) {
+        return;
+      }
+      if (onSwitchWalletRequested != null) {
+        await onSwitchWalletRequested(action._entry);
+      } else {
+        await WalletUtils.selectWalletPath(action._entry.path);
+      }
+    case _AddWalletAction():
+      if (onAddWalletPressed != null) {
+        onAddWalletPressed();
+      } else {
+        NavigationUtils.push(context, const AccessWalletScreen());
+      }
+  }
+}
+
 /// Mobile adaptation of the Syrius desktop Home screen (Screens 01–06).
 ///
 /// Preserves the signature [SyriusHeroBanner], mono ZNN/QSR balance stack,
@@ -76,6 +228,10 @@ class MobileWalletTab extends StatelessWidget {
     this.backupStatusCubit,
     this.backupSecurityHooks,
     this.confirmSeedBuilder,
+    this.onSwitchWalletRequested,
+    this.onAddWalletPressed,
+    this.listWalletFiles,
+    this.backupStore,
     super.key,
   });
 
@@ -112,16 +268,23 @@ class MobileWalletTab extends StatelessWidget {
   /// directly.
   final SeedSpotCheckQuizBuilder? confirmSeedBuilder;
 
+  /// Optional callback invoked when the user selects another wallet in the
+  /// switcher sheet (typically selects the wallet and locks the app so the
+  /// user authenticates into the chosen wallet).
+  final Future<void> Function(WalletFileEntry entry)? onSwitchWalletRequested;
+
+  /// Optional callback invoked when the user taps "Add a wallet".
+  final VoidCallback? onAddWalletPressed;
+
+  /// Optional wallet discovery override for widget testing.
+  final Future<List<WalletFileEntry>> Function()? listWalletFiles;
+
+  /// Optional backup store override for showing wallet backup badges.
+  final WalletBackupStore? backupStore;
+
   static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
 
-  String _shorten(String address) {
-    if (address.length <= 14) {
-      return address;
-    }
-    final String prefix = address.substring(0, 7);
-    final String suffix = address.substring(address.length - 5);
-    return '$prefix…$suffix';
-  }
+  String _shorten(String address) => _shortenMobileAddress(address);
 
   String _formatBalance(BigInt raw, int decimals, {required bool hidden}) {
     if (hidden) {
@@ -149,121 +312,66 @@ class MobileWalletTab extends StatelessWidget {
         .whereType<String>()
         .where((String a) => a.isNotEmpty)
         .toList(growable: false);
-    if (addresses.isEmpty) {
+    final List<WalletFileEntry> wallets = await loadMobileWalletEntries(
+      listWalletFiles: listWalletFiles,
+    );
+    if (!context.mounted) {
+      return;
+    }
+    if (addresses.isEmpty && wallets.isEmpty) {
       return;
     }
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final String? picked = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: tokens.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
-        side: BorderSide(color: tokens.border),
-      ),
-      builder: (BuildContext sheetContext) {
-        return SafeArea(
-          top: false,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.75,
-            ),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                12,
-                16,
-                20 + MediaQuery.viewInsetsOf(sheetContext).bottom,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: tokens.borderStrong,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    context.l10n.selectAddress,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: tokens.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  const SyriusDivider(),
-                  Flexible(
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: addresses.length,
-                      separatorBuilder: (_, _) => const SyriusDivider(),
-                      itemBuilder: (_, int index) {
-                        final String addr = addresses[index];
-                        final bool isSelected = addr == kSelectedAddress;
-                        return ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 2,
-                          ),
-                          leading: Icon(
-                            isSelected
-                                ? Icons.check_circle_rounded
-                                : Icons.radio_button_unchecked_rounded,
-                            color: isSelected
-                                ? tokens.znnGreen
-                                : tokens.textMuted,
-                            size: 20,
-                          ),
-                          title: Text(
-                            ZenonAddressUtils.getLabel(addr),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: isSelected
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
-                              color: tokens.textPrimary,
-                            ),
-                          ),
-                          subtitle: Text(
-                            _shorten(addr),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: tokens.monoStyle(
-                              fontSize: 12,
-                              color: tokens.textMuted,
-                            ),
-                          ),
-                          onTap: () => Navigator.of(sheetContext).pop(addr),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
+    final WalletBackupStore resolvedBackupStore =
+        backupStore ?? WalletBackupStore();
+
+    final _MobileSwitcherAction? action =
+        await showModalBottomSheet<_MobileSwitcherAction>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          backgroundColor: tokens.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+            side: BorderSide(color: tokens.border),
+          ),
+          builder: (BuildContext sheetContext) => _MobileWalletSwitcherSheet(
+            addresses,
+            wallets,
+            resolvedBackupStore,
+            showAddressesSection: addresses.isNotEmpty,
           ),
         );
-      },
-    );
 
-    if (picked == null || picked == kSelectedAddress || !context.mounted) {
+    if (!context.mounted || action == null) {
       return;
     }
-    context.read<SelectedAddressNotifier>().changeSelectedAddress(picked);
-    refreshMobileAddressScopedBlocs(context, picked);
+
+    switch (action) {
+      case _SelectAddressAction():
+        final String picked = action._address;
+        if (picked == kSelectedAddress) {
+          return;
+        }
+        context.read<SelectedAddressNotifier>().changeSelectedAddress(picked);
+        unawaited(ZenonAddressUtils.persistDefaultAddress(picked));
+        refreshMobileAddressScopedBlocs(context, picked);
+      case _SwitchWalletAction():
+        if (WalletUtils.isSameWalletPath(action._entry.path, kWalletPath)) {
+          return;
+        }
+        if (onSwitchWalletRequested != null) {
+          await onSwitchWalletRequested!(action._entry);
+        } else {
+          await WalletUtils.selectWalletPath(action._entry.path);
+        }
+      case _AddWalletAction():
+        if (onAddWalletPressed != null) {
+          onAddWalletPressed!();
+        } else {
+          NavigationUtils.push(context, const AccessWalletScreen());
+        }
+    }
   }
 
   WalletBackupStatusCubit? _resolveBackupCubit(BuildContext context) {
@@ -1079,6 +1187,231 @@ class MobileWalletTab extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _MobileWalletSwitcherSheet extends StatelessWidget {
+  const _MobileWalletSwitcherSheet(
+    this._addresses,
+    this._wallets,
+    this._backupStore, {
+    required this._showAddressesSection,
+  });
+
+  final List<String> _addresses;
+  final List<WalletFileEntry> _wallets;
+  final WalletBackupStore _backupStore;
+  final bool _showAddressesSection;
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.8,
+        ),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            12,
+            16,
+            20 + MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: tokens.borderStrong,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                _showAddressesSection
+                    ? context.l10n.selectAddress
+                    : context.l10n.wallets,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              const SyriusDivider(),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: <Widget>[
+                    if (_showAddressesSection) ...<Widget>[
+                      for (int i = 0; i < _addresses.length; i++) ...<Widget>[
+                        _buildAddressTile(context, tokens, _addresses[i]),
+                        if (i < _addresses.length - 1) const SyriusDivider(),
+                      ],
+                      const SizedBox(height: 14),
+                      _buildWalletsSectionHeader(context, tokens),
+                      const SizedBox(height: 6),
+                      const SyriusDivider(),
+                    ],
+                    for (int i = 0; i < _wallets.length; i++) ...<Widget>[
+                      _buildWalletTile(context, tokens, _wallets[i]),
+                      if (i < _wallets.length - 1) const SyriusDivider(),
+                    ],
+                  ],
+                ),
+              ),
+              const SyriusDivider(),
+              const SizedBox(height: 12),
+              SyriusPillButton(
+                key: const Key('mobile_wallet_switcher_add_wallet_button'),
+                label: context.l10n.addAWallet,
+                icon: Icons.add_rounded,
+                height: 42,
+                onPressed: () =>
+                    Navigator.of(context).pop(const _AddWalletAction()),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWalletsSectionHeader(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Text(
+            context.l10n.wallets.toUpperCase(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: tokens.microLabelStyle(),
+          ),
+        ),
+        if (_wallets.isNotEmpty)
+          Text(
+            context.l10n.walletsCount(_wallets.length),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: tokens.monoStyle(fontSize: 11, color: tokens.textMuted),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildAddressTile(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    String addr,
+  ) {
+    final bool isSelected = addr == kSelectedAddress;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      leading: Icon(
+        isSelected
+            ? Icons.check_circle_rounded
+            : Icons.radio_button_unchecked_rounded,
+        color: isSelected ? tokens.znnGreen : tokens.textMuted,
+        size: 20,
+      ),
+      title: Text(
+        ZenonAddressUtils.getLabel(addr),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+          color: tokens.textPrimary,
+        ),
+      ),
+      subtitle: Text(
+        _shortenMobileAddress(addr),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
+      ),
+      onTap: () => Navigator.of(context).pop(_SelectAddressAction(addr)),
+    );
+  }
+
+  Widget _buildWalletTile(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    WalletFileEntry entry,
+  ) {
+    final bool isActive = WalletUtils.isSameWalletPath(entry.path, kWalletPath);
+    final String title = formatMobileWalletDisplayName(entry);
+    final String? subtitle =
+        entry.baseAddress != null &&
+            entry.baseAddress!.isNotEmpty &&
+            entry.displayName != entry.baseAddress
+        ? _shortenMobileAddress(entry.baseAddress!)
+        : null;
+    final WalletBackupRecord? backupRecord = !entry.isHardwareWallet
+        ? _backupStore.read(walletPath: entry.path)
+        : null;
+
+    return ListTile(
+      key: Key('mobile_wallet_switcher_item_${entry.fileName}'),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      leading: Icon(
+        isActive
+            ? Icons.check_circle_rounded
+            : Icons.account_balance_wallet_outlined,
+        color: isActive ? tokens.znnGreen : tokens.textMuted,
+        size: 20,
+      ),
+      title: Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+          color: tokens.textPrimary,
+        ),
+      ),
+      subtitle: subtitle != null
+          ? Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
+            )
+          : null,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (backupRecord != null)
+            SyriusStatusBadge(
+              label: backupRecord.isBackedUp
+                  ? context.l10n.backedUp
+                  : context.l10n.notBackedUp,
+              tone: backupRecord.isBackedUp
+                  ? SyriusBadgeTone.success
+                  : SyriusBadgeTone.warning,
+            ),
+          if (!isActive) ...<Widget>[
+            const SizedBox(width: 6),
+            Icon(Icons.lock_outline_rounded, size: 16, color: tokens.textMuted),
+          ],
+        ],
+      ),
+      onTap: () => Navigator.of(context).pop(_SwitchWalletAction(entry)),
     );
   }
 }

@@ -1,22 +1,303 @@
 import 'dart:io';
 
+import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_balance/multiple_balance.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/wallet_backup_store.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-/// Utilities for creating, decrypting, and managing the active [WalletFile].
+/// Metadata describing an encrypted wallet file discovered on disk without
+/// decrypting its secret material.
+final class WalletFileEntry extends Equatable {
+  /// Creates a [WalletFileEntry].
+  const WalletFileEntry({
+    required this.path,
+    required this.fileName,
+    required this.displayName,
+    required this.isHardwareWallet,
+    this.baseAddress,
+  });
+
+  /// Full filesystem path to the encrypted wallet file.
+  final String path;
+
+  /// Base filename (including any extension) of the wallet file.
+  final String fileName;
+
+  /// Human-readable display name derived from the filename.
+  final String displayName;
+
+  /// Primary address stored in the encrypted file metadata, if present.
+  final String? baseAddress;
+
+  /// Whether the file represents a hardware (e.g. Ledger) wallet.
+  final bool isHardwareWallet;
+
+  @override
+  List<Object?> get props => <Object?>[
+    path,
+    fileName,
+    displayName,
+    baseAddress,
+    isHardwareWallet,
+  ];
+}
+
+/// Utilities for creating, decrypting, discovering, and switching the active
+/// [WalletFile].
 class WalletUtils {
   /// Returns the primary (index 0) wallet address.
   static Address get baseAddress {
     return Address.parse(kDefaultAddressList.first!);
+  }
+
+  /// Returns whether [firstPath] and [secondPath] refer to the same wallet
+  /// file under [capabilities] (comparing basenames on mobile to remain
+  /// resilient to iOS sandbox container UUID changes).
+  static bool isSameWalletPath(
+    String? firstPath,
+    String? secondPath, {
+    PlatformCapabilities? capabilities,
+  }) {
+    if (firstPath == null || secondPath == null) {
+      return false;
+    }
+    final String trimmedFirst = firstPath.trim();
+    final String trimmedSecond = secondPath.trim();
+    if (trimmedFirst.isEmpty || trimmedSecond.isEmpty) {
+      return false;
+    }
+    if (trimmedFirst == trimmedSecond) {
+      return true;
+    }
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (caps.isMobile) {
+      return path.basename(trimmedFirst) == path.basename(trimmedSecond);
+    }
+    return path.equals(trimmedFirst, trimmedSecond);
+  }
+
+  /// Reads metadata from a single encrypted wallet file at [walletPath]
+  /// without decrypting it, returning `null` if the file is invalid,
+  /// unreadable, oversized, or unsupported on the active platform.
+  static Future<WalletFileEntry?> readWalletFileEntry(
+    String walletPath, {
+    PlatformCapabilities? capabilities,
+  }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    final String fileName = path.basename(walletPath);
+    if (fileName.isEmpty ||
+        fileName.startsWith('.') ||
+        fileName.endsWith('.tmp') ||
+        fileName.contains('.tmp.')) {
+      return null;
+    }
+
+    try {
+      if (FileSystemEntity.typeSync(walletPath) != FileSystemEntityType.file) {
+        return null;
+      }
+      final EncryptedFile encrypted = await WalletFile.read(walletPath);
+      final Object? walletType = encrypted.metadata?[walletTypeKey];
+      final bool isHardwareWallet;
+      if (walletType == null || walletType == keyStoreWalletType) {
+        isHardwareWallet = false;
+      } else if (walletType == ledgerWalletType) {
+        if (!caps.supportsUsbHardwareWallet) {
+          return null;
+        }
+        isHardwareWallet = true;
+      } else {
+        return null;
+      }
+
+      final Object? rawBaseAddress = encrypted.metadata?[baseAddressKey];
+      final String? baseAddress =
+          rawBaseAddress is String && rawBaseAddress.trim().isNotEmpty
+          ? rawBaseAddress.trim()
+          : null;
+      final String baseNameWithoutExt = path.basenameWithoutExtension(
+        walletPath,
+      );
+      final String displayName = baseNameWithoutExt.isNotEmpty
+          ? baseNameWithoutExt
+          : fileName;
+
+      return WalletFileEntry(
+        path: walletPath,
+        fileName: fileName,
+        displayName: displayName,
+        baseAddress: baseAddress,
+        isHardwareWallet: isHardwareWallet,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Scans [walletDirectory] (defaulting to [znnDefaultWalletDirectory]) for
+  /// valid encrypted wallet files without decrypting them.
+  ///
+  /// Skips subdirectories, dotfiles, `.tmp` atomic-write artifacts, and
+  /// unreadable/oversized/invalid JSON files. Excludes hardware wallets when
+  /// `!capabilities.supportsUsbHardwareWallet`.
+  ///
+  /// Results are sorted deterministically with the active wallet first,
+  /// followed by alphabetical ordering by `displayName`.
+  static Future<List<WalletFileEntry>> listWalletFiles({
+    Directory? walletDirectory,
+    PlatformCapabilities? capabilities,
+    String? activeWalletPath,
+  }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    final Directory dir;
+    try {
+      dir = walletDirectory ?? znnDefaultWalletDirectory;
+      if (!dir.existsSync()) {
+        return const <WalletFileEntry>[];
+      }
+    } on Object {
+      return const <WalletFileEntry>[];
+    }
+
+    final List<FileSystemEntity> entities;
+    try {
+      entities = dir.listSync(followLinks: false);
+    } on Object {
+      return const <WalletFileEntry>[];
+    }
+
+    final List<WalletFileEntry> entries = <WalletFileEntry>[];
+    for (final FileSystemEntity entity in entities) {
+      final WalletFileEntry? entry = await readWalletFileEntry(
+        entity.path,
+        capabilities: caps,
+      );
+      if (entry != null) {
+        entries.add(entry);
+      }
+    }
+
+    final String? effectiveActivePath = activeWalletPath ?? kWalletPath;
+    entries.sort((WalletFileEntry a, WalletFileEntry b) {
+      final bool aActive = isSameWalletPath(
+        a.path,
+        effectiveActivePath,
+        capabilities: caps,
+      );
+      final bool bActive = isSameWalletPath(
+        b.path,
+        effectiveActivePath,
+        capabilities: caps,
+      );
+      if (aActive != bActive) {
+        return aActive ? -1 : 1;
+      }
+      final int byLowerDisplay = a.displayName.toLowerCase().compareTo(
+        b.displayName.toLowerCase(),
+      );
+      if (byLowerDisplay != 0) {
+        return byLowerDisplay;
+      }
+      final int byDisplay = a.displayName.compareTo(b.displayName);
+      if (byDisplay != 0) {
+        return byDisplay;
+      }
+      final int byFileName = a.fileName.compareTo(b.fileName);
+      if (byFileName != 0) {
+        return byFileName;
+      }
+      return a.path.compareTo(b.path);
+    });
+
+    return entries;
+  }
+
+  /// Selects [walletPath] as the active wallet and persists it to
+  /// [kKeyStoreBox] without wiping any wallet's biometric credentials or
+  /// backup statuses.
+  ///
+  /// When switching to a different wallet, closes any open [kWalletFile],
+  /// stops HTLC swap sync, closes the previous swap DB, clears cached
+  /// balances, and marks [kWalletInitCompleted] `false` so unlocking the
+  /// selected wallet initializes its isolated addresses and storage cleanly.
+  static Future<void> selectWalletPath(
+    String walletPath, {
+    PlatformCapabilities? capabilities,
+    @visibleForTesting
+    Future<void> Function(String? walletPath)? storeWalletPath,
+    @visibleForTesting Future<void> Function()? stopHtlcSwapSync,
+    @visibleForTesting Future<void> Function()? closeHtlcSwapStorage,
+  }) async {
+    final String trimmedPath = walletPath.trim();
+    if (trimmedPath.isEmpty) {
+      throw ArgumentError.value(
+        walletPath,
+        'walletPath',
+        'Wallet path must not be empty',
+      );
+    }
+
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    final String pathToPersist = encodePersistedWalletPath(
+      trimmedPath,
+      capabilities: caps,
+    );
+
+    final String? previousWalletPath = kWalletPath;
+    final bool switchingWallets =
+        previousWalletPath == null ||
+        !isSameWalletPath(previousWalletPath, trimmedPath, capabilities: caps);
+
+    if (switchingWallets &&
+        kSelectedAddress != null &&
+        kSelectedAddress!.isNotEmpty &&
+        kDefaultAddressList.isNotEmpty) {
+      try {
+        await ZenonAddressUtils.persistDefaultAddress(kSelectedAddress!);
+      } on Object catch (error, stackTrace) {
+        Logger('WalletUtils').log(
+          Level.WARNING,
+          'Failed to flush selected address before switching wallets',
+          error,
+          stackTrace,
+        );
+      }
+    }
+
+    await (storeWalletPath ?? _storeWalletPath)(pathToPersist);
+
+    final WalletFile? activeWalletFile = kWalletFile;
+    if (activeWalletFile != null &&
+        (switchingWallets ||
+            !isSameWalletPath(
+              activeWalletFile.walletPath,
+              trimmedPath,
+              capabilities: caps,
+            ))) {
+      await setWalletFile(null);
+    }
+
+    if (switchingWallets) {
+      await _safeStopHtlcSwapSync(stopHtlcSwapSync);
+      await _safeCloseHtlcSwapStorage(closeHtlcSwapStorage);
+      _safeClearCachedBalances();
+      kWalletInitCompleted = false;
+    }
+
+    kWalletPath = trimmedPath;
   }
 
   /// Replaces the active [kWalletFile] with [nextWalletFile] and closes any
@@ -37,6 +318,62 @@ class WalletUtils {
       Logger(
         'WalletUtils',
       ).log(Level.WARNING, 'Failed to close WalletFile', error, stackTrace);
+    }
+  }
+
+  static Future<void> _safeStopHtlcSwapSync(
+    Future<void> Function()? override,
+  ) async {
+    try {
+      if (override != null) {
+        await override();
+      } else if (sl.isRegistered<HtlcSwapSyncService>()) {
+        await sl<HtlcSwapSyncService>().stop();
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to stop HTLC swap sync service',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
+  static Future<void> _safeCloseHtlcSwapStorage(
+    Future<void> Function()? override,
+  ) async {
+    try {
+      if (override != null) {
+        await override();
+      } else if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+        await sl<HtlcSwapLocalStorageApi>().close();
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to close HTLC swap storage',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
+  static void _safeClearCachedBalances() {
+    try {
+      if (sl.isRegistered<MultipleBalanceBloc>()) {
+        final MultipleBalanceBloc balanceBloc = sl<MultipleBalanceBloc>();
+        if (!balanceBloc.isClosed) {
+          balanceBloc.add(const MultipleBalanceFetch(addresses: <String>[]));
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to clear cached wallet balances',
+        error,
+        stackTrace,
+      );
     }
   }
 
@@ -82,8 +419,25 @@ class WalletUtils {
       await _safeCloseWalletFile(createdWalletFile);
       rethrow;
     }
-    await _safeClearBiometricCredential(clearBiometricCredential);
+    final String? previousWalletPath = kWalletPath;
+    final bool isDifferentWallet =
+        previousWalletPath != null &&
+        path.basename(previousWalletPath) !=
+            path.basename(createdWalletFile.walletPath);
+    if (isDifferentWallet &&
+        kSelectedAddress != null &&
+        kSelectedAddress!.isNotEmpty &&
+        kDefaultAddressList.isNotEmpty) {
+      try {
+        await ZenonAddressUtils.persistDefaultAddress(kSelectedAddress!);
+      } on Object {
+        // Best-effort flush of previous wallet's selected address.
+      }
+      _safeClearCachedBalances();
+    }
     kWalletPath = createdWalletFile.walletPath;
+    // Clear any stale biometric credential scoped to the newly created wallet
+    // file only, preserving credentials belonging to other wallets on disk.
     await _safeClearBiometricCredential(clearBiometricCredential);
     await setWalletFile(createdWalletFile);
   }
@@ -127,8 +481,26 @@ class WalletUtils {
       await _safeCloseWalletFile(createdWalletFile);
       rethrow;
     }
-    await _safeClearBiometricCredential(clearBiometricCredential);
-    await _safeClearWalletBackupStatus(kWalletPath, clearWalletBackupStatus);
+    final String? previousWalletPath = kWalletPath;
+    final bool isDifferentWallet =
+        previousWalletPath != null &&
+        path.basename(previousWalletPath) !=
+            path.basename(createdWalletFile.walletPath);
+    if (isDifferentWallet &&
+        kSelectedAddress != null &&
+        kSelectedAddress!.isNotEmpty &&
+        kDefaultAddressList.isNotEmpty) {
+      try {
+        await ZenonAddressUtils.persistDefaultAddress(kSelectedAddress!);
+      } on Object {
+        // Best-effort flush of previous wallet's selected address.
+      }
+      _safeClearCachedBalances();
+    }
+    // Update kWalletPath BEFORE clearing credentials/backup status so only
+    // stale metadata for the created wallet file is cleared and any other
+    // existing wallets on disk retain their biometric credentials and backup
+    // statuses intact.
     kWalletPath = createdWalletFile.walletPath;
     await _safeClearBiometricCredential(clearBiometricCredential);
     await _safeClearWalletBackupStatus(

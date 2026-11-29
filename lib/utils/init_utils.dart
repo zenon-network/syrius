@@ -54,10 +54,7 @@ class InitUtils {
     }
 
     if (sharedPrefsService!.get(kNumUnlockFailedAttemptsKey) == null) {
-      await sharedPrefsService!.put(
-        kNumUnlockFailedAttemptsKey,
-        0,
-      );
+      await sharedPrefsService!.put(kNumUnlockFailedAttemptsKey, 0);
     }
     kNumFailedUnlockAttempts = sharedPrefsService!.get(
       kNumUnlockFailedAttemptsKey,
@@ -71,8 +68,7 @@ class InitUtils {
     );
     kAutoEraseWalletEnabled = sharedPrefsService!.get(
       kAutoEraseEnabledKey,
-      defaultValue:
-          (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault) > 0,
+      defaultValue: (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault) > 0,
     );
   }
 
@@ -96,9 +92,17 @@ class InitUtils {
       sl<IWeb3WalletService>().registerAccountsIfNeeded();
     }
     await NodeUtils.initWebSocketClient();
-    await sl<HtlcSwapLocalStorageApi>().open(cipherKey);
+    if (sl.isRegistered<HtlcSwapSyncService>()) {
+      await sl<HtlcSwapSyncService>().stop();
+    }
+    final String walletBaseAddress = WalletUtils.baseAddress.toString();
+    await sl<HtlcSwapLocalStorageApi>().open(
+      cipherKey,
+      walletBaseAddress: walletBaseAddress,
+      walletAddresses: kDefaultAddressList.whereType<String>(),
+    );
     await sl<LegacyHtlcSwapsMigrator>().migrateIfNeeded(
-      walletBaseAddress: WalletUtils.baseAddress.toString(),
+      walletBaseAddress: walletBaseAddress,
       encryptionKey: cipherKey,
     );
     await _setWalletVersion();
@@ -115,8 +119,6 @@ class InitUtils {
   static Future<void> _openRecipientBox() =>
       Hive.openBox<dynamic>(kRecipientAddressBox);
 
-  static Future<void> _setWalletVersion() => sharedPrefsService!.put(
-    kWalletVersionKey,
-    kWalletVersion,
-  );
+  static Future<void> _setWalletVersion() =>
+      sharedPrefsService!.put(kWalletVersionKey, kWalletVersion);
 }

@@ -2880,6 +2880,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get selectToConnectDevice => 'Select to connect the device';
 
   @override
+  String get selectWallet => 'Select wallet';
+
+  @override
   String get selected => 'selected';
 
   @override
@@ -3266,6 +3269,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get swaps => 'Swaps';
+
+  @override
+  String get switchWallet => 'Switch wallet';
 
   @override
   String get synced => 'Synced';
@@ -3887,6 +3893,20 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get walletSuccessfullyCreated =>
       'The wallet has been successfully created';
+
+  @override
+  String get wallets => 'Wallets';
+
+  @override
+  String walletsCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count wallets',
+      one: '1 wallet',
+    );
+    return '$_temp0';
+  }
 
   @override
   String get walletsOnThisComputer => 'Wallets on this computer';

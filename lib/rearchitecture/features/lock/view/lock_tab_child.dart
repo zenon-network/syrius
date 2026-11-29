@@ -17,6 +17,9 @@ class LockTabChild extends StatelessWidget {
     this._afterInitCallback, {
     this._unlockBloc,
     this._mobileAuthService,
+    this._listWalletFiles,
+    this._selectWalletPath,
+    this._backupStore,
     super.key,
   });
 
@@ -24,10 +27,18 @@ class LockTabChild extends StatelessWidget {
   final void Function() _afterInitCallback;
   final WalletUnlockBloc? _unlockBloc;
   final MobileAuthService? _mobileAuthService;
+  final Future<List<WalletFileEntry>> Function()? _listWalletFiles;
+  final Future<void> Function(String walletPath)? _selectWalletPath;
+  final WalletBackupStore? _backupStore;
 
   @override
   Widget build(BuildContext context) {
-    final Widget view = _View(mobileAuthService: _mobileAuthService);
+    final Widget view = _View(
+      _mobileAuthService,
+      _listWalletFiles,
+      _selectWalletPath,
+      _backupStore,
+    );
     final WalletUnlockBloc? injectedBloc = _unlockBloc;
     if (injectedBloc != null) {
       return BlocProvider<WalletUnlockBloc>.value(
@@ -46,10 +57,32 @@ class LockTabChild extends StatelessWidget {
   }
 }
 
-class _View extends StatefulWidget {
-  const _View({this.mobileAuthService});
+sealed class _LockWalletPickerResult {
+  const _LockWalletPickerResult();
+}
 
-  final MobileAuthService? mobileAuthService;
+final class _SelectWalletResult extends _LockWalletPickerResult {
+  const _SelectWalletResult(this._entry);
+
+  final WalletFileEntry _entry;
+}
+
+final class _AddWalletResult extends _LockWalletPickerResult {
+  const _AddWalletResult();
+}
+
+class _View extends StatefulWidget {
+  const _View(
+    this._mobileAuthService,
+    this._listWalletFiles,
+    this._selectWalletPath,
+    this._backupStore,
+  );
+
+  final MobileAuthService? _mobileAuthService;
+  final Future<List<WalletFileEntry>> Function()? _listWalletFiles;
+  final Future<void> Function(String walletPath)? _selectWalletPath;
+  final WalletBackupStore? _backupStore;
 
   @override
   State<_View> createState() => _ViewState();
@@ -58,30 +91,128 @@ class _View extends StatefulWidget {
 class _ViewState extends State<_View> {
   final TextEditingController _passwordController = TextEditingController();
   late final MobileAuthService _mobileAuthService =
-      widget.mobileAuthService ?? resolveMobileAuthService();
+      widget._mobileAuthService ?? resolveMobileAuthService();
+  late final WalletBackupStore _backupStore =
+      widget._backupStore ?? WalletBackupStore();
   bool _biometricEnabled = false;
   bool _biometricInProgress = false;
   String? _biometricNotice;
+  int _biometricLoadGeneration = 0;
+  List<WalletFileEntry> _wallets = const <WalletFileEntry>[];
+  String? _activeWalletPath;
 
   @override
   void initState() {
     super.initState();
+    _activeWalletPath = kWalletPath;
+    unawaited(_loadWallets());
     unawaited(_loadBiometricAvailability());
+  }
+
+  Future<List<WalletFileEntry>> _discoverWallets() async {
+    List<WalletFileEntry> discovered;
+    try {
+      final Future<List<WalletFileEntry>> Function() lister =
+          widget._listWalletFiles ?? WalletUtils.listWalletFiles;
+      discovered = List<WalletFileEntry>.of(await lister());
+    } on Object {
+      discovered = <WalletFileEntry>[];
+    }
+
+    final String? currentPath = _effectiveActiveWalletPath();
+    if (currentPath != null && currentPath.isNotEmpty) {
+      final bool hasActive = discovered.any(
+        (WalletFileEntry entry) =>
+            WalletUtils.isSameWalletPath(entry.path, currentPath),
+      );
+      if (!hasActive) {
+        WalletFileEntry? fallbackEntry = await WalletUtils.readWalletFileEntry(
+          currentPath,
+        );
+        if (fallbackEntry == null) {
+          final String fileName = p.basename(currentPath);
+          final String displayName = p.basenameWithoutExtension(currentPath);
+          fallbackEntry = WalletFileEntry(
+            path: currentPath,
+            fileName: fileName.isNotEmpty ? fileName : currentPath,
+            displayName: displayName.isNotEmpty
+                ? displayName
+                : (fileName.isNotEmpty ? fileName : 'Main'),
+            baseAddress: kWalletInitCompleted ? kSelectedAddress : null,
+            isHardwareWallet: false,
+          );
+        }
+        discovered.insert(0, fallbackEntry);
+      }
+    }
+
+    discovered.sort((WalletFileEntry a, WalletFileEntry b) {
+      final bool aActive = WalletUtils.isSameWalletPath(a.path, currentPath);
+      final bool bActive = WalletUtils.isSameWalletPath(b.path, currentPath);
+      if (aActive != bActive) {
+        return aActive ? -1 : 1;
+      }
+      final int byLower = a.displayName.toLowerCase().compareTo(
+        b.displayName.toLowerCase(),
+      );
+      if (byLower != 0) {
+        return byLower;
+      }
+      return a.fileName.compareTo(b.fileName);
+    });
+
+    return discovered;
+  }
+
+  Future<void> _loadWallets() async {
+    final List<WalletFileEntry> wallets = await _discoverWallets();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _wallets = wallets;
+      _activeWalletPath = _effectiveActiveWalletPath();
+    });
   }
 
   Future<void> _loadBiometricAvailability() async {
     if (!platformCapabilities.supportsBiometricUnlock) {
       return;
     }
+    final int generation = ++_biometricLoadGeneration;
     final bool available = await _mobileAuthService.isBiometricAvailable();
     final bool enabled =
         available && await _mobileAuthService.isBiometricUnlockEnabled();
-    if (!mounted) {
+    if (!mounted || generation != _biometricLoadGeneration) {
       return;
     }
     setState(() {
       _biometricEnabled = enabled;
     });
+  }
+
+  String? _effectiveActiveWalletPath() {
+    final String? selected = _activeWalletPath;
+    if (selected != null && selected.isNotEmpty) {
+      return selected;
+    }
+    final String? globalPath = kWalletPath;
+    if (globalPath != null && globalPath.isNotEmpty) {
+      return globalPath;
+    }
+    return null;
+  }
+
+  WalletFileEntry? _activeWalletEntry() {
+    final String? currentPath = _effectiveActiveWalletPath();
+    if (currentPath != null && currentPath.isNotEmpty) {
+      for (final WalletFileEntry entry in _wallets) {
+        if (WalletUtils.isSameWalletPath(entry.path, currentPath)) {
+          return entry;
+        }
+      }
+    }
+    return _wallets.isNotEmpty ? _wallets.first : null;
   }
 
   Future<void> _onBiometricUnlockPressed(
@@ -136,20 +267,178 @@ class _ViewState extends State<_View> {
     }
   }
 
+  String _formatShortAddress(String? address) {
+    if (address == null || address.length < 14) {
+      return '';
+    }
+    final String prefix = address.substring(0, 6);
+    final String suffix = address.substring(address.length - 4);
+    return '$prefix…$suffix';
+  }
+
+  String _formatWalletTitle(WalletFileEntry entry) {
+    if (entry.baseAddress != null &&
+        entry.displayName == entry.baseAddress &&
+        entry.displayName.length >= 14) {
+      return _formatShortAddress(entry.displayName);
+    }
+    return entry.displayName;
+  }
+
   String _currentWalletLabel() {
-    final String? path = kWalletPath;
+    final WalletFileEntry? active = _activeWalletEntry();
+    if (active != null) {
+      return _formatWalletTitle(active);
+    }
+    final String? path = _effectiveActiveWalletPath();
     if (path != null && path.isNotEmpty) {
-      return p.basenameWithoutExtension(path);
+      final String base = p.basenameWithoutExtension(path);
+      if (base.startsWith('z1') && base.length >= 30) {
+        return _formatShortAddress(base);
+      }
+      return base.isNotEmpty ? base : p.basename(path);
     }
     return 'Main';
   }
 
-  String _shortSelectedAddress() {
-    final String? addr = kSelectedAddress;
-    if (addr == null || addr.length < 14) {
+  String _currentWalletShortAddress() {
+    final WalletFileEntry? active = _activeWalletEntry();
+    if (active != null) {
+      if (active.baseAddress != null &&
+          active.baseAddress!.isNotEmpty &&
+          active.displayName != active.baseAddress) {
+        return _formatShortAddress(active.baseAddress);
+      }
       return '';
     }
-    return '${addr.substring(0, 6)}…${addr.substring(addr.length - 4)}';
+    if (kWalletInitCompleted) {
+      return _formatShortAddress(kSelectedAddress);
+    }
+    return '';
+  }
+
+  Future<void> _openWalletPicker(
+    BuildContext context, {
+    required bool isCompact,
+  }) async {
+    final List<WalletFileEntry> wallets = await _discoverWallets();
+    if (!context.mounted) {
+      return;
+    }
+    setState(() {
+      _wallets = wallets;
+      _activeWalletPath = _effectiveActiveWalletPath();
+    });
+
+    final String? currentPath = _effectiveActiveWalletPath();
+    final _LockWalletPickerResult? result;
+    if (isCompact) {
+      final SyriusThemeTokens tokens = context.syriusTheme;
+      result = await showModalBottomSheet<_LockWalletPickerResult>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: tokens.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+          side: BorderSide(color: tokens.border),
+        ),
+        builder: (BuildContext sheetContext) => _LockWalletPickerContent(
+          wallets,
+          currentPath,
+          _backupStore,
+          showBackupBadge: platformCapabilities.isMobile,
+          isBottomSheet: true,
+        ),
+      );
+    } else {
+      final SyriusThemeTokens tokens = context.syriusTheme;
+      result = await showDialog<_LockWalletPickerResult>(
+        context: context,
+        builder: (BuildContext dialogContext) => Dialog(
+          backgroundColor: tokens.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: tokens.border),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400, maxHeight: 520),
+            child: _LockWalletPickerContent(
+              wallets,
+              currentPath,
+              _backupStore,
+              showBackupBadge: platformCapabilities.isMobile,
+              isBottomSheet: false,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (!context.mounted || result == null) {
+      return;
+    }
+
+    switch (result) {
+      case _AddWalletResult():
+        await _openAccessWallet(context);
+      case _SelectWalletResult():
+        await _handleWalletSelected(context, result._entry);
+    }
+  }
+
+  Future<void> _handleWalletSelected(
+    BuildContext context,
+    WalletFileEntry entry,
+  ) async {
+    final String? currentPath = _effectiveActiveWalletPath();
+    if (WalletUtils.isSameWalletPath(entry.path, currentPath)) {
+      return;
+    }
+
+    final Future<void> Function(String) select =
+        widget._selectWalletPath ?? WalletUtils.selectWalletPath;
+    try {
+      await select(entry.path);
+    } on Object catch (error) {
+      if (context.mounted) {
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            error,
+            context.l10n.unlockFailed,
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!context.mounted) {
+      return;
+    }
+
+    _passwordController.clear();
+    context.read<WalletUnlockBloc>().add(const WalletUnlockWalletChanged());
+
+    final List<WalletFileEntry> reordered = List<WalletFileEntry>.of(_wallets)
+      ..sort((WalletFileEntry a, WalletFileEntry b) {
+        final bool aActive = WalletUtils.isSameWalletPath(a.path, entry.path);
+        final bool bActive = WalletUtils.isSameWalletPath(b.path, entry.path);
+        if (aActive != bActive) {
+          return aActive ? -1 : 1;
+        }
+        return a.displayName.toLowerCase().compareTo(
+          b.displayName.toLowerCase(),
+        );
+      });
+
+    setState(() {
+      _activeWalletPath = entry.path;
+      _wallets = reordered;
+      _biometricNotice = null;
+      _biometricEnabled = false;
+    });
+
+    await _loadBiometricAvailability();
   }
 
   @override
@@ -227,7 +516,12 @@ class _ViewState extends State<_View> {
                                         style: tokens.microLabelStyle(),
                                       ),
                                       const SizedBox(height: 6),
-                                      _buildActiveWalletTile(tokens),
+                                      _buildActiveWalletTile(
+                                        context,
+                                        tokens,
+                                        state,
+                                        isCompact: isCompact,
+                                      ),
                                       const SizedBox(height: 16),
                                       Text(
                                         context.l10n.password.toUpperCase(),
@@ -310,8 +604,10 @@ class _ViewState extends State<_View> {
                                               label: context.l10n.addAWallet,
                                               onPressed: state.isBusy
                                                   ? null
-                                                  : () => _openAccessWallet(
-                                                      context,
+                                                  : () => unawaited(
+                                                      _openAccessWallet(
+                                                        context,
+                                                      ),
                                                     ),
                                             ),
                                           ),
@@ -398,44 +694,81 @@ class _ViewState extends State<_View> {
     );
   }
 
-  Widget _buildActiveWalletTile(SyriusThemeTokens tokens) {
+  Widget _buildActiveWalletTile(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    WalletUnlockState state, {
+    required bool isCompact,
+  }) {
     final String walletLabel = _currentWalletLabel();
-    final String shortAddr = _shortSelectedAddress();
+    final String shortAddr = _currentWalletShortAddress();
+    final bool isHardwareWallet =
+        _activeWalletEntry()?.isHardwareWallet ?? false;
+    final bool disabled = state.isBusy || _biometricInProgress;
 
-    return Container(
-      height: 42,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
+    return Tooltip(
+      message: context.l10n.switchWallet,
+      child: Material(
         color: tokens.surfaceSubtle,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: tokens.border),
-      ),
-      child: Row(
-        children: <Widget>[
-          Icon(Icons.key_rounded, size: 15, color: tokens.textMuted),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              walletLabel,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w500,
-                color: tokens.textPrimary,
-              ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: tokens.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const Key('lock_wallet_switcher_tile'),
+          onTap: disabled
+              ? null
+              : () =>
+                    unawaited(_openWalletPicker(context, isCompact: isCompact)),
+          child: Container(
+            height: 42,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  isHardwareWallet ? Icons.usb_rounded : Icons.key_rounded,
+                  size: 15,
+                  color: tokens.textMuted,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    walletLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                ),
+                if (shortAddr.isNotEmpty) ...<Widget>[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      shortAddr,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tokens.monoStyle(
+                        fontSize: 12,
+                        color: tokens.textMuted,
+                      ),
+                    ),
+                  ),
+                ] else
+                  const Spacer(),
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: tokens.textMuted,
+                ),
+              ],
             ),
           ),
-          if (shortAddr.isNotEmpty) ...<Widget>[
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                shortAddr,
-                overflow: TextOverflow.ellipsis,
-                style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
-              ),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -542,8 +875,16 @@ class _ViewState extends State<_View> {
     );
   }
 
-  void _openAccessWallet(BuildContext context) {
-    NavigationUtils.push(context, const AccessWalletScreen());
+  Future<void> _openAccessWallet(BuildContext context) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const AccessWalletScreen()),
+    );
+    if (!mounted) {
+      return;
+    }
+    _activeWalletPath = kWalletPath ?? _activeWalletPath;
+    await _loadWallets();
+    await _loadBiometricAvailability();
   }
 
   void _openResetWallet(BuildContext context) {
@@ -586,5 +927,201 @@ class _ViewState extends State<_View> {
   void dispose() {
     _passwordController.dispose();
     super.dispose();
+  }
+}
+
+class _LockWalletPickerContent extends StatelessWidget {
+  const _LockWalletPickerContent(
+    this._wallets,
+    this._activeWalletPath,
+    this._backupStore, {
+    required this._showBackupBadge,
+    required this._isBottomSheet,
+  });
+
+  final List<WalletFileEntry> _wallets;
+  final String? _activeWalletPath;
+  final WalletBackupStore _backupStore;
+  final bool _showBackupBadge;
+  final bool _isBottomSheet;
+
+  String _shortenAddress(String address) {
+    if (address.length < 14) {
+      return address;
+    }
+    final String prefix = address.substring(0, 6);
+    final String suffix = address.substring(address.length - 4);
+    return '$prefix…$suffix';
+  }
+
+  String _displayTitle(WalletFileEntry entry) {
+    if (entry.baseAddress != null &&
+        entry.displayName == entry.baseAddress &&
+        entry.displayName.length >= 14) {
+      return _shortenAddress(entry.displayName);
+    }
+    return entry.displayName;
+  }
+
+  String? _displaySubtitle(BuildContext context, WalletFileEntry entry) {
+    if (entry.baseAddress != null &&
+        entry.baseAddress!.isNotEmpty &&
+        entry.displayName != entry.baseAddress) {
+      return _shortenAddress(entry.baseAddress!);
+    }
+    if (entry.isHardwareWallet) {
+      return context.l10n.hardwareWallet;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.75,
+        ),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            _isBottomSheet ? 12 : 18,
+            16,
+            (_isBottomSheet ? 20 : 16) +
+                MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (_isBottomSheet) ...<Widget>[
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: tokens.borderStrong,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              _buildHeader(context, tokens),
+              const SizedBox(height: 10),
+              const SyriusDivider(),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: _wallets.length,
+                  separatorBuilder: (_, _) => const SyriusDivider(),
+                  itemBuilder: (BuildContext itemContext, int index) =>
+                      _buildWalletTile(itemContext, tokens, _wallets[index]),
+                ),
+              ),
+              const SyriusDivider(),
+              const SizedBox(height: 12),
+              SyriusPillButton(
+                key: const Key('lock_wallet_picker_add_wallet_button'),
+                label: context.l10n.addAWallet,
+                icon: Icons.add_rounded,
+                height: 42,
+                onPressed: () =>
+                    Navigator.of(context).pop(const _AddWalletResult()),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context, SyriusThemeTokens tokens) {
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Text(
+            context.l10n.selectWallet,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: tokens.textPrimary,
+            ),
+          ),
+        ),
+        if (!_isBottomSheet)
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 18,
+            color: tokens.textMuted,
+            onPressed: () => Navigator.of(context).pop(),
+            icon: const Icon(Icons.close_rounded),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildWalletTile(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    WalletFileEntry entry,
+  ) {
+    final bool isActive = WalletUtils.isSameWalletPath(
+      entry.path,
+      _activeWalletPath,
+    );
+    final String? subtitle = _displaySubtitle(context, entry);
+    final WalletBackupRecord? backupRecord =
+        _showBackupBadge && !entry.isHardwareWallet
+        ? _backupStore.read(walletPath: entry.path)
+        : null;
+
+    return ListTile(
+      key: Key('lock_wallet_picker_item_${entry.fileName}'),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      leading: Icon(
+        isActive
+            ? Icons.check_circle_rounded
+            : (entry.isHardwareWallet
+                  ? Icons.usb_rounded
+                  : Icons.radio_button_unchecked_rounded),
+        color: isActive ? tokens.znnGreen : tokens.textMuted,
+        size: 20,
+      ),
+      title: Text(
+        _displayTitle(entry),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+          color: tokens.textPrimary,
+        ),
+      ),
+      subtitle: subtitle != null
+          ? Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
+            )
+          : null,
+      trailing: backupRecord != null
+          ? SyriusStatusBadge(
+              label: backupRecord.isBackedUp
+                  ? context.l10n.backedUp
+                  : context.l10n.notBackedUp,
+              tone: backupRecord.isBackedUp
+                  ? SyriusBadgeTone.success
+                  : SyriusBadgeTone.warning,
+            )
+          : null,
+      onTap: () => Navigator.of(context).pop(_SelectWalletResult(entry)),
+    );
   }
 }

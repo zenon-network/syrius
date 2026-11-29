@@ -77,6 +77,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
          ),
        ) {
     on<WalletUnlockSubmitted>(_onUnlockSubmitted, transformer: droppable());
+    on<WalletUnlockWalletChanged>(_onWalletChanged);
   }
 
   final Future<void> Function(String password) _afterUnlockCallback;
@@ -126,6 +127,24 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       // Preserve raw path when SDK paths are not configured (e.g. unit tests).
     }
     return rawWalletPath;
+  }
+
+  void _onWalletChanged(
+    WalletUnlockWalletChanged event,
+    Emitter<WalletUnlockState> emit,
+  ) {
+    if (state.isBusy || state.status == WalletUnlockStatus.autoEraseTriggered) {
+      return;
+    }
+    if (state.status == WalletUnlockStatus.failure) {
+      emit(
+        WalletUnlockState(
+          remainingAttempts: state.remainingAttempts,
+          autoEraseEnabled: state.autoEraseEnabled,
+          nonce: state.nonce + 1,
+        ),
+      );
+    }
   }
 
   Future<void> _onUnlockSubmitted(

@@ -1347,6 +1347,7 @@
   "selectRemoteNodeExplanation": "Connect to a remote Zenon node to synchronize your wallet with the Network of Momentum.",
   "selectRowsToCancelTogether": "Select rows to cancel together",
   "selectToConnectDevice": "Select to connect the device",
+  "selectWallet": "Select wallet",
   "selected": "selected",
   "send": "Send",
   "sendToTypedAddressAnyway": "Send to the typed address anyway",
@@ -1493,6 +1494,7 @@
   "swapUnsuccessfulWaitForExpiration": "The swap was unsuccessful.\nPlease wait for your deposit to expire to reclaim your funds.",
   "swapping": "Swapping",
   "swaps": "Swaps",
+  "switchWallet": "Switch wallet",
   "synced": "Synced",
   "syncing": "Syncing",
   "syriusCachePath": "Syrius cache path",
@@ -1802,6 +1804,17 @@
   "walletReadyBackUpAnytime": "Your wallet is ready · Back up anytime in Settings",
   "walletResetFailed": "Wallet reset failed",
   "walletSuccessfullyCreated": "The wallet has been successfully created",
+  "wallets": "Wallets",
+  "walletsCount": "{count, plural, =1{1 wallet} other{{count} wallets}}",
+  "@walletsCount": {
+    "description": "Displays the number of wallets stored on this device.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "2"
+      }
+    }
+  },
   "walletsOnThisComputer": "Wallets on this computer",
   "webApps": "Web apps",
   "websites": "Websites",

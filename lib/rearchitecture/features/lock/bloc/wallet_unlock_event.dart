@@ -43,3 +43,10 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
     fromBiometrics,
   ];
 }
+
+/// Clears transient unlock error state after the user switches to a different
+/// wallet on the lock screen without modifying failed-attempt counters.
+final class WalletUnlockWalletChanged extends WalletUnlockEvent {
+  /// Creates a [WalletUnlockWalletChanged] event.
+  const WalletUnlockWalletChanged();
+}

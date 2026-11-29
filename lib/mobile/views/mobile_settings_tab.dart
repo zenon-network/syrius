@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_node_management_screen.dart';
@@ -35,6 +36,9 @@ class MobileSettingsTab extends StatefulWidget {
     this.authenticateAndLoadMnemonic,
     this.onOpenNodeManagement,
     this.onNodeChanged,
+    this.onSwitchWalletRequested,
+    this.onAddWalletPressed,
+    this.listWalletFiles,
     super.key,
   });
 
@@ -82,6 +86,16 @@ class MobileSettingsTab extends StatefulWidget {
   /// navigation.
   final void Function(String node, int chainId)? onNodeChanged;
 
+  /// Optional callback invoked when the user chooses a different wallet from
+  /// the Wallets sheet.
+  final Future<void> Function(WalletFileEntry entry)? onSwitchWalletRequested;
+
+  /// Optional callback invoked when the user taps "Add a wallet".
+  final VoidCallback? onAddWalletPressed;
+
+  /// Optional wallet discovery override for widget testing.
+  final Future<List<WalletFileEntry>> Function()? listWalletFiles;
+
   @override
   State<MobileSettingsTab> createState() => _MobileSettingsTabState();
 }
@@ -102,6 +116,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
   double _autoEraseLimit = kAutoEraseNumAttemptsDefault;
   bool _autoReceiveEnabled = kAutoReceiveDefaultValue;
   int _autoLockMinutes = kMobileAutoLockWalletDefaultIntervalMinutes;
+  List<WalletFileEntry> _wallets = const <WalletFileEntry>[];
 
   static const List<int> _kAutoLockOptions = <int>[1, 2, 5, 15, 30];
 
@@ -120,6 +135,59 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
         kAutoReceiveDefaultValue;
     _loadAutoEraseState();
     unawaited(_loadBiometricState());
+    unawaited(_loadWallets());
+  }
+
+  Future<void> _loadWallets() async {
+    final List<WalletFileEntry> wallets = await loadMobileWalletEntries(
+      listWalletFiles: widget.listWalletFiles,
+    );
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _wallets = wallets;
+    });
+  }
+
+  String _walletsSubtitle(BuildContext context) {
+    WalletFileEntry? active;
+    for (final WalletFileEntry entry in _wallets) {
+      if (WalletUtils.isSameWalletPath(entry.path, kWalletPath)) {
+        active = entry;
+        break;
+      }
+    }
+    active ??= _wallets.isNotEmpty ? _wallets.first : null;
+    final String activeName;
+    if (active != null) {
+      activeName = formatMobileWalletDisplayName(active);
+    } else if (kWalletPath != null && kWalletPath!.isNotEmpty) {
+      final String base = p.basenameWithoutExtension(kWalletPath!);
+      activeName = base.isNotEmpty ? base : p.basename(kWalletPath!);
+    } else {
+      activeName = 'Main';
+    }
+    final int count = _wallets.isNotEmpty
+        ? _wallets.length
+        : (kWalletPath != null && kWalletPath!.isNotEmpty ? 1 : 0);
+    if (count <= 0) {
+      return activeName;
+    }
+    return '$activeName · ${context.l10n.walletsCount(count)}';
+  }
+
+  Future<void> _openWalletsSheet(BuildContext context) async {
+    await showMobileWalletSwitcherSheet(
+      context: context,
+      listWalletFiles: widget.listWalletFiles,
+      onSwitchWalletRequested: widget.onSwitchWalletRequested,
+      onAddWalletPressed: widget.onAddWalletPressed,
+      backupStore: widget.backupStore,
+    );
+    if (mounted) {
+      await _loadWallets();
+    }
   }
 
   @override
@@ -684,6 +752,15 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
         _buildCardGroup(<Widget>[
           _buildNavTile(
             tokens,
+            key: const Key('mobile_settings_wallets_tile'),
+            icon: Icons.account_balance_wallet_outlined,
+            title: context.l10n.wallets,
+            subtitle: _walletsSubtitle(context),
+            onTap: () => unawaited(_openWalletsSheet(context)),
+          ),
+          const SyriusDivider(),
+          _buildNavTile(
+            tokens,
             icon: Icons.bookmark_border_rounded,
             title: context.l10n.addresses,
             subtitle: '${kDefaultAddressList.length}',
@@ -1031,6 +1108,9 @@ class _MobileAddressesSheet extends StatelessWidget {
                             context
                                 .read<SelectedAddressNotifier>()
                                 .changeSelectedAddress(addr);
+                            unawaited(
+                              ZenonAddressUtils.persistDefaultAddress(addr),
+                            );
                             refreshMobileAddressScopedBlocs(context, addr);
                           },
                         );
