@@ -23,11 +23,13 @@ class DumpMnemonicBloc extends Bloc<DumpMnemonicEvent, DumpMnemonicState> {
        super(const DumpMnemonicInitial()) {
     on<DumpMnemonicSubmitted>(_onSubmitted, transformer: droppable());
     on<DumpMnemonicErrorCleared>(_onErrorCleared);
+    on<DumpMnemonicCleared>(_onCleared);
   }
 
   final Future<WalletFile> Function(String walletPath, String password)
   _decryptWalletFile;
   final String? Function() _walletPathProvider;
+  int _clearGeneration = 0;
 
   static String? _defaultWalletPath() => kWalletPath;
 
@@ -41,6 +43,13 @@ class DumpMnemonicBloc extends Bloc<DumpMnemonicEvent, DumpMnemonicState> {
     }
   }
 
+  void _onCleared(DumpMnemonicCleared event, Emitter<DumpMnemonicState> emit) {
+    _clearGeneration += 1;
+    if (state is! DumpMnemonicInitial) {
+      emit(const DumpMnemonicInitial());
+    }
+  }
+
   FutureOr<void> _onSubmitted(
     DumpMnemonicSubmitted event,
     Emitter<DumpMnemonicState> emit,
@@ -49,6 +58,7 @@ class DumpMnemonicBloc extends Bloc<DumpMnemonicEvent, DumpMnemonicState> {
       return;
     }
 
+    final int generation = _clearGeneration;
     emit(const DumpMnemonicLoading());
     try {
       final WalletFile walletFile = await _decryptWalletFile(
@@ -72,10 +82,19 @@ class DumpMnemonicBloc extends Bloc<DumpMnemonicEvent, DumpMnemonicState> {
           );
         }
       }
+      if (_clearGeneration != generation) {
+        return;
+      }
       emit(DumpMnemonicUnlocked(seedWords: seedWords));
     } on IncorrectPasswordException {
+      if (_clearGeneration != generation) {
+        return;
+      }
       emit(const DumpMnemonicIncorrectPassword());
     } on Object catch (error, stackTrace) {
+      if (_clearGeneration != generation) {
+        return;
+      }
       addError(error, stackTrace);
       emit(DumpMnemonicFailure(errorMessage: error.toString()));
     }

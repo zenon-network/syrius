@@ -82,6 +82,7 @@
       }
     }
   },
+  "authenticateToViewRecoveryPhrase": "Authenticate to view your recovery phrase",
   "autoEraseLimitChanged": "Auto-erase attempts limit successfully changed",
   "autoEraseLimitNowAttempts": "The auto-erase limit has now {attempts} attempt(s)",
   "@autoEraseLimitNowAttempts": {
@@ -1253,6 +1254,7 @@
   "scanWalletConnectQrUsingCamera": "Scan a WalletConnect QR code using the built-in camera of this device",
   "scanWalletConnectQrUsingOnScreenScanner": "Scan the WalletConnect QR code using an on-screen QR scanner. This requires the screen recording permission",
   "screenRecordingPermissionRequired": "Screen Recording permission is required to scan and process the on-screen WalletConnect QR code",
+  "screenshotDetectedDeleteImmediately": "Screenshot detected — delete it from Photos and iCloud immediately",
   "searchByIdNameDescriptionUrl": "Search by id, name, description, or URL",
   "searchByIdOwnerNameDescriptionUrl": "Search by id, owner, name, description, or URL",
   "searchPlaceholder": "Search",

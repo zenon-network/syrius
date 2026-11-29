@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import UniformTypeIdentifiers
 
 final class SyriusPrivacyOverlayManager {
   static let shared = SyriusPrivacyOverlayManager()
@@ -25,9 +26,180 @@ final class SyriusPrivacyOverlayManager {
   }
 }
 
+private final class SyriusSecureCaptureTextField: UITextField {
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isSecureTextEntry = true
+    isUserInteractionEnabled = false
+    backgroundColor = .clear
+    borderStyle = .none
+    clipsToBounds = false
+    layer.masksToBounds = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override var canBecomeFirstResponder: Bool { false }
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    return nil
+  }
+
+  override func textRect(forBounds bounds: CGRect) -> CGRect {
+    return bounds
+  }
+
+  override func editingRect(forBounds bounds: CGRect) -> CGRect {
+    return bounds
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if let containerView = secureContainerView {
+      containerView.frame = bounds
+      containerView.clipsToBounds = false
+      containerView.layer.masksToBounds = false
+    }
+  }
+
+  var secureContainerView: UIView? {
+    if let canvasView = subviews.first(where: {
+      let name = String(describing: type(of: $0))
+      return name.contains("TextLayoutCanvasView") || name.contains("CanvasView")
+    }) {
+      return canvasView
+    }
+    return subviews.first
+  }
+
+  var secureContainerLayer: CALayer? {
+    if let containerView = secureContainerView {
+      containerView.frame = bounds
+      containerView.clipsToBounds = false
+      containerView.layer.masksToBounds = false
+      return containerView.layer
+    }
+    if let sublayer = layer.sublayers?.last ?? layer.sublayers?.first {
+      sublayer.frame = bounds
+      sublayer.masksToBounds = false
+      return sublayer
+    }
+    return nil
+  }
+}
+
+final class SyriusSecureCaptureManager {
+  static let shared = SyriusSecureCaptureManager()
+
+  private struct ProtectedWindowEntry {
+    weak var window: UIWindow?
+    let textField: SyriusSecureCaptureTextField
+    weak var originalSuperlayer: CALayer?
+  }
+
+  private(set) var isEnabled = false
+  private var protectedWindows: [ObjectIdentifier: ProtectedWindowEntry] = [:]
+
+  private init() {}
+
+  func setEnabled(_ enabled: Bool, windows: [UIWindow]) {
+    isEnabled = enabled
+    cleanupReleasedWindows()
+
+    if enabled {
+      for window in windows {
+        protect(window: window)
+      }
+    } else {
+      let entries = Array(protectedWindows.values)
+      protectedWindows.removeAll()
+      for entry in entries {
+        restore(entry: entry)
+      }
+    }
+  }
+
+  func reapplyIfNeeded(to window: UIWindow?) {
+    guard isEnabled, let window = window else { return }
+    cleanupReleasedWindows()
+    protect(window: window)
+  }
+
+  private func protect(window: UIWindow) {
+    let id = ObjectIdentifier(window)
+    if let existing = protectedWindows[id] {
+      existing.textField.isSecureTextEntry = true
+      existing.textField.frame = window.bounds
+      return
+    }
+
+    guard let superlayer = window.layer.superlayer else { return }
+
+    let field = SyriusSecureCaptureTextField(frame: window.bounds)
+    field.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    window.insertSubview(field, at: 0)
+    field.layoutIfNeeded()
+
+    guard let secureLayer = field.secureContainerLayer else {
+      field.removeFromSuperview()
+      return
+    }
+
+    let originalIndex = superlayer.sublayers?.firstIndex(of: window.layer)
+    if let originalIndex = originalIndex {
+      superlayer.insertSublayer(field.layer, at: UInt32(originalIndex))
+    } else {
+      superlayer.addSublayer(field.layer)
+    }
+    secureLayer.addSublayer(window.layer)
+
+    protectedWindows[id] = ProtectedWindowEntry(
+      window: window,
+      textField: field,
+      originalSuperlayer: superlayer
+    )
+  }
+
+  private func restore(entry: ProtectedWindowEntry) {
+    entry.textField.isSecureTextEntry = false
+    if let window = entry.window {
+      let targetSuperlayer = entry.textField.layer.superlayer ?? entry.originalSuperlayer
+      if let targetSuperlayer = targetSuperlayer {
+        if let fieldIndex = targetSuperlayer.sublayers?.firstIndex(of: entry.textField.layer) {
+          targetSuperlayer.insertSublayer(window.layer, at: UInt32(fieldIndex))
+        } else {
+          targetSuperlayer.addSublayer(window.layer)
+        }
+      }
+    }
+    entry.textField.layer.removeFromSuperlayer()
+    entry.textField.removeFromSuperview()
+  }
+
+  private func cleanupReleasedWindows() {
+    let staleIds = protectedWindows.compactMap { key, value in
+      value.window == nil ? key : nil
+    }
+    for id in staleIds {
+      if let entry = protectedWindows.removeValue(forKey: id) {
+        entry.textField.layer.removeFromSuperlayer()
+        entry.textField.removeFromSuperview()
+      }
+    }
+  }
+}
+
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var platformChannel: FlutterMethodChannel?
+  private var screenshotObserver: NSObjectProtocol?
+
+  deinit {
+    stopObservingScreenshots()
+  }
 
   override func application(
     _ application: UIApplication,
@@ -43,7 +215,11 @@ final class SyriusPrivacyOverlayManager {
       name: "network.zenon.syrius.mobile/platform",
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
-    channel.setMethodCallHandler { call, result in
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
       switch call.method {
       case "excludeFromBackup":
         guard
@@ -79,17 +255,59 @@ final class SyriusPrivacyOverlayManager {
         let enabled = args?["enabled"] as? Bool ?? true
         SyriusPrivacyOverlayManager.shared.isEnabled = enabled
         if !enabled {
-          DispatchQueue.main.async {
-            for scene in UIApplication.shared.connectedScenes {
-              if let windowScene = scene as? UIWindowScene {
-                for window in windowScene.windows {
-                  SyriusPrivacyOverlayManager.shared.hide(in: window)
-                }
-              }
+          DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            for window in self.allApplicationWindows() {
+              SyriusPrivacyOverlayManager.shared.hide(in: window)
             }
           }
         }
         result(nil)
+      case "setSecureCaptureProtection":
+        let args = call.arguments as? [String: Any]
+        let enabled = args?["enabled"] as? Bool ?? false
+        DispatchQueue.main.async { [weak self] in
+          guard let self = self else {
+            result(nil)
+            return
+          }
+          SyriusSecureCaptureManager.shared.setEnabled(
+            enabled,
+            windows: self.allApplicationWindows()
+          )
+          if enabled {
+            self.startObservingScreenshots()
+          } else {
+            self.stopObservingScreenshots()
+          }
+          result(nil)
+        }
+      case "copySensitiveToClipboard":
+        guard
+          let args = call.arguments as? [String: Any],
+          let text = args["text"] as? String
+        else {
+          result(
+            FlutterError(
+              code: "INVALID_ARGS",
+              message: "Missing text argument",
+              details: nil
+            )
+          )
+          return
+        }
+        let rawTtl = args["ttlSeconds"] as? Int ?? 120
+        let ttlSeconds = rawTtl > 0 ? rawTtl : 120
+        DispatchQueue.main.async {
+          UIPasteboard.general.setItems(
+            [[UTType.utf8PlainText.identifier: text]],
+            options: [
+              .localOnly: true,
+              .expirationDate: Date().addingTimeInterval(TimeInterval(ttlSeconds)),
+            ]
+          )
+          result(nil)
+        }
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -105,5 +323,47 @@ final class SyriusPrivacyOverlayManager {
   override func applicationDidBecomeActive(_ application: UIApplication) {
     super.applicationDidBecomeActive(application)
     SyriusPrivacyOverlayManager.shared.hide(in: window)
+    SyriusSecureCaptureManager.shared.reapplyIfNeeded(to: window)
+  }
+
+  private func allApplicationWindows() -> [UIWindow] {
+    var seen = Set<ObjectIdentifier>()
+    var windows: [UIWindow] = []
+    for scene in UIApplication.shared.connectedScenes {
+      if let windowScene = scene as? UIWindowScene {
+        for window in windowScene.windows {
+          let id = ObjectIdentifier(window)
+          if seen.insert(id).inserted {
+            windows.append(window)
+          }
+        }
+      }
+    }
+    if let appWindow = window {
+      let id = ObjectIdentifier(appWindow)
+      if seen.insert(id).inserted {
+        windows.append(appWindow)
+      }
+    }
+    return windows
+  }
+
+  private func startObservingScreenshots() {
+    guard screenshotObserver == nil else { return }
+    screenshotObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.userDidTakeScreenshotNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self, SyriusSecureCaptureManager.shared.isEnabled else { return }
+      self.platformChannel?.invokeMethod("onScreenshotDetected", arguments: nil)
+    }
+  }
+
+  private func stopObservingScreenshots() {
+    if let observer = screenshotObserver {
+      NotificationCenter.default.removeObserver(observer)
+      screenshotObserver = nil
+    }
   }
 }

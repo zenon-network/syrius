@@ -394,6 +394,12 @@ abstract class AppLocalizations {
   /// **'{count} attempts left'**
   String attemptsLeft(int count);
 
+  /// No description provided for @authenticateToViewRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Authenticate to view your recovery phrase'**
+  String get authenticateToViewRecoveryPhrase;
+
   /// No description provided for @autoEraseLimitChanged.
   ///
   /// In en, this message translates to:
@@ -4710,6 +4716,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Screen Recording permission is required to scan and process the on-screen WalletConnect QR code'**
   String get screenRecordingPermissionRequired;
+
+  /// No description provided for @screenshotDetectedDeleteImmediately.
+  ///
+  /// In en, this message translates to:
+  /// **'Screenshot detected — delete it from Photos and iCloud immediately'**
+  String get screenshotDetectedDeleteImmediately;
 
   /// No description provided for @searchByIdNameDescriptionUrl.
   ///

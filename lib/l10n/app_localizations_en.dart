@@ -181,6 +181,10 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get authenticateToViewRecoveryPhrase =>
+      'Authenticate to view your recovery phrase';
+
+  @override
   String get autoEraseLimitChanged =>
       'Auto-erase attempts limit successfully changed';
 
@@ -2665,6 +2669,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get screenRecordingPermissionRequired =>
       'Screen Recording permission is required to scan and process the on-screen WalletConnect QR code';
+
+  @override
+  String get screenshotDetectedDeleteImmediately =>
+      'Screenshot detected — delete it from Photos and iCloud immediately';
 
   @override
   String get searchByIdNameDescriptionUrl =>

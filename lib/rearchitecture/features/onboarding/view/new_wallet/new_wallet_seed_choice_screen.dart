@@ -442,9 +442,9 @@ class _ViewState extends State<_View> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          goBackButton,
-          const SizedBox(height: 12),
           continueButton,
+          const SizedBox(height: 12),
+          goBackButton,
         ],
       );
     }

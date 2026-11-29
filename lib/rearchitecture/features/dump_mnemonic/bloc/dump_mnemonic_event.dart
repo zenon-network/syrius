@@ -26,3 +26,9 @@ final class DumpMnemonicErrorCleared extends DumpMnemonicEvent {
   /// Creates a [DumpMnemonicErrorCleared] event.
   const DumpMnemonicErrorCleared();
 }
+
+/// Immediately clears any revealed mnemonic words and cancels pending unlocks.
+final class DumpMnemonicCleared extends DumpMnemonicEvent {
+  /// Creates a [DumpMnemonicCleared] event.
+  const DumpMnemonicCleared();
+}

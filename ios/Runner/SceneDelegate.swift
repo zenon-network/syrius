@@ -10,5 +10,6 @@ class SceneDelegate: FlutterSceneDelegate {
   override func sceneDidBecomeActive(_ scene: UIScene) {
     super.sceneDidBecomeActive(scene)
     SyriusPrivacyOverlayManager.shared.hide(in: window)
+    SyriusSecureCaptureManager.shared.reapplyIfNeeded(to: window)
   }
 }

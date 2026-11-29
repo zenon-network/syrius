@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -11,28 +14,45 @@ import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 ///
 /// Supports both single-click quiz pills and drag-and-drop [DragTarget<String>]
 /// for full test compatibility.
+///
+/// When `onVerified` is provided (for example, in the guided deferred backup
+/// flow), it is invoked immediately once all spot-checked words verify
+/// successfully and the 4-step onboarding stepper is omitted. When omitted,
+/// verification unlocks the `Continue` CTA to advance to
+/// [NewWalletPasswordScreen].
 class NewWalletConfirmSeedScreen extends StatelessWidget {
   /// Creates a [NewWalletConfirmSeedScreen].
   const NewWalletConfirmSeedScreen(
     this._seedWords, {
     this._randomIndexes,
+    this._onVerified,
     super.key,
   });
 
   final List<String> _seedWords;
   final List<int>? _randomIndexes;
+  final VoidCallback? _onVerified;
 
   @override
   Widget build(BuildContext context) {
-    return _View(seedWords: _seedWords, randomIndexes: _randomIndexes);
+    return _View(
+      seedWords: _seedWords,
+      randomIndexes: _randomIndexes,
+      onVerified: _onVerified,
+    );
   }
 }
 
 class _View extends StatefulWidget {
-  const _View({required this._seedWords, this._randomIndexes});
+  const _View({
+    required this._seedWords,
+    this._randomIndexes,
+    this._onVerified,
+  });
 
   final List<String> _seedWords;
   final List<int>? _randomIndexes;
+  final VoidCallback? _onVerified;
 
   @override
   State<_View> createState() => _ViewState();
@@ -58,7 +78,7 @@ class _ViewState extends State<_View> {
       _randomIndexes.addAll(injected);
       return;
     }
-    final Random random = Random();
+    final Random random = Random.secure();
     final int targetCount = min(3, widget._seedWords.length);
     while (_randomIndexes.length < targetCount) {
       final int pick = random.nextInt(widget._seedWords.length);
@@ -70,7 +90,7 @@ class _ViewState extends State<_View> {
   }
 
   void _buildChoices() {
-    final Random random = Random(42);
+    final Random random = Random.secure();
     for (final int idx in _randomIndexes) {
       final String correct = widget._seedWords[idx];
       final Set<String> options = <String>{correct};
@@ -96,6 +116,9 @@ class _ViewState extends State<_View> {
       }
     }
     if (!allMatch) {
+      if (platformCapabilities.isMobile) {
+        unawaited(HapticFeedback.heavyImpact());
+      }
       setState(() {
         _hasError = true;
         _isSeedVerified = false;
@@ -103,10 +126,14 @@ class _ViewState extends State<_View> {
       });
       return;
     }
+    if (platformCapabilities.isMobile) {
+      unawaited(HapticFeedback.mediumImpact());
+    }
     setState(() {
       _hasError = false;
       _isSeedVerified = true;
     });
+    widget._onVerified?.call();
   }
 
   @override
@@ -132,36 +159,19 @@ class _ViewState extends State<_View> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          SyriusGhostButton(
-                            label: context.l10n.back,
-                            icon: Icons.chevron_left,
-                            onPressed: () => Navigator.of(context).pop(),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              context.l10n.confirmYourSeed,
-                              style: TextStyle(
-                                fontSize: isCompact ? 17 : 19,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.textPrimary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 18),
-                      SyriusHorizontalStepper(
-                        steps: <String>[
-                          context.l10n.seed,
-                          context.l10n.confirm,
-                          context.l10n.password,
-                          context.l10n.ready,
-                        ],
-                        currentStep: 1,
-                      ),
+                      _buildHeader(context, tokens, isCompact: isCompact),
+                      if (widget._onVerified == null) ...<Widget>[
+                        const SizedBox(height: 18),
+                        SyriusHorizontalStepper(
+                          steps: <String>[
+                            context.l10n.seed,
+                            context.l10n.confirm,
+                            context.l10n.password,
+                            context.l10n.ready,
+                          ],
+                          currentStep: 1,
+                        ),
+                      ],
                       const SizedBox(height: 20),
                       for (
                         int i = 0;
@@ -177,48 +187,12 @@ class _ViewState extends State<_View> {
                         ),
                       ],
                       const SizedBox(height: 20),
-                      if (isCompact)
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            Text(
-                              _hasError
-                                  ? context.l10n.mnemonicIsNotValid
-                                  : '$answeredCount of '
-                                        '${_randomIndexes.length} done.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: _hasError
-                                    ? tokens.error
-                                    : tokens.textMuted,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            _buildPrimaryButton(context),
-                          ],
-                        )
-                      else
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Text(
-                                _hasError
-                                    ? context.l10n.mnemonicIsNotValid
-                                    : '$answeredCount of '
-                                          '${_randomIndexes.length} done.',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: _hasError
-                                      ? tokens.error
-                                      : tokens.textMuted,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            _buildPrimaryButton(context),
-                          ],
-                        ),
+                      _buildFooter(
+                        context,
+                        tokens,
+                        answeredCount: answeredCount,
+                        isCompact: isCompact,
+                      ),
                     ],
                   ),
                 ),
@@ -230,11 +204,96 @@ class _ViewState extends State<_View> {
     );
   }
 
+  Widget _buildHeader(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required bool isCompact,
+  }) {
+    if (isCompact) {
+      return Text(
+        context.l10n.confirmYourSeed,
+        style: TextStyle(
+          fontSize: 17,
+          fontWeight: FontWeight.w600,
+          color: tokens.textPrimary,
+        ),
+      );
+    }
+
+    return Row(
+      children: <Widget>[
+        SyriusGhostButton(
+          label: context.l10n.back,
+          icon: Icons.chevron_left,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            context.l10n.confirmYourSeed,
+            style: TextStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.w600,
+              color: tokens.textPrimary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFooter(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required int answeredCount,
+    required bool isCompact,
+  }) {
+    final String statusText = _hasError
+        ? context.l10n.mnemonicIsNotValid
+        : '$answeredCount of ${_randomIndexes.length} done.';
+    final TextStyle statusStyle = TextStyle(
+      fontSize: 12.5,
+      color: _hasError ? tokens.error : tokens.textMuted,
+    );
+
+    if (isCompact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(statusText, textAlign: TextAlign.center, style: statusStyle),
+          const SizedBox(height: 12),
+          _buildPrimaryButton(context),
+          const SizedBox(height: 10),
+          Center(
+            child: SyriusGhostButton(
+              label: context.l10n.back,
+              icon: Icons.chevron_left,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Row(
+      children: <Widget>[
+        Expanded(child: Text(statusText, style: statusStyle)),
+        const SizedBox(width: 12),
+        _buildPrimaryButton(context),
+      ],
+    );
+  }
+
   Widget _buildPrimaryButton(BuildContext context) {
     if (_isSeedVerified) {
       return OnboardingButton(
         text: context.l10n.continueText,
         onPressed: () {
+          final VoidCallback? onVerified = widget._onVerified;
+          if (onVerified != null) {
+            onVerified();
+            return;
+          }
           NavigationUtils.push(
             context,
             NewWalletPasswordScreen(widget._seedWords),
