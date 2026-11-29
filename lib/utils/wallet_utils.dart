@@ -364,13 +364,14 @@ class WalletUtils {
           }
         }
       }
-      final bool sharedByRemainingWallet = remaining.any(
+      final bool shouldDeferBaseCleanup = remaining.any(
         (WalletFileMetadata meta) =>
             p.normalize(meta.walletPath) != normalizedDeleting &&
-            meta.baseAddress != null &&
-            meta.baseAddress!.trim().toLowerCase() == normalizedBase,
+            (meta.baseAddress == null ||
+                meta.baseAddress!.trim().isEmpty ||
+                meta.baseAddress!.trim().toLowerCase() == normalizedBase),
       );
-      if (!sharedByRemainingWallet) {
+      if (!shouldDeferBaseCleanup) {
         if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
           await sl<HtlcSwapLocalStorageApi>().deleteDatabaseForWallet(
             resolvedBaseAddress,

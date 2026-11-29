@@ -113,6 +113,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final String? Function() _getWalletPath;
   final String? Function() _getSelectedNode;
   final void Function() _exitApp;
+  _PendingSingleWalletReset? _pendingSingleWalletReset;
 
   Future<void> _onSplashStarted(
     SplashStarted event,
@@ -176,48 +177,76 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     _clearAutoReceivePool();
     onClearingChanged(isClearing: true);
 
-    final String? deletingPath = _getWalletPath();
-    final List<WalletFileMetadata> remainingWallets = deletingPath != null
-        ? await _discoverRemainingWallets(deletingPath)
-        : const <WalletFileMetadata>[];
-
-    if (deletingPath != null && remainingWallets.isNotEmpty) {
-      await _deleteSingleWalletOnly(
-        deletingPath: deletingPath,
-        remainingWallets: remainingWallets,
-      );
+    final _PendingSingleWalletReset? inFlightSingleReset =
+        _pendingSingleWalletReset;
+    if (inFlightSingleReset != null) {
+      await _deleteSingleWalletOnly(inFlightSingleReset);
+      _pendingSingleWalletReset = null;
     } else {
-      await _deleteCache();
-      await _deleteHtlcSwapsData();
-      await _deleteWalletFile();
+      final String? deletingPath = _getWalletPath();
+      final List<WalletFileMetadata> remainingWallets = deletingPath != null
+          ? await _discoverRemainingWallets(deletingPath)
+          : const <WalletFileMetadata>[];
+
+      if (deletingPath != null && remainingWallets.isNotEmpty) {
+        final _PendingSingleWalletReset pending = _PendingSingleWalletReset(
+          deletingPath: deletingPath,
+          remainingWallets: remainingWallets,
+        );
+        _pendingSingleWalletReset = pending;
+        await _deleteSingleWalletOnly(pending);
+        _pendingSingleWalletReset = null;
+      } else {
+        await _deleteCache();
+        await _deleteHtlcSwapsData();
+        await _deleteWalletFile();
+      }
     }
 
     onClearingChanged(isClearing: false);
     await initApp();
   }
 
-  Future<void> _deleteSingleWalletOnly({
-    required String deletingPath,
-    required List<WalletFileMetadata> remainingWallets,
-  }) async {
+  Future<void> _deleteSingleWalletOnly(
+    _PendingSingleWalletReset pending,
+  ) async {
     await _stopHtlcSwapSync();
     await _closeHtlcSwapStorage();
-    final String? baseAddress = await _peekWalletBaseAddress(deletingPath);
-    await _closeAndDeleteWalletFile();
+    if (!pending.baseAddressPeeked) {
+      pending.peekedBaseAddress = await _peekWalletBaseAddress(
+        pending.deletingPath,
+      );
+      pending.baseAddressPeeked = true;
+    }
+    if (!pending.fileDeleted) {
+      await _closeAndDeleteWalletFile();
+      pending.fileDeleted = true;
+    }
+    final String? baseAddress = pending.peekedBaseAddress;
     if (baseAddress != null && baseAddress.isNotEmpty) {
       final String normalizedBase = baseAddress.trim().toLowerCase();
-      final bool sharedByRemainingWallet = remainingWallets.any(
+      final bool shouldDeferBaseCleanup = pending.remainingWallets.any(
         (WalletFileMetadata meta) =>
-            meta.baseAddress != null &&
+            meta.baseAddress == null ||
+            meta.baseAddress!.trim().isEmpty ||
             meta.baseAddress!.trim().toLowerCase() == normalizedBase,
       );
-      if (!sharedByRemainingWallet) {
-        await _deleteSingleWalletHtlcDatabase(baseAddress);
-        await _deleteSingleWalletAddresses(baseAddress);
+      if (!shouldDeferBaseCleanup) {
+        if (!pending.htlcDatabaseDeleted) {
+          await _deleteSingleWalletHtlcDatabase(baseAddress);
+          pending.htlcDatabaseDeleted = true;
+        }
+        if (!pending.addressesDeleted) {
+          await _deleteSingleWalletAddresses(baseAddress);
+          pending.addressesDeleted = true;
+        }
       }
     }
-    await _clearSingleWalletFailedAttempts(deletingPath);
-    await _selectRemainingWallet(remainingWallets.first.walletPath);
+    if (!pending.failedAttemptsCleared) {
+      await _clearSingleWalletFailedAttempts(pending.deletingPath);
+      pending.failedAttemptsCleared = true;
+    }
+    await _selectRemainingWallet(pending.remainingWallets.first.walletPath);
   }
 
   Future<void> _deleteHtlcSwapsData() async {
@@ -356,4 +385,20 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       sharedPrefsService?.get(kSelectedNodeKey) as String?;
 
   static void _defaultExitApp() => exit(0);
+}
+
+class _PendingSingleWalletReset {
+  _PendingSingleWalletReset({
+    required this.deletingPath,
+    required this.remainingWallets,
+  });
+
+  final String deletingPath;
+  final List<WalletFileMetadata> remainingWallets;
+  String? peekedBaseAddress;
+  bool baseAddressPeeked = false;
+  bool fileDeleted = false;
+  bool htlcDatabaseDeleted = false;
+  bool addressesDeleted = false;
+  bool failedAttemptsCleared = false;
 }

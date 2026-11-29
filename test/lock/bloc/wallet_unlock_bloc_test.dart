@@ -95,7 +95,38 @@ void main() {
         final WalletUnlockBloc bloc = buildBloc();
         addTearDown(bloc.close);
 
-        expect(bloc.state, const WalletUnlockState(remainingAttempts: 2));
+        expect(
+          bloc.state,
+          const WalletUnlockState(
+            remainingAttempts: 2,
+            selectedWalletPath: '/tmp/wallet',
+          ),
+        );
+        expect(
+          const WalletUnlockState(
+            remainingAttempts: 2,
+            selectedWalletPath: '/tmp/wallet-a',
+          ),
+          isNot(
+            const WalletUnlockState(
+              remainingAttempts: 2,
+              selectedWalletPath: '/tmp/wallet-b',
+            ),
+          ),
+        );
+        expect(
+          const WalletUnlockState(
+            status: WalletUnlockStatus.failure,
+            remainingAttempts: 2,
+            isIncorrectPassword: true,
+          ),
+          isNot(
+            const WalletUnlockState(
+              status: WalletUnlockStatus.failure,
+              remainingAttempts: 2,
+            ),
+          ),
+        );
       },
     );
 
@@ -118,16 +149,19 @@ void main() {
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 1,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.initializing,
           remainingAttempts: 1,
           nonce: 2,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.success,
           remainingAttempts: 3,
           nonce: 3,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       verify: (_) {
@@ -153,11 +187,13 @@ void main() {
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 2,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.success,
           remainingAttempts: 3,
           nonce: 2,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       verify: (_) {
@@ -180,11 +216,14 @@ void main() {
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 3,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.failure,
           remainingAttempts: 2,
           nonce: 2,
+          isIncorrectPassword: true,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       verify: (_) {
@@ -210,11 +249,13 @@ void main() {
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 1,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.autoEraseTriggered,
           remainingAttempts: 0,
           nonce: 2,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       verify: (_) {
@@ -235,11 +276,13 @@ void main() {
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 3,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.failure,
           remainingAttempts: 3,
           nonce: 2,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       verify: (_) {
@@ -321,16 +364,19 @@ void main() {
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 3,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.initializing,
           remainingAttempts: 3,
           nonce: 2,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.failure,
           remainingAttempts: 3,
           nonce: 3,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       errors: () => <Matcher>[isA<StateError>()],
@@ -354,11 +400,14 @@ void main() {
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 3,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.failure,
           remainingAttempts: 2,
           nonce: 2,
+          isIncorrectPassword: true,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       errors: () => <Matcher>[
@@ -385,11 +434,13 @@ void main() {
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 1,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.autoEraseTriggered,
           remainingAttempts: 0,
           nonce: 2,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       errors: () => <Matcher>[
@@ -412,11 +463,14 @@ void main() {
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 3,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.failure,
           remainingAttempts: 2,
           nonce: 2,
+          isIncorrectPassword: true,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       errors: () => <Matcher>[
@@ -493,12 +547,15 @@ void main() {
           remainingAttempts: 0,
           autoEraseEnabled: false,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.failure,
           remainingAttempts: 0,
           autoEraseEnabled: false,
           nonce: 2,
+          isIncorrectPassword: true,
+          selectedWalletPath: '/tmp/wallet',
         ),
       ],
       verify: (_) {
@@ -532,8 +589,13 @@ void main() {
           status: WalletUnlockStatus.switching,
           remainingAttempts: 1,
           nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
         ),
-        WalletUnlockState(remainingAttempts: 3, nonce: 2),
+        WalletUnlockState(
+          remainingAttempts: 3,
+          nonce: 2,
+          selectedWalletPath: '/tmp/second-wallet',
+        ),
       ],
       verify: (WalletUnlockBloc bloc) {
         expect(walletPath, '/tmp/second-wallet');
@@ -580,7 +642,13 @@ void main() {
       switchCompleter.complete();
       await expectLater(
         bloc.stream,
-        emitsThrough(const WalletUnlockState(remainingAttempts: 3, nonce: 2)),
+        emitsThrough(
+          const WalletUnlockState(
+            remainingAttempts: 3,
+            nonce: 2,
+            selectedWalletPath: '/tmp/wallet-b',
+          ),
+        ),
       );
 
       // Unlock submitted during the switch must be dropped rather than

@@ -766,9 +766,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     final BigInt weightZnn =
         balState.data?[kSelectedAddress]?.znn() ?? BigInt.zero;
     final String? weightUsd =
-        uiPrefs.showFiatValues &&
-            fiatService != null &&
-            weightZnn > BigInt.zero
+        uiPrefs.showFiatValues && fiatService != null && weightZnn > BigInt.zero
         ? fiatService.formatTokenUsd(
             tokenStandard: kZnnCoin.tokenStandard,
             rawAmount: weightZnn,
@@ -778,6 +776,9 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
           )
         : null;
 
+    final String formattedWeightZnn = uiPrefs.hideBalances
+        ? '••••'
+        : _formatRaw(weightZnn, kZnnCoin.decimals);
     final bool leadWithOwnedPillar =
         (pillarMode == FeatureDisplayMode.auto && ownedPillar != null) ||
         pillarMode == FeatureDisplayMode.on;
@@ -884,10 +885,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                     if (delInfo != null) ...<Widget>[
                       const SizedBox(width: 8),
                       Text(
-                        '· ${uiPrefs.hideBalances ? '••••' : _formatRaw(
-                              weightZnn,
-                              kZnnCoin.decimals,
-                            )} ${kZnnCoin.symbol} '
+                        '· $formattedWeightZnn ${kZnnCoin.symbol} '
                         '${context.l10n.weight.toLowerCase()}',
                         style: tokens.monoStyle(
                           fontSize: 12.5,
@@ -1194,6 +1192,10 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
           )
         : null;
 
+    final String formattedPillarWeight = _compactFormat.format(
+      double.tryParse(p.weight.addDecimals(kZnnCoin.decimals)) ?? 0,
+    );
+
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: SyriusCard(
@@ -1323,12 +1325,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                   SyriusKeyValueRow(
                     label: context.l10n.weight,
                     value: Text(
-                      '${_compactFormat.format(
-                        double.tryParse(
-                              p.weight.addDecimals(kZnnCoin.decimals),
-                            ) ??
-                            0,
-                      )} ${kZnnCoin.symbol}',
+                      '$formattedPillarWeight ${kZnnCoin.symbol}',
                       style: tokens.monoStyle(fontSize: 12.5),
                     ),
                   ),
@@ -1832,17 +1829,17 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
           InfiniteListStatus.failure when loaded.isEmpty => SyriusErrorWidget(
             state.error!,
           ),
-          InfiniteListStatus.failure || InfiniteListStatus.success =>
-            _buildPillarsTable(
-              context,
-              tokens,
-              uiPrefs,
-              pillars: loaded,
-              hasReachedMax: state.hasReachedMax,
-              hasLoadMoreError: state.status == InfiniteListStatus.failure,
-              delegatedName: delegatedName,
-              canDelegate: canDelegate,
-            ),
+          InfiniteListStatus.failure ||
+          InfiniteListStatus.success => _buildPillarsTable(
+            context,
+            tokens,
+            uiPrefs,
+            pillars: loaded,
+            hasReachedMax: state.hasReachedMax,
+            hasLoadMoreError: state.status == InfiniteListStatus.failure,
+            delegatedName: delegatedName,
+            canDelegate: canDelegate,
+          ),
         };
       },
     );
@@ -1858,18 +1855,30 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     required bool canDelegate,
     bool hasLoadMoreError = false,
   }) {
+    final int? totalCount = _pillarsBloc.totalCount;
+    final bool hasCompleteNetworkTotals = totalCount != null && totalCount > 0
+        ? pillars.length >= totalCount
+        : hasReachedMax;
+
     BigInt totalWeight = BigInt.zero;
     int totalProducedMomentums = 0;
-    for (final PillarInfo p in pillars) {
-      totalWeight += p.weight;
-      totalProducedMomentums += p.producedMomentums;
+    if (hasCompleteNetworkTotals) {
+      for (final PillarInfo p in pillars) {
+        totalWeight += p.weight;
+        totalProducedMomentums += p.producedMomentums;
+      }
     }
 
-    double aprFor(PillarInfo p) => estimatePillarDelegationApr(
-      pillar: p,
-      totalWeight: totalWeight,
-      totalProducedMomentums: totalProducedMomentums,
-    );
+    double? aprFor(PillarInfo p) {
+      if (!hasCompleteNetworkTotals) {
+        return null;
+      }
+      return estimatePillarDelegationApr(
+        pillar: p,
+        totalWeight: totalWeight,
+        totalProducedMomentums: totalProducedMomentums,
+      );
+    }
 
     final String query = _searchController.text.trim().toLowerCase();
     final List<PillarInfo> filtered = pillars
@@ -1887,9 +1896,12 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
           (PillarInfo a, PillarInfo b) => b.weight.compareTo(a.weight),
         );
       case _PillarSortField.apr:
-        filtered.sort(
-          (PillarInfo a, PillarInfo b) => aprFor(b).compareTo(aprFor(a)),
-        );
+        if (hasCompleteNetworkTotals) {
+          filtered.sort(
+            (PillarInfo a, PillarInfo b) =>
+                (aprFor(b) ?? 0).compareTo(aprFor(a) ?? 0),
+          );
+        }
       case _PillarSortField.uptime:
         filtered.sort((PillarInfo a, PillarInfo b) {
           final double ua = a.expectedMomentums > 0
@@ -1979,8 +1991,10 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
               final double uptime = p.expectedMomentums > 0
                   ? (p.producedMomentums / p.expectedMomentums) * 100
                   : 0;
-              final double apr = aprFor(p);
-              final String aprLabel = apr <= 0.05
+              final double? apr = aprFor(p);
+              final String aprLabel = apr == null
+                  ? '—'
+                  : apr <= 0.05
                   ? '0%'
                   : '${apr.toStringAsFixed(1)}%';
               final double weightVal =
@@ -2069,7 +2083,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                                 aprLabel,
                                 textAlign: TextAlign.right,
                                 style: tokens.monoStyle(
-                                  color: apr <= 0.05
+                                  color: apr == null || apr <= 0.05
                                       ? tokens.textMuted
                                       : tokens.textPrimary,
                                 ),
@@ -2120,12 +2134,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                       alignment: Alignment.topCenter,
                       child: isExpanded
                           ? Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                42,
-                                2,
-                                24,
-                                12,
-                              ),
+                              padding: const EdgeInsets.fromLTRB(42, 2, 24, 12),
                               child: Row(
                                 children: <Widget>[
                                   Expanded(
@@ -2275,14 +2284,14 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
           InfiniteListStatus.failure when loaded.isEmpty => SyriusErrorWidget(
             state.error!,
           ),
-          InfiniteListStatus.failure || InfiniteListStatus.success =>
-            _buildSentinelsTable(
-              context,
-              tokens,
-              loaded,
-              hasReachedMax: state.hasReachedMax,
-              hasLoadMoreError: state.status == InfiniteListStatus.failure,
-            ),
+          InfiniteListStatus.failure ||
+          InfiniteListStatus.success => _buildSentinelsTable(
+            context,
+            tokens,
+            loaded,
+            hasReachedMax: state.hasReachedMax,
+            hasLoadMoreError: state.status == InfiniteListStatus.failure,
+          ),
         };
       },
     );
@@ -2440,11 +2449,9 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
       return;
     }
     final BigInt availableQsr =
-        context
-            .read<MultipleBalanceBloc>()
-            .state
-            .data?[address]
-            ?.getBalance(kQsrCoin.tokenStandard) ??
+        context.read<MultipleBalanceBloc>().state.data?[address]?.getBalance(
+          kQsrCoin.tokenStandard,
+        ) ??
         BigInt.zero;
     final TextEditingController controller = TextEditingController();
 
@@ -2478,9 +2485,9 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                   label: ctx.l10n.deposit,
                   height: 36,
                   onPressed: valid
-                      ? () => Navigator.of(ctx).pop(
-                          text.extractDecimals(kQsrCoin.decimals),
-                        )
+                      ? () => Navigator.of(
+                          ctx,
+                        ).pop(text.extractDecimals(kQsrCoin.decimals))
                       : null,
                 ),
               ],
@@ -3129,10 +3136,9 @@ class _NodeRewardsChart extends StatelessWidget {
               ),
           ],
           lineBarDotSymbol: includeQsr ? '' : kZnnCoin.symbol,
-          titlesReferenceDate:
-              DateTime.fromMillisecondsSinceEpoch(genesisTimestamp * 1000).add(
-                Duration(days: ordered.last.epoch + 1),
-              ),
+          titlesReferenceDate: DateTime.fromMillisecondsSinceEpoch(
+            genesisTimestamp * 1000,
+          ).add(Duration(days: ordered.last.epoch + 1)),
         ),
       ),
     );

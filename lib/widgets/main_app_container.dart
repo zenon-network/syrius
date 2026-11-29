@@ -186,7 +186,7 @@ class _MainAppContainerState extends State<MainAppContainer>
   static final NumberFormat _momentumFormat = NumberFormat.decimalPattern();
 
   late StreamSubscription<WalletLockState> _lockBlockStreamSubscription;
-  late StreamSubscription<Uri> _incomingLinkSubscription;
+  StreamSubscription<Uri>? _incomingLinkSubscription;
   late LockBloc _lockBloc;
 
   Timer? _navigateToLockTimer;
@@ -243,11 +243,8 @@ class _MainAppContainerState extends State<MainAppContainer>
     if (sl.isRegistered<NotificationsBloc>() &&
         confirmed.momentumHeight != null &&
         context.mounted) {
-      final String heightStr = _momentumFormat.format(
-        confirmed.momentumHeight,
-      );
-      final String recipientLabel =
-          (confirmed.recipientLabel ?? '').isNotEmpty
+      final String heightStr = _momentumFormat.format(confirmed.momentumHeight);
+      final String recipientLabel = (confirmed.recipientLabel ?? '').isNotEmpty
           ? confirmed.recipientLabel!
           : (confirmed.recipientAddress != null &&
                     confirmed.recipientAddress!.isNotEmpty
@@ -420,9 +417,8 @@ class _MainAppContainerState extends State<MainAppContainer>
                     (SendTransactionState prev, SendTransactionState curr) =>
                         prev.status != curr.status ||
                         prev.data?.hash != curr.data?.hash,
-                listener:
-                    (BuildContext ctx, SendTransactionState sendState) =>
-                        _onRootSendStateChanged(ctx, uiPrefs, sendState),
+                listener: (BuildContext ctx, SendTransactionState sendState) =>
+                    _onRootSendStateChanged(ctx, uiPrefs, sendState),
                 child: CallbackShortcuts(
                   bindings: _buildKeyboardShortcuts(context, uiPrefs),
                   child: Focus(
@@ -819,7 +815,7 @@ class _MainAppContainerState extends State<MainAppContainer>
     _shellNavigation.dispose();
     _navigateToLockTimer?.cancel();
     unawaited(_lockBlockStreamSubscription.cancel());
-    unawaited(_incomingLinkSubscription.cancel());
+    unawaited(_incomingLinkSubscription?.cancel());
     _tabController?.dispose();
     super.dispose();
   }

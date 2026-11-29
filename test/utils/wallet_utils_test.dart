@@ -1261,5 +1261,106 @@ void main() {
         verifyNever(() => mockWs.initialize('wss://remote.node:35998'));
       },
     );
+
+    test(
+      'cleanupRemovedWalletData defers base-scoped swap DB and address '
+      'deletion when a remaining legacy wallet has null baseAddress',
+      () async {
+        final Directory hiveDir = Directory.systemTemp.createTempSync(
+          'wallet_utils_legacy_null_hive_',
+        );
+        final Directory walletDir = Directory.systemTemp.createTempSync(
+          'wallet_utils_legacy_null_wallets_',
+        );
+        final Directory cacheDir = Directory.systemTemp.createTempSync(
+          'wallet_utils_legacy_null_cache_',
+        );
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final List<String?> originalAddresses = List<String?>.from(
+          kDefaultAddressList,
+        );
+        final Map<String, String> originalLabels = Map<String, String>.from(
+          kAddressLabelMap,
+        );
+        final String? originalSelectedAddress = kSelectedAddress;
+
+        Hive.init(hiveDir.path);
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+
+        final HtlcSwapLocalStorageApi swapApi = HtlcSwapLocalStorageApi(
+          cacheDirectory: cacheDir,
+        );
+        final bool hadSwapApi = sl.isRegistered<HtlcSwapLocalStorageApi>();
+        final HtlcSwapLocalStorageApi? previousSwapApi = hadSwapApi
+            ? sl<HtlcSwapLocalStorageApi>()
+            : null;
+        if (hadSwapApi) {
+          sl.unregister<HtlcSwapLocalStorageApi>();
+        }
+        sl.registerSingleton<HtlcSwapLocalStorageApi>(swapApi);
+
+        addTearDown(() async {
+          await swapApi.close();
+          sl.unregister<HtlcSwapLocalStorageApi>();
+          if (hadSwapApi && previousSwapApi != null) {
+            sl.registerSingleton<HtlcSwapLocalStorageApi>(previousSwapApi);
+          }
+          await Hive.close();
+          sharedPrefsService = originalPrefs;
+          kDefaultAddressList = originalAddresses;
+          kAddressLabelMap = originalLabels;
+          kSelectedAddress = originalSelectedAddress;
+          for (final Directory dir in <Directory>[
+            hiveDir,
+            walletDir,
+            cacheDir,
+          ]) {
+            if (dir.existsSync()) {
+              dir.deleteSync(recursive: true);
+            }
+          }
+        });
+
+        const String addrA = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+        final String removedPath = p.join(walletDir.path, 'ModernWallet');
+        final String legacyPath = p.join(walletDir.path, 'LegacyWallet');
+        // Write a legacy wallet file with NO baseAddress in unencrypted
+        // metadata.
+        await WalletFile.write(
+          legacyPath,
+          'PassLegacy1!',
+          utf8.encode('legacy-seed'),
+          metadata: const <String, dynamic>{walletTypeKey: keyStoreWalletType},
+        );
+
+        final List<int> swapKey = Crypto.digest(utf8.encode('PassA123!'));
+        await swapApi.open(swapKey, walletId: addrA);
+        await swapApi.close();
+        final File swapDbFile = HtlcSwapLocalStorageApi.databaseFileForWallet(
+          addrA,
+          cacheDirectory: cacheDir,
+        );
+        expect(swapDbFile.existsSync(), isTrue);
+
+        kDefaultAddressList = <String?>[addrA];
+        kSelectedAddress = addrA;
+        kAddressLabelMap = <String, String>{addrA: 'Vault'};
+        await ZenonAddressUtils.snapshotActiveWalletAddresses();
+        await WalletUtils.saveFailedUnlockAttemptsForWallet(removedPath, 2);
+
+        await WalletUtils.cleanupRemovedWalletData(
+          removedPath,
+          baseAddress: addrA,
+          walletDirectory: walletDir,
+        );
+
+        // Legacy remaining wallet has unknown baseAddress -> swap DB &
+        // addresses MUST be preserved, while path-scoped failed attempts clear.
+        expect(swapDbFile.existsSync(), isTrue);
+        expect(prefs.get('wallet_addresses_$addrA'), isNotNull);
+        expect(WalletUtils.getFailedUnlockAttemptsForWallet(removedPath), 0);
+      },
+    );
   });
 }
