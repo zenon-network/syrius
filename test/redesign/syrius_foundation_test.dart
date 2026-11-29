@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -1516,6 +1517,133 @@ void main() {
           expect(linuxHide.shift, isFalse);
         } finally {
           debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+
+    testWidgets(
+      'SyriusNavigationRail renders collapsed hover tooltips strictly to the '
+      'right of rail icons in dark & light themes and dismisses on exit/expand',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        for (final ThemeData theme in <ThemeData>[
+          AppTheme.darkTheme,
+          AppTheme.lightTheme,
+        ]) {
+          bool isExpanded = false;
+          late StateSetter rebuildRail;
+
+          await tester.pumpWidget(
+            _wrapApp(
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  StatefulBuilder(
+                    builder: (BuildContext context, StateSetter setState) {
+                      rebuildRail = setState;
+                      return SyriusNavigationRail(
+                        activeTab: Tabs.dashboard,
+                        isExpanded: isExpanded,
+                        hasUnreadNotifications: true,
+                        isNotificationsOpen: false,
+                        onToggleExpanded: () =>
+                            setState(() => isExpanded = !isExpanded),
+                        onTabSelected: (_) {},
+                        onNotificationsPressed: () {},
+                        onLockPressed: () {},
+                      );
+                    },
+                  ),
+                  const Expanded(child: SizedBox.expand()),
+                ],
+              ),
+              theme: theme,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final TestGesture gesture = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await gesture.addPointer(location: const Offset(400, 400));
+          await tester.pump();
+          expect(find.byKey(const Key('rail_hover_tooltip')), findsNothing);
+
+          final Rect railRect = tester.getRect(
+            find.byType(SyriusNavigationRail),
+          );
+
+          // 1. Hover collapsed Home icon -> tooltip sits strictly to the right.
+          final Finder homeIcon = find.byIcon(Icons.home_rounded);
+          final Rect homeRect = tester.getRect(homeIcon);
+          await gesture.moveTo(homeRect.center);
+          await tester.pumpAndSettle();
+
+          final Finder tooltipFinder = find.byKey(
+            const Key('rail_hover_tooltip'),
+          );
+          expect(tooltipFinder, findsOneWidget);
+          expect(find.text('Home'), findsOneWidget);
+          final Rect homeTooltipRect = tester.getRect(tooltipFinder);
+          expect(homeTooltipRect.left, greaterThanOrEqualTo(homeRect.right));
+          expect(homeTooltipRect.left, greaterThanOrEqualTo(railRect.right));
+          expect(
+            (homeTooltipRect.center.dy - homeRect.center.dy).abs(),
+            lessThan(2.0),
+          );
+
+          // 2. Hover collapsed bottom Lock icon -> tooltip to the right.
+          final Finder lockIcon = find.byIcon(Icons.lock_outline_rounded);
+          final Rect lockRect = tester.getRect(lockIcon);
+          await gesture.moveTo(lockRect.center);
+          await tester.pumpAndSettle();
+
+          expect(tooltipFinder, findsOneWidget);
+          expect(find.text('Lock'), findsOneWidget);
+          final Rect lockTooltipRect = tester.getRect(tooltipFinder);
+          expect(lockTooltipRect.left, greaterThanOrEqualTo(lockRect.right));
+          expect(lockTooltipRect.left, greaterThanOrEqualTo(railRect.right));
+
+          // 3. Hover collapsed expand button -> 'Labels' tooltip to the right.
+          final Finder expandIcon = find.byIcon(Icons.chevron_right);
+          final Rect expandRect = tester.getRect(expandIcon);
+          await gesture.moveTo(expandRect.center);
+          await tester.pumpAndSettle();
+
+          expect(tooltipFinder, findsOneWidget);
+          expect(find.text('Labels'), findsOneWidget);
+          final Rect expandTooltipRect = tester.getRect(tooltipFinder);
+          expect(
+            expandTooltipRect.left,
+            greaterThanOrEqualTo(expandRect.right),
+          );
+          expect(expandTooltipRect.left, greaterThanOrEqualTo(railRect.right));
+
+          // 4. Expanding the rail while hovered immediately dismisses tooltip.
+          rebuildRail(() => isExpanded = true);
+          await tester.pumpAndSettle();
+          expect(tooltipFinder, findsNothing);
+
+          // 5. Hovering an item while expanded never shows a hover tooltip.
+          await gesture.moveTo(tester.getRect(homeIcon).center);
+          await tester.pumpAndSettle();
+          expect(tooltipFinder, findsNothing);
+
+          // 6. Collapse back, hover, then exit -> dismisses cleanly.
+          await gesture.moveTo(const Offset(400, 400));
+          rebuildRail(() => isExpanded = false);
+          await tester.pumpAndSettle();
+          await gesture.moveTo(tester.getRect(homeIcon).center);
+          await tester.pumpAndSettle();
+          expect(tooltipFinder, findsOneWidget);
+          await gesture.moveTo(const Offset(400, 400));
+          await tester.pumpAndSettle();
+          expect(tooltipFinder, findsNothing);
+
+          await gesture.removePointer();
         }
       },
     );

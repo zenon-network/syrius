@@ -362,7 +362,9 @@ class NodeUtils {
     // so they can't be found in the cache
     final String? currentNode = kCurrentNode;
     if (currentNode != null &&
+        currentNode.isNotEmpty &&
         !kDefaultNodes.contains(currentNode) &&
+        !kDefaultCommunityNodes.contains(currentNode) &&
         !kDbNodes.contains(currentNode)) {
       kDefaultNodes.add(currentNode);
     }

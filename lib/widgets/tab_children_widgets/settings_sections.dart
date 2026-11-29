@@ -1567,9 +1567,9 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     final String displayTitle = node == kEmbeddedNode
         ? context.l10n.embeddedNode
         : node;
-    final String subtitleUrl = node == kEmbeddedNode
+    final String? subtitleUrl = node == kEmbeddedNode
         ? kLocalhostDefaultNodeUrl
-        : node;
+        : null;
     final bool canTapConnect = !isConnected && !nodeState.isConfirmingNode;
 
     return InkWell(
@@ -1593,21 +1593,24 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                       color: tokens.textPrimary,
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitleUrl,
-                    overflow: TextOverflow.ellipsis,
-                    style: tokens.monoStyle(
-                      fontSize: 11.5,
-                      color: tokens.textMuted,
+                  if (subtitleUrl != null &&
+                      subtitleUrl != displayTitle) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleUrl,
+                      overflow: TextOverflow.ellipsis,
+                      style: tokens.monoStyle(
+                        fontSize: 11.5,
+                        color: tokens.textMuted,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
             const SizedBox(width: 12),
-            SizedBox(
-              width: 78,
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 78),
               child: Text(
                 reportedChainId != null
                     ? context.l10n.chainNumber(reportedChainId)
@@ -1619,8 +1622,8 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
               ),
             ),
             const SizedBox(width: 12),
-            SizedBox(
-              width: 112,
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 112),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: isConnected

@@ -927,5 +927,40 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'Node settings shows a single Embedded node row by default without a '
+      'duplicate ws://127.0.0.1:35998 row and avoids duplicating URL text on '
+      'remote/custom node rows',
+      (WidgetTester tester) async {
+        final List<String> savedDefaultNodes = List<String>.of(kDefaultNodes);
+        final List<String> savedCommunityNodes = List<String>.of(
+          kDefaultCommunityNodes,
+        );
+        final List<String> savedDbNodes = List<String>.of(kDbNodes);
+        addTearDown(() {
+          kDefaultNodes = savedDefaultNodes;
+          kDefaultCommunityNodes = savedCommunityNodes;
+          kDbNodes = savedDbNodes;
+        });
+
+        const String remoteNode = 'wss://node.zenonhub.io:35998';
+        kDefaultNodes = <String>[kEmbeddedNode];
+        kDefaultCommunityNodes = <String>[remoteNode];
+        kDbNodes = <String>[];
+        kCurrentNode = kEmbeddedNode;
+
+        await pumpSettings(tester, viewportSize: const Size(1280, 900));
+
+        await tester.tap(find.text('Node'));
+        await tester.pumpAndSettle();
+
+        // Only ONE Embedded node row with ws://127.0.0.1:35998 (no duplicate).
+        expect(find.text(kLocalhostDefaultNodeUrl), findsOneWidget);
+        // Remote URL node renders its URL once (not repeated as subtitle).
+        expect(find.text(remoteNode), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

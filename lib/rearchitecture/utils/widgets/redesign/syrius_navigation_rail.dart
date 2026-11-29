@@ -185,20 +185,26 @@ class _RailExpandButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final String label = isExpanded ? context.l10n.icons : context.l10n.labels;
     return Align(
       alignment: Alignment.centerLeft,
-      child: Tooltip(
-        message: isExpanded ? context.l10n.icons : context.l10n.labels,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: SizedBox(
-            width: 40,
-            height: 32,
-            child: Icon(
-              isExpanded ? Icons.chevron_left : Icons.chevron_right,
-              size: 18,
-              color: tokens.textMuted,
+      child: Semantics(
+        label: label,
+        button: true,
+        child: _RailHoverTooltip(
+          enabled: !isExpanded,
+          label: label,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(8),
+            child: SizedBox(
+              width: 40,
+              height: 32,
+              child: Icon(
+                isExpanded ? Icons.chevron_left : Icons.chevron_right,
+                size: 18,
+                color: tokens.textMuted,
+              ),
             ),
           ),
         ),
@@ -282,10 +288,15 @@ class _RailItemState extends State<_RailItem> {
       ),
     );
 
-    final Widget item = MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
+    return _RailHoverTooltip(
+      enabled: !widget.expanded,
+      label: widget.label,
+      shortcutHint: widget.shortcutHint,
+      onHoverChanged: (bool hovered) {
+        if (_hovered != hovered) {
+          setState(() => _hovered = hovered);
+        }
+      },
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
@@ -298,93 +309,219 @@ class _RailItemState extends State<_RailItem> {
             borderRadius: BorderRadius.circular(8),
           ),
           child: ClipRect(
-            child: Row(
-              children: <Widget>[
-                iconWidget,
-                if (widget.expanded) ...<Widget>[
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 150),
-                      opacity: widget.expanded ? 1 : 0,
-                      child: Text(
-                        widget.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: widget.selected
-                              ? FontWeight.w500
-                              : FontWeight.w400,
-                          color: widget.selected
-                              ? tokens.textPrimary
-                              : _hovered
-                              ? tokens.textPrimary
-                              : tokens.textSecondary,
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                final bool showLabel =
+                    widget.expanded && constraints.maxWidth >= 44;
+                return Row(
+                  children: <Widget>[
+                    iconWidget,
+                    if (showLabel) ...<Widget>[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: AnimatedOpacity(
+                          duration: const Duration(milliseconds: 150),
+                          opacity: showLabel ? 1 : 0,
+                          child: Text(
+                            widget.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: widget.selected
+                                  ? FontWeight.w500
+                                  : FontWeight.w400,
+                              color: widget.selected
+                                  ? tokens.textPrimary
+                                  : _hovered
+                                  ? tokens.textPrimary
+                                  : tokens.textSecondary,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                ],
-              ],
+                    ],
+                  ],
+                );
+              },
             ),
           ),
         ),
       ),
     );
+  }
+}
 
-    if (widget.expanded) {
-      return item;
+class _RailHoverTooltip extends StatefulWidget {
+  const _RailHoverTooltip({
+    required this.enabled,
+    required this.label,
+    required this.child,
+    this.shortcutHint,
+    this.onHoverChanged,
+  });
+
+  final bool enabled;
+  final String label;
+  final String? shortcutHint;
+  final ValueChanged<bool>? onHoverChanged;
+  final Widget child;
+
+  @override
+  State<_RailHoverTooltip> createState() => _RailHoverTooltipState();
+}
+
+class _RailHoverTooltipState extends State<_RailHoverTooltip> {
+  final LayerLink _layerLink = LayerLink();
+  final OverlayPortalController _overlayController = OverlayPortalController();
+  bool _hovered = false;
+
+  void _showTooltip() {
+    if (!widget.enabled || !mounted) {
+      return;
     }
+    if (!_overlayController.isShowing) {
+      _overlayController.show();
+    }
+  }
 
-    return Tooltip(
-      waitDuration: const Duration(milliseconds: 280),
-      preferBelow: false,
-      verticalOffset: 0,
+  void _hideTooltip() {
+    if (_overlayController.isShowing) {
+      _overlayController.hide();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _RailHoverTooltip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled && _overlayController.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !widget.enabled && _overlayController.isShowing) {
+          _overlayController.hide();
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isDark = context.isDarkMode;
+
+    return OverlayPortal(
+      controller: _overlayController,
+      overlayChildBuilder: (_) {
+        if (!widget.enabled || !_hovered) {
+          return const SizedBox.shrink();
+        }
+        return Positioned(
+          top: 0,
+          left: 0,
+          child: CompositedTransformFollower(
+            link: _layerLink,
+            showWhenUnlinked: false,
+            targetAnchor: Alignment.centerRight,
+            followerAnchor: Alignment.centerLeft,
+            offset: const Offset(10, 0),
+            child: IgnorePointer(
+              child: Material(
+                type: MaterialType.transparency,
+                child: _RailTooltipBubble(
+                  tokens: tokens,
+                  isDark: isDark,
+                  label: widget.label,
+                  shortcutHint: widget.shortcutHint,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      child: CompositedTransformTarget(
+        link: _layerLink,
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _hideTooltip(),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) {
+              if (!_hovered) {
+                setState(() => _hovered = true);
+                widget.onHoverChanged?.call(true);
+              }
+              _showTooltip();
+            },
+            onExit: (_) {
+              if (_hovered) {
+                setState(() => _hovered = false);
+                widget.onHoverChanged?.call(false);
+              }
+              _hideTooltip();
+            },
+            child: widget.child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RailTooltipBubble extends StatelessWidget {
+  const _RailTooltipBubble({
+    required this.tokens,
+    required this.isDark,
+    required this.label,
+    this.shortcutHint,
+  });
+
+  final SyriusThemeTokens tokens;
+  final bool isDark;
+  final String label;
+  final String? shortcutHint;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('rail_hover_tooltip'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: tokens.surfaceLevel3,
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: tokens.border),
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black.withValues(
-              alpha: context.isDarkMode ? 0.35 : 0.14,
-            ),
+            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.14),
             blurRadius: 18,
             offset: const Offset(0, 6),
           ),
         ],
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      richMessage: WidgetSpan(
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(
-              widget.label,
-              style: TextStyle(fontSize: 12.5, color: tokens.textPrimary),
-            ),
-            if (widget.shortcutHint != null) ...<Widget>[
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(4),
-                  border: Border.all(color: tokens.border),
-                ),
-                child: Text(
-                  widget.shortcutHint!,
-                  style: tokens.monoStyle(
-                    fontSize: 11,
-                    color: tokens.textSecondary,
-                  ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            label,
+            style: TextStyle(fontSize: 12.5, color: tokens.textPrimary),
+          ),
+          if (shortcutHint != null) ...<Widget>[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: tokens.border),
+              ),
+              child: Text(
+                shortcutHint!,
+                style: tokens.monoStyle(
+                  fontSize: 11,
+                  color: tokens.textSecondary,
                 ),
               ),
-            ],
+            ),
           ],
-        ),
+        ],
       ),
-      child: item,
     );
   }
 }
