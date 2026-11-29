@@ -502,6 +502,12 @@ abstract class AppLocalizations {
   /// **'Auto: shown when the selected address owns one'**
   String get autoShownWhenSelectedAddressOwnsOne;
 
+  /// No description provided for @automaticUpdateChecks.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic update checks'**
+  String get automaticUpdateChecks;
+
   /// No description provided for @automaticallyReceiveTransactions.
   ///
   /// In en, this message translates to:
@@ -801,6 +807,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Successfully changed client chain identifier from {oldChainId} to {newChainId}'**
   String changedClientChainIdentifierFromTo(int oldChainId, int newChainId);
+
+  /// No description provided for @checkGithubReleasesPeriodically.
+  ///
+  /// In en, this message translates to:
+  /// **'Check GitHub releases periodically for Syrius and embedded node updates.'**
+  String get checkGithubReleasesPeriodically;
 
   /// No description provided for @checkPillarStatus.
   ///
@@ -1185,6 +1197,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Copy image'**
   String get copyImage;
+
+  /// No description provided for @copyPaymentLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy payment link'**
+  String get copyPaymentLink;
 
   /// No description provided for @copyPaymentRequest.
   ///
@@ -2560,6 +2578,12 @@ abstract class AppLocalizations {
   /// **'Error: {message}'**
   String errorWithMessage(String message);
 
+  /// No description provided for @estimate.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimate'**
+  String get estimate;
+
   /// No description provided for @exchangeRate.
   ///
   /// In en, this message translates to:
@@ -2937,6 +2961,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'How it works'**
   String get howItWorks;
+
+  /// No description provided for @htlcFundingLocksOnlySentAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'Funding only locks your sent amount in an HTLC. It does not enforce what the counterparty deposits — verify their HTLC before completing the swap.'**
+  String get htlcFundingLocksOnlySentAmount;
 
   /// No description provided for @huge.
   ///
@@ -4003,7 +4033,7 @@ abstract class AppLocalizations {
   /// No description provided for @nodeDataAndNotificationsLabelsStay.
   ///
   /// In en, this message translates to:
-  /// **'Node data and notifications. Labels, contacts and favorites stay.'**
+  /// **'Node data and notifications. Labels, contacts, favorites, and paired apps stay.'**
   String get nodeDataAndNotificationsLabelsStay;
 
   /// No description provided for @nodeHasDifferentChainIdentifier.
@@ -4766,6 +4796,12 @@ abstract class AppLocalizations {
   /// **'Pillars: {number}'**
   String pillarsWithNumber(Object number);
 
+  /// No description provided for @plannedRate.
+  ///
+  /// In en, this message translates to:
+  /// **'Planned rate'**
+  String get plannedRate;
+
   /// No description provided for @plasma.
   ///
   /// In en, this message translates to:
@@ -5009,6 +5045,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Rate'**
   String get rate;
+
+  /// No description provided for @ratePlannerNotLockedInHtlc.
+  ///
+  /// In en, this message translates to:
+  /// **'Rate planner only — not locked in your HTLC deposit.'**
+  String get ratePlannerNotLockedInHtlc;
 
   /// No description provided for @reachable.
   ///
@@ -6927,6 +6969,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unencrypted connection'**
   String get unencryptedConnection;
+
+  /// No description provided for @unknownAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown address'**
+  String get unknownAddress;
 
   /// No description provided for @unlock.
   ///

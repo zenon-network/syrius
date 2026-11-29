@@ -254,6 +254,21 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     return false;
   }
 
+  static String? _knownZapSenderLabel(
+    AppUiPreferencesNotifier? uiPrefs,
+    String senderAddress,
+  ) {
+    final String? contact = uiPrefs?.contactLabelFor(senderAddress);
+    if (contact != null && contact.trim().isNotEmpty) {
+      return contact;
+    }
+    if (kDefaultAddressList.contains(senderAddress)) {
+      return kAddressLabelMap[senderAddress] ??
+          ZenonAddressUtils.getLabel(senderAddress);
+    }
+    return null;
+  }
+
   void _checkForUnseenZapArrival(
     BuildContext context,
     AppUiPreferencesNotifier uiPrefs,
@@ -331,6 +346,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     AccountBlock? primaryZap;
     AccountBlock? primaryInfo;
     ZapDecodeResult? primaryDecoded;
+    final List<String> suppressedUnknownHashes = <String>[];
     for (final AccountBlock block in blocks) {
       final bool isReceive = BlockUtils.isReceiveBlock(block.blockType);
       if (!isReceive) {
@@ -357,11 +373,25 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         allowLegacyUtf8: false,
       );
       if (decoded != null && decoded.hasMagicPrefix) {
+        // Only auto-open the Zap arrival modal for saved contacts or own
+        // wallet addresses; unknown senders stay quietly in Activity (still
+        // clickable via the row's Message button).
+        if (_knownZapSenderLabel(uiPrefs, info.address.toString()) == null) {
+          _sessionCelebratedZapHashes.add(hashStr);
+          suppressedUnknownHashes.add(hashStr);
+          continue;
+        }
         primaryZap = block;
         primaryInfo = info;
         primaryDecoded = decoded;
         break;
       }
+    }
+
+    if (suppressedUnknownHashes.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(uiPrefs.markZapHashesSeen(selected, suppressedUnknownHashes));
+      });
     }
 
     if (primaryZap == null || primaryInfo == null || primaryDecoded == null) {
@@ -628,13 +658,12 @@ class _DashboardTabChildState extends State<DashboardTabChild>
           final double? totalUsd = uiPrefs.showFiatValues
               ? fiatService?.totalDualCoinUsd(znnRaw: znnRaw, qsrRaw: qsrRaw)
               : null;
-          final String? totalUsdText = !uiPrefs.showFiatValues
+          final String? totalUsdText =
+              !uiPrefs.showFiatValues || totalUsd == null
               ? null
               : uiPrefs.hideBalances
               ? '≈ ••••'
-              : totalUsd != null
-              ? FiatPriceService.formatUsd(totalUsd, approximate: true)
-              : null;
+              : FiatPriceService.formatUsd(totalUsd, approximate: true);
 
           return Row(
             children: <Widget>[
@@ -1829,6 +1858,9 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     }
     _zapModalOpen = true;
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final AppUiPreferencesNotifier? uiPrefs =
+        _tryReadProvider<AppUiPreferencesNotifier>(context);
+    final String? senderLabel = _knownZapSenderLabel(uiPrefs, fromAddress);
     try {
       await showSyriusBlurredDialog<void>(
         context: context,
@@ -1862,12 +1894,36 @@ class _DashboardTabChildState extends State<DashboardTabChild>
               children: <Widget>[
                 SyriusKeyValueRow(
                   label: context.l10n.from,
-                  value: Text(
-                    fromAddress,
-                    style: tokens.monoStyle(
-                      fontSize: 12.5,
-                      color: tokens.textPrimary,
-                    ),
+                  value: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      if (senderLabel != null)
+                        Text(
+                          senderLabel,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: SyriusStatusBadge(
+                            label: context.l10n.unknownAddress,
+                            tone: SyriusBadgeTone.warning,
+                          ),
+                        ),
+                      SelectableText(
+                        fromAddress,
+                        style: tokens.monoStyle(
+                          fontSize: 12.5,
+                          color: senderLabel != null
+                              ? tokens.textSecondary
+                              : tokens.textPrimary,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 SyriusKeyValueRow(

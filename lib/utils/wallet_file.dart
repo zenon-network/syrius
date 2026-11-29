@@ -130,7 +130,8 @@ abstract class WalletFile {
   );
 
   static final RegExp _windowsReservedDeviceName = RegExp(
-    r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$',
+    '^(CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|'
+    'LPT[1-9\u00B9\u00B2\u00B3])\$',
     caseSensitive: false,
   );
 
@@ -140,8 +141,8 @@ abstract class WalletFile {
   /// or syntactically safe; returns
   /// [WalletNameValidationError.invalidCharacters] for `.`, `..`, leading-dot
   /// hidden names, names containing `.tmp.`, trailing dots, Windows reserved
-  /// device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`),
-  /// or OS-disallowed filename characters.
+  /// device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `COM¹`–`COM³`,
+  /// `LPT1`–`LPT9`, `LPT¹`–`LPT³`), or OS-disallowed filename characters.
   static WalletNameValidationError? validateWalletNameSyntax(String name) {
     final String trimmed = name.trim();
     if (trimmed.isEmpty) {

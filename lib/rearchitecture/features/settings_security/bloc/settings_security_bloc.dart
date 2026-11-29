@@ -114,11 +114,50 @@ class SettingsSecurityBloc
     Emitter<SettingsSecurityState> emit,
   ) async {
     final int minutesToSave = state.autoLockMinutes;
-    emit(state.copyWith(isConfirmingAutoLock: true));
+    final bool enabledToSave = minutesToSave > 0;
+    dynamic storedMinutes;
+    dynamic storedEnabled;
     try {
-      await _prefs.put(kAutoLockWalletMinutesKey, minutesToSave);
-      kAutoLockWalletMinutes = minutesToSave;
-      _committedAutoLockMinutes = minutesToSave;
+      storedMinutes = _prefs.get(kAutoLockWalletMinutesKey);
+      storedEnabled = _prefs.get(kAutoLockEnabledKey);
+    } on Object catch (_) {}
+    final int previousLegacyMinutes = storedMinutes is int && storedMinutes > 0
+        ? storedMinutes
+        : ((kAutoLockWalletMinutes != null && kAutoLockWalletMinutes! > 0)
+              ? kAutoLockWalletMinutes!
+              : (_committedAutoLockMinutes > 0
+                    ? _committedAutoLockMinutes
+                    : kAutoLockWalletDefaultIntervalMinutes));
+    final bool hasStoredEnabled = storedEnabled is bool;
+    final bool previousEnabled = hasStoredEnabled
+        ? storedEnabled
+        : (kAutoLockWalletMinutes == null || kAutoLockWalletMinutes! > 0);
+    // Never persist 0 to the legacy numeric interval key so older releases
+    // (which pass kAutoLockWalletMinutes directly to Timer.periodic) cannot
+    // spin-lock on Duration.zero after a downgrade.
+    final int legacyMinutes = enabledToSave
+        ? minutesToSave
+        : previousLegacyMinutes;
+    final bool needsMinutesWrite =
+        enabledToSave ||
+        storedMinutes is! int ||
+        storedMinutes != legacyMinutes;
+    final bool needsEnabledWrite =
+        !hasStoredEnabled || previousEnabled != enabledToSave;
+
+    emit(state.copyWith(isConfirmingAutoLock: true));
+    bool minutesWritten = false;
+    try {
+      if (needsMinutesWrite) {
+        await _prefs.put(kAutoLockWalletMinutesKey, legacyMinutes);
+        minutesWritten = true;
+      }
+      if (needsEnabledWrite) {
+        await _prefs.put(kAutoLockEnabledKey, enabledToSave);
+      }
+      final int effectiveMinutes = enabledToSave ? minutesToSave : 0;
+      kAutoLockWalletMinutes = effectiveMinutes;
+      _committedAutoLockMinutes = effectiveMinutes;
       emit(
         state.copyWith(
           isConfirmingAutoLock: false,
@@ -127,6 +166,19 @@ class SettingsSecurityBloc
       );
     } on Object catch (error, stackTrace) {
       addError(error, stackTrace);
+      if (minutesWritten && legacyMinutes != previousLegacyMinutes) {
+        try {
+          await _prefs.put(kAutoLockWalletMinutesKey, previousLegacyMinutes);
+        } on Object catch (rollbackError, rollbackStackTrace) {
+          addError(rollbackError, rollbackStackTrace);
+          final bool persistedEnabled = hasStoredEnabled
+              ? storedEnabled
+              : (legacyMinutes > 0);
+          final int fallbackEffective = persistedEnabled ? legacyMinutes : 0;
+          kAutoLockWalletMinutes = fallbackEffective;
+          _committedAutoLockMinutes = fallbackEffective;
+        }
+      }
       emit(
         state.copyWith(
           autoLockMinutes: _committedAutoLockMinutes,

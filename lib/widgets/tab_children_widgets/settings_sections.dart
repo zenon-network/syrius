@@ -159,12 +159,10 @@ class _SettingsRow extends StatelessWidget {
     required this.title,
     required this.trailing,
     this.subtitle,
-    this.subtitleWidget,
   });
 
   final String title;
   final String? subtitle;
-  final Widget? subtitleWidget;
   final Widget trailing;
 
   @override
@@ -186,10 +184,7 @@ class _SettingsRow extends StatelessWidget {
                     color: tokens.textPrimary,
                   ),
                 ),
-                if (subtitleWidget != null) ...<Widget>[
-                  const SizedBox(height: 3),
-                  subtitleWidget!,
-                ] else if (subtitle != null) ...<Widget>[
+                if (subtitle != null) ...<Widget>[
                   const SizedBox(height: 3),
                   Text(
                     subtitle!,
@@ -912,7 +907,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
       }
       final ReleaseUpdateService? releaseUpdates =
           Provider.of<ReleaseUpdateService?>(context, listen: false);
-      if (releaseUpdates != null) {
+      if (prefs.autoCheckUpdates && releaseUpdates != null) {
         unawaited(releaseUpdates.checkNow());
       }
     });
@@ -3715,44 +3710,9 @@ class _AppsSettingsPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final AppUiPreferencesNotifier uiPrefs = context
-        .watch<AppUiPreferencesNotifier>();
-
-    final Widget webAppsCard = SyriusCard(
-      padding: EdgeInsets.zero,
-      child: _SettingsRow(
-        title: context.l10n.webApps,
-        subtitleWidget: Text.rich(
-          TextSpan(
-            style: TextStyle(fontSize: 12, color: tokens.textMuted),
-            children: <InlineSpan>[
-              TextSpan(text: '${context.l10n.pagesOnThisComputerMayConnect} '),
-              TextSpan(
-                text: '127.0.0.1:35996',
-                style: tokens.monoStyle(
-                  fontSize: 11.5,
-                  color: tokens.textMuted,
-                ),
-              ),
-            ],
-          ),
-        ),
-        trailing: Switch(
-          value: uiPrefs.webAppsEnabled,
-          onChanged: (bool v) => uiPrefs.webAppsEnabled = v,
-        ),
-      ),
-    );
 
     if (!hasWeb3) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          webAppsCard,
-          const SizedBox(height: 14),
-          SyriusCard(child: SyriusEmptyState(message: context.l10n.noneYet)),
-        ],
-      );
+      return SyriusCard(child: SyriusEmptyState(message: context.l10n.noneYet));
     }
 
     return MultiBlocListener(
@@ -3818,8 +3778,6 @@ class _AppsSettingsPane extends StatelessWidget {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  webAppsCard,
-                  const SizedBox(height: 14),
                   _buildConnectedCard(context, tokens, sState),
                   const SizedBox(height: 14),
                   _SettingsCollapsibleCard(
@@ -4145,9 +4103,11 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
       if (!mounted) {
         return;
       }
+      final AppUiPreferencesNotifier prefs = context
+          .read<AppUiPreferencesNotifier>();
       final ReleaseUpdateService? releaseUpdates =
           Provider.of<ReleaseUpdateService?>(context, listen: false);
-      if (releaseUpdates != null) {
+      if (prefs.autoCheckUpdates && releaseUpdates != null) {
         unawaited(releaseUpdates.checkNow());
       }
     });
@@ -4227,6 +4187,8 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final AppUiPreferencesNotifier uiPrefs = context
+        .watch<AppUiPreferencesNotifier>();
     final ReleaseUpdateService? releaseUpdates =
         Provider.of<ReleaseUpdateService?>(context);
     final List<MapEntry<String, String>> communityLinks =
@@ -4293,6 +4255,26 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
           shortCommit: shortCommit,
           releaseUpdates: releaseUpdates,
         );
+        final Widget autoUpdatesCard = SyriusCard(
+          padding: EdgeInsets.zero,
+          child: _SettingsRow(
+            title: context.l10n.automaticUpdateChecks,
+            subtitle: context.l10n.checkGithubReleasesPeriodically,
+            trailing: Switch(
+              value: uiPrefs.autoCheckUpdates,
+              onChanged: (bool enabled) {
+                unawaited(uiPrefs.setAutoCheckUpdates(enabled));
+                if (releaseUpdates != null) {
+                  if (enabled) {
+                    releaseUpdates.startPeriodicChecks();
+                  } else {
+                    releaseUpdates.stopPeriodicChecks();
+                  }
+                }
+              },
+            ),
+          ),
+        );
         final Widget linksCard = _buildLinksCard(
           context,
           tokens,
@@ -4305,6 +4287,8 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               summaryCard,
+              const SizedBox(height: 12),
+              autoUpdatesCard,
               const SizedBox(height: 12),
               linksCard,
               const SizedBox(height: 12),
@@ -4321,6 +4305,8 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               summaryCard,
+              const SizedBox(height: 12),
+              autoUpdatesCard,
               const SizedBox(height: 12),
               linksCard,
               const SizedBox(height: 12),

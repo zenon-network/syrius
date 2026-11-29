@@ -13,11 +13,7 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 @immutable
 class FiatPriceSnapshot {
   /// Creates a [FiatPriceSnapshot].
-  const FiatPriceSnapshot({
-    required this.updatedAt,
-    this.znnUsd,
-    this.qsrUsd,
-  });
+  const FiatPriceSnapshot({required this.updatedAt, this.znnUsd, this.qsrUsd});
 
   /// Latest ZNN spot price in USD, or `null` if unavailable.
   final double? znnUsd;
@@ -210,11 +206,16 @@ class FiatPriceService extends ChangeNotifier {
   }
 
   /// Computes the combined USD total for [znnRaw] and [qsrRaw], returning
-  /// `null` if neither coin's price is available.
-  double? totalDualCoinUsd({
-    required BigInt znnRaw,
-    required BigInt qsrRaw,
-  }) {
+  /// `null` if either held coin lacks a verified spot price (e.g. nonzero QSR
+  /// when `qsrUsd == null`) so QSR-heavy wallets never show a misleadingly low
+  /// ZNN-only total.
+  double? totalDualCoinUsd({required BigInt znnRaw, required BigInt qsrRaw}) {
+    if (znnRaw > BigInt.zero && znnUsd == null) {
+      return null;
+    }
+    if (qsrRaw > BigInt.zero && qsrUsd == null) {
+      return null;
+    }
     final double? znnVal = usdValueForToken(
       tokenStandard: kZnnCoin.tokenStandard,
       rawAmount: znnRaw,
@@ -334,10 +335,7 @@ class FiatPriceService extends ChangeNotifier {
       if (znn == null) {
         return null;
       }
-      return FiatPriceSnapshot(
-        znnUsd: znn,
-        updatedAt: DateTime.now(),
-      );
+      return FiatPriceSnapshot(znnUsd: znn, updatedAt: DateTime.now());
     } finally {
       client.close(force: true);
     }

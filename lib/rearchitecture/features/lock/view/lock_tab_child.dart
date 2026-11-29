@@ -26,6 +26,7 @@ class LockTabChild extends StatelessWidget {
     this._discoverWallets,
     this._splashCompositionFuture,
     this._releaseUpdateService,
+    this._uiPreferences,
     super.key,
   });
 
@@ -35,6 +36,7 @@ class LockTabChild extends StatelessWidget {
   final Future<List<WalletFileMetadata>> Function()? _discoverWallets;
   final Future<LottieComposition>? _splashCompositionFuture;
   final ReleaseUpdateService? _releaseUpdateService;
+  final AppUiPreferencesNotifier? _uiPreferences;
 
   @override
   Widget build(BuildContext context) {
@@ -42,6 +44,7 @@ class LockTabChild extends StatelessWidget {
       discoverWallets: _discoverWallets ?? WalletUtils.discoverWallets,
       splashCompositionFuture: _splashCompositionFuture,
       releaseUpdateService: _releaseUpdateService,
+      uiPreferences: _uiPreferences,
     );
     final WalletUnlockBloc? injectedBloc = _unlockBloc;
     if (injectedBloc != null) {
@@ -66,11 +69,13 @@ class _View extends StatefulWidget {
     required this._discoverWallets,
     this._splashCompositionFuture,
     this._releaseUpdateService,
+    this._uiPreferences,
   });
 
   final Future<List<WalletFileMetadata>> Function() _discoverWallets;
   final Future<LottieComposition>? _splashCompositionFuture;
   final ReleaseUpdateService? _releaseUpdateService;
+  final AppUiPreferencesNotifier? _uiPreferences;
 
   @override
   State<_View> createState() => _ViewState();
@@ -100,6 +105,22 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
         widget._splashCompositionFuture ??
         AssetLottie('assets/lottie/ic_anim_splash.json').load();
     unawaited(_loadWallets());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      final AppUiPreferencesNotifier? uiPrefs =
+          widget._uiPreferences ?? _maybeReadUiPreferences(context);
+      if (uiPrefs?.autoCheckUpdates != true) {
+        return;
+      }
+      final ReleaseUpdateService? updateService =
+          widget._releaseUpdateService ??
+          _maybeReadReleaseUpdateService(context);
+      if (updateService != null) {
+        unawaited(updateService.checkNow());
+      }
+    });
   }
 
   Future<void> _loadWallets() async {
@@ -845,6 +866,16 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     } on ProviderNotFoundException {
       return sl.isRegistered<ReleaseUpdateService>()
           ? sl<ReleaseUpdateService>()
+          : null;
+    }
+  }
+
+  AppUiPreferencesNotifier? _maybeReadUiPreferences(BuildContext context) {
+    try {
+      return Provider.of<AppUiPreferencesNotifier>(context, listen: false);
+    } on ProviderNotFoundException {
+      return sl.isRegistered<AppUiPreferencesNotifier>()
+          ? sl<AppUiPreferencesNotifier>()
           : null;
     }
   }

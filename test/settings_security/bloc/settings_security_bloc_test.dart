@@ -543,6 +543,58 @@ void main() {
     );
 
     blocTest<SettingsSecurityBloc, SettingsSecurityState>(
+      'persists auto-lock On close via separate enabled flag while keeping a '
+      'positive legacy interval for downgrade safety',
+      setUp: () {
+        kAutoLockWalletMinutes = 25;
+      },
+      build: buildBloc,
+      act: (SettingsSecurityBloc bloc) {
+        bloc
+          ..add(const SettingsSecurityAutoLockChanged(minutes: 0))
+          ..add(
+            const SettingsSecurityAutoLockConfirmed(
+              errorTitle: 'Auto-lock error',
+            ),
+          );
+      },
+      verify: (_) {
+        verify(() => prefs.put(kAutoLockEnabledKey, false)).called(1);
+        verify(() => prefs.put(kAutoLockWalletMinutesKey, 25)).called(1);
+        verifyNever(() => prefs.put(kAutoLockWalletMinutesKey, 0));
+        expect(kAutoLockWalletMinutes, 0);
+      },
+    );
+
+    blocTest<SettingsSecurityBloc, SettingsSecurityState>(
+      'restores committed auto-lock policy when enabled-flag persistence fails',
+      setUp: () {
+        kAutoLockWalletMinutes = 15;
+        when(
+          () => prefs.put(kAutoLockEnabledKey, any<dynamic>()),
+        ).thenThrow(Exception('disk full'));
+      },
+      build: buildBloc,
+      act: (SettingsSecurityBloc bloc) {
+        bloc
+          ..add(const SettingsSecurityAutoLockChanged(minutes: 30))
+          ..add(
+            const SettingsSecurityAutoLockConfirmed(
+              errorTitle: 'Auto-lock save failed',
+            ),
+          );
+      },
+      verify: (SettingsSecurityBloc bloc) {
+        verify(() => prefs.put(kAutoLockWalletMinutesKey, 30)).called(1);
+        verify(() => prefs.put(kAutoLockWalletMinutesKey, 15)).called(1);
+        expect(bloc.state.autoLockMinutes, 15);
+        expect(bloc.state.isConfirmingAutoLock, isFalse);
+        expect(kAutoLockWalletMinutes, 15);
+        expect(errorTitles, <String>['Auto-lock save failed']);
+      },
+    );
+
+    blocTest<SettingsSecurityBloc, SettingsSecurityState>(
       'persists auto-erase Off via separate enabled flag while keeping a '
       'positive legacy threshold for downgrade safety',
       setUp: () {

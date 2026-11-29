@@ -249,6 +249,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Auto: shown when the selected address owns one';
 
   @override
+  String get automaticUpdateChecks => 'Automatic update checks';
+
+  @override
   String get automaticallyReceiveTransactions =>
       'Automatically receive transactions';
 
@@ -441,6 +444,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String changedClientChainIdentifierFromTo(int oldChainId, int newChainId) {
     return 'Successfully changed client chain identifier from $oldChainId to $newChainId';
   }
+
+  @override
+  String get checkGithubReleasesPeriodically =>
+      'Check GitHub releases periodically for Syrius and embedded node updates.';
 
   @override
   String get checkPillarStatus => ' to check the Pillar status';
@@ -656,6 +663,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get copyImage => 'Copy image';
+
+  @override
+  String get copyPaymentLink => 'Copy payment link';
 
   @override
   String get copyPaymentRequest => 'Copy payment request';
@@ -1488,6 +1498,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get estimate => 'Estimate';
+
+  @override
   String get exchangeRate => 'Exchange Rate';
 
   @override
@@ -1711,6 +1724,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get howItWorks => 'How it works';
+
+  @override
+  String get htlcFundingLocksOnlySentAmount =>
+      'Funding only locks your sent amount in an HTLC. It does not enforce what the counterparty deposits — verify their HTLC before completing the swap.';
 
   @override
   String get huge => 'Huge';
@@ -2356,7 +2373,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get nodeDataAndNotificationsLabelsStay =>
-      'Node data and notifications. Labels, contacts and favorites stay.';
+      'Node data and notifications. Labels, contacts, favorites, and paired apps stay.';
 
   @override
   String nodeHasDifferentChainIdentifier(
@@ -2793,6 +2810,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get plannedRate => 'Planned rate';
+
+  @override
   String get plasma => 'Plasma';
 
   @override
@@ -2923,6 +2943,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get rate => 'Rate';
+
+  @override
+  String get ratePlannerNotLockedInHtlc =>
+      'Rate planner only — not locked in your HTLC deposit.';
 
   @override
   String get reachable => 'Reachable';
@@ -4058,6 +4082,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get unencryptedConnection => 'Unencrypted connection';
+
+  @override
+  String get unknownAddress => 'Unknown address';
 
   @override
   String get unlock => 'Unlock';

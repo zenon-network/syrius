@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/dump_mnemonic/dump_mnemonic.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 
 /// Prompts for the wallet password and reveals the mnemonic phrase on screen.
 class DumpMnemonicScreen extends StatelessWidget {
@@ -267,14 +266,6 @@ class _ViewState extends State<_View> {
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: <Widget>[
-            SyriusPillButton(
-              label: context.l10n.copy,
-              icon: Icons.copy_rounded,
-              onPressed: () {
-                ClipboardUtils.copyToClipboard(seedWords.join(' '), context);
-              },
-            ),
-            const SizedBox(width: 10),
             SyriusGradientButton(
               label: context.l10n.lock,
               icon: Icons.lock_outline_rounded,

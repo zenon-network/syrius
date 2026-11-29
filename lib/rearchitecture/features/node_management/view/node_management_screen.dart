@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_management/node_management.dart';
@@ -202,8 +204,11 @@ class _ViewState extends State<_View> {
   ) {
     final bool selected = state.selectedNode == node;
     final bool isEmbedded = node == kEmbeddedNode;
-    final bool canDelete =
+    final bool isCustomNode =
         !bloc.isDefaultNode(node) && !bloc.isCommunityNode(node);
+    final String? editError = state.editNodeErrorTarget == node
+        ? state.editNodeError
+        : null;
 
     return InkWell(
       onTap: () => bloc.add(NodeManagementNodeSelected(node: node)),
@@ -234,29 +239,98 @@ class _ViewState extends State<_View> {
                         color: tokens.textMuted,
                       ),
                     ),
+                  if (editError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        editError,
+                        style: TextStyle(fontSize: 11.5, color: tokens.error),
+                      ),
+                    ),
                 ],
               ),
             ),
-            if (canDelete)
+            if (isCustomNode) ...<Widget>[
               IconButton(
+                key: Key('node_management_edit_$node'),
+                tooltip: context.l10n.editNode,
+                icon: Icon(
+                  Icons.edit_outlined,
+                  size: 16,
+                  color: tokens.textMuted,
+                ),
+                onPressed: state.editingNode == node
+                    ? null
+                    : () => unawaited(_onEditNodePressed(context, bloc, node)),
+              ),
+              IconButton(
+                key: Key('node_management_delete_$node'),
+                tooltip: context.l10n.deleteNode,
                 icon: Icon(
                   Icons.delete_outline_rounded,
                   size: 16,
                   color: tokens.textMuted,
                 ),
-                onPressed: () {
-                  bloc.add(
-                    NodeManagementDeleteNodeRequested(
-                      node: node,
-                      errorTitle: context.l10n.errorDeletingNodeFromDatabase(
-                        node,
-                      ),
-                    ),
-                  );
-                },
+                onPressed: () =>
+                    unawaited(_onDeleteNodePressed(context, bloc, node)),
               ),
+            ],
           ],
         ),
+      ),
+    );
+  }
+
+  Future<void> _onEditNodePressed(
+    BuildContext context,
+    NodeManagementBloc bloc,
+    String node,
+  ) async {
+    final String? updatedNode = await showSyriusBlurredDialog<String>(
+      context: context,
+      maxWidth: 460,
+      builder: (BuildContext dialogContext) =>
+          _EditNodeDialog(initialNode: node),
+    );
+    if (updatedNode == null || updatedNode == node || !context.mounted) {
+      return;
+    }
+    bloc.add(
+      NodeManagementEditNodeRequested(
+        oldNode: node,
+        newNode: updatedNode,
+        emptyErrorMessage: context.l10n.nodeAddressCannotBeEmpty,
+        tooLongErrorMessage: context.l10n.nodeHasTooManyCharacters(
+          kAddressLabelMaxLength,
+        ),
+        duplicateErrorMessage: context.l10n.nodeAlreadyExists,
+        errorTitle: context.l10n.somethingWentWrong,
+      ),
+    );
+  }
+
+  Future<void> _onDeleteNodePressed(
+    BuildContext context,
+    NodeManagementBloc bloc,
+    String node,
+  ) async {
+    final bool? confirmed = await showSyriusConfirmDialog(
+      context: context,
+      title: context.l10n.deleteNode,
+      description: context.l10n.deleteNodeConfirmation(node),
+      confirmLabel: context.l10n.delete,
+      destructive: true,
+      leadingIcon: Icons.delete_outline_rounded,
+      confirmKey: const Key('delete_node_confirm_button'),
+      cancelKey: const Key('delete_node_cancel_button'),
+    );
+    if (confirmed != true || !context.mounted) {
+      return;
+    }
+    bloc.add(
+      NodeManagementDeleteNodeRequested(
+        node: node,
+        errorTitle: context.l10n.errorDeletingNodeFromDatabase(node),
       ),
     );
   }
@@ -365,6 +439,76 @@ class _ViewState extends State<_View> {
   @override
   void dispose() {
     _newNodeController.dispose();
+    super.dispose();
+  }
+}
+
+class _EditNodeDialog extends StatefulWidget {
+  const _EditNodeDialog({required this.initialNode});
+
+  final String initialNode;
+
+  @override
+  State<_EditNodeDialog> createState() => _EditNodeDialogState();
+}
+
+class _EditNodeDialogState extends State<_EditNodeDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialNode,
+  );
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+
+  bool get _isValid {
+    final String trimmed = _controller.text.trim();
+    return trimmed.isNotEmpty && InputValidators.node(trimmed) == null;
+  }
+
+  void _submit() {
+    if (_formKey.currentState?.validate() ?? false) {
+      Navigator.of(context).pop(_controller.text.trim());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SyriusModalShell(
+      title: context.l10n.editNode,
+      actions: <Widget>[
+        SyriusPillButton(
+          key: const Key('edit_node_cancel_button'),
+          label: context.l10n.cancel,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        SyriusGradientButton(
+          key: const Key('edit_node_save_button'),
+          label: context.l10n.save,
+          height: 38,
+          onPressed: _isValid ? _submit : null,
+        ),
+      ],
+      child: Form(
+        key: _formKey,
+        autovalidateMode: AutovalidateMode.onUserInteraction,
+        child: InputField(
+          key: const Key('edit_node_input_field'),
+          controller: _controller,
+          hintText: context.l10n.nodeAddressWithPort,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) {
+            if (_isValid) {
+              _submit();
+            }
+          },
+          validator: (String? value) =>
+              InputValidators.node(value, l10n: context.l10n),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
     super.dispose();
   }
 }

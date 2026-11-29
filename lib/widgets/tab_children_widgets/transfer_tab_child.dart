@@ -69,6 +69,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
   );
   final TextEditingController _zapMessageController = TextEditingController();
   bool _isZapping = false;
+  bool _zapDialogOpen = false;
+  bool _zapLookalikeDismissed = false;
   bool _zapZnnCompleted = false;
   bool _zapQsrCompleted = false;
   String? _zapCompletedSender;
@@ -170,6 +172,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
       if (req.recipientAddress != null && req.recipientAddress!.isNotEmpty) {
         if (req.mode == TransferMode.zap) {
           _zapAddressController.text = req.recipientAddress!;
+          _zapLookalikeDismissed = false;
           _clearZapCompletion();
         } else {
           _recipientController.text = req.recipientAddress!;
@@ -430,11 +433,13 @@ class _TransferTabChildState extends State<TransferTabChild> {
     final String label = currentAddress.isNotEmpty
         ? ZenonAddressUtils.getLabel(currentAddress)
         : context.l10n.addressNumber(1);
+    final String formattedZnn = info == null
+        ? ''
+        : (uiPrefs.hideBalances
+              ? '••••'
+              : _formatRaw(info.znn() ?? BigInt.zero, kZnnCoin.decimals));
     final String balSuffix = _mode == TransferMode.send && info != null
-        ? ' · ${uiPrefs.hideBalances ? '••••' : _formatRaw(
-              info.znn() ?? BigInt.zero,
-              kZnnCoin.decimals,
-            )} ZNN'
+        ? ' · $formattedZnn ZNN'
         : '';
 
     return SyriusPopupMenuButton<String>(
@@ -547,6 +552,15 @@ class _TransferTabChildState extends State<TransferTabChild> {
     final int? lastSentMs = recipient.isNotEmpty
         ? uiPrefs.lastUsedTimestampFor(recipient)
         : null;
+    final String formattedAvailable = uiPrefs.hideBalances
+        ? '••••'
+        : _formatRaw(available, _selectedToken.decimals);
+    final String lastSentAgoText = lastSentMs != null
+        ? context.l10n.lastSentAgo(_formatDurationAgo(context, lastSentMs))
+        : '';
+    final String? knownLabelWithRecency = knownLabel == null
+        ? null
+        : (lastSentMs != null ? '$knownLabel. $lastSentAgoText' : knownLabel);
 
     final double? typedAmountNum = double.tryParse(amountText);
     final double? typedUsd =
@@ -750,15 +764,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
                   children: <InlineSpan>[
                     TextSpan(text: '${context.l10n.available} '),
                     TextSpan(
-                      text:
-                          '${uiPrefs.hideBalances ? '••••' : _formatRaw(
-                                available,
-                                _selectedToken.decimals,
-                              )} '
-                          '${_selectedToken.symbol}',
-                      style: tokens.monoStyle(
-                        color: tokens.textPrimary,
-                      ),
+                      text: '$formattedAvailable ${_selectedToken.symbol}',
+                      style: tokens.monoStyle(color: tokens.textPrimary),
                     ),
                   ],
                 ),
@@ -771,7 +778,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
               ),
           ],
         ),
-        if (knownLabel != null && lookalike == null) ...<Widget>[
+        if (knownLabelWithRecency != null && lookalike == null) ...<Widget>[
           const SizedBox(height: 8),
           Row(
             children: <Widget>[
@@ -779,12 +786,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  lastSentMs != null
-                      ? '$knownLabel. '
-                            '${context.l10n.lastSentAgo(
-                              _formatDurationAgo(context, lastSentMs),
-                            )}'
-                      : knownLabel,
+                  knownLabelWithRecency,
                   style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
                 ),
               ),
@@ -828,9 +830,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
     AppUiPreferencesNotifier uiPrefs, {
     required String currentRecipient,
   }) {
-    final Map<String, String> entries = <String, String>{
-      ...uiPrefs.contacts,
-    };
+    final Map<String, String> entries = <String, String>{...uiPrefs.contacts};
     for (final String? addr in kDefaultAddressList) {
       if (addr != null && !entries.containsKey(addr)) {
         entries[addr] = ZenonAddressUtils.getLabel(addr);
@@ -850,13 +850,16 @@ class _TransferTabChildState extends State<TransferTabChild> {
     BuildContext context,
     SyriusThemeTokens tokens,
     _LookalikeMatch match,
-    String typed,
-  ) {
+    String typed, {
+    VoidCallback? onUseMatch,
+    VoidCallback? onDismissAnyway,
+  }) {
     final AccountBlock? dustBlock = _findRecentDustFrom(context, typed);
+    final String dustWhen = dustBlock != null
+        ? _formatDurationAgo(context, dustBlock.confirmationTimestampMs)
+        : '';
     final String dustSuffix = dustBlock != null
-        ? ' ${context.l10n.dustTransferArrivedAgo(
-            _formatDurationAgo(context, dustBlock.confirmationTimestampMs),
-          )}'
+        ? ' ${context.l10n.dustTransferArrivedAgo(dustWhen)}'
         : '';
 
     return Container(
@@ -922,14 +925,18 @@ class _TransferTabChildState extends State<TransferTabChild> {
               SyriusPillButton(
                 label: context.l10n.useName(match.label),
                 compact: true,
-                onPressed: () => setState(() {
-                  _recipientController.text = match.address;
-                  _lookalikeDismissed = false;
-                }),
+                onPressed:
+                    onUseMatch ??
+                    () => setState(() {
+                      _recipientController.text = match.address;
+                      _lookalikeDismissed = false;
+                    }),
               ),
               SyriusGhostButton(
                 label: context.l10n.sendToTypedAddressAnyway,
-                onPressed: () => setState(() => _lookalikeDismissed = true),
+                onPressed:
+                    onDismissAnyway ??
+                    () => setState(() => _lookalikeDismissed = true),
               ),
             ],
           ),
@@ -1482,14 +1489,13 @@ class _TransferTabChildState extends State<TransferTabChild> {
                   SyriusGhostButton(
                     label: _copiedQrFeedback
                         ? context.l10n.copiedToClipboard
-                        : context.l10n.copyImage,
+                        : context.l10n.copyPaymentLink,
                     icon: _copiedQrFeedback
                         ? Icons.check_rounded
-                        : Icons.copy_rounded,
+                        : Icons.link_rounded,
                     fontSize: 11.5,
-                    onPressed: () => unawaited(
-                      _copyQrPaymentOrImage(qrPayload),
-                    ),
+                    onPressed: () =>
+                        unawaited(_copyQrPaymentOrImage(qrPayload)),
                   ),
                   SyriusGhostButton(
                     label: context.l10n.save,
@@ -1682,16 +1688,29 @@ class _TransferTabChildState extends State<TransferTabChild> {
 
     final bool pendingZnn = znnAmount > BigInt.zero && !znnCompleted;
     final bool pendingQsr = qsrAmount > BigInt.zero && !qsrCompleted;
-    final bool validTarget =
-        target.isNotEmpty && InputValidators.checkAddress(target) == null;
+    final String? targetError = target.isNotEmpty
+        ? InputValidators.checkAddress(target, l10n: context.l10n)
+        : null;
+    final _LookalikeMatch? zapLookalike = _zapLookalikeDismissed
+        ? null
+        : _detectLookalikeAddress(context, target, uiPrefs);
+    final String? knownZapLabel =
+        uiPrefs.contactLabelFor(target) ??
+        (kDefaultAddressList.contains(target) &&
+                kAddressLabelMap.containsKey(target)
+            ? kAddressLabelMap[target]
+            : null);
+    final bool validTarget = target.isNotEmpty && targetError == null;
     final bool canZap =
         accountInfo != null &&
         validTarget &&
+        zapLookalike == null &&
         znnError == null &&
         qsrError == null &&
         (pendingZnn || pendingQsr) &&
         !isNodeBehind &&
         !_isZapping &&
+        !_zapDialogOpen &&
         !_isSending;
 
     final List<String> parts = <String>[
@@ -1720,6 +1739,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
             hidden: uiPrefs.hideBalances,
           )
         : null;
+    final List<SyriusPopupMenuOption<String>> contactOptions =
+        _buildAddressBookOptions(uiPrefs, currentRecipient: target);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1745,27 +1766,71 @@ class _TransferTabChildState extends State<TransferTabChild> {
         ),
         const SizedBox(height: 10),
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Expanded(
               child: TextField(
+                key: const Key('zap_recipient_field'),
                 controller: _zapAddressController,
                 enabled: !_isZapping,
-                onChanged: (_) => setState(_clearZapCompletion),
+                onChanged: (_) => setState(() {
+                  _zapLookalikeDismissed = false;
+                  _clearZapCompletion();
+                }),
                 style: tokens.monoStyle(color: tokens.textPrimary),
                 decoration: InputDecoration(
                   filled: true,
                   fillColor: tokens.surfaceSubtle,
                   hintText: context.l10n.recipientAddress,
-                  suffixIcon: IconButton(
-                    iconSize: 15,
-                    tooltip: context.l10n.copyAddress,
-                    color: tokens.textMuted,
-                    onPressed: target.isEmpty
-                        ? null
-                        : () => unawaited(
+                  errorText: targetError,
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(
+                      color: zapLookalike != null
+                          ? tokens.warning
+                          : tokens.border,
+                    ),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(
+                      color: zapLookalike != null
+                          ? tokens.warning
+                          : tokens.borderStrong,
+                    ),
+                  ),
+                  suffixIcon: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (contactOptions.isNotEmpty)
+                        SyriusPopupMenuButton<String>(
+                          tooltip: context.l10n.contacts,
+                          options: contactOptions,
+                          onSelected: (String addr) => setState(() {
+                            _zapAddressController.text = addr;
+                            _zapLookalikeDismissed = false;
+                            _clearZapCompletion();
+                          }),
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Icon(
+                              Icons.menu_book_outlined,
+                              size: 16,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                        ),
+                      if (target.isNotEmpty)
+                        IconButton(
+                          iconSize: 15,
+                          tooltip: context.l10n.copyAddress,
+                          color: tokens.textMuted,
+                          onPressed: () => unawaited(
                             Clipboard.setData(ClipboardData(text: target)),
                           ),
-                    icon: const Icon(Icons.copy_rounded),
+                          icon: const Icon(Icons.copy_rounded),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -1776,10 +1841,28 @@ class _TransferTabChildState extends State<TransferTabChild> {
               icon: Icons.casino_outlined,
               height: 44,
               isLoading: _loadingZapCandidates,
-              onPressed: _isZapping ? null : () => _pickRandomAlien(context),
+              onPressed: _isZapping
+                  ? null
+                  : () => unawaited(_pickRandomAlien(context)),
             ),
           ],
         ),
+        if (zapLookalike != null) ...<Widget>[
+          const SizedBox(height: 12),
+          _buildLookalikeWarning(
+            context,
+            tokens,
+            zapLookalike,
+            target,
+            onUseMatch: () => setState(() {
+              _zapAddressController.text = zapLookalike.address;
+              _zapLookalikeDismissed = false;
+              _clearZapCompletion();
+            }),
+            onDismissAnyway: () =>
+                setState(() => _zapLookalikeDismissed = true),
+          ),
+        ],
         const SizedBox(height: 12),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1941,17 +2024,276 @@ class _TransferTabChildState extends State<TransferTabChild> {
           label: ctaLabel,
           isLoading: _isZapping,
           onPressed: canZap
-              ? () => _executeZap(
-                  context,
-                  fromAddress: effectiveSender,
-                  toAddress: target,
-                  znnAmount: znnAmount,
-                  qsrAmount: qsrAmount,
-                  message: trimmedMsg,
+              ? () => unawaited(
+                  _confirmAndZap(
+                    context,
+                    uiPrefs: uiPrefs,
+                    fromAddress: effectiveSender,
+                    toAddress: target,
+                    znnAmount: pendingZnn ? znnAmount : BigInt.zero,
+                    qsrAmount: pendingQsr ? qsrAmount : BigInt.zero,
+                    amountParts: parts,
+                    zapUsdText: zapUsdText,
+                    message: trimmedMsg,
+                    knownLabel: knownZapLabel,
+                  ),
                 )
               : null,
         ),
       ],
+    );
+  }
+
+  Future<void> _confirmAndZap(
+    BuildContext context, {
+    required AppUiPreferencesNotifier uiPrefs,
+    required String fromAddress,
+    required String toAddress,
+    required BigInt znnAmount,
+    required BigInt qsrAmount,
+    required List<String> amountParts,
+    required String message,
+    String? zapUsdText,
+    String? knownLabel,
+  }) async {
+    if (_isZapping || _isSending || _zapDialogOpen) {
+      return;
+    }
+    setState(() => _zapDialogOpen = true);
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isLedger = kWalletFile?.isHardwareWallet ?? false;
+    final bool hasFusedPlasma = _hasFusedPlasmaForSend(context, fromAddress);
+    final bool isFirstTimeRecipient =
+        knownLabel == null && uiPrefs.lastUsedTimestampFor(toAddress) == null;
+    final String amountSummary = amountParts.join(' + ');
+
+    bool? confirmed;
+    try {
+      confirmed = await showSyriusBlurredDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (BuildContext dialogContext) {
+          bool handled = false;
+          return SyriusModalShell(
+            title: '${context.l10n.zap} $amountSummary?',
+            leadingIcon: Icons.bolt_rounded,
+            leadingIconColor: tokens.pinkInk,
+            showCloseButton: false,
+            actions: <Widget>[
+              SyriusPillButton(
+                label: context.l10n.cancel,
+                onPressed: () {
+                  if (handled) {
+                    return;
+                  }
+                  handled = true;
+                  Navigator.of(dialogContext).pop(false);
+                },
+              ),
+              SyriusGradientButton(
+                key: const Key('zap_confirm_dialog_button'),
+                label: context.l10n.zap,
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 22),
+                onPressed: () {
+                  if (handled) {
+                    return;
+                  }
+                  handled = true;
+                  Navigator.of(dialogContext).pop(true);
+                },
+              ),
+            ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                SyriusKeyValueRow(
+                  label: context.l10n.to,
+                  value: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      if (knownLabel != null)
+                        Text(
+                          knownLabel,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
+                      SelectableText(
+                        toAddress,
+                        style: tokens.monoStyle(
+                          fontSize: 12,
+                          color: knownLabel != null
+                              ? tokens.textSecondary
+                              : tokens.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                SyriusKeyValueRow(
+                  label: context.l10n.from,
+                  value: Text(
+                    ZenonAddressUtils.getLabel(fromAddress),
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                ),
+                SyriusKeyValueRow(
+                  label: context.l10n.amount,
+                  value: Wrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        amountSummary,
+                        style: tokens.monoStyle(
+                          fontWeight: FontWeight.w600,
+                          color: tokens.textPrimary,
+                        ),
+                      ),
+                      if (zapUsdText != null)
+                        Text(
+                          zapUsdText,
+                          style: tokens.monoStyle(
+                            fontSize: 12,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (message.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Text(
+                    context.l10n.message.toUpperCase(),
+                    style: tokens.microLabelStyle(),
+                  ),
+                  const SizedBox(height: 4),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceElevated,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: tokens.border),
+                    ),
+                    child: Text(
+                      message,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                SyriusKeyValueRow(
+                  label: context.l10n.plasma,
+                  value: Text(
+                    hasFusedPlasma
+                        ? context.l10n.fromFusedQsrNoWait
+                        : context.l10n.powWillBeGenerated,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                if (isFirstTimeRecipient) ...<Widget>[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: <Widget>[
+                      Icon(
+                        Icons.info_outline,
+                        size: 14,
+                        color: tokens.textMuted,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          context.l10n.firstTimeSendingToAddress,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (isLedger) ...<Widget>[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceElevated,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.usb_rounded,
+                          size: 16,
+                          color: tokens.textSecondary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            context.l10n.confirmOnLedgerAfterSend,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: tokens.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _zapDialogOpen = false);
+      }
+    }
+
+    if (!mounted || !(confirmed ?? false) || _isZapping || _isSending) {
+      return;
+    }
+    if (!context.mounted) {
+      return;
+    }
+    if (_isNodeBehind(context)) {
+      unawaited(
+        NotificationUtils.sendNotificationError(
+          SyriusException(context.l10n.waitingForNode),
+          context.l10n.zap,
+        ),
+      );
+      return;
+    }
+
+    await _executeZap(
+      context,
+      uiPrefs: uiPrefs,
+      fromAddress: fromAddress,
+      toAddress: toAddress,
+      znnAmount: znnAmount,
+      qsrAmount: qsrAmount,
+      message: message,
     );
   }
 
@@ -1981,6 +2323,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
 
     // Sample recent detailed momentums across the last 7 days via the active
     // node (lightweight bounded RPC batches).
+    bool networkDiscoverySucceeded = false;
     final Zenon? client = zenon;
     if (client != null) {
       try {
@@ -2015,8 +2358,10 @@ class _TransferTabChildState extends State<TransferTabChild> {
             }
           }
         }
+        networkDiscoverySucceeded = true;
       } on Object {
-        // Gracefully fall back to local history when offline or in tests.
+        // Keep _zapCandidatesLoaded false when network discovery fails with no
+        // local candidates so returning online can retry discovery cleanly.
       }
     }
 
@@ -2026,12 +2371,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
     final List<String> list = discovered.toList();
     setState(() {
       _networkZapCandidates = list;
-      _zapCandidatesLoaded = true;
+      _zapCandidatesLoaded = networkDiscoverySucceeded;
       _loadingZapCandidates = false;
-      if (_zapAddressController.text.trim().isEmpty && list.isNotEmpty) {
-        _zapAddressController.text = list[Random().nextInt(list.length)];
-        _clearZapCompletion();
-      }
     });
   }
 
@@ -2052,7 +2393,13 @@ class _TransferTabChildState extends State<TransferTabChild> {
     target.add(s);
   }
 
-  void _pickRandomAlien(BuildContext context) {
+  Future<void> _pickRandomAlien(BuildContext context) async {
+    if (!_zapCandidatesLoaded && !_loadingZapCandidates) {
+      await _ensureZapCandidatesLoaded();
+      if (!mounted || !context.mounted) {
+        return;
+      }
+    }
     final Set<String> candidates = <String>{..._networkZapCandidates};
     final LatestTransactionsBloc? txBloc =
         _tryReadProvider<LatestTransactionsBloc>(context);
@@ -2080,12 +2427,14 @@ class _TransferTabChildState extends State<TransferTabChild> {
     final String chosen = pool[Random().nextInt(pool.length)];
     setState(() {
       _zapAddressController.text = chosen;
+      _zapLookalikeDismissed = false;
       _clearZapCompletion();
     });
   }
 
   Future<void> _executeZap(
     BuildContext context, {
+    required AppUiPreferencesNotifier uiPrefs,
     required String fromAddress,
     required String toAddress,
     required BigInt znnAmount,
@@ -2219,6 +2568,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
         }
       }
       if (allSucceeded && mounted && isCurrentDraft()) {
+        unawaited(uiPrefs.recordRecipientUsed(toAddress));
         setState(() {
           _zapMessageController.clear();
           _clearZapCompletion();
@@ -2395,9 +2745,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
             child: Text(
               _shorten(block.address.toString()),
               overflow: TextOverflow.ellipsis,
-              style: tokens.monoStyle(
-                color: tokens.textSecondary,
-              ),
+              style: tokens.monoStyle(color: tokens.textSecondary),
             ),
           ),
           Expanded(

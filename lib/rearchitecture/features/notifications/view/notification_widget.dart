@@ -159,6 +159,7 @@ class _ToastViewState extends State<_ToastView>
   void _syncDrainForState(NotificationsState state) {
     if (!state.hasActiveNotification) {
       _trackedRevision = null;
+      _hovered = false;
       _drainController.stop();
       return;
     }

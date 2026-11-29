@@ -161,24 +161,29 @@ class _ViewState extends State<_View> {
     return FiatPriceService.formatUsd(usd);
   }
 
+  bool _canReverseSides(List<Token> availableSendTokens) {
+    final bool canSendCurrent = availableSendTokens.any(
+      (Token t) => t.tokenStandard == _token.tokenStandard,
+    );
+    final bool canSendReceive = availableSendTokens.any(
+      (Token t) => t.tokenStandard == _receiveToken.tokenStandard,
+    );
+    return canSendCurrent &&
+        canSendReceive &&
+        _token.tokenStandard != _receiveToken.tokenStandard;
+  }
+
   void _reverseSides(List<Token> availableSendTokens) {
+    if (!_canReverseSides(availableSendTokens)) {
+      return;
+    }
     setState(() {
       _reverseTurns += 0.5;
     });
     final Token prevSend = _token;
     final Token prevReceive = _receiveToken;
-    final bool canSendPrevReceive = availableSendTokens.any(
-      (Token t) => t.tokenStandard == prevReceive.tokenStandard,
-    );
-    if (canSendPrevReceive) {
-      _tokenNotifier.value = prevReceive;
-      _receiveTokenNotifier.value = prevSend;
-    } else {
-      _receiveTokenNotifier.value =
-          prevSend.tokenStandard == kZnnCoin.tokenStandard
-          ? kQsrCoin
-          : kZnnCoin;
-    }
+    _tokenNotifier.value = prevReceive;
+    _receiveTokenNotifier.value = prevSend;
     final String prevSendText = _amountController.text;
     final String prevReceiveText = _receiveAmountController.text;
     _amountController.text = prevReceiveText;
@@ -288,9 +293,13 @@ class _ViewState extends State<_View> {
             final AccountInfo? accountInfo =
                 balances[_sender.value] ??
                 (balances.isNotEmpty ? balances.values.first : null);
-            final List<Token> availableTokens = accountInfo != null
+            final List<Token> sendableTokens = accountInfo != null
                 ? getTokensWithBalance(accountInfo: accountInfo)
+                : const <Token>[];
+            final List<Token> availableTokens = sendableTokens.isNotEmpty
+                ? sendableTokens
                 : <Token>[kZnnCoin, kQsrCoin];
+            final bool canReverseSides = _canReverseSides(sendableTokens);
             final List<Token> receiveTokenOptions = _buildReceiveTokenOptions(
               balances,
             );
@@ -383,8 +392,8 @@ class _ViewState extends State<_View> {
                       ),
                       _buildReverseSeamButton(
                         tokens,
-                        enabled: !isSwapLoading,
-                        onPressed: () => _reverseSides(availableTokens),
+                        enabled: !isSwapLoading && canReverseSides,
+                        onPressed: () => _reverseSides(sendableTokens),
                       ),
                     ],
                   ),
@@ -459,7 +468,7 @@ class _ViewState extends State<_View> {
                                 color: tokens.textSecondary,
                               ),
                               children: <InlineSpan>[
-                                TextSpan(text: '${context.l10n.rate} '),
+                                TextSpan(text: '${context.l10n.plannedRate} '),
                                 TextSpan(
                                   text: plannedRate,
                                   style: tokens.monoStyle(
@@ -490,6 +499,28 @@ class _ViewState extends State<_View> {
                     ],
                   ),
                   const SizedBox(height: 10),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 15,
+                        color: tokens.infoForeground,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          context.l10n.htlcFundingLocksOnlySentAmount,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: tokens.textSecondary,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
@@ -678,12 +709,17 @@ class _ViewState extends State<_View> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              Text(
-                context.l10n.youReceive.toUpperCase(),
-                style: tokens.microLabelStyle(),
+              Flexible(
+                child: Text(
+                  '${context.l10n.youReceive.toUpperCase()} · '
+                  '${context.l10n.estimate.toUpperCase()}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tokens.microLabelStyle(),
+                ),
               ),
               const SizedBox(width: 8),
-              Expanded(
+              Flexible(
                 child: Text(
                   context.l10n.toRecipient(senderLabel),
                   textAlign: TextAlign.right,
@@ -755,6 +791,15 @@ class _ViewState extends State<_View> {
               ),
             ],
           ),
+          const SizedBox(height: 6),
+          Text(
+            context.l10n.ratePlannerNotLockedInHtlc,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: tokens.textMuted,
+              height: 1.35,
+            ),
+          ),
         ],
       ),
     );
@@ -769,25 +814,29 @@ class _ViewState extends State<_View> {
       color: Colors.transparent,
       shape: const CircleBorder(),
       child: InkWell(
+        key: const Key('start_p2p_swap_reverse_button'),
         customBorder: const CircleBorder(),
         onTap: enabled ? onPressed : null,
-        child: Container(
-          width: 32,
-          height: 32,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: tokens.surfaceLevel3,
-            shape: BoxShape.circle,
-            border: Border.all(color: tokens.border),
-          ),
-          child: AnimatedRotation(
-            turns: _reverseTurns,
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutCubic,
-            child: Icon(
-              Icons.swap_vert_rounded,
-              size: 17,
-              color: tokens.textPrimary,
+        child: Opacity(
+          opacity: enabled ? 1.0 : 0.45,
+          child: Container(
+            width: 32,
+            height: 32,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: tokens.surfaceLevel3,
+              shape: BoxShape.circle,
+              border: Border.all(color: tokens.border),
+            ),
+            child: AnimatedRotation(
+              turns: _reverseTurns,
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              child: Icon(
+                Icons.swap_vert_rounded,
+                size: 17,
+                color: enabled ? tokens.textPrimary : tokens.textMuted,
+              ),
             ),
           ),
         ),
@@ -860,11 +909,7 @@ class _ViewState extends State<_View> {
               ),
             ),
             const SizedBox(width: 4),
-            Icon(
-              Icons.keyboard_arrow_down,
-              size: 14,
-              color: tokens.textMuted,
-            ),
+            Icon(Icons.keyboard_arrow_down, size: 14, color: tokens.textMuted),
           ],
         ),
       ),

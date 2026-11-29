@@ -191,6 +191,7 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   Timer? _navigateToLockTimer;
   TabController? _tabController;
+  AppUiPreferencesNotifier? _uiPrefsNotifier;
   bool _initialUriIsHandled = false;
   bool _notificationsDrawerOpen = false;
   bool _hasUnreadNotifications = false;
@@ -228,11 +229,37 @@ class _MainAppContainerState extends State<MainAppContainer>
     if (sl.isRegistered<InFlightTxTracker>()) {
       sl<InFlightTxTracker>().onAnyConfirmed = _onInFlightTxConfirmed;
     }
-    if (sl.isRegistered<ReleaseUpdateService>()) {
-      sl<ReleaseUpdateService>().startPeriodicChecks();
-    }
 
     super.initState();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    AppUiPreferencesNotifier? uiPrefs;
+    try {
+      uiPrefs = Provider.of<AppUiPreferencesNotifier>(context, listen: false);
+    } on Object {
+      uiPrefs = null;
+    }
+    if (!identical(uiPrefs, _uiPrefsNotifier)) {
+      _uiPrefsNotifier?.removeListener(_syncAutoUpdateChecks);
+      _uiPrefsNotifier = uiPrefs;
+      _uiPrefsNotifier?.addListener(_syncAutoUpdateChecks);
+    }
+    _syncAutoUpdateChecks();
+  }
+
+  void _syncAutoUpdateChecks() {
+    if (!sl.isRegistered<ReleaseUpdateService>()) {
+      return;
+    }
+    final ReleaseUpdateService updates = sl<ReleaseUpdateService>();
+    if (_uiPrefsNotifier?.autoCheckUpdates ?? false) {
+      updates.startPeriodicChecks();
+    } else {
+      updates.stopPeriodicChecks();
+    }
   }
 
   void _onInFlightTxConfirmed(InFlightTx confirmed) {
@@ -803,6 +830,7 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   @override
   void dispose() {
+    _uiPrefsNotifier?.removeListener(_syncAutoUpdateChecks);
     windowManager.removeListener(this);
     _shellNavigation.transferRequest.removeListener(
       _onTransferNavigationRequested,

@@ -5,7 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dart';
+import 'package:zenon_syrius_wallet_flutter/model/database/wallet_notification.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/auto_receive_tx.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/legacy_htlc_swaps_migrator.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
@@ -142,11 +145,26 @@ class InitUtils {
     );
   }
 
-  static void _setAutoLockWalletTimeInterval() =>
-      kAutoLockWalletMinutes = sharedPrefsService!.get(
-        kAutoLockWalletMinutesKey,
-        defaultValue: kAutoLockWalletDefaultIntervalMinutes,
-      );
+  static void _setAutoLockWalletTimeInterval() {
+    final Object? rawMinutes = sharedPrefsService!.get(
+      kAutoLockWalletMinutesKey,
+      defaultValue: kAutoLockWalletDefaultIntervalMinutes,
+    );
+    final int storedMinutes = rawMinutes is num
+        ? rawMinutes.toInt()
+        : kAutoLockWalletDefaultIntervalMinutes;
+    final Object? rawEnabled = sharedPrefsService!.get(
+      kAutoLockEnabledKey,
+      defaultValue: storedMinutes > 0,
+    );
+    final bool enabled = rawEnabled is bool ? rawEnabled : storedMinutes > 0;
+    kAutoLockWalletMinutes = enabled ? storedMinutes : 0;
+  }
+
+  /// Exposes auto-lock interval hydration for unit tests.
+  @visibleForTesting
+  static void setAutoLockWalletTimeIntervalForTesting() =>
+      _setAutoLockWalletTimeInterval();
 
   /// Idempotently tears down the active unlocked wallet session: snapshots the
   /// active wallet's addresses/labels, stops [HtlcSwapSyncService], closes the
@@ -228,6 +246,7 @@ class InitUtils {
       cipherKey,
       walletId: walletBaseAddress,
       allowLegacyMigration: allowLegacyMigration,
+      onDatabaseQuarantined: notifySwapDatabaseQuarantined,
     );
     if (allowLegacyMigration) {
       await recordLegacyHtlcSwapOwnerIfNeeded();
@@ -239,6 +258,30 @@ class InitUtils {
     await _setWalletVersion();
     sl<HtlcSwapSyncService>().start();
     kWalletInitCompleted = true;
+  }
+
+  /// Surfaces a visible error notification containing the exact
+  /// [quarantinedPath] whenever an unreadable per-wallet P2P swap database is
+  /// quarantined, so users know a fresh database was created and where to find
+  /// the preserved backup file for active swap preimage recovery.
+  static void notifySwapDatabaseQuarantined(String quarantinedPath) {
+    if (!sl.isRegistered<NotificationsBloc>()) {
+      return;
+    }
+    unawaited(
+      sl<NotificationsBloc>().addNotification(
+        WalletNotification(
+          title: 'P2P swap history database was quarantined',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details:
+              'The previous encrypted P2P swap database could not be opened '
+              'and was moved to $quarantinedPath. A fresh swap database was '
+              'created. Keep that backup file if you need to recover active '
+              'swap preimages.',
+          type: NotificationType.error,
+        ),
+      ),
+    );
   }
 
   static Future<void> _openFavoriteTokensBox() =>

@@ -178,7 +178,8 @@ void main() {
 
       expect(notifier.hideBalances, isFalse);
       expect(notifier.sidebarExpanded, isFalse);
-      expect(notifier.showFiatValues, isTrue);
+      expect(notifier.showFiatValues, isFalse);
+      expect(notifier.autoCheckUpdates, isFalse);
       expect(notifier.webAppsEnabled, isFalse);
       expect(notifier.pillarMode, FeatureDisplayMode.auto);
       expect(notifier.sentinelMode, FeatureDisplayMode.auto);
@@ -189,8 +190,10 @@ void main() {
       expect(notifier.hideBalances, isTrue);
       notifier.toggleSidebarExpanded();
       expect(notifier.sidebarExpanded, isTrue);
-      notifier.showFiatValues = false;
-      expect(notifier.showFiatValues, isFalse);
+      notifier.showFiatValues = true;
+      expect(notifier.showFiatValues, isTrue);
+      await notifier.setAutoCheckUpdates(true);
+      expect(notifier.autoCheckUpdates, isTrue);
       notifier.webAppsEnabled = true;
       expect(notifier.webAppsEnabled, isTrue);
       notifier.setSelectedExplorer('https://zenonhub.io/explorer/');

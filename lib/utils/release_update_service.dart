@@ -68,7 +68,7 @@ class ReleaseUpdateService extends ChangeNotifier {
     this._currentEmbeddedNodeVersion,
     this._cacheTtl = const Duration(hours: 6),
     DateTime Function()? now,
-  }) : _fetcher = fetcher ?? _defaultGitHubFetcher,
+  }) : _customFetcher = fetcher,
        _now = now ?? DateTime.now;
 
   /// Upstream GitHub repository for the Syrius desktop wallet.
@@ -77,9 +77,20 @@ class ReleaseUpdateService extends ChangeNotifier {
   /// Upstream GitHub repository for the `go-zenon` embedded node.
   static const String kGoZenonRepo = 'zenon-network/go-zenon';
 
+  /// GitHub releases endpoint for Syrius (paginated array so `-alphanet` tags
+  /// marked as GitHub pre-releases are discovered reliably).
+  static final Uri syriusReleasesUri = releasesUriForRepo(kSyriusRepo);
+
+  /// GitHub releases endpoint for `go-zenon`.
+  static final Uri goZenonReleasesUri = releasesUriForRepo(kGoZenonRepo);
+
+  /// Builds the `/releases?per_page=20` GitHub API endpoint for [repo].
+  static Uri releasesUriForRepo(String repo) =>
+      Uri.parse('https://api.github.com/repos/$repo/releases?per_page=20');
+
   static const Duration _kDefaultRequestTimeout = Duration(seconds: 10);
 
-  final ReleaseFetcher _fetcher;
+  final ReleaseFetcher? _customFetcher;
   final String _currentSyriusVersion;
   String? _currentEmbeddedNodeVersion;
   final Duration _cacheTtl;
@@ -203,20 +214,30 @@ class ReleaseUpdateService extends ChangeNotifier {
 
   Future<ReleaseInfo?> _safeFetch(String repo) async {
     try {
-      return await _fetcher(repo);
-    } on Object catch (error, stackTrace) {
-      Logger('ReleaseUpdateService').log(
-        Level.FINE,
-        'Release check failed for $repo',
-        error,
-        stackTrace,
+      if (_customFetcher != null) {
+        return await _customFetcher(repo);
+      }
+      final String? localVersion = repo == kSyriusRepo
+          ? _currentSyriusVersion
+          : _currentEmbeddedNodeVersion;
+      return await fetchFromUri(
+        releasesUriForRepo(repo),
+        repo: repo,
+        localVersion: localVersion,
       );
+    } on Object catch (error, stackTrace) {
+      Logger(
+        'ReleaseUpdateService',
+      ).log(Level.FINE, 'Release check failed for $repo', error, stackTrace);
       return null;
     }
   }
 
-  /// Compares [remoteVersion] against [localVersion] using SemVer 2.0.0 rules,
-  /// including pre-release ordering (`0.3.0-rc1 < 0.3.0-rc2 < 0.3.0`).
+  /// Compares [remoteVersion] against [localVersion] using Zenon-aware SemVer
+  /// 2.0.0 rules where `-alphanet` is treated as the stable release channel
+  /// (`0.3.0-rc.1 < 0.3.0-rc.2 < 0.3.0-alphanet <= 0.3.0`), ignoring
+  /// `-rc`/`-beta`/`-alpha` pre-releases when running a stable/`-alphanet`
+  /// build.
   static bool isRemoteVersionNewer({
     required String remoteVersion,
     required String? localVersion,
@@ -227,6 +248,9 @@ class ReleaseUpdateService extends ChangeNotifier {
     final _ParsedSemVer? remote = _ParsedSemVer.tryParse(remoteVersion);
     final _ParsedSemVer? local = _ParsedSemVer.tryParse(localVersion);
     if (remote == null || local == null) {
+      return false;
+    }
+    if (remote.isUnstablePreRelease && !local.isUnstablePreRelease) {
       return false;
     }
     return remote.compareTo(local) > 0;
@@ -247,19 +271,15 @@ class ReleaseUpdateService extends ChangeNotifier {
     super.dispose();
   }
 
-  static Future<ReleaseInfo?> _defaultGitHubFetcher(String repo) {
-    final Uri uri = Uri.parse(
-      'https://api.github.com/repos/$repo/releases/latest',
-    );
-    return fetchFromUri(uri, repo: repo);
-  }
-
-  /// Fetches and parses a GitHub latest-release JSON response from [uri] with
-  /// bounded connect, header, and body-read timeouts.
+  /// Fetches and parses a GitHub `/releases?per_page=20` JSON array (or a
+  /// single release JSON object) from [uri] with bounded connect, header, and
+  /// body-read timeouts, skipping drafts and selecting the highest eligible
+  /// release for [localVersion]'s channel.
   @visibleForTesting
   static Future<ReleaseInfo?> fetchFromUri(
     Uri uri, {
     required String repo,
+    String? localVersion,
     Duration timeout = _kDefaultRequestTimeout,
   }) async {
     final HttpClient client = HttpClient()..connectionTimeout = timeout;
@@ -281,35 +301,80 @@ class ReleaseUpdateService extends ChangeNotifier {
           .join()
           .timeout(timeout);
       final dynamic decoded = jsonDecode(body);
-      if (decoded is! Map<String, dynamic>) {
-        return null;
+      return selectBestReleaseFromJson(
+        decoded,
+        repo: repo,
+        localVersion: localVersion,
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Parses a GitHub releases JSON array or single release map and selects the
+  /// highest eligible non-draft release for [localVersion]'s channel.
+  @visibleForTesting
+  static ReleaseInfo? selectBestReleaseFromJson(
+    dynamic decoded, {
+    required String repo,
+    String? localVersion,
+  }) {
+    final _ParsedSemVer? localParsed = localVersion != null
+        ? _ParsedSemVer.tryParse(localVersion)
+        : null;
+    final bool allowUnstablePreReleases =
+        localParsed != null && localParsed.isUnstablePreRelease;
+
+    final List<Map<String, dynamic>> items = <Map<String, dynamic>>[];
+    if (decoded is Map<String, dynamic>) {
+      items.add(decoded);
+    } else if (decoded is List<dynamic>) {
+      for (final dynamic entry in decoded) {
+        if (entry is Map<String, dynamic>) {
+          items.add(entry);
+        }
       }
-      final String tagName = (decoded['tag_name'] as String? ?? '').trim();
-      final String version = normalizeVersionString(tagName);
-      if (version.isEmpty) {
-        return null;
+    } else {
+      return null;
+    }
+
+    ReleaseInfo? bestInfo;
+    _ParsedSemVer? bestSemVer;
+    for (final Map<String, dynamic> item in items) {
+      if (item['draft'] == true) {
+        continue;
+      }
+      final String tagName = (item['tag_name'] as String? ?? '').trim();
+      final _ParsedSemVer? parsed = _ParsedSemVer.tryParse(tagName);
+      if (parsed == null) {
+        continue;
+      }
+      if (parsed.isUnstablePreRelease && !allowUnstablePreReleases) {
+        continue;
+      }
+      if (bestSemVer != null && parsed.compareTo(bestSemVer) <= 0) {
+        continue;
       }
       final String htmlUrl =
-          (decoded['html_url'] as String? ??
-                  'https://github.com/$repo/releases/latest')
+          (item['html_url'] as String? ?? 'https://github.com/$repo/releases')
               .trim();
-      final String? notes = decoded['body'] as String?;
-      final String? publishedRaw = decoded['published_at'] as String?;
+      final String? notes = item['body'] as String?;
+      final String? publishedRaw = item['published_at'] as String?;
       final DateTime? publishedAt = publishedRaw != null
           ? DateTime.tryParse(publishedRaw)
           : null;
-      return ReleaseInfo(
+      bestSemVer = parsed;
+      bestInfo = ReleaseInfo(
         repo: repo,
         tagName: tagName,
-        version: version,
+        version: parsed.normalized,
         htmlUrl: htmlUrl,
         releaseNotes: notes,
         publishedAt: publishedAt,
         isNewer: false,
       );
-    } finally {
-      client.close(force: true);
     }
+    return bestInfo;
   }
 }
 
@@ -327,6 +392,36 @@ class _ParsedSemVer implements Comparable<_ParsedSemVer> {
   final int patch;
   final String? preReleaseRaw;
   final List<Object> preReleaseTokens;
+
+  static final RegExp _alphanetChannelPattern = RegExp(
+    r'^alphanet(?:\.\d+|\d+)?$',
+  );
+
+  /// True for Zenon's stable `-alphanet` release channel (e.g.
+  /// `0.2.5-alphanet`).
+  bool get isAlphanetChannel {
+    final String? raw = preReleaseRaw?.toLowerCase();
+    return raw != null && _alphanetChannelPattern.hasMatch(raw);
+  }
+
+  /// True for pre-release channels such as `-rc`, `-beta`, or `-alpha`
+  /// (excluding `-alphanet`, which is Zenon's main release channel).
+  bool get isUnstablePreRelease =>
+      preReleaseTokens.isNotEmpty && !isAlphanetChannel;
+
+  /// Precedence tier for identical `(major, minor, patch)`:
+  /// `0 = unstable pre-release (-rc/-beta/-alpha)`,
+  /// `1 = Zenon -alphanet release`,
+  /// `2 = un-suffixed GA release`.
+  int get _channelRank {
+    if (preReleaseTokens.isEmpty) {
+      return 2;
+    }
+    if (isAlphanetChannel) {
+      return 1;
+    }
+    return 0;
+  }
 
   String get normalized => preReleaseRaw != null && preReleaseRaw!.isNotEmpty
       ? '$major.$minor.$patch-$preReleaseRaw'
@@ -389,20 +484,13 @@ class _ParsedSemVer implements Comparable<_ParsedSemVer> {
     if (patch != other.patch) {
       return patch.compareTo(other.patch);
     }
-    final bool thisPre = preReleaseTokens.isNotEmpty;
-    final bool otherPre = other.preReleaseTokens.isNotEmpty;
-    if (!thisPre && !otherPre) {
+    if (_channelRank != other._channelRank) {
+      return _channelRank.compareTo(other._channelRank);
+    }
+    if (preReleaseTokens.isEmpty && other.preReleaseTokens.isEmpty) {
       return 0;
     }
-    if (!thisPre && otherPre) {
-      // Stable release has higher precedence than a pre-release.
-      return 1;
-    }
-    if (thisPre && !otherPre) {
-      return -1;
-    }
-    final int minLen =
-        preReleaseTokens.length < other.preReleaseTokens.length
+    final int minLen = preReleaseTokens.length < other.preReleaseTokens.length
         ? preReleaseTokens.length
         : other.preReleaseTokens.length;
     for (int i = 0; i < minLen; i++) {

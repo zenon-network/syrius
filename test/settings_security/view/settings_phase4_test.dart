@@ -319,6 +319,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(SyriusModalShell), findsOneWidget);
+        expect(find.textContaining('paired apps stay'), findsWidgets);
         expect(find.textContaining('close the application'), findsOneWidget);
 
         await tester.tap(find.text('Cancel'));
@@ -929,23 +930,47 @@ void main() {
     );
 
     testWidgets(
-      'Node settings shows a single Embedded node row by default without a '
-      'duplicate ws://127.0.0.1:35998 row and avoids duplicating URL text on '
-      'remote/custom node rows',
+      'Node settings shows a single Embedded node row using production '
+      'kDefaultNodes without a duplicate ws://127.0.0.1:35998 row',
       (WidgetTester tester) async {
-        final List<String> savedDefaultNodes = List<String>.of(kDefaultNodes);
         final List<String> savedCommunityNodes = List<String>.of(
           kDefaultCommunityNodes,
         );
         final List<String> savedDbNodes = List<String>.of(kDbNodes);
         addTearDown(() {
-          kDefaultNodes = savedDefaultNodes;
+          kDefaultCommunityNodes = savedCommunityNodes;
+          kDbNodes = savedDbNodes;
+        });
+
+        // Intentionally leave production kDefaultNodes untouched.
+        kDefaultCommunityNodes = <String>[];
+        kDbNodes = <String>[];
+        kCurrentNode = kEmbeddedNode;
+
+        await pumpSettings(tester, viewportSize: const Size(1280, 900));
+
+        await tester.tap(find.text('Node'));
+        await tester.pumpAndSettle();
+
+        expect(kDefaultNodes, <String>[kEmbeddedNode]);
+        expect(find.text(kLocalhostDefaultNodeUrl), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Node settings avoids duplicating URL text on remote/custom node rows',
+      (WidgetTester tester) async {
+        final List<String> savedCommunityNodes = List<String>.of(
+          kDefaultCommunityNodes,
+        );
+        final List<String> savedDbNodes = List<String>.of(kDbNodes);
+        addTearDown(() {
           kDefaultCommunityNodes = savedCommunityNodes;
           kDbNodes = savedDbNodes;
         });
 
         const String remoteNode = 'wss://node.zenonhub.io:35998';
-        kDefaultNodes = <String>[kEmbeddedNode];
         kDefaultCommunityNodes = <String>[remoteNode];
         kDbNodes = <String>[];
         kCurrentNode = kEmbeddedNode;
@@ -955,10 +980,85 @@ void main() {
         await tester.tap(find.text('Node'));
         await tester.pumpAndSettle();
 
-        // Only ONE Embedded node row with ws://127.0.0.1:35998 (no duplicate).
-        expect(find.text(kLocalhostDefaultNodeUrl), findsOneWidget);
         // Remote URL node renders its URL once (not repeated as subtitle).
         expect(find.text(remoteNode), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Phase 6 / Thread 6: Settings Apps hides unwired Web apps bridge card',
+      (WidgetTester tester) async {
+        await pumpSettings(tester, viewportSize: const Size(1280, 900));
+
+        await tester.tap(find.text('Apps'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Web apps'), findsNothing);
+        expect(find.textContaining('127.0.0.1:35996'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Phase 6 / Thread 7: Node and About skip automatic GitHub release '
+      'checks when opt-in is off, manual Check update works on demand, and '
+      'Automatic update checks switch opts in cleanly',
+      (WidgetTester tester) async {
+        int fetchCalls = 0;
+        final ReleaseUpdateService updateService = ReleaseUpdateService(
+          currentSyriusVersion: '0.2.5',
+          fetcher: (String repo) async {
+            fetchCalls++;
+            return ReleaseInfo(
+              repo: repo,
+              tagName: 'v0.3.0-alphanet',
+              version: '0.3.0-alphanet',
+              htmlUrl: 'https://github.com/zenon-network/syrius/releases',
+              isNewer: true,
+            );
+          },
+        );
+        addTearDown(updateService.dispose);
+
+        await pumpSettings(
+          tester,
+          viewportSize: const Size(1280, 900),
+          updateService: updateService,
+        );
+
+        // Fresh install default: autoCheckUpdates is false -> zero fetches.
+        await tester.tap(find.text('Node'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('About'));
+        await tester.pumpAndSettle();
+        expect(fetchCalls, 0);
+
+        // Manual Check update button still works on demand.
+        await tester.tap(find.text('Check update'));
+        await tester.pumpAndSettle();
+        expect(fetchCalls, greaterThan(0));
+
+        // Opt-in Automatic update checks switch starts OFF and toggles ON.
+        final Finder switchFinder = find.descendant(
+          of: find.ancestor(
+            of: find.text('Automatic update checks'),
+            matching: find.byType(SyriusCard),
+          ),
+          matching: find.byType(Switch),
+        );
+        expect(tester.widget<Switch>(switchFinder).value, isFalse);
+
+        await tester.tap(switchFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(switchFinder).value, isTrue);
+        expect(prefsStore[kAutoCheckUpdatesKey], isTrue);
+
+        // Toggle back OFF to cancel periodic timer cleanly.
+        await tester.tap(switchFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(switchFinder).value, isFalse);
+        expect(prefsStore[kAutoCheckUpdatesKey], isFalse);
         expect(tester.takeException(), isNull);
       },
     );

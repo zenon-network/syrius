@@ -255,43 +255,44 @@ void main() {
     test(
       'enforces strict 140-byte max on decode and strips spoofing chars',
       () {
-      final List<int> oversizedMagic = <int>[
-        ...kZapMagicPrefix,
-        ...List<int>.filled(kZapMaxMessageBytes + 1, 0x61),
-      ];
-      expect(ZapMessageCodec.decode(oversizedMagic), isNull);
+        final List<int> oversizedMagic = <int>[
+          ...kZapMagicPrefix,
+          ...List<int>.filled(kZapMaxMessageBytes + 1, 0x61),
+        ];
+        expect(ZapMessageCodec.decode(oversizedMagic), isNull);
 
-      final List<int> oversizedLegacy = List<int>.filled(
-        kZapMaxMessageBytes + 1,
-        0x61,
-      );
-      expect(ZapMessageCodec.decode(oversizedLegacy), isNull);
+        final List<int> oversizedLegacy = List<int>.filled(
+          kZapMaxMessageBytes + 1,
+          0x61,
+        );
+        expect(ZapMessageCodec.decode(oversizedLegacy), isNull);
 
-      // Bidi overrides/isolates, zero-width space, BOM, and C1 controls are
-      // stripped cleanly so senders cannot spoof display text, while U+200C
-      // (ZWNJ) and U+200D (ZWJ) are preserved for emoji ZWJ sequences and
-      // Indic/Arabic scripts.
-      const String spoofed =
-          'Hello\u202E\u2066\u200B\u200F\u061C\u2060\uFEFF\u0085\u009F world';
-      final List<int> rawMagic = <int>[
-        ...kZapMagicPrefix,
-        ...utf8.encode(spoofed),
-      ];
-      final ZapDecodeResult? decoded = ZapMessageCodec.decode(rawMagic);
-      expect(decoded, isNotNull);
-      expect(decoded!.message, 'Hello world');
+        // Bidi overrides/isolates, zero-width space, BOM, and C1 controls are
+        // stripped cleanly so senders cannot spoof display text, while U+200C
+        // (ZWNJ) and U+200D (ZWJ) are preserved for emoji ZWJ sequences and
+        // Indic/Arabic scripts.
+        const String spoofed =
+            'Hello\u202E\u2066\u200B\u200F\u061C\u2060\uFEFF\u0085\u009F world';
+        final List<int> rawMagic = <int>[
+          ...kZapMagicPrefix,
+          ...utf8.encode(spoofed),
+        ];
+        final ZapDecodeResult? decoded = ZapMessageCodec.decode(rawMagic);
+        expect(decoded, isNotNull);
+        expect(decoded!.message, 'Hello world');
 
-      const String emojiAndZwnj = 'Hi \u{1F469}\u200D\u{1F680} می\u200Cخواهم';
-      final List<int> encodedZwj = ZapMessageCodec.encode(
-        '$emojiAndZwnj\u202E',
-      );
-      final ZapDecodeResult? decodedZwj = ZapMessageCodec.decode(encodedZwj);
-      expect(decodedZwj, isNotNull);
-      expect(decodedZwj!.message, emojiAndZwnj);
-      expect(decodedZwj.message.contains('\u200D'), isTrue);
-      expect(decodedZwj.message.contains('\u200C'), isTrue);
-      expect(decodedZwj.message.contains('\u202E'), isFalse);
-    });
+        const String emojiAndZwnj = 'Hi \u{1F469}\u200D\u{1F680} می\u200Cخواهم';
+        final List<int> encodedZwj = ZapMessageCodec.encode(
+          '$emojiAndZwnj\u202E',
+        );
+        final ZapDecodeResult? decodedZwj = ZapMessageCodec.decode(encodedZwj);
+        expect(decodedZwj, isNotNull);
+        expect(decodedZwj!.message, emojiAndZwnj);
+        expect(decodedZwj.message.contains('\u200D'), isTrue);
+        expect(decodedZwj.message.contains('\u200C'), isTrue);
+        expect(decodedZwj.message.contains('\u202E'), isFalse);
+      },
+    );
 
     test('decodes legacy printable UTF-8 and rejects binary ABI payloads', () {
       final ZapDecodeResult? legacy = ZapMessageCodec.decode(
@@ -348,10 +349,7 @@ void main() {
 
       // Formatting rules: 4 decimals under $1, 2 decimals >= $1, masked hidden.
       expect(FiatPriceService.formatUsd(0.0412), r'$0.0412');
-      expect(
-        FiatPriceService.formatUsd(0.93, approximate: true),
-        r'≈ $0.9300',
-      );
+      expect(FiatPriceService.formatUsd(0.93, approximate: true), r'≈ $0.9300');
       expect(
         FiatPriceService.formatUsd(1146.07, approximate: true),
         r'≈ $1,146.07',
@@ -405,6 +403,34 @@ void main() {
         expect(snap, isNotNull);
         expect(snap!.znnUsd, 0.75);
         expect(snap.qsrUsd, isNull);
+
+        final FiatPriceService znnOnlyService = FiatPriceService()
+          ..setPricesForTesting(znnUsd: 0.75);
+        addTearDown(znnOnlyService.dispose);
+        // Zero QSR + priced ZNN -> honest total.
+        expect(
+          znnOnlyService.totalDualCoinUsd(
+            znnRaw: BigInt.from(100) * BigInt.from(10).pow(coinDecimals),
+            qsrRaw: BigInt.zero,
+          ),
+          closeTo(75.0, 0.001),
+        );
+        // Nonzero QSR with null qsrUsd -> must return null so QSR-heavy
+        // wallets never display a misleading ZNN-only combined total.
+        expect(
+          znnOnlyService.totalDualCoinUsd(
+            znnRaw: BigInt.from(100) * BigInt.from(10).pow(coinDecimals),
+            qsrRaw: BigInt.from(50000) * BigInt.from(10).pow(coinDecimals),
+          ),
+          isNull,
+        );
+        expect(
+          znnOnlyService.totalDualCoinUsd(
+            znnRaw: BigInt.zero,
+            qsrRaw: BigInt.from(50000) * BigInt.from(10).pow(coinDecimals),
+          ),
+          isNull,
+        );
 
         final Uri stallUri = Uri.parse(
           'http://${server.address.address}:${server.port}/stall',
@@ -526,98 +552,189 @@ void main() {
       expect(tracker.hasActive, isFalse);
     });
 
-    test(
-      'SendTransactionBloc updates InFlightTxTracker directly on broadcast '
-      'and failure even without a mounted TransferTabChild',
-      () async {
-        const String from = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
-        const String to = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
-        final Hash publishedHash = Hash.parse(
-          '0000000000000000000000000000000000000000000000000000000000000077',
-        );
+    test('measures maxWatchDuration from broadcastAt and discards stale '
+        'confirmations after clear()', () async {
+      DateTime clock = DateTime(2026, 11, 29, 12);
+      final Hash hash = Hash.parse(
+        '0000000000000000000000000000000000000000000000000000000000000002',
+      );
+      final AccountBlock confirmedBlock = AccountBlock.fromJson(
+        <String, dynamic>{
+          'version': 1,
+          'chainIdentifier': 1,
+          'blockType': 2,
+          'hash': hash.toString(),
+          'previousHash': emptyHash.toString(),
+          'height': 1,
+          'momentumAcknowledged': <String, dynamic>{
+            'hash': emptyHash.toString(),
+            'height': 100,
+          },
+          'address': 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          'toAddress': 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+          'amount': '100000000',
+          'tokenStandard': znnTokenStandard,
+          'fromBlockHash': emptyHash.toString(),
+          'descendantBlocks': const <dynamic>[],
+          'data': '',
+          'fusedPlasma': 21000,
+          'difficulty': 0,
+          'nonce': '0000000000000000',
+          'basePlasma': 21000,
+          'usedPlasma': 21000,
+          'changesHash': emptyHash.toString(),
+          'publicKey': '',
+          'signature': '',
+          'confirmationDetail': <String, dynamic>{
+            'numConfirmations': 1,
+            'momentumHeight': 3281999,
+            'momentumHash': emptyHash.toString(),
+            'momentumTimestamp': 1700000000,
+          },
+        },
+      );
 
-        final _MockAccountBlockUtils mockBlockUtils = _MockAccountBlockUtils();
-        final _MockZenonAddressUtils mockAddrUtils = _MockZenonAddressUtils();
-        when(mockAddrUtils.refreshBalance).thenReturn(null);
+      // Part 1: slow 4-min PoW + 3-min momentum wait (7 min since createdAt,
+      // only 3 min since broadcastAt) must NOT expire before 5 min post-tx.
+      bool confirmNow = false;
+      final InFlightTxTracker watchTracker = InFlightTxTracker(
+        pollInterval: const Duration(hours: 1),
+        now: () => clock,
+        blockFetcher: (_) async => confirmNow ? confirmedBlock : null,
+      );
+      addTearDown(watchTracker.dispose);
 
-        final AccountBlockTemplate publishedBlock = AccountBlockTemplate.send(
-          Address.parse(to),
-          kZnnCoin.tokenStandard,
-          BigInt.from(100000000),
-        )..hash = publishedHash;
+      final String slowId = watchTracker.trackSending(
+        fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+        label: 'Sending 1 ZNN',
+      );
+      clock = clock.add(const Duration(minutes: 4));
+      watchTracker.markBroadcast(slowId, hash: hash);
+      expect(watchTracker.findById(slowId)?.broadcastAt, clock);
 
-        final InFlightTxTracker tracker = InFlightTxTracker(
-          pollInterval: const Duration(hours: 1),
-          blockFetcher: (_) async => null,
-        );
-        addTearDown(tracker.dispose);
+      clock = clock.add(const Duration(minutes: 3));
+      await watchTracker.pollNow();
+      expect(watchTracker.hasActive, isTrue);
 
-        final SendTransactionBloc bloc = SendTransactionBloc(
-          accountBlockUtilsHelper: mockBlockUtils,
-          zenonAddressUtils: mockAddrUtils,
-          inFlightTxTracker: tracker,
-        );
-        addTearDown(bloc.close);
+      confirmNow = true;
+      await watchTracker.pollNow();
+      expect(watchTracker.hasActive, isFalse);
 
-        when(
-          () => mockBlockUtils.createAccountBlock(
-            any(),
-            any(),
-            address: any(named: 'address'),
-            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
-          ),
-        ).thenAnswer((_) async => publishedBlock);
+      // Part 2: clear() while _blockFetcher is suspended discards stale
+      // confirmation and never fires onAnyConfirmed / per-tx callback.
+      final Completer<AccountBlock?> fetchGate = Completer<AccountBlock?>();
+      int anyConfirmedCalls = 0;
+      int txConfirmedCalls = 0;
+      final InFlightTxTracker genTracker = InFlightTxTracker(
+        pollInterval: const Duration(hours: 1),
+        now: () => clock,
+        onAnyConfirmed: (_) => anyConfirmedCalls += 1,
+        blockFetcher: (_) => fetchGate.future,
+      );
+      addTearDown(genTracker.dispose);
 
-        final String okId = tracker.trackSending(
+      genTracker.trackPublishedBlock(
+        hash: hash,
+        fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+        label: 'Sending 2 ZNN',
+        onConfirmed: (_) => txConfirmedCalls += 1,
+      );
+      final Future<void> pollFuture = genTracker.pollNow();
+      genTracker.clear();
+      fetchGate.complete(confirmedBlock);
+      await pollFuture;
+
+      expect(anyConfirmedCalls, 0);
+      expect(txConfirmedCalls, 0);
+      expect(genTracker.hasActive, isFalse);
+    });
+
+    test('SendTransactionBloc updates InFlightTxTracker directly on broadcast '
+        'and failure even without a mounted TransferTabChild', () async {
+      const String from = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
+      const String to = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+      final Hash publishedHash = Hash.parse(
+        '0000000000000000000000000000000000000000000000000000000000000077',
+      );
+
+      final _MockAccountBlockUtils mockBlockUtils = _MockAccountBlockUtils();
+      final _MockZenonAddressUtils mockAddrUtils = _MockZenonAddressUtils();
+      when(mockAddrUtils.refreshBalance).thenReturn(null);
+
+      final AccountBlockTemplate publishedBlock = AccountBlockTemplate.send(
+        Address.parse(to),
+        kZnnCoin.tokenStandard,
+        BigInt.from(100000000),
+      )..hash = publishedHash;
+
+      final InFlightTxTracker tracker = InFlightTxTracker(
+        pollInterval: const Duration(hours: 1),
+        blockFetcher: (_) async => null,
+      );
+      addTearDown(tracker.dispose);
+
+      final SendTransactionBloc bloc = SendTransactionBloc(
+        accountBlockUtilsHelper: mockBlockUtils,
+        zenonAddressUtils: mockAddrUtils,
+        inFlightTxTracker: tracker,
+      );
+      addTearDown(bloc.close);
+
+      when(
+        () => mockBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) async => publishedBlock);
+
+      final String okId = tracker.trackSending(
+        fromAddress: from,
+        label: 'Sending 1 ZNN',
+      );
+      bloc.add(
+        SendTransactionInitiate(
           fromAddress: from,
-          label: 'Sending 1 ZNN',
-        );
-        bloc.add(
-          SendTransactionInitiate(
-            fromAddress: from,
-            toAddress: to,
-            amount: BigInt.from(100000000),
-            token: kZnnCoin,
-            inFlightTrackerId: okId,
-          ),
-        );
-        await bloc.stream.firstWhere(
-          (SendTransactionState s) => s.status == SendTransactionStatus.success,
-        );
-        expect(
-          tracker.findById(okId)?.status,
-          InFlightTxStatus.waitingMomentum,
-        );
-        expect(tracker.findById(okId)?.hash, publishedHash);
+          toAddress: to,
+          amount: BigInt.from(100000000),
+          token: kZnnCoin,
+          inFlightTrackerId: okId,
+        ),
+      );
+      await bloc.stream.firstWhere(
+        (SendTransactionState s) => s.status == SendTransactionStatus.success,
+      );
+      expect(tracker.findById(okId)?.status, InFlightTxStatus.waitingMomentum);
+      expect(tracker.findById(okId)?.hash, publishedHash);
 
-        when(
-          () => mockBlockUtils.createAccountBlock(
-            any(),
-            any(),
-            address: any(named: 'address'),
-            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
-          ),
-        ).thenThrow(SyriusException('PoW failed'));
+      when(
+        () => mockBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenThrow(SyriusException('PoW failed'));
 
-        final String failId = tracker.trackSending(
+      final String failId = tracker.trackSending(
+        fromAddress: from,
+        label: 'Sending 2 ZNN',
+      );
+      bloc.add(
+        SendTransactionInitiate(
           fromAddress: from,
-          label: 'Sending 2 ZNN',
-        );
-        bloc.add(
-          SendTransactionInitiate(
-            fromAddress: from,
-            toAddress: to,
-            amount: BigInt.from(200000000),
-            token: kZnnCoin,
-            inFlightTrackerId: failId,
-          ),
-        );
-        await bloc.stream.firstWhere(
-          (SendTransactionState s) => s.status == SendTransactionStatus.failure,
-        );
-        expect(tracker.findById(failId), isNull);
-      },
-    );
+          toAddress: to,
+          amount: BigInt.from(200000000),
+          token: kZnnCoin,
+          inFlightTrackerId: failId,
+        ),
+      );
+      await bloc.stream.firstWhere(
+        (SendTransactionState s) => s.status == SendTransactionStatus.failure,
+      );
+      expect(tracker.findById(failId), isNull);
+    });
   });
 
   group('ReleaseUpdateService', () {
@@ -655,13 +772,164 @@ void main() {
         isTrue,
       );
       expect(
+        ReleaseUpdateService.syriusReleasesUri.toString(),
+        'https://api.github.com/repos/zenon-network/syrius/releases?per_page=20',
+      );
+      expect(
+        ReleaseUpdateService.goZenonReleasesUri.toString(),
+        'https://api.github.com/repos/zenon-network/go-zenon/releases?per_page=20',
+      );
+      expect(
         ReleaseUpdateService.isRemoteVersionNewer(
           remoteVersion: 'v0.0.10-alphanet',
           localVersion: '0.0.10-alphanet',
         ),
         isFalse,
       );
+      // Zenon -alphanet channel ordering & pre-release gating:
+      // 0.2.5-alphanet > 0.2.4-alphanet
+      // 0.3.0-rc.1 < 0.3.0-rc.2 < 0.3.0-alphanet <= 0.3.0
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.2.5-alphanet',
+          localVersion: '0.2.4-alphanet',
+        ),
+        isTrue,
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0-rc.2',
+          localVersion: '0.3.0-rc.1',
+        ),
+        isTrue,
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0-alphanet',
+          localVersion: '0.3.0-rc.2',
+        ),
+        isTrue,
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0',
+          localVersion: '0.3.0-alphanet',
+        ),
+        isTrue,
+      );
+      // Stable / -alphanet builds ignore -rc / -beta / -alpha pre-releases.
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0-rc.1',
+          localVersion: '0.2.5-alphanet',
+        ),
+        isFalse,
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0-beta.1',
+          localVersion: '0.2.5',
+        ),
+        isFalse,
+      );
+      expect(
+        ReleaseUpdateService.isRemoteVersionNewer(
+          remoteVersion: '0.3.0-alpha.1',
+          localVersion: '0.2.5-alphanet',
+        ),
+        isFalse,
+      );
     });
+
+    test(
+      'parses /releases JSON arrays skipping drafts and ranking -alphanet '
+      'above RCs',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final HttpServer server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<Map<String, dynamic>>[
+                <String, dynamic>{
+                  'tag_name': 'v9.9.9-alphanet',
+                  'draft': true,
+                  'prerelease': false,
+                  'html_url': 'https://example.invalid/draft',
+                },
+                <String, dynamic>{
+                  'tag_name': 'v0.3.0-rc.2',
+                  'draft': false,
+                  'prerelease': true,
+                  'html_url': 'https://example.invalid/rc2',
+                },
+                <String, dynamic>{
+                  'tag_name': 'v0.2.4-alphanet',
+                  'draft': false,
+                  'prerelease': true,
+                  'html_url': 'https://example.invalid/024',
+                },
+                <String, dynamic>{
+                  'tag_name': 'v0.2.5-alphanet',
+                  'draft': false,
+                  'prerelease': true,
+                  'html_url': 'https://example.invalid/025',
+                },
+              ]),
+            );
+          await req.response.close();
+        });
+
+        final Uri releasesUri = Uri.parse(
+          'http://${server.address.address}:${server.port}/releases?per_page=20',
+        );
+
+        // On -alphanet build: skips draft & v0.3.0-rc.2, picks v0.2.5-alphanet.
+        final ReleaseInfo? stablePick = await ReleaseUpdateService.fetchFromUri(
+          releasesUri,
+          repo: ReleaseUpdateService.kSyriusRepo,
+          localVersion: '0.2.4-alphanet',
+        );
+        expect(stablePick, isNotNull);
+        expect(stablePick!.tagName, 'v0.2.5-alphanet');
+        expect(stablePick.version, '0.2.5-alphanet');
+
+        // On RC build: sees v0.3.0-rc.2 (skipping draft).
+        final ReleaseInfo? rcPick = await ReleaseUpdateService.fetchFromUri(
+          releasesUri,
+          repo: ReleaseUpdateService.kSyriusRepo,
+          localVersion: '0.3.0-rc.1',
+        );
+        expect(rcPick, isNotNull);
+        expect(rcPick!.tagName, 'v0.3.0-rc.2');
+
+        // When 0.3.0-alphanet ships, RC build picks 0.3.0-alphanet over rc.2.
+        final ReleaseInfo? rcToAlphanet =
+            ReleaseUpdateService.selectBestReleaseFromJson(
+              const <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'tag_name': 'v0.3.0-rc.2',
+                  'draft': false,
+                  'prerelease': true,
+                },
+                <String, dynamic>{
+                  'tag_name': 'v0.3.0-alphanet',
+                  'draft': false,
+                  'prerelease': true,
+                },
+              ],
+              repo: ReleaseUpdateService.kSyriusRepo,
+              localVersion: '0.3.0-rc.1',
+            );
+        expect(rcToAlphanet?.version, '0.3.0-alphanet');
+      }, _AllowLocalHttpOverrides()),
+    );
 
     test('detects newer semver releases and survives offline errors', () async {
       final ReleaseUpdateService service = ReleaseUpdateService(
@@ -673,7 +941,8 @@ void main() {
               repo: ReleaseUpdateService.kSyriusRepo,
               tagName: 'v0.3.0',
               version: '0.3.0',
-              htmlUrl: 'https://github.com/zenon-network/syrius/releases/v0.3.0',
+              htmlUrl:
+                  'https://github.com/zenon-network/syrius/releases/v0.3.0',
               isNewer: false,
             );
           }
@@ -753,18 +1022,9 @@ void main() {
       expect(prefs.hasInitializedSeenZapsFor(addr), isTrue);
       expect(prefs.zapBaselineHeightFor(addr), 10);
       expect(prefs.zapBaselineTimestampMsFor(addr), 1700000000000);
-      expect(
-        prefs.isAtOrBelowZapBaseline(addr, blockHeight: 5),
-        isTrue,
-      );
-      expect(
-        prefs.isAtOrBelowZapBaseline(addr, blockHeight: 10),
-        isTrue,
-      );
-      expect(
-        prefs.isAtOrBelowZapBaseline(addr, blockHeight: 11),
-        isFalse,
-      );
+      expect(prefs.isAtOrBelowZapBaseline(addr, blockHeight: 5), isTrue);
+      expect(prefs.isAtOrBelowZapBaseline(addr, blockHeight: 10), isTrue);
+      expect(prefs.isAtOrBelowZapBaseline(addr, blockHeight: 11), isFalse);
       expect(
         prefs.isAtOrBelowZapBaseline(
           addr,
@@ -968,12 +1228,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // M8: polling active when showFiatValues == true, stops when false.
-        expect(fiatService.activeConsumerCount, 1);
-        expect(fiatService.isPolling, isTrue);
-
-        uiPrefs.showFiatValues = false;
-        await tester.pumpAndSettle();
+        // Edge Thread 7 / M8: fiat polling is OFF by default (opt-in) and
+        // activates/deactivates dynamically with uiPrefs.showFiatValues.
+        expect(uiPrefs.showFiatValues, isFalse);
         expect(fiatService.activeConsumerCount, 0);
         expect(fiatService.isPolling, isFalse);
 
@@ -981,6 +1238,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(fiatService.activeConsumerCount, 1);
         expect(fiatService.isPolling, isTrue);
+
+        uiPrefs.showFiatValues = false;
+        await tester.pumpAndSettle();
+        expect(fiatService.activeConsumerCount, 0);
+        expect(fiatService.isPolling, isFalse);
 
         // Historical zap was seeded silently — no celebration modal popped!
         expect(find.text('Old historical zap'), findsNothing);
@@ -1003,18 +1265,59 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Page 2 old historical zap'), findsNothing);
 
-        // New live zap arriving above baseline watermark (height 11 > 10) DOES
-        // open the Zap modal.
-        final InfiniteListState<AccountBlock> nextState =
+        // Edge Thread 3: live zap from an UNKNOWN sender MUST stay quietly in
+        // Activity (NO auto-opened modal), yet remains clickable via Message
+        // pill where it is clearly labeled 'Unknown address'.
+        final InfiniteListState<AccountBlock> unknownLiveState =
             InfiniteListState<AccountBlock>(
               status: InfiniteListStatus.success,
               data: <AccountBlock>[liveZap, historicalZap, page2HistoricalZap],
               hasReachedMax: true,
             );
-        when(() => latestBloc.state).thenReturn(nextState);
-        txStream.add(nextState);
+        when(() => latestBloc.state).thenReturn(unknownLiveState);
+        txStream.add(unknownLiveState);
+        await tester.pumpAndSettle();
+        expect(find.text('Brand new live zap'), findsNothing);
+
+        // Tap the Message pill in Activity to view the unknown sender's zap.
+        await tester.tap(find.text('Message').first);
         await tester.pumpAndSettle();
         expect(find.text('Brand new live zap'), findsOneWidget);
+        expect(find.text('Unknown address'), findsOneWidget);
+        expect(find.text(sender), findsOneWidget);
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+
+        // Live zap from a SAVED CONTACT above baseline DOES auto-open modal!
+        await uiPrefs.saveContact(sender, 'Alice');
+        final AccountBlock contactLiveZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000b3',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Zap from Alice',
+          height: 12,
+          momentumHeight: 3281912,
+          momentumTimestampSec: nowSec - 5,
+        );
+        final InfiniteListState<AccountBlock> contactLiveState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[
+                contactLiveZap,
+                liveZap,
+                historicalZap,
+                page2HistoricalZap,
+              ],
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(contactLiveState);
+        txStream.add(contactLiveState);
+        await tester.pumpAndSettle();
+        expect(find.text('Zap from Alice'), findsOneWidget);
+        expect(find.text('Unknown address'), findsNothing);
+        expect(find.text('Alice'), findsWidgets);
 
         await tester.pumpWidget(const SizedBox.shrink());
         fiatService.dispose();
@@ -1102,8 +1405,7 @@ void main() {
         // with a valid Zenon address.
         const String typedLookalike =
             'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
-        const String recentAddr =
-            'z1qqjn000000000000000000000000000000sww7';
+        const String recentAddr = 'z1qqjn000000000000000000000000000000sww7';
         await uiPrefs.recordRecipientUsed(recentAddr, timestampMs: 1700000000);
 
         final FiatPriceService fiatService = FiatPriceService(
@@ -1132,8 +1434,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // M8: dynamic fiat polling gating on TransferTabChild.
+        // Edge Thread 7 / M8: opt-in default is OFF, dynamic gating works.
+        expect(fiatService.activeConsumerCount, 0);
+        expect(fiatService.isPolling, isFalse);
+        uiPrefs.showFiatValues = true;
+        await tester.pumpAndSettle();
         expect(fiatService.activeConsumerCount, 1);
+        expect(fiatService.isPolling, isTrue);
         uiPrefs.showFiatValues = false;
         await tester.pumpAndSettle();
         expect(fiatService.activeConsumerCount, 0);
@@ -1152,6 +1459,206 @@ void main() {
 
         await tester.pumpWidget(const SizedBox.shrink());
         fiatService.dispose();
+      },
+    );
+
+    testWidgets(
+      'TransferTabChild Edge Thread 2: Zap stays empty on load, enforces '
+      'look-alike warning, requires confirmation dialog, and retries offline '
+      'discovery',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 920);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
+        const String legitimateL = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String attackerP = 'z1qqjn9cc6qqqqqqqqqqqqqqqqqqqqqqqqjvsww7';
+
+        final Zenon? prevZenon = app.zenon;
+        final String? prevSelected = kSelectedAddress;
+        final List<String?> prevList = List<String?>.from(kDefaultAddressList);
+        final Map<String, String> prevLabels = Map<String, String>.from(
+          kAddressLabelMap,
+        );
+        addTearDown(() {
+          app.zenon = prevZenon;
+          kSelectedAddress = prevSelected;
+          kDefaultAddressList = prevList;
+          kAddressLabelMap = prevLabels;
+        });
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        when(
+          () => mockWs.restartedStream,
+        ).thenAnswer((_) => const Stream<bool>.empty());
+        when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer(
+          (_) async => AccountInfo(
+            address: selfAddress,
+            blockCount: 1,
+            balanceInfoList: <BalanceInfoListItem>[
+              BalanceInfoListItem(
+                token: kZnnCoin,
+                balance: BigInt.from(100) * BigInt.from(10).pow(coinDecimals),
+              ),
+              BalanceInfoListItem(
+                token: kQsrCoin,
+                balance: BigInt.from(500) * BigInt.from(10).pow(coinDecimals),
+              ),
+            ],
+          ),
+        );
+        // Simulate offline node on initial Zap tab open -> must NOT permanently
+        // mark candidates loaded!
+        int frontierCalls = 0;
+        when(mockLedger.getFrontierMomentum).thenAnswer((_) async {
+          frontierCalls += 1;
+          throw Exception('offline');
+        });
+
+        app.zenon = mockZenon;
+        kSelectedAddress = selfAddress;
+        kDefaultAddressList = <String?>[selfAddress];
+        kAddressLabelMap = <String, String>{selfAddress: 'Address 1'};
+
+        final MultipleBalanceBloc balanceBloc = MultipleBalanceBloc(
+          zenon: mockZenon,
+        )..add(const MultipleBalanceFetch(addresses: <String>[selfAddress]));
+        addTearDown(balanceBloc.close);
+
+        final _MockSendTransactionBloc sendBloc = _MockSendTransactionBloc();
+        when(() => sendBloc.state).thenReturn(const SendTransactionState());
+        whenListen<SendTransactionState>(
+          sendBloc,
+          const Stream<SendTransactionState>.empty(),
+          initialState: const SendTransactionState(),
+        );
+
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        const InfiniteListState<AccountBlock> emptyPending =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[],
+              hasReachedMax: true,
+            );
+        when(() => pendingBloc.state).thenReturn(emptyPending);
+        whenListen<InfiniteListState<AccountBlock>>(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: emptyPending,
+        );
+
+        final AccountBlock localHistoryBlock = _buildTransferBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000d1',
+          blockType: 2,
+          address: selfAddress,
+          toAddress: legitimateL,
+          amountRaw: '100000000',
+        );
+        final _MockLatestTransactionsBloc latestBloc =
+            _MockLatestTransactionsBloc();
+        final InfiniteListState<AccountBlock> historyState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[localHistoryBlock],
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(historyState);
+        whenListen<InfiniteListState<AccountBlock>>(
+          latestBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: historyState,
+        );
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        await uiPrefs.saveContact(legitimateL, 'Alice');
+        addTearDown(uiPrefs.dispose);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+              BlocProvider<SendTransactionBloc>.value(value: sendBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+              BlocProvider<LatestTransactionsBloc>.value(value: latestBloc),
+            ],
+            child: _wrapApp(const TransferTabChild()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to Zap mode.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SyriusSegmentedControl<TransferMode>),
+            matching: find.text('Zap'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Zap recipient MUST stay EMPTY on open (never auto-fills stranger).
+        final TextField zapField = tester.widget(
+          find.byKey(const Key('zap_recipient_field')),
+        );
+        expect(zapField.controller!.text, isEmpty);
+        expect(frontierCalls, 1);
+
+        // 2. Typing look-alike attacker P flags P with Alice's warning and
+        //    disables Zap CTA.
+        await tester.enterText(
+          find.byKey(const Key('zap_recipient_field')),
+          attackerP,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Same first and last characters'),
+          findsOneWidget,
+        );
+        expect(find.text('Use Alice'), findsOneWidget);
+        final SyriusGradientButton disabledZapBtn = tester.widget(
+          find.byKey(const Key('zap_submit_button')),
+        );
+        expect(disabledZapBtn.onPressed, isNull);
+
+        // 3. Clicking 'Use Alice' switches to L and enables Zap CTA; tapping
+        //    Zap opens a confirmation dialog before sending!
+        await tester.tap(find.text('Use Alice'));
+        await tester.pumpAndSettle();
+        expect(zapField.controller!.text, legitimateL);
+        await tester.tap(find.byKey(const Key('zap_submit_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('Zap 1 ZNN + 10 QSR?'), findsOneWidget);
+        expect(
+          find.byKey(const Key('zap_confirm_dialog_button')),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.text('Zap 1 ZNN + 10 QSR?'), findsNothing);
+
+        // 4. Clicking 'Pick another' retries network discovery after offline
+        //    failure and explicitly populates a candidate.
+        await tester.enterText(
+          find.byKey(const Key('zap_recipient_field')),
+          '',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Pick another'));
+        await tester.pumpAndSettle();
+        expect(frontierCalls, 2);
+        expect(zapField.controller!.text, legitimateL);
+
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
 
@@ -1305,10 +1812,7 @@ void main() {
           find.byKey(const Key('send_recipient_field')),
           legitimateL,
         );
-        await tester.enterText(
-          find.byKey(const Key('send_amount_field')),
-          '1',
-        );
+        await tester.enterText(find.byKey(const Key('send_amount_field')), '1');
         await tester.pumpAndSettle();
         expect(
           find.textContaining('Same first and last characters'),

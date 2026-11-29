@@ -15,6 +15,9 @@ const String kSidebarExpandedKey = 'ui_sidebar_expanded';
 /// Shared preferences key for showing estimated fiat values.
 const String kShowFiatValuesKey = 'ui_show_fiat_values';
 
+/// Shared preferences key for opt-in automatic GitHub update checks.
+const String kAutoCheckUpdatesKey = 'ui_auto_check_updates';
+
 /// Shared preferences key for the selected block explorer base URL.
 const String kSelectedExplorerKey = 'ui_selected_explorer';
 
@@ -78,7 +81,8 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
 
   bool _hideBalances = false;
   bool _sidebarExpanded = false;
-  bool _showFiatValues = true;
+  bool _showFiatValues = false;
+  bool _autoCheckUpdates = false;
   bool _webAppsEnabled = false;
   String _selectedExplorer = kExplorer;
   FeatureDisplayMode _pillarMode = FeatureDisplayMode.auto;
@@ -97,9 +101,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   /// Whether the left navigation rail shows text labels alongside icons.
   bool get sidebarExpanded => _sidebarExpanded;
 
-  /// Whether estimated fiat values are displayed when available (on by
-  /// default per `NOTES['set-display']`).
+  /// Whether estimated fiat values are displayed when available (opt-in;
+  /// defaults to `false` so fresh installs make zero CoinGecko requests until
+  /// enabled).
   bool get showFiatValues => _showFiatValues;
+
+  /// Whether automatic background GitHub release update checks are enabled
+  /// (opt-in; defaults to `false` so fresh installs make zero unsolicited
+  /// GitHub requests).
+  bool get autoCheckUpdates => _autoCheckUpdates;
 
   /// Whether local Web apps connection requests are enabled.
   bool get webAppsEnabled => _webAppsEnabled;
@@ -141,9 +151,13 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
               as bool? ??
           false;
       _showFiatValues =
-          sharedPrefsService!.get(kShowFiatValuesKey, defaultValue: true)
+          sharedPrefsService!.get(kShowFiatValuesKey, defaultValue: false)
               as bool? ??
-          true;
+          false;
+      _autoCheckUpdates =
+          sharedPrefsService!.get(kAutoCheckUpdatesKey, defaultValue: false)
+              as bool? ??
+          false;
       _webAppsEnabled =
           sharedPrefsService!.get(kWebAppsBridgeKey, defaultValue: false)
               as bool? ??
@@ -285,6 +299,32 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
       previousValue: previous,
       rollback: (bool v) => _showFiatValues = v,
     );
+  }
+
+  /// Enables or disables opt-in automatic background update checks and
+  /// persists the preference.
+  // ignore: avoid_positional_boolean_parameters
+  Future<void> setAutoCheckUpdates(bool value) async {
+    if (_autoCheckUpdates == value) {
+      return;
+    }
+    final bool previous = _autoCheckUpdates;
+    _autoCheckUpdates = value;
+    notifyListeners();
+    if (sharedPrefsService == null) {
+      return;
+    }
+    final int version = (_persistVersions[kAutoCheckUpdatesKey] ?? 0) + 1;
+    _persistVersions[kAutoCheckUpdatesKey] = version;
+    try {
+      await sharedPrefsService!.put(kAutoCheckUpdatesKey, value);
+    } on Object catch (error) {
+      if (_persistVersions[kAutoCheckUpdatesKey] == version) {
+        _autoCheckUpdates = previous;
+        notifyListeners();
+      }
+      _reportPersistError(error, 'Failed to save preference');
+    }
   }
 
   /// Sets whether local Web apps bridge is enabled.
@@ -559,11 +599,10 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   /// newest first.
   List<String> recentRecipientAddresses({int limit = 5}) {
     final List<MapEntry<String, int>> entries =
-        _recipientLastUsedMs.entries.toList()
-          ..sort(
-            (MapEntry<String, int> a, MapEntry<String, int> b) =>
-                b.value.compareTo(a.value),
-          );
+        _recipientLastUsedMs.entries.toList()..sort(
+          (MapEntry<String, int> a, MapEntry<String, int> b) =>
+              b.value.compareTo(a.value),
+        );
     return entries.take(limit).map((MapEntry<String, int> e) => e.key).toList();
   }
 
@@ -703,14 +742,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final int version = (_persistVersions[key] ?? 0) + 1;
     _persistVersions[key] = version;
     unawaited(
-      Future<void>.sync(() => sharedPrefsService!.put(key, persistedValue))
-          .catchError((Object error) {
-            if (_persistVersions[key] == version) {
-              rollback(previousValue);
-              notifyListeners();
-            }
-            _reportPersistError(error, 'Failed to save preference');
-          }),
+      Future<void>.sync(
+        () => sharedPrefsService!.put(key, persistedValue),
+      ).catchError((Object error) {
+        if (_persistVersions[key] == version) {
+          rollback(previousValue);
+          notifyListeners();
+        }
+        _reportPersistError(error, 'Failed to save preference');
+      }),
     );
   }
 

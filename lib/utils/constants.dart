@@ -354,6 +354,11 @@ const int kAutoLockWalletDefaultIntervalMinutes = 15;
 /// Shared preferences key for the wallet auto-lock interval in minutes.
 const String kAutoLockWalletMinutesKey = 'auto_lock_interval_minutes';
 
+/// Shared preferences key for whether the wallet inactivity auto-lock timer is
+/// enabled (`false` represents "On close" without persisting `0` to the legacy
+/// numeric interval key).
+const String kAutoLockEnabledKey = 'auto_lock_enabled';
+
 /// Shared preferences key for the wallet auto-erase failed attempt threshold.
 const String kAutoEraseNumAttemptsKey = 'auto_erase_num_attempts';
 

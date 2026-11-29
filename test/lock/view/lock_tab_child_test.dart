@@ -9,6 +9,7 @@ import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/release_update_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
@@ -630,5 +631,87 @@ void main() {
         }
       },
     );
+
+    testWidgets('gates automatic ReleaseUpdateService.checkNow() on '
+        'uiPrefs.autoCheckUpdates (Edge Thread 7)', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      int fetchCalls = 0;
+      final ReleaseUpdateService updateService = ReleaseUpdateService(
+        currentSyriusVersion: '0.2.0',
+        fetcher: (String repo) async {
+          fetchCalls += 1;
+          if (repo != ReleaseUpdateService.kSyriusRepo) {
+            return null;
+          }
+          return ReleaseInfo(
+            repo: repo,
+            tagName: 'v0.3.0',
+            version: '0.3.0',
+            htmlUrl: 'https://github.com/zenon-network/syrius/releases',
+            isNewer: false,
+          );
+        },
+      );
+      addTearDown(updateService.dispose);
+
+      final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+      addTearDown(uiPrefs.dispose);
+      expect(uiPrefs.autoCheckUpdates, isFalse);
+
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        getWalletPath: () => '/tmp/wallet',
+        getNumFailedAttempts: () => 0,
+        saveNumFailedAttempts: (_) async {},
+        getAutoEraseWalletLimit: () => 3,
+      );
+
+      try {
+        // Default (autoCheckUpdates == false): zero GitHub requests.
+        await tester.pumpWidget(
+          _buildTestApp(
+            LockTabChild(
+              (_) async {},
+              () {},
+              key: const Key('lock_default_opt_out'),
+              unlockBloc: bloc,
+              discoverWallets: () async => const <WalletFileMetadata>[],
+              releaseUpdateService: updateService,
+              uiPreferences: uiPrefs,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(fetchCalls, 0);
+        expect(find.text('Syrius 0.3.0 is out'), findsNothing);
+
+        // Opted-in (autoCheckUpdates == true): checks once and displays pill.
+        await uiPrefs.setAutoCheckUpdates(true);
+        await tester.pumpWidget(
+          _buildTestApp(
+            LockTabChild(
+              (_) async {},
+              () {},
+              key: const Key('lock_opt_in'),
+              unlockBloc: bloc,
+              discoverWallets: () async => const <WalletFileMetadata>[],
+              releaseUpdateService: updateService,
+              uiPreferences: uiPrefs,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(fetchCalls, greaterThan(0));
+        expect(find.text('Syrius 0.3.0 is out'), findsOneWidget);
+      } finally {
+        await bloc.close();
+      }
+    });
   });
 }

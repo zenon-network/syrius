@@ -31,6 +31,7 @@ class InFlightTx {
     required this.label,
     required this.status,
     required this.createdAt,
+    this.broadcastAt,
     this.hash,
     this.amountDisplay,
     this.symbol,
@@ -74,8 +75,12 @@ class InFlightTx {
   /// Optional failure error object.
   final Object? error;
 
-  /// Creation timestamp.
+  /// Creation timestamp (used for [InFlightTxStatus.sending] timeout).
   final DateTime createdAt;
+
+  /// Timestamp when the block was broadcast and transitioned to
+  /// [InFlightTxStatus.waitingMomentum] (used for momentum watch expiration).
+  final DateTime? broadcastAt;
 
   /// Confirmation timestamp.
   final DateTime? confirmedAt;
@@ -91,6 +96,7 @@ class InFlightTx {
     InFlightTxStatus? status,
     int? momentumHeight,
     Object? error,
+    DateTime? broadcastAt,
     DateTime? confirmedAt,
   }) {
     return InFlightTx(
@@ -106,6 +112,7 @@ class InFlightTx {
       momentumHeight: momentumHeight ?? this.momentumHeight,
       error: error ?? this.error,
       createdAt: createdAt,
+      broadcastAt: broadcastAt ?? this.broadcastAt,
       confirmedAt: confirmedAt ?? this.confirmedAt,
     );
   }
@@ -144,6 +151,7 @@ class InFlightTxTracker extends ChangeNotifier {
       <String, void Function(InFlightTx)>{};
   Timer? _pollTimer;
   int _nextId = 1;
+  int _generation = 0;
   bool _polling = false;
   bool _disposed = false;
 
@@ -159,9 +167,7 @@ class InFlightTxTracker extends ChangeNotifier {
       return activeTransactions;
     }
     return List<InFlightTx>.unmodifiable(
-      _items.where(
-        (InFlightTx tx) => tx.isActive && tx.fromAddress == address,
-      ),
+      _items.where((InFlightTx tx) => tx.isActive && tx.fromAddress == address),
     );
   }
 
@@ -256,6 +262,7 @@ class InFlightTxTracker extends ChangeNotifier {
     _items[idx] = _items[idx].copyWith(
       hash: hash,
       status: InFlightTxStatus.waitingMomentum,
+      broadcastAt: _now(),
     );
     if (onConfirmed != null) {
       _confirmCallbacks[id] = onConfirmed;
@@ -310,8 +317,11 @@ class InFlightTxTracker extends ChangeNotifier {
     }
   }
 
-  /// Clears all tracked in-flight transactions (e.g. when locking the wallet).
+  /// Clears all tracked in-flight transactions (e.g. when locking the wallet),
+  /// incrementing the tracker generation so any in-flight confirmation lookups
+  /// from the previous session are discarded cleanly.
   void clear() {
+    _generation += 1;
     final bool hadAny = _items.isNotEmpty;
     _items.clear();
     _confirmCallbacks.clear();
@@ -350,6 +360,7 @@ class InFlightTxTracker extends ChangeNotifier {
     }
 
     _polling = true;
+    final int pollGeneration = _generation;
     bool changed = false;
     final List<InFlightTx> confirmedBatch = <InFlightTx>[];
     try {
@@ -379,10 +390,11 @@ class InFlightTxTracker extends ChangeNotifier {
           .toList();
 
       for (final InFlightTx tx in waiting) {
-        if (_disposed) {
+        if (_disposed || _generation != pollGeneration) {
           break;
         }
-        if (now.difference(tx.createdAt) >= _maxWatchDuration) {
+        final DateTime watchStart = tx.broadcastAt ?? tx.createdAt;
+        if (now.difference(watchStart) >= _maxWatchDuration) {
           _items.removeWhere((InFlightTx item) => item.id == tx.id);
           _confirmCallbacks.remove(tx.id);
           changed = true;
@@ -390,9 +402,18 @@ class InFlightTxTracker extends ChangeNotifier {
         }
         try {
           final AccountBlock? block = await _blockFetcher(tx.hash!);
+          if (_disposed || _generation != pollGeneration) {
+            break;
+          }
           final AccountBlockConfirmationDetail? detail =
               block?.confirmationDetail;
           if (detail != null) {
+            final bool stillTracked = _items.any(
+              (InFlightTx item) => item.id == tx.id,
+            );
+            if (!stillTracked) {
+              continue;
+            }
             final InFlightTx confirmed = tx.copyWith(
               status: InFlightTxStatus.confirmed,
               momentumHeight: detail.momentumHeight,
@@ -415,7 +436,7 @@ class InFlightTxTracker extends ChangeNotifier {
       _polling = false;
     }
 
-    if (_disposed) {
+    if (_disposed || _generation != pollGeneration) {
       return;
     }
     _stopPollingIfIdle();

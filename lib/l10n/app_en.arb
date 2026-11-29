@@ -135,6 +135,7 @@
     }
   },
   "autoShownWhenSelectedAddressOwnsOne": "Auto: shown when the selected address owns one",
+  "automaticUpdateChecks": "Automatic update checks",
   "automaticallyReceiveTransactions": "Automatically receive transactions",
   "available": "Available",
   "availableBalanceMustBeAtLeast": "Your available balance must be at least {minValue}",
@@ -270,6 +271,7 @@
       }
     }
   },
+  "checkGithubReleasesPeriodically": "Check GitHub releases periodically for Syrius and embedded node updates.",
   "checkPillarStatus": " to check the Pillar status",
   "checkSentinelStatus": " to check the Sentinel status",
   "checkUpdate": "Check update",
@@ -401,6 +403,7 @@
   "copyDepositId": "Copy deposit ID",
   "copyForThem": "Copy for them",
   "copyImage": "Copy image",
+  "copyPaymentLink": "Copy payment link",
   "copyPaymentRequest": "Copy payment request",
   "couldNotReconnectToNode": "Could not reconnect to {node}",
   "@couldNotReconnectToNode": {
@@ -790,6 +793,7 @@
       }
     }
   },
+  "estimate": "Estimate",
   "exchangeRate": "Exchange Rate",
   "expectedProducedMomentums": "Expected/produced momentums",
   "experimentalSwapWarning": "Experimental. Funds can be lost; split a large swap. The wallet does not auto-lock during a swap.",
@@ -934,6 +938,7 @@
     }
   },
   "howItWorks": "How it works",
+  "htlcFundingLocksOnlySentAmount": "Funding only locks your sent amount in an HTLC. It does not enforce what the counterparty deposits — verify their HTLC before completing the swap.",
   "huge": "Huge",
   "icons": "Icons",
   "iconsOnlyLabelsOnHover": "Icons only, labels on hover",
@@ -1324,7 +1329,7 @@
     }
   },
   "nodeAndChainChangedLaterInSettings": "Node and chain can be changed later in Settings.",
-  "nodeDataAndNotificationsLabelsStay": "Node data and notifications. Labels, contacts and favorites stay.",
+  "nodeDataAndNotificationsLabelsStay": "Node data and notifications. Labels, contacts, favorites, and paired apps stay.",
   "nodeHasDifferentChainIdentifier": "The node {node} you are connecting to has a different chain identifier {nodeChainId} than the current client chain identifier {currentChainId}",
   "@nodeHasDifferentChainIdentifier": {
     "placeholders": {
@@ -1532,6 +1537,7 @@
   "pillarsListTitle": "Pillars List",
   "pillarsTitle": "Pillars",
   "pillarsWithNumber": "Pillars: {number}",
+  "plannedRate": "Planned rate",
   "plasma": "Plasma",
   "plasmaCheck": "Plasma Check",
   "plasmaFusingError": "Error while fusing Plasma",
@@ -1585,6 +1591,7 @@
   "randomAlien": "A random alien",
   "rank": "Rank",
   "rate": "Rate",
+  "ratePlannerNotLockedInHtlc": "Rate planner only — not locked in your HTLC deposit.",
   "reachable": "Reachable",
   "ready": "Ready",
   "realtimeStats": "Realtime Stats",
@@ -2124,6 +2131,7 @@
   "uncheckToDisableAutoReceiver": "Uncheck to disable the auto-receiver and receive transactions manually",
   "undelegate": "UNDELEGATE",
   "unencryptedConnection": "Unencrypted connection",
+  "unknownAddress": "Unknown address",
   "unlock": "Unlock",
   "unlockFailed": "Unlock failed",
   "unlockWithBiometrics": "Unlock with biometrics",

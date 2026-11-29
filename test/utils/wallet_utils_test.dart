@@ -719,8 +719,16 @@ void main() {
         'NUL',
         'COM1',
         'com9',
+        'COM\u00B9',
+        'COM\u00B2',
+        'COM\u00B3',
+        'com\u00B9.json',
         'LPT1',
         'lpt9',
+        'LPT\u00B9',
+        'LPT\u00B2',
+        'LPT\u00B3',
+        'lpt\u00B3.wallet',
         'con.json',
         'NUL.txt',
         'com3.wallet',
@@ -1362,5 +1370,40 @@ void main() {
         expect(WalletUtils.getFailedUnlockAttemptsForWallet(removedPath), 0);
       },
     );
+
+    test('InitUtils hydrates kAutoLockWalletMinutes using kAutoLockEnabledKey '
+        '(Edge #267 downgrade safety)', () async {
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final int? originalMinutes = kAutoLockWalletMinutes;
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      sharedPrefsService = prefs;
+
+      addTearDown(() {
+        sharedPrefsService = originalPrefs;
+        kAutoLockWalletMinutes = originalMinutes;
+      });
+
+      // "On close": positive minutes retained for v0.2.5 downgrade safety,
+      // disabled via kAutoLockEnabledKey == false -> effective minutes == 0.
+      await prefs.put(kAutoLockWalletMinutesKey, 15);
+      await prefs.put(kAutoLockEnabledKey, false);
+      InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      expect(kAutoLockWalletMinutes, 0);
+
+      // Re-enabled -> restores stored positive interval.
+      await prefs.put(kAutoLockEnabledKey, true);
+      InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      expect(kAutoLockWalletMinutes, 15);
+
+      // Legacy install without kAutoLockEnabledKey -> defaults to > 0.
+      await prefs.put(kAutoLockEnabledKey, null);
+      await prefs.put(kAutoLockWalletMinutesKey, 10);
+      InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      expect(kAutoLockWalletMinutes, 10);
+
+      await prefs.put(kAutoLockWalletMinutesKey, 0);
+      InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      expect(kAutoLockWalletMinutes, 0);
+    });
   });
 }

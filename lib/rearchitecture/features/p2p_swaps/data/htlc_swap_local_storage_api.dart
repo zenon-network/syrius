@@ -1,8 +1,12 @@
 import 'dart:io';
 
+import 'package:drift/drift.dart'
+    show CouldNotRollBackException, DriftWrappedException;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:logging/logging.dart';
 import 'package:mutex/mutex.dart';
 import 'package:path/path.dart' as path;
+import 'package:sqlite3/sqlite3.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swaps_dao.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swaps_database.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/utils/swap_storage_error_sanitizer.dart';
@@ -15,17 +19,27 @@ class HtlcSwapLocalStorageApi {
   /// Creates storage backed by a fixed [databaseFile] (used in tests) or
   /// per-wallet database files inside [cacheDirectory] (defaulting to
   /// `znnDefaultPaths.cache`).
-  HtlcSwapLocalStorageApi({File? databaseFile, Directory? cacheDirectory})
-    : _fixedDatabaseFile = databaseFile,
-      _cacheDirectory = cacheDirectory,
-      _storageFile =
-          databaseFile ??
-          File(
-            path.join(
-              (cacheDirectory ?? znnDefaultPaths.cache).path,
-              kHtlcSwapsDatabase,
-            ),
-          );
+  HtlcSwapLocalStorageApi({
+    File? databaseFile,
+    Directory? cacheDirectory,
+    this._onDatabaseQuarantined,
+    @visibleForTesting
+    Future<HtlcSwapsDatabase> Function(File file, List<int> encryptionKey)?
+    openConnection,
+    @visibleForTesting
+    Future<File> Function(File file, String newPath)? renameFile,
+  }) : _fixedDatabaseFile = databaseFile,
+       _cacheDirectory = cacheDirectory,
+       _openConnectionOverride = openConnection,
+       _renameFileOverride = renameFile,
+       _storageFile =
+           databaseFile ??
+           File(
+             path.join(
+               (cacheDirectory ?? znnDefaultPaths.cache).path,
+               kHtlcSwapsDatabase,
+             ),
+           );
 
   /// Computes the per-wallet SQLCipher database file path for [walletId]
   /// (typically the wallet's base address).
@@ -43,6 +57,10 @@ class HtlcSwapLocalStorageApi {
 
   final File? _fixedDatabaseFile;
   final Directory? _cacheDirectory;
+  final void Function(String quarantinedPath)? _onDatabaseQuarantined;
+  final Future<HtlcSwapsDatabase> Function(File file, List<int> encryptionKey)?
+  _openConnectionOverride;
+  final Future<File> Function(File file, String newPath)? _renameFileOverride;
   final Mutex _mutex = Mutex();
 
   File _storageFile;
@@ -67,15 +85,18 @@ class HtlcSwapLocalStorageApi {
   /// wallet first.
   ///
   /// For per-wallet databases (or when [quarantineOnOpenFailure] is true), if
-  /// the on-disk database cannot be opened with [encryptionKey] (e.g. legacy
-  /// duplicate wallet encrypted under a different password or corrupt file),
-  /// the unreadable file is quarantined to `<path>.corrupt.<timestamp>` and a
-  /// fresh encrypted database is created so wallet unlock is never blocked.
+  /// opening fails with a clear SQLite corruption or wrong-key error
+  /// (`SQLITE_NOTADB` / `SQLITE_CORRUPT`), the unreadable database is renamed
+  /// to `<path>.corrupt.<timestamp>` without deleting any `.rekey-backup`,
+  /// [onDatabaseQuarantined] is invoked with the quarantined path, and a fresh
+  /// encrypted database is created. Transient errors (such as locked/busy or
+  /// I/O failures) and failed renames always re-throw without destroying files.
   Future<void> open(
     List<int> encryptionKey, {
     String? walletId,
     bool allowLegacyMigration = true,
     bool? quarantineOnOpenFailure,
+    void Function(String quarantinedPath)? onDatabaseQuarantined,
   }) => _mutex.protect(() async {
     final File targetFile = _resolveTargetFile(walletId);
     final bool sameTarget =
@@ -101,10 +122,19 @@ class HtlcSwapLocalStorageApi {
         (_fixedDatabaseFile == null &&
             walletId != null &&
             walletId.trim().isNotEmpty);
+    bool quarantined = false;
+    String? quarantinedPath;
 
     try {
       _connection = await _openConnection(_storageFile, encryptionKey);
     } on Object catch (openError) {
+      final bool isCorruptionOrWrongKey = _isQuarantinableCorruptionError(
+        openError,
+      );
+      if (!isCorruptionOrWrongKey) {
+        rethrow;
+      }
+
       bool recovered = false;
       if (_rekeyBackupFile.existsSync()) {
         try {
@@ -114,7 +144,7 @@ class HtlcSwapLocalStorageApi {
           );
           await backupConnection.close();
           await _deleteSqliteFiles(_storageFile);
-          await _rekeyBackupFile.rename(_storageFile.path);
+          await _renameFile(_rekeyBackupFile, _storageFile.path);
           _connection = await _openConnection(_storageFile, encryptionKey);
           recovered = true;
         } on Object catch (_) {
@@ -127,9 +157,19 @@ class HtlcSwapLocalStorageApi {
         if (!shouldQuarantine) {
           rethrow;
         }
-        await _quarantineUnreadableDatabase(openError);
+        quarantinedPath = await _quarantineUnreadableDatabase(openError);
         _connection = await _openConnection(_storageFile, encryptionKey);
+        quarantined = true;
       }
+    }
+
+    if (quarantined) {
+      if (quarantinedPath != null) {
+        (onDatabaseQuarantined ?? _onDatabaseQuarantined)?.call(
+          quarantinedPath,
+        );
+      }
+      return;
     }
 
     try {
@@ -139,40 +179,100 @@ class HtlcSwapLocalStorageApi {
     }
   });
 
-  Future<void> _quarantineUnreadableDatabase(Object error) async {
-    if (_storageFile.existsSync()) {
-      final int timestamp = DateTime.now().millisecondsSinceEpoch;
-      String quarantinePath = '${_storageFile.path}.corrupt.$timestamp';
-      int suffix = 1;
-      while (File(quarantinePath).existsSync()) {
-        quarantinePath = '${_storageFile.path}.corrupt.$timestamp.$suffix';
-        suffix += 1;
+  static bool _isQuarantinableCorruptionError(Object error) {
+    final SqliteException? sqliteError = _unwrapSqliteException(error);
+    if (sqliteError != null) {
+      final int primaryCode = sqliteError.resultCode;
+      final int maskedCode = sqliteError.extendedResultCode & 0xFF;
+      if (primaryCode == 26 ||
+          primaryCode == 11 ||
+          maskedCode == 26 ||
+          maskedCode == 11) {
+        return true;
       }
-      try {
-        await _storageFile.rename(quarantinePath);
-      } on FileSystemException {
-        await _deleteSqliteFiles(_storageFile);
+      final String lowerMessage = sqliteError.message.toLowerCase();
+      return lowerMessage.contains('file is not a database') ||
+          lowerMessage.contains('database disk image is malformed');
+    }
+    final String lowerText = error.toString().toLowerCase();
+    return lowerText.contains('file is not a database') ||
+        lowerText.contains('database disk image is malformed');
+  }
+
+  static SqliteException? _unwrapSqliteException(Object error) {
+    Object? current = error;
+    for (int depth = 0; depth < 5 && current != null; depth += 1) {
+      if (current is SqliteException) {
+        return current;
+      }
+      if (current is DriftWrappedException) {
+        current = current.cause;
+      } else if (current is CouldNotRollBackException) {
+        current = current.cause;
+      } else {
+        return null;
       }
     }
-    for (final String sidecar in <String>['-wal', '-shm']) {
-      final File sidecarFile = File('${_storageFile.path}$sidecar');
-      if (sidecarFile.existsSync()) {
+    return null;
+  }
+
+  Future<File> _renameFile(File file, String newPath) {
+    final Future<File> Function(File file, String newPath)? override =
+        _renameFileOverride;
+    if (override != null) {
+      return override(file, newPath);
+    }
+    return file.rename(newPath);
+  }
+
+  Future<String?> _quarantineUnreadableDatabase(Object error) async {
+    String? quarantinedPath;
+    if (_storageFile.existsSync()) {
+      final int timestamp = DateTime.now().millisecondsSinceEpoch;
+      String candidatePath = '${_storageFile.path}.corrupt.$timestamp';
+      int suffix = 1;
+      while (File(candidatePath).existsSync()) {
+        candidatePath = '${_storageFile.path}.corrupt.$timestamp.$suffix';
+        suffix += 1;
+      }
+      // Never delete the database if renaming fails — re-throw so swap
+      // preimages in the unreadable file are preserved for recovery.
+      await _renameFile(_storageFile, candidatePath);
+      quarantinedPath = candidatePath;
+    }
+
+    final File walFile = File('${_storageFile.path}-wal');
+    if (walFile.existsSync()) {
+      try {
+        if (quarantinedPath != null) {
+          await _renameFile(walFile, '$quarantinedPath-wal');
+        } else {
+          await walFile.delete();
+        }
+      } on FileSystemException {
         try {
-          await sidecarFile.delete();
+          await walFile.delete();
         } on FileSystemException {
-          // Best-effort cleanup of stale SQLite WAL/SHM sidecars.
+          // Best-effort cleanup of stale SQLite WAL sidecar.
         }
       }
     }
-    try {
-      await _deleteSqliteFiles(_rekeyBackupFile);
-    } on FileSystemException {
-      // Best-effort cleanup of stale rekey backup.
+    final File shmFile = File('${_storageFile.path}-shm');
+    if (shmFile.existsSync()) {
+      try {
+        await shmFile.delete();
+      } on FileSystemException {
+        // Best-effort cleanup of stale SQLite SHM sidecar.
+      }
     }
+    // Keep _rekeyBackupFile untouched during quarantine so any prior backup
+    // remains recoverable on disk.
     Logger('HtlcSwapLocalStorageApi').warning(
       'Quarantined unreadable per-wallet HTLC swaps database '
-      '(${formatSafeSwapErrorSummary(error)}); creating fresh database.',
+      '(${formatSafeSwapErrorSummary(error)}) to '
+      '${quarantinedPath ?? _storageFile.path}; creating fresh database.',
     );
+    return quarantinedPath;
   }
 
   /// Closes the database connection.
@@ -258,11 +358,38 @@ class HtlcSwapLocalStorageApi {
   Future<void> _migrateLegacySingleDatabaseIfOwned(
     List<int> encryptionKey,
   ) async {
-    if (_storageFile.existsSync() || !_legacyDatabaseFile.existsSync()) {
-      return;
-    }
     if (path.normalize(_storageFile.path) ==
         path.normalize(_legacyDatabaseFile.path)) {
+      return;
+    }
+    final File legacyBackup = File('${_legacyDatabaseFile.path}.rekey-backup');
+    if (_storageFile.existsSync()) {
+      // Resume an interrupted legacy migration if the primary file was already
+      // moved and its legacy rekey backup was left behind.
+      if (!_legacyDatabaseFile.existsSync() &&
+          legacyBackup.existsSync() &&
+          !_rekeyBackupFile.existsSync()) {
+        try {
+          await _renameFile(legacyBackup, _rekeyBackupFile.path);
+        } on FileSystemException {
+          // Leave legacy backup intact if moving fails.
+        }
+      }
+      return;
+    }
+    if (!_legacyDatabaseFile.existsSync()) {
+      if (legacyBackup.existsSync() && !_rekeyBackupFile.existsSync()) {
+        try {
+          final HtlcSwapsDatabase backupConnection = await _openConnection(
+            legacyBackup,
+            encryptionKey,
+          );
+          await backupConnection.close();
+          await _renameFile(legacyBackup, _rekeyBackupFile.path);
+        } on Object catch (_) {
+          // Legacy backup belongs to another key or cannot be opened.
+        }
+      }
       return;
     }
     try {
@@ -283,16 +410,15 @@ class HtlcSwapLocalStorageApi {
       return;
     }
 
-    await _legacyDatabaseFile.rename(_storageFile.path);
+    await _renameFile(_legacyDatabaseFile, _storageFile.path);
     for (final String suffix in <String>['-wal', '-shm']) {
       final File sidecar = File('${_legacyDatabaseFile.path}$suffix');
       if (sidecar.existsSync()) {
         await sidecar.delete();
       }
     }
-    final File legacyBackup = File('${_legacyDatabaseFile.path}.rekey-backup');
-    if (legacyBackup.existsSync()) {
-      await legacyBackup.rename(_rekeyBackupFile.path);
+    if (legacyBackup.existsSync() && !_rekeyBackupFile.existsSync()) {
+      await _renameFile(legacyBackup, _rekeyBackupFile.path);
     }
   }
 
@@ -436,6 +562,11 @@ class HtlcSwapLocalStorageApi {
     File file,
     List<int> encryptionKey,
   ) async {
+    final Future<HtlcSwapsDatabase> Function(File, List<int>)? override =
+        _openConnectionOverride;
+    if (override != null) {
+      return await override(file, encryptionKey);
+    }
     final HtlcSwapsDatabase connection = HtlcSwapsDatabase.encrypted(
       file,
       encryptionKey,

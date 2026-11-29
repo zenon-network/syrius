@@ -106,8 +106,7 @@ AccountBlock _buildPendingReceiveBlock({
       'numConfirmations': 2,
       'momentumHeight': 3281900,
       'momentumHash': emptyHash.toString(),
-      'momentumTimestamp':
-          DateTime.now().millisecondsSinceEpoch ~/ 1000 - 120,
+      'momentumTimestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 120,
     },
   });
 }
@@ -256,10 +255,7 @@ void main() {
     when(() => mockStatsApi.networkInfo()).thenAnswer(
       (_) async => NetworkInfo.fromJson(const <String, dynamic>{
         'numPeers': 12,
-        'self': <String, dynamic>{
-          'publicKey': 'pk',
-          'ip': '127.0.0.1',
-        },
+        'self': <String, dynamic>{'publicKey': 'pk', 'ip': '127.0.0.1'},
         'peers': <dynamic>[],
       }),
     );
@@ -292,9 +288,7 @@ void main() {
     final _MockSharedPrefsService mockPrefs = _MockSharedPrefsService();
     when(
       () => mockPrefs.get(any(), defaultValue: any(named: 'defaultValue')),
-    ).thenAnswer(
-      (Invocation inv) => inv.namedArguments[#defaultValue],
-    );
+    ).thenAnswer((Invocation inv) => inv.namedArguments[#defaultValue]);
     when(() => mockPrefs.put(any(), any<dynamic>())).thenAnswer((_) async {});
 
     app.zenon = mockZenon;
@@ -359,6 +353,7 @@ void main() {
               ShellNavigationController();
           final SelectedAddressNotifier addrNotifier =
               SelectedAddressNotifier();
+          uiPrefs.showFiatValues = true;
           final FiatPriceService fiatService = FiatPriceService(
             fetcher: () async => FiatPriceSnapshot(
               znnUsd: 1,
@@ -540,7 +535,7 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(find.text('Hide QR'), findsOneWidget);
-          expect(find.text('Copy image'), findsOneWidget);
+          expect(find.text('Copy payment link'), findsOneWidget);
           expect(find.text('Save'), findsOneWidget);
 
           // Verify QR uses reskinned ReceiveQrImage (no legacy IconButtons).
