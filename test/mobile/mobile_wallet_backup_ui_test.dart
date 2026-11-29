@@ -400,6 +400,65 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'navigates cleanly to GuidedWalletBackupScreen via pushReplacement when '
+      'onBackUpPressed is null in standalone modal sheet',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final WalletBackupStore store = WalletBackupStore(
+          prefsService: fakePrefs,
+          walletPathProvider: () => '/wallets/receive_standalone_nav',
+        );
+        await store.markCreatedUnbacked();
+        final WalletBackupStatusCubit backupCubit = WalletBackupStatusCubit(
+          store: store,
+          isHardwareWalletProvider: () => false,
+        );
+        addTearDown(backupCubit.close);
+
+        await tester.pumpWidget(
+          wrapMobileView(
+            Builder(
+              builder: (BuildContext context) {
+                return ElevatedButton(
+                  key: const Key('open_standalone_receive_btn'),
+                  onPressed: () {
+                    unawaited(
+                      showMobileReceiveSheet(
+                        context: context,
+                        address: primaryAddress,
+                        backupStatusCubit: backupCubit,
+                      ),
+                    );
+                  },
+                  child: const Text('Open Receive'),
+                );
+              },
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('open_standalone_receive_btn')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('mobile_receive_backup_now_button')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('mobile_receive_backup_now_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MobileReceiveSheet), findsNothing);
+        expect(find.byType(GuidedWalletBackupScreen), findsOneWidget);
+      },
+    );
   });
 
   group('MobileSettingsTab backup badge and re-auth gated export', () {

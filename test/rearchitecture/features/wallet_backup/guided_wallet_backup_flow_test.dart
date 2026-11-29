@@ -216,6 +216,64 @@ void main() {
     );
 
     testWidgets(
+      'aborts reveal without showing plaintext if AppLifecycleState.inactive '
+      'fires while capture protection setup is in flight',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final Completer<void> enableGate = Completer<void>();
+        final List<bool> captureProtectionLog = <bool>[];
+
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              backupStatusCubit: cubit,
+              initialStage: GuidedWalletBackupInitialStage.reveal,
+              authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
+              securityHooks: WalletBackupSecurityHooks(
+                setSecureCaptureProtection: ({required bool enabled}) async {
+                  captureProtectionLog.add(enabled);
+                  if (enabled) {
+                    await enableGate.future;
+                  }
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('guided_backup_reauth_button')));
+        await tester.pump();
+        expect(captureProtectionLog, <bool>[true]);
+
+        // Lifecycle transitions to inactive while enable protection is still
+        // awaiting native completion.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+
+        enableGate.complete();
+        await tester.pumpAndSettle();
+
+        // Plaintext words must NEVER be revealed and capture protection must
+        // be disabled.
+        for (final String word in _kSampleSeed.split(' ')) {
+          expect(find.text(word), findsNothing);
+        }
+        expect(find.text('•••••'), findsWidgets);
+        expect(
+          find.byKey(const Key('guided_backup_lifecycle_cleared_notice')),
+          findsOneWidget,
+        );
+        expect(captureProtectionLog, <bool>[true, false]);
+      },
+    );
+
+    testWidgets(
       'completes Option A (choice -> reminder -> reveal -> 3-word spot-check '
       '-> success) and marks backed up with mediumImpact haptic at 375x667',
       (WidgetTester tester) async {

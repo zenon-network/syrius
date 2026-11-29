@@ -201,6 +201,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
   bool _clearedByLifecycle = false;
   bool _screenshotWarningVisible = false;
   bool _captureProtectionActive = false;
+  int _lifecycleGeneration = 0;
   StreamSubscription<void>? _screenshotSubscription;
 
   @override
@@ -227,6 +228,7 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      _lifecycleGeneration += 1;
       _clearSensitiveRevealOnLifecycle();
     }
   }
@@ -260,10 +262,13 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
     });
   }
 
-  Future<void> _enableProtectionAndListeners() async {
+  Future<void> _enableProtectionAndListeners(int generation) async {
     if (!_captureProtectionActive) {
       _captureProtectionActive = true;
       await _securityHooks.setSecureCaptureProtection(enabled: true);
+    }
+    if (!mounted || _lifecycleGeneration != generation) {
+      return;
     }
     final StreamSubscription<void>? existingSub = _screenshotSubscription;
     _screenshotSubscription = null;
@@ -334,10 +339,22 @@ class _GuidedWalletBackupScreenState extends State<GuidedWalletBackupScreen>
         setState(() => _isAuthenticating = false);
         return;
       }
-      await _enableProtectionAndListeners();
-      if (!mounted) {
+      // Capture generation after fresh re-auth completes so Face ID's own
+      // system sheet inactive transition does not abort reveal, while any
+      // subsequent backgrounding during capture-protection setup does.
+      final int generation = _lifecycleGeneration;
+      await _enableProtectionAndListeners(generation);
+      if (!mounted || _lifecycleGeneration != generation) {
         _wipeRevealedSeedWordsSync();
         _disableProtectionAndListeners();
+        if (mounted) {
+          setState(() {
+            _isAuthenticating = false;
+            _clearedByLifecycle = true;
+            _screenshotWarningVisible = false;
+            _stage = _BackupStage.reveal;
+          });
+        }
         return;
       }
       setState(() {

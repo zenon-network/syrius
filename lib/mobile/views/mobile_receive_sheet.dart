@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/wallet_backup.dart';
@@ -127,23 +128,39 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
     await SharePlus.instance.share(ShareParams(text: widget.address));
   }
 
+  WalletBackupStatusCubit? _resolveBackupCubit(BuildContext context) {
+    if (widget.backupStatusCubit != null) {
+      return widget.backupStatusCubit;
+    }
+    try {
+      return context.read<WalletBackupStatusCubit>();
+    } on Object {
+      return null;
+    }
+  }
+
   void _handleBackUpNow(BuildContext context) {
     final VoidCallback? callback = widget.onBackUpPressed;
     final NavigatorState navigator = Navigator.of(context);
-    if (navigator.canPop()) {
-      navigator.pop();
-    }
     if (callback != null) {
+      if (navigator.canPop()) {
+        navigator.pop();
+      }
       callback();
       return;
     }
-    unawaited(
-      openGuidedWalletBackup(
-        context: context,
-        backupStatusCubit: widget.backupStatusCubit,
+    final WalletBackupStatusCubit? resolvedCubit = _resolveBackupCubit(context);
+    final MaterialPageRoute<bool> route = MaterialPageRoute<bool>(
+      builder: (_) => GuidedWalletBackupScreen(
+        backupStatusCubit: resolvedCubit,
         backupStore: widget.backupStore,
       ),
     );
+    if (navigator.canPop()) {
+      navigator.pushReplacement<bool, void>(route);
+    } else {
+      navigator.push<bool>(route);
+    }
   }
 
   @override
