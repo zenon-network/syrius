@@ -155,11 +155,15 @@ class InitUtils {
         ? rawMinutes.toInt()
         : kAutoLockWalletDefaultIntervalMinutes;
     final Object? rawEnabled = sharedPrefsService!.get(kAutoLockEnabledKey);
-    if (rawEnabled == null && storedMinutes <= 0) {
-      // One-time downgrade-safety migration for legacy "On close" (`0`)
-      // installs: persist explicit disabled flag + positive fallback interval
-      // so downgrading to v0.2.5 never reads `0` minutes.
-      await sharedPrefsService!.put(kAutoLockEnabledKey, false);
+    if ((rawEnabled == null || rawEnabled == false) && storedMinutes <= 0) {
+      // Downgrade-safety migration for legacy "On close" (`0`) installs (also
+      // resumes cleanly if a prior run persisted `kAutoLockEnabledKey = false`
+      // before crashing prior to writing the positive fallback interval):
+      // persist explicit disabled flag + positive fallback interval so
+      // downgrading to v0.2.5 never reads `0` minutes.
+      if (rawEnabled != false) {
+        await sharedPrefsService!.put(kAutoLockEnabledKey, false);
+      }
       await sharedPrefsService!.put(
         kAutoLockWalletMinutesKey,
         kAutoLockWalletDefaultIntervalMinutes,

@@ -105,6 +105,34 @@ class _RecordingNotificationsRepository extends _EmptyNotificationsRepository {
   }
 }
 
+class _DelayedSeedUiPreferencesNotifier extends AppUiPreferencesNotifier {
+  Completer<void>? seedGate;
+  Completer<void>? seedStarted;
+
+  @override
+  Future<bool> seedSeenZapHashes(
+    String address,
+    Iterable<String> hashes, {
+    int baselineHeight = 0,
+    int baselineTimestampMs = 0,
+  }) async {
+    final Completer<void>? started = seedStarted;
+    if (started != null && !started.isCompleted) {
+      started.complete();
+    }
+    final Completer<void>? gate = seedGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    return await super.seedSeenZapHashes(
+      address,
+      hashes,
+      baselineHeight: baselineHeight,
+      baselineTimestampMs: baselineTimestampMs,
+    );
+  }
+}
+
 AccountBlock _buildConfirmedBlock({
   required Hash hash,
   int momentumHeight = 3281999,
@@ -1533,9 +1561,8 @@ void main() {
     );
 
     test(
-      'keeps successful repo update on partial throw without advancing '
-      'lastCheckedAt, preserves complete candidates across incomplete checks, '
-      'and marks mid-flight channel switch incomplete when next page exists',
+      'keeps successful repo update on partial timeout throw without advancing '
+      'lastCheckedAt',
       () => HttpOverrides.runWithHttpOverrides(() async {
         final HttpServer server = await HttpServer.bind(
           InternetAddress.loopbackIPv4,
@@ -1543,7 +1570,65 @@ void main() {
         );
         addTearDown(() => server.close(force: true));
 
-        String nodeMode = 'throw';
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/syrius') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode(const <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'tag_name': 'v0.2.6-alphanet',
+                    'draft': false,
+                    'prerelease': true,
+                    'html_url': 'https://example.invalid/syrius-026',
+                  },
+                ]),
+              );
+            await req.response.close();
+            return;
+          }
+          // Stall response past requestTimeout to trigger TimeoutException.
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write('[{"tag_name":');
+          await req.response.flush();
+        });
+
+        final String base = 'http://${server.address.address}:${server.port}';
+        final ReleaseUpdateService service = ReleaseUpdateService(
+          currentSyriusVersion: '0.2.5-alphanet',
+          currentEmbeddedNodeVersion: '1.3.0-alphanet',
+          maxPages: 1,
+          requestTimeout: const Duration(milliseconds: 120),
+          releasesUriBuilder: (String repo) => Uri.parse(
+            repo == ReleaseUpdateService.kGoZenonRepo
+                ? '$base/go-zenon?page=1'
+                : '$base/syrius',
+          ),
+        );
+        addTearDown(service.dispose);
+
+        await service.checkNow(force: true);
+        expect(service.hasSyriusUpdate, isTrue);
+        expect(service.syriusRelease?.version, '0.2.6-alphanet');
+        expect(service.lastCheckIncomplete, isTrue);
+        expect(service.lastCheckedAt, isNull);
+      }, _AllowLocalHttpOverrides()),
+    );
+
+    test(
+      'preserves complete candidates across incomplete checks and marks '
+      'mid-flight channel switch incomplete when next page exists',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final HttpServer server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => server.close(force: true));
+
+        String nodeMode = 'complete';
         Completer<void>? midFlightGate;
         Completer<void>? midFlightEntered;
         final String base = 'http://${server.address.address}:${server.port}';
@@ -1567,15 +1652,6 @@ void main() {
             return;
           }
 
-          if (nodeMode == 'throw') {
-            // Stall response past requestTimeout to trigger TimeoutException.
-            req.response
-              ..statusCode = HttpStatus.ok
-              ..headers.contentType = ContentType.json
-              ..write('[{"tag_name":');
-            await req.response.flush();
-            return;
-          }
           if (nodeMode == 'complete') {
             req.response
               ..statusCode = HttpStatus.ok
@@ -1636,7 +1712,6 @@ void main() {
           currentSyriusVersion: '0.2.5-alphanet',
           currentEmbeddedNodeVersion: '1.3.0-alphanet',
           maxPages: 1,
-          requestTimeout: const Duration(milliseconds: 120),
           releasesUriBuilder: (String repo) => Uri.parse(
             repo == ReleaseUpdateService.kGoZenonRepo
                 ? '$base/go-zenon?page=1'
@@ -1645,17 +1720,7 @@ void main() {
         );
         addTearDown(service.dispose);
 
-        // 1. Thread Nlwl: node throws timeout while Syrius succeeds -> Syrius
-        //    update is kept, lastCheckIncomplete is true, lastCheckedAt stays
-        //    null (not advanced for 6 hours).
-        await service.checkNow(force: true);
-        expect(service.hasSyriusUpdate, isTrue);
-        expect(service.syriusRelease?.version, '0.2.6-alphanet');
-        expect(service.lastCheckIncomplete, isTrue);
-        expect(service.lastCheckedAt, isNull);
-
-        // 2. Complete check succeeds for both repos -> caches full candidates.
-        nodeMode = 'complete';
+        // 1. Complete check succeeds for both repos -> caches full candidates.
         await service.checkNow(force: true);
         expect(service.lastCheckIncomplete, isFalse);
         final DateTime? firstCompleteAt = service.lastCheckedAt;
@@ -1663,7 +1728,7 @@ void main() {
         expect(service.embeddedNodeRelease?.version, '1.4.0-alphanet');
         expect(service.hasEmbeddedNodeUpdate, isTrue);
 
-        // 3. Thread Nlwc: subsequent capped RC-only fetch with rel="next"
+        // 2. Thread Nlwc: subsequent capped RC-only fetch with rel="next"
         //    is incomplete and MUST preserve previously complete candidates so
         //    later local-version updates still see v1.4.0-alphanet!
         nodeMode = 'rc-only-next';
@@ -1677,7 +1742,7 @@ void main() {
         expect(service.embeddedNodeRelease?.version, '1.4.0-alphanet');
         expect(service.hasEmbeddedNodeUpdate, isTrue);
 
-        // 4. Thread Nlwf: check starts on RC channel ('1.5.0-rc.1'), page 1
+        // 3. Thread Nlwf: check starts on RC channel ('1.5.0-rc.1'), page 1
         //    returns RC-only with rel="next" (hasNextPage == true), and BEFORE
         //    the fetch settles the local node channel switches to stable
         //    ('1.3.0-alphanet'). Must be treated as incomplete, preserve prior
@@ -2176,6 +2241,289 @@ void main() {
 
         await tester.pumpWidget(const SizedBox.shrink());
         fiatService.dispose();
+      },
+    );
+
+    testWidgets(
+      'DashboardTabChild retains live Zaps arriving during async baseline '
+      'seeding and schedules a frame for post-frame Zap handoff',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 950);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
+        const String otherAddress = 'z1qqjn9cc6qqqqqqqqqqqqqqqqqqqqqqqqjvsww7';
+        const String aliceAddress = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+
+        final Zenon? prevZenon = app.zenon;
+        final String? prevSelected = kSelectedAddress;
+        final List<String?> prevList = List<String?>.from(kDefaultAddressList);
+        final Map<String, String> prevLabels = Map<String, String>.from(
+          kAddressLabelMap,
+        );
+        addTearDown(() {
+          app.zenon = prevZenon;
+          kSelectedAddress = prevSelected;
+          kDefaultAddressList = prevList;
+          kAddressLabelMap = prevLabels;
+        });
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        final _MockEmbeddedApi mockEmbedded = _MockEmbeddedApi();
+        final _MockPillarApi mockPillar = _MockPillarApi();
+        final _MockSentinelApi mockSentinel = _MockSentinelApi();
+        final _MockStakeApi mockStake = _MockStakeApi();
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        when(() => mockZenon.embedded).thenReturn(mockEmbedded);
+        when(() => mockEmbedded.pillar).thenReturn(mockPillar);
+        when(() => mockEmbedded.sentinel).thenReturn(mockSentinel);
+        when(() => mockEmbedded.stake).thenReturn(mockStake);
+        when(
+          () => mockWs.restartedStream,
+        ).thenAnswer((_) => const Stream<bool>.empty());
+        when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer(
+          (_) async => AccountInfo(
+            address: selfAddress,
+            blockCount: 1,
+            balanceInfoList: <BalanceInfoListItem>[
+              BalanceInfoListItem(
+                token: kZnnCoin,
+                balance: BigInt.from(10) * BigInt.from(10).pow(coinDecimals),
+              ),
+            ],
+          ),
+        );
+        final UncollectedReward zero = UncollectedReward.fromJson(
+          const <String, dynamic>{
+            'address': selfAddress,
+            'znnAmount': '0',
+            'qsrAmount': '0',
+          },
+        );
+        when(
+          () => mockPillar.getUncollectedReward(any()),
+        ).thenAnswer((_) async => zero);
+        when(
+          () => mockSentinel.getUncollectedReward(any()),
+        ).thenAnswer((_) async => zero);
+        when(
+          () => mockStake.getUncollectedReward(any()),
+        ).thenAnswer((_) async => zero);
+
+        app.zenon = mockZenon;
+        kSelectedAddress = selfAddress;
+        kDefaultAddressList = <String?>[selfAddress, otherAddress];
+        kAddressLabelMap = <String, String>{
+          selfAddress: 'Address 1',
+          otherAddress: 'Address 2',
+        };
+
+        final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final AccountBlock historicalZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000e1',
+          fromAddress: aliceAddress,
+          toAddress: selfAddress,
+          message: 'Seeded baseline zap',
+          height: 10,
+          momentumTimestampSec: nowSec - 600,
+        );
+        final AccountBlock midSeedLiveZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000e2',
+          fromAddress: aliceAddress,
+          toAddress: selfAddress,
+          message: 'Live zap during seed',
+          height: 11,
+          momentumHeight: 3281910,
+          momentumTimestampSec: nowSec - 5,
+        );
+
+        final StreamController<InfiniteListState<AccountBlock>> txStream =
+            StreamController<InfiniteListState<AccountBlock>>.broadcast();
+        addTearDown(txStream.close);
+        final InfiniteListState<AccountBlock> initialState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[historicalZap],
+              hasReachedMax: true,
+            );
+        final _MockLatestTransactionsBloc latestBloc =
+            _MockLatestTransactionsBloc();
+        when(() => latestBloc.state).thenReturn(initialState);
+        when(
+          () => latestBloc.isLoadingMoreListenable,
+        ).thenReturn(ValueNotifier<bool>(false));
+        whenListen<InfiniteListState<AccountBlock>>(
+          latestBloc,
+          txStream.stream,
+          initialState: initialState,
+        );
+
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        const InfiniteListState<AccountBlock> emptyPending =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[],
+              hasReachedMax: true,
+            );
+        when(() => pendingBloc.state).thenReturn(emptyPending);
+        whenListen<InfiniteListState<AccountBlock>>(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: emptyPending,
+        );
+
+        final MultipleBalanceBloc balanceBloc = MultipleBalanceBloc(
+          zenon: mockZenon,
+        )..add(const MultipleBalanceFetch(addresses: <String>[selfAddress]));
+        addTearDown(balanceBloc.close);
+
+        final _DelayedSeedUiPreferencesNotifier uiPrefs =
+            _DelayedSeedUiPreferencesNotifier();
+        final Completer<void> seedStarted = Completer<void>();
+        final Completer<void> seedGate = Completer<void>();
+        uiPrefs
+          ..seedStarted = seedStarted
+          ..seedGate = seedGate;
+        await uiPrefs.saveContact(aliceAddress, 'Alice');
+        final SelectedAddressNotifier addrNotifier = SelectedAddressNotifier();
+        addTearDown(() {
+          if (!seedGate.isCompleted) {
+            seedGate.complete();
+          }
+          uiPrefs.dispose();
+          addrNotifier.dispose();
+        });
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              ChangeNotifierProvider<SelectedAddressNotifier>.value(
+                value: addrNotifier,
+              ),
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+              BlocProvider<LatestTransactionsBloc>.value(value: latestBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+            ],
+            child: _wrapApp(const DashboardTabChild()),
+          ),
+        );
+        // Pump the first frame so baseline seeding starts and blocks on
+        // seedGate while keeping selfAddress in _seedingZapAddresses.
+        await tester.pump();
+        await seedStarted.future;
+        expect(uiPrefs.hasInitializedSeenZapsFor(selfAddress), isFalse);
+
+        // Live Zap arrives while historical seeding is STILL in flight ->
+        // must be deferred, NOT folded into the baseline seed!
+        final InfiniteListState<AccountBlock> midSeedState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[midSeedLiveZap, historicalZap],
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(midSeedState);
+        txStream.add(midSeedState);
+        await tester.pump();
+        expect(find.text('Live zap during seed'), findsNothing);
+
+        // Complete the baseline seed -> historicalZap stays silent, and
+        // deferred midSeedLiveZap opens automatically on the scheduled frame!
+        seedGate.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('Seeded baseline zap'), findsNothing);
+        expect(find.text('Live zap during seed'), findsOneWidget);
+        expect(uiPrefs.zapBaselineHeightFor(selfAddress), 10);
+
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+
+        // Thread PRRT_kwDOGcNZys69OFvK: switching A -> B while A's post-frame
+        // callback is pending and B receives a Zap hands off B's deferred Zap
+        // from inside A's post-frame callback AND schedules the next frame via
+        // ensureVisualUpdate() so B's dialog opens without extra UI triggers.
+        uiPrefs
+          ..seedStarted = null
+          ..seedGate = null;
+        await uiPrefs.seedSeenZapHashes(
+          otherAddress,
+          const <String>[],
+          baselineHeight: 5,
+          baselineTimestampMs: (nowSec - 600) * 1000,
+        );
+        final AccountBlock zapForA = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000e3',
+          fromAddress: aliceAddress,
+          toAddress: selfAddress,
+          message: 'Cancelled zap for A',
+          height: 12,
+          momentumHeight: 3281915,
+          momentumTimestampSec: nowSec + 180,
+        );
+        final AccountBlock zapForB = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000e4',
+          fromAddress: aliceAddress,
+          toAddress: otherAddress,
+          message: 'Handed off zap for B',
+          height: 6,
+          momentumHeight: 3281916,
+          momentumTimestampSec: nowSec + 190,
+        );
+        final InfiniteListState<AccountBlock> stateA =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[zapForA, midSeedLiveZap, historicalZap],
+              hasReachedMax: true,
+            );
+        final InfiniteListState<AccountBlock> stateB =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[zapForB],
+              hasReachedMax: true,
+            );
+
+        when(() => latestBloc.state).thenReturn(stateA);
+        txStream.add(stateA);
+        await Future<void>.microtask(() {});
+
+        // Switch to B and emit B's Zap BEFORE A's post-frame callback runs.
+        kSelectedAddress = otherAddress;
+        when(() => latestBloc.state).thenReturn(stateB);
+        txStream.add(stateB);
+        await Future<void>.microtask(() {});
+
+        // Pump frame 1: runs A's post-frame callback, which cancels A, hands
+        // off B's deferred Zap, and calls ensureVisualUpdate() for frame 2!
+        await tester.pump();
+        expect(find.text('Cancelled zap for A'), findsNothing);
+        expect(
+          uiPrefs.hasSeenZapHash(selfAddress, zapForA.hash.toString()),
+          isFalse,
+        );
+        expect(tester.binding.hasScheduledFrame, isTrue);
+
+        // Pump frame 2 -> B's handed-off Zap dialog opens cleanly.
+        await tester.pumpAndSettle();
+        expect(find.text('Handed off zap for B'), findsOneWidget);
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
 

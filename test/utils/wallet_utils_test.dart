@@ -1471,6 +1471,20 @@ void main() {
         prefs.get(kAutoLockWalletMinutesKey),
         kAutoLockWalletDefaultIntervalMinutes,
       );
+
+      // Partial-write recovery: if a prior run persisted
+      // kAutoLockEnabledKey = false before crashing prior to updating
+      // kAutoLockWalletMinutesKey (still 0), the next startup repairs the
+      // stored interval to the positive default while keeping in-memory 0.
+      await prefs.put(kAutoLockEnabledKey, false);
+      await prefs.put(kAutoLockWalletMinutesKey, 0);
+      await InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      expect(kAutoLockWalletMinutes, 0);
+      expect(prefs.get(kAutoLockEnabledKey), isFalse);
+      expect(
+        prefs.get(kAutoLockWalletMinutesKey),
+        kAutoLockWalletDefaultIntervalMinutes,
+      );
     });
   });
 }

@@ -372,41 +372,80 @@ class HtlcSwapLocalStorageApi {
       return b.lastModified.compareTo(a.lastModified);
     });
 
+    Object? firstTransientError;
+    StackTrace? firstTransientStackTrace;
+
     for (final _QuarantinedCandidate candidate in candidates.take(
       _kMaxQuarantineRecoveryCandidates,
     )) {
-      if (!await _canOpenQuarantinedCandidate(candidate.file, encryptionKey)) {
+      final bool canOpen;
+      try {
+        canOpen = await _canOpenQuarantinedCandidate(
+          candidate.file,
+          encryptionKey,
+        );
+      } on Object catch (error, stackTrace) {
+        if (firstTransientError == null) {
+          firstTransientError = error;
+          firstTransientStackTrace = stackTrace;
+        }
+        continue;
+      }
+      if (!canOpen) {
         continue;
       }
       try {
         // Never delete a quarantined database if restoring it fails.
         await _renameFile(candidate.file, _storageFile.path);
-      } on FileSystemException {
+      } on FileSystemException catch (error, stackTrace) {
+        if (firstTransientError == null) {
+          firstTransientError = error;
+          firstTransientStackTrace = stackTrace;
+        }
         continue;
       }
 
       final File candidateWal = File('${candidate.file.path}-wal');
       final File targetWal = File('${_storageFile.path}-wal');
       if (candidateWal.existsSync()) {
+        File? displacedTargetWal;
         if (targetWal.existsSync()) {
+          final String displacedPath = _uniqueSidecarPath(
+            '${targetWal.path}.displaced',
+          );
           try {
-            await targetWal.delete();
+            await _renameFile(targetWal, displacedPath);
+            displacedTargetWal = File(displacedPath);
           } on FileSystemException {
-            // Best-effort cleanup before moving quarantined WAL sidecar.
+            // Preserve existing target WAL if it cannot be moved aside.
           }
         }
-        try {
-          await _renameFile(candidateWal, targetWal.path);
-        } on FileSystemException {
-          // Best-effort preservation of quarantined WAL sidecar.
-        }
-      } else if (targetWal.existsSync()) {
-        try {
-          await targetWal.delete();
-        } on FileSystemException {
-          // Best-effort cleanup of orphaned WAL sidecar.
+        if (!targetWal.existsSync()) {
+          try {
+            await _renameFile(candidateWal, targetWal.path);
+            if (displacedTargetWal != null && displacedTargetWal.existsSync()) {
+              try {
+                await displacedTargetWal.delete();
+              } on FileSystemException {
+                // Best-effort cleanup of superseded WAL sidecar.
+              }
+            }
+          } on FileSystemException {
+            // Restore displaced target WAL if moving candidateWal fails.
+            if (displacedTargetWal != null && displacedTargetWal.existsSync()) {
+              try {
+                await _renameFile(displacedTargetWal, targetWal.path);
+              } on FileSystemException {
+                // Best-effort restoration of displaced WAL sidecar.
+              }
+            }
+          }
         }
       }
+      // When candidateWal does not exist, leave any existing targetWal intact:
+      // if an earlier quarantine stopped after moving the main DB file and
+      // before moving its WAL, targetWal still holds committed frames for this
+      // candidate (and SQLite safely ignores WAL files with mismatched salts).
 
       for (final File shmFile in <File>[
         File('${candidate.file.path}-shm'),
@@ -428,7 +467,22 @@ class HtlcSwapLocalStorageApi {
       return true;
     }
 
+    if (firstTransientError != null) {
+      Error.throwWithStackTrace(firstTransientError, firstTransientStackTrace!);
+    }
+
     return false;
+  }
+
+  String _uniqueSidecarPath(String prefix) {
+    final int timestamp = DateTime.now().millisecondsSinceEpoch;
+    String candidatePath = '$prefix.$timestamp';
+    int suffix = 1;
+    while (File(candidatePath).existsSync()) {
+      candidatePath = '$prefix.$timestamp.$suffix';
+      suffix += 1;
+    }
+    return candidatePath;
   }
 
   Future<bool> _canOpenQuarantinedCandidate(
@@ -443,7 +497,10 @@ class HtlcSwapLocalStorageApi {
         return false;
       }
     } on FileSystemException {
-      return false;
+      if (!candidate.existsSync()) {
+        return false;
+      }
+      rethrow;
     }
 
     final Future<HtlcSwapsDatabase> Function(File, List<int>)? override =
@@ -453,8 +510,11 @@ class HtlcSwapLocalStorageApi {
       try {
         connection = await override(candidate, encryptionKey);
         return true;
-      } on Object catch (_) {
-        return false;
+      } on Object catch (error) {
+        if (_isQuarantinableCorruptionError(error)) {
+          return false;
+        }
+        rethrow;
       } finally {
         try {
           await connection?.close();
@@ -474,7 +534,9 @@ class HtlcSwapLocalStorageApi {
     try {
       database = sqlite3.open(candidate.path, mode: OpenMode.readWrite);
       if (database.select('PRAGMA cipher;').isEmpty) {
-        return false;
+        throw UnsupportedError(
+          'SQLite3MultipleCiphers is required for HTLC swap storage',
+        );
       }
       database
         ..execute("PRAGMA cipher = 'sqlcipher';")
@@ -482,8 +544,11 @@ class HtlcSwapLocalStorageApi {
         ..execute("PRAGMA hexkey = '$keyHex';")
         ..select('SELECT count(*) FROM sqlite_master;');
       return true;
-    } on Object catch (_) {
-      return false;
+    } on Object catch (error) {
+      if (_isQuarantinableCorruptionError(error)) {
+        return false;
+      }
+      rethrow;
     } finally {
       try {
         database?.close();

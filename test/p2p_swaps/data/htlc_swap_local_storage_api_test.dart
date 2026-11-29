@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hex/hex.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -628,6 +629,198 @@ void main() {
         expect(
           (await api.readAllSwapEntries()).map((HtlcSwapEntry e) => e.id),
           <String>['fresh-after-corrupt'],
+        );
+      },
+    );
+
+    test('preserves primary-path -wal frames on restore after an interrupted '
+        'quarantine where only the main DB file was moved '
+        '(CodeRabbit PRRT_kwDOGcNZys69OFvA)', () async {
+      final File dbFile = HtlcSwapLocalStorageApi.databaseFileForWallet(
+        walletA,
+        cacheDirectory: cacheDir,
+      );
+
+      // 1. Create schema + baseline swap row in dbFile.
+      await api.open(keyA, walletId: walletA);
+      await api.writeSwapEntry(
+        _entry('base-swap'),
+        maximumStoredSwaps: 100,
+        pruneChainId: null,
+        prunableStates: const <String>[],
+      );
+      await api.close();
+
+      // 2. Open in WAL mode with autocheckpoint disabled and commit a second
+      // row so its committed frames live ONLY in `${dbFile.path}-wal`.
+      final String keyHex = HEX.encode(keyA);
+      final File walFile = File('${dbFile.path}-wal');
+      final File corruptFile = File('${dbFile.path}.corrupt.1700000001000');
+      late List<int> walOnlyBytes;
+      final Database rawDb = sqlite3.open(dbFile.path);
+      try {
+        rawDb
+          ..execute("PRAGMA cipher = 'sqlcipher';")
+          ..execute('PRAGMA legacy = 4;')
+          ..execute("PRAGMA hexkey = '$keyHex';")
+          ..execute('PRAGMA journal_mode = WAL;')
+          ..execute('PRAGMA wal_autocheckpoint = 0;')
+          ..execute(
+            'INSERT INTO htlc_swaps '
+            '(id, chain_id, state, direction, hash_lock, initial_htlc_id, '
+            'start_time, payload_json) '
+            "VALUES ('wal-only-swap', 1, 'active', 'outgoing', "
+            "'hash-wal-only-swap', 'htlc-wal-only-swap', 1700000001, "
+            '\'{"id":"wal-only-swap"}\');',
+          );
+
+        // Snapshot pre-checkpoint main file as the quarantined `.corrupt.*`
+        // file and capture the uncheckpointed `-wal` bytes before close().
+        expect(walFile.existsSync(), isTrue);
+        walOnlyBytes = walFile.readAsBytesSync();
+        expect(walOnlyBytes, isNotEmpty);
+        await dbFile.copy(corruptFile.path);
+      } finally {
+        rawDb.close();
+      }
+
+      // Simulate crash immediately after moving main DB to `.corrupt.*`:
+      // main DB is absent, candidate has no `-wal`, and primary `-wal` still
+      // holds the committed WAL-only swap frames.
+      for (final File file in <File>[
+        dbFile,
+        File('${dbFile.path}-shm'),
+        File('${corruptFile.path}-wal'),
+        File('${corruptFile.path}-shm'),
+      ]) {
+        if (file.existsSync()) {
+          await file.delete();
+        }
+      }
+      await walFile.writeAsBytes(walOnlyBytes, flush: true);
+
+      final List<String> alerts = <String>[];
+      await api.open(
+        keyA,
+        walletId: walletA,
+        onDatabaseQuarantined: alerts.add,
+      );
+
+      expect(alerts, isEmpty);
+      expect(corruptFile.existsSync(), isFalse);
+      expect(
+        (await api.readAllSwapEntries()).map((HtlcSwapEntry e) => e.id).toSet(),
+        <String>{'base-swap', 'wal-only-swap'},
+      );
+    });
+
+    test(
+      'rethrows transient SQLITE_BUSY probe errors without creating an empty '
+      'primary DB and restores swaps on retry '
+      '(CodeRabbit PRRT_kwDOGcNZys69OFvD)',
+      () async {
+        final File dbFile = HtlcSwapLocalStorageApi.databaseFileForWallet(
+          walletA,
+          cacheDirectory: cacheDir,
+        );
+        final File corruptFile = File('${dbFile.path}.corrupt.1700000001000');
+
+        // Seed the sole matching quarantined DB for keyA.
+        final HtlcSwapLocalStorageApi seedApi = HtlcSwapLocalStorageApi(
+          databaseFile: corruptFile,
+        );
+        await seedApi.open(keyA);
+        await seedApi.writeSwapEntry(
+          _entry('busy-recoverable-swap'),
+          maximumStoredSwaps: 100,
+          pruneChainId: null,
+          prunableStates: const <String>[],
+        );
+        await seedApi.close();
+
+        // Part A: real native sqlite3.open probe fails with SQLITE_BUSY while
+        // another connection holds an exclusive lock on the quarantined file.
+        final String keyHex = HEX.encode(keyA);
+        final Database exclusiveLocker = sqlite3.open(corruptFile.path);
+        try {
+          exclusiveLocker
+            ..execute("PRAGMA cipher = 'sqlcipher';")
+            ..execute('PRAGMA legacy = 4;')
+            ..execute("PRAGMA hexkey = '$keyHex';")
+            ..execute('BEGIN EXCLUSIVE;');
+
+          final List<String> alerts = <String>[];
+          await expectLater(
+            api.open(
+              keyA,
+              walletId: walletA,
+              onDatabaseQuarantined: alerts.add,
+            ),
+            throwsA(
+              isA<SqliteException>().having(
+                (SqliteException e) => e.resultCode,
+                'resultCode',
+                5,
+              ),
+            ),
+          );
+          expect(alerts, isEmpty);
+          expect(dbFile.existsSync(), isFalse);
+          expect(corruptFile.existsSync(), isTrue);
+        } finally {
+          try {
+            exclusiveLocker.execute('ROLLBACK;');
+          } on Object catch (_) {}
+          exclusiveLocker.close();
+        }
+
+        // Part B: _openConnectionOverride branch also rethrows transient
+        // SQLITE_BUSY without creating an empty primary DB, and retry succeeds.
+        int probeAttempts = 0;
+        final HtlcSwapLocalStorageApi overrideApi = HtlcSwapLocalStorageApi(
+          cacheDirectory: cacheDir,
+          openConnection: (File file, List<int> key) async {
+            if (file.path == corruptFile.path && probeAttempts == 0) {
+              probeAttempts += 1;
+              throw SqliteException(
+                extendedResultCode: 5,
+                message: 'database is locked',
+              );
+            }
+            final HtlcSwapsDatabase db = HtlcSwapsDatabase.encrypted(file, key);
+            try {
+              await db.verifyOpen();
+              return db;
+            } catch (_) {
+              await db.close();
+              rethrow;
+            }
+          },
+        );
+        addTearDown(overrideApi.close);
+
+        await expectLater(
+          overrideApi.open(keyA, walletId: walletA),
+          throwsA(
+            isA<SqliteException>().having(
+              (SqliteException e) => e.resultCode,
+              'resultCode',
+              5,
+            ),
+          ),
+        );
+        expect(dbFile.existsSync(), isFalse);
+        expect(corruptFile.existsSync(), isTrue);
+
+        // Retry after lock clears -> restores the quarantined swap DB intact.
+        await overrideApi.open(keyA, walletId: walletA);
+        expect(dbFile.existsSync(), isTrue);
+        expect(corruptFile.existsSync(), isFalse);
+        expect(
+          (await overrideApi.readAllSwapEntries()).map(
+            (HtlcSwapEntry e) => e.id,
+          ),
+          <String>['busy-recoverable-swap'],
         );
       },
     );

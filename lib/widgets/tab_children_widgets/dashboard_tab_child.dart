@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
@@ -292,6 +293,44 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     _deferredZapBlocks = merged;
   }
 
+  Future<void> _completeZapBaselineSeed(
+    BuildContext context,
+    AppUiPreferencesNotifier uiPrefs, {
+    required String selected,
+    required List<String> baselineHashes,
+    required int baselineHeight,
+    required int baselineTimestampMs,
+  }) async {
+    try {
+      await uiPrefs.seedSeenZapHashes(
+        selected,
+        baselineHashes,
+        baselineHeight: baselineHeight,
+        baselineTimestampMs: baselineTimestampMs,
+      );
+    } finally {
+      _seedingZapAddresses.remove(selected);
+    }
+    if (!mounted ||
+        !context.mounted ||
+        _zapModalOpen ||
+        _zapModalPending ||
+        kSelectedAddress != selected ||
+        _deferredZapSelectedAddress != selected ||
+        _deferredZapBlocks == null) {
+      return;
+    }
+    final List<AccountBlock> deferredBlocks = _deferredZapBlocks!;
+    _deferredZapSelectedAddress = null;
+    _deferredZapBlocks = null;
+    final AppUiPreferencesNotifier? currentPrefs =
+        _tryReadProvider<AppUiPreferencesNotifier>(context);
+    if (currentPrefs != null &&
+        currentPrefs.hasInitializedSeenZapsFor(selected)) {
+      _checkForUnseenZapArrival(context, currentPrefs, deferredBlocks);
+    }
+  }
+
   void _checkForUnseenZapArrival(
     BuildContext context,
     AppUiPreferencesNotifier uiPrefs,
@@ -301,7 +340,9 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     if (selected == null || selected.isEmpty) {
       return;
     }
-    if (_zapModalOpen || _zapModalPending) {
+    if (_zapModalOpen ||
+        _zapModalPending ||
+        _seedingZapAddresses.contains(selected)) {
       _deferZapBlocks(selected, blocks);
       return;
     }
@@ -356,16 +397,18 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         _sessionZapBaselineHeight[selected] = maxHeight;
         _sessionZapBaselineTimestampMs[selected] = maxTimestampMs;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          _seedingZapAddresses.remove(selected);
           unawaited(
-            uiPrefs.seedSeenZapHashes(
-              selected,
-              baselineHashes,
+            _completeZapBaselineSeed(
+              context,
+              uiPrefs,
+              selected: selected,
+              baselineHashes: baselineHashes,
               baselineHeight: maxHeight,
               baselineTimestampMs: maxTimestampMs,
             ),
           );
         });
+        SchedulerBinding.instance.ensureVisualUpdate();
       }
       return;
     }
@@ -572,6 +615,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         ),
       );
     });
+    SchedulerBinding.instance.ensureVisualUpdate();
   }
 
   void _triggerZapBurstOverlay(BuildContext context) {
