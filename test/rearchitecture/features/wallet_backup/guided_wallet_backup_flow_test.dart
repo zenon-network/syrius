@@ -1,0 +1,546 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/wallet_backup.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+class _FakeSharedPrefsService extends SharedPrefsService {
+  final Map<String, dynamic> store = <String, dynamic>{};
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) {
+    return store.containsKey(key) ? store[key] : defaultValue;
+  }
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    store[key] = value;
+  }
+}
+
+class _FakeKeyStore extends Fake implements KeyStore {
+  _FakeKeyStore(this.mnemonic);
+
+  @override
+  final String? mnemonic;
+}
+
+class _FakeWalletFile extends Fake implements WalletFile {
+  _FakeWalletFile({required this.isHardwareWallet});
+
+  @override
+  final bool isHardwareWallet;
+
+  @override
+  bool get isClosed => false;
+
+  bool closeCalled = false;
+
+  @override
+  Future<T> access<T>(Future<T> Function(Wallet) accessSection) async {
+    return await accessSection(_FakeKeyStore(_kSampleSeed));
+  }
+
+  @override
+  Future<void> close() async {
+    closeCalled = true;
+  }
+}
+
+class _FakeMobileAuthService implements MobileAuthService {
+  _FakeMobileAuthService({
+    this.enabled = false,
+    this.result = const BiometricAuthCancelled(),
+  });
+
+  bool enabled;
+  BiometricAuthResult result;
+  bool cleared = false;
+
+  @override
+  Future<BiometricAuthResult> authenticateAndRetrievePassword({
+    required String localizedReason,
+  }) async => result;
+
+  @override
+  Future<void> clearStoredCredential() async {
+    cleared = true;
+    enabled = false;
+  }
+
+  @override
+  Future<void> disableBiometricUnlock() => clearStoredCredential();
+
+  @override
+  Future<bool> enableBiometricUnlock({
+    required String password,
+    required String localizedReason,
+  }) async => true;
+
+  @override
+  Future<bool> isBiometricAvailable() async => enabled;
+
+  @override
+  Future<bool> isBiometricUnlockEnabled() async => enabled;
+}
+
+const String _kSampleSeed =
+    'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima';
+
+Widget _wrapApp(Widget home) {
+  return MaterialApp(
+    theme: AppTheme.darkTheme,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: home,
+  );
+}
+
+void main() {
+  group('GuidedWalletBackupScreen', () {
+    late _FakeSharedPrefsService prefs;
+    late WalletBackupStore store;
+    late WalletBackupStatusCubit cubit;
+    late List<String> haptics;
+
+    setUp(() async {
+      prefs = _FakeSharedPrefsService();
+      store = WalletBackupStore(
+        prefsService: prefs,
+        walletPathProvider: () => '/wallets/guided_wallet',
+      );
+      await store.markCreatedUnbacked();
+      cubit = WalletBackupStatusCubit(
+        store: store,
+        isHardwareWalletProvider: () => false,
+      );
+      haptics = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (
+            MethodCall call,
+          ) async {
+            if (call.method == 'HapticFeedback.vibrate') {
+              haptics.add(call.arguments?.toString() ?? 'default');
+            }
+            return null;
+          });
+    });
+
+    tearDown(() async {
+      await cubit.close();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    testWidgets(
+      'renders ZERO plaintext pre-auth, reveals after fresh auth, warns on '
+      'screenshot, and immediately clears words on AppLifecycleState.inactive',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final List<bool> captureProtectionLog = <bool>[];
+        final StreamController<void> screenshotController =
+            StreamController<void>.broadcast();
+        addTearDown(screenshotController.close);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              backupStatusCubit: cubit,
+              initialStage: GuidedWalletBackupInitialStage.reveal,
+              authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
+              securityHooks: WalletBackupSecurityHooks(
+                setSecureCaptureProtection: ({required bool enabled}) async {
+                  captureProtectionLog.add(enabled);
+                },
+                onScreenshotDetected: screenshotController.stream,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Pre-auth: masked placeholders only, ZERO plaintext in widget tree.
+        expect(tester.takeException(), isNull);
+        expect(find.text('•••••'), findsWidgets);
+        for (final String word in _kSampleSeed.split(' ')) {
+          expect(find.text(word), findsNothing);
+        }
+        expect(captureProtectionLog, isEmpty);
+
+        // Tap Reveal Recovery Phrase -> fresh auth runs -> words revealed.
+        await tester.tap(find.byKey(const Key('guided_backup_reauth_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('alpha'), findsOneWidget);
+        expect(find.text('lima'), findsOneWidget);
+        expect(find.text('•••••'), findsNothing);
+        expect(captureProtectionLog, <bool>[true]);
+        // No prominent Copy Seed button on reveal screen.
+        expect(find.textContaining('Copy'), findsNothing);
+
+        // Screenshot event shows immediate warning banner.
+        screenshotController.add(null);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('guided_backup_screenshot_warning')),
+          findsOneWidget,
+        );
+
+        // AppLifecycleState.inactive immediately clears revealed words & turns
+        // off secure capture protection.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pumpAndSettle();
+
+        for (final String word in _kSampleSeed.split(' ')) {
+          expect(find.text(word), findsNothing);
+        }
+        expect(find.text('•••••'), findsWidgets);
+        expect(
+          find.byKey(const Key('guided_backup_lifecycle_cleared_notice')),
+          findsOneWidget,
+        );
+        expect(captureProtectionLog, <bool>[true, false]);
+      },
+    );
+
+    testWidgets(
+      'completes Option A (choice -> reminder -> reveal -> 3-word spot-check '
+      '-> success) and marks backed up with mediumImpact haptic at 375x667',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(375, 667);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              backupStatusCubit: cubit,
+              spotCheckIndexes: const <int>[0, 5, 11],
+              authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Step 1: Choose Write Down Recovery Phrase.
+        await tester.tap(find.byKey(const Key('guided_backup_option_phrase')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        // No checkbox clutter on security reminder.
+        expect(find.byType(Checkbox), findsNothing);
+
+        // Step 2: Tap Reveal Recovery Phrase.
+        await tester.tap(find.byKey(const Key('guided_backup_reveal_cta')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('alpha'), findsOneWidget);
+
+        // Step 3: Proceed to 3-word spot-check quiz.
+        final Finder writtenDownButton = find.byKey(
+          const Key('guided_backup_written_down_button'),
+        );
+        await tester.ensureVisible(writtenDownButton);
+        await tester.tap(writtenDownButton);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Select correct words for indexes 0, 5, and 11.
+        for (final MapEntry<int, String> entry in const <int, String>{
+          0: 'alpha',
+          5: 'foxtrot',
+          11: 'lima',
+        }.entries) {
+          final Finder pill = find.byKey(
+            Key('guided_backup_quiz_${entry.key}_${entry.value}'),
+          );
+          await tester.ensureVisible(pill);
+          await tester.tap(pill);
+          await tester.pump();
+        }
+
+        final Finder verifyButton = find.byKey(
+          const Key('guided_backup_verify_button'),
+        );
+        await tester.ensureVisible(verifyButton);
+        await tester.tap(verifyButton);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(cubit.state.isBackedUp, isTrue);
+        expect(cubit.state.urgency, BackupUrgency.none);
+        expect(store.read()!.isBackedUp, isTrue);
+        expect(
+          find.byKey(const Key('guided_backup_done_button')),
+          findsOneWidget,
+        );
+        expect(haptics, contains('HapticFeedbackType.mediumImpact'));
+      },
+    );
+
+    testWidgets(
+      'supports Option B encrypted Seed Vault export marking wallet backed up '
+      'on success',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        bool exportFlowOpened = false;
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              backupStatusCubit: cubit,
+              authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
+              exportVaultBuilder:
+                  (
+                    BuildContext context,
+                    String seed,
+                    FutureOr<void> Function() onExportSuccess,
+                  ) {
+                    exportFlowOpened = true;
+                    return Scaffold(
+                      body: Center(
+                        child: ElevatedButton(
+                          key: const Key('fake_export_finish_button'),
+                          onPressed: () async {
+                            await onExportSuccess();
+                            if (context.mounted) {
+                              Navigator.of(context).pop();
+                            }
+                          },
+                          child: const Text('Finish Export'),
+                        ),
+                      ),
+                    );
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('guided_backup_option_vault')));
+        await tester.pumpAndSettle();
+        expect(exportFlowOpened, isTrue);
+        expect(cubit.state.isBackedUp, isFalse);
+
+        await tester.tap(find.byKey(const Key('fake_export_finish_button')));
+        await tester.pumpAndSettle();
+
+        expect(cubit.state.isBackedUp, isTrue);
+        expect(store.read()!.isBackedUp, isTrue);
+        expect(
+          find.byKey(const Key('guided_backup_done_button')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'invokes custom confirmSeedBuilder seam and marks wallet backed up on '
+      'onVerified callback',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        List<String>? passedWords;
+        await tester.pumpWidget(
+          _wrapApp(
+            GuidedWalletBackupScreen(
+              backupStatusCubit: cubit,
+              initialStage: GuidedWalletBackupInitialStage.reveal,
+              authenticateAndLoadMnemonic: (_) async => _kSampleSeed,
+              confirmSeedBuilder:
+                  (
+                    BuildContext context,
+                    List<String> seedWords,
+                    VoidCallback onVerified,
+                  ) {
+                    passedWords = seedWords;
+                    return Scaffold(
+                      body: Center(
+                        child: ElevatedButton(
+                          key: const Key('custom_confirm_seed_done_btn'),
+                          onPressed: onVerified,
+                          child: const Text('Verified'),
+                        ),
+                      ),
+                    );
+                  },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('guided_backup_reauth_button')));
+        await tester.pumpAndSettle();
+
+        final Finder writtenDown = find.byKey(
+          const Key('guided_backup_written_down_button'),
+        );
+        await tester.ensureVisible(writtenDown);
+        await tester.tap(writtenDown);
+        await tester.pumpAndSettle();
+
+        expect(passedWords, _kSampleSeed.split(' '));
+        await tester.tap(find.byKey(const Key('custom_confirm_seed_done_btn')));
+        await tester.pumpAndSettle();
+
+        expect(cubit.state.isBackedUp, isTrue);
+        expect(
+          find.byKey(const Key('guided_backup_done_button')),
+          findsOneWidget,
+        );
+      },
+    );
+  });
+
+  group('authenticateAndLoadBackupMnemonic', () {
+    testWidgets(
+      'returns null immediately for locked or hardware wallet without '
+      'prompting',
+      (WidgetTester tester) async {
+        String? lockedResult;
+        String? hwResult;
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: Builder(
+                builder: (BuildContext context) {
+                  return Column(
+                    children: <Widget>[
+                      ElevatedButton(
+                        onPressed: () async {
+                          lockedResult =
+                              await authenticateAndLoadBackupMnemonic(
+                                context: context,
+                              );
+                        },
+                        child: const Text('Locked'),
+                      ),
+                      ElevatedButton(
+                        onPressed: () async {
+                          hwResult = await authenticateAndLoadBackupMnemonic(
+                            context: context,
+                            walletFile: _FakeWalletFile(isHardwareWallet: true),
+                          );
+                        },
+                        child: const Text('HW'),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Locked'));
+        await tester.pumpAndSettle();
+        expect(lockedResult, isNull);
+        expect(find.byType(AlertDialog), findsNothing);
+
+        await tester.tap(find.text('HW'));
+        await tester.pumpAndSettle();
+        expect(hwResult, isNull);
+        expect(find.byType(AlertDialog), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'verifies biometrics when enabled and falls back to password dialog '
+      'rejecting wrong passwords',
+      (WidgetTester tester) async {
+        final _FakeWalletFile activeWallet = _FakeWalletFile(
+          isHardwareWallet: false,
+        );
+        final _FakeWalletFile tempDecrypted = _FakeWalletFile(
+          isHardwareWallet: false,
+        );
+        final _FakeMobileAuthService bioAuth = _FakeMobileAuthService(
+          enabled: true,
+          result: const BiometricAuthSuccess('correct-pass'),
+        );
+
+        String? bioMnemonic;
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: Builder(
+                builder: (BuildContext context) {
+                  return ElevatedButton(
+                    onPressed: () async {
+                      bioMnemonic = await authenticateAndLoadBackupMnemonic(
+                        context: context,
+                        walletFile: activeWallet,
+                        walletPathProvider: () => '/wallets/main',
+                        mobileAuthService: bioAuth,
+                        decryptWalletFile:
+                            (String path, String password) async {
+                              if (password != 'correct-pass') {
+                                throw IncorrectPasswordException();
+                              }
+                              return tempDecrypted;
+                            },
+                      );
+                    },
+                    child: const Text('Reauth'),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        // Biometric success path.
+        await tester.tap(find.text('Reauth'));
+        await tester.pumpAndSettle();
+        expect(bioMnemonic, _kSampleSeed);
+        expect(tempDecrypted.closeCalled, isTrue);
+
+        // Now simulate biometrics disabled -> password dialog rejects wrong
+        // password and accepts correct password.
+        bioAuth.enabled = false;
+        bioMnemonic = null;
+
+        await tester.tap(find.text('Reauth'));
+        await tester.pumpAndSettle();
+
+        final Finder passwordField = find.byKey(
+          const Key('wallet_backup_reauth_password_field'),
+        );
+        expect(passwordField, findsOneWidget);
+
+        await tester.enterText(passwordField, 'wrong-pass');
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('wallet_backup_reauth_confirm_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(bioMnemonic, isNull);
+        expect(find.text('Incorrect password'), findsOneWidget);
+
+        await tester.enterText(passwordField, 'correct-pass');
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('wallet_backup_reauth_confirm_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(bioMnemonic, _kSampleSeed);
+      },
+    );
+  });
+}

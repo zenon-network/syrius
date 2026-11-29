@@ -34,6 +34,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function()? deleteKeyStoreBox,
     Future<void> Function()? closeAndDeleteWalletFile,
     Future<void> Function()? clearBiometricCredential,
+    this._clearWalletBackupStatus,
     String? Function()? getWalletPath,
     String? Function()? getSelectedNode,
     void Function()? exitApp,
@@ -82,6 +83,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _deleteKeyStoreBox;
   final Future<void> Function() _closeAndDeleteWalletFile;
   final Future<void> Function() _clearBiometricCredential;
+  final Future<void> Function()? _clearWalletBackupStatus;
   final String? Function() _getWalletPath;
   final String? Function() _getSelectedNode;
   final void Function() _exitApp;
@@ -163,11 +165,32 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     _stopWebSocketClient();
     _clearAutoReceivePool();
     onClearingChanged(isClearing: true);
+    // Clear per-wallet backup status before _deleteCache() closes Hive and
+    // deletes kSharedPrefsBox from disk.
+    await _safeClearWalletBackupStatus();
     await _deleteCache();
     await _deleteHtlcSwapsData();
     await _deleteWalletFile();
     onClearingChanged(isClearing: false);
     await initApp();
+  }
+
+  Future<void> _safeClearWalletBackupStatus() async {
+    try {
+      final Future<void> Function()? override = _clearWalletBackupStatus;
+      if (override != null) {
+        await override();
+      } else {
+        await WalletBackupStore(walletPathProvider: _getWalletPath).clear();
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('SplashScreen').log(
+        Level.WARNING,
+        'Failed to clear wallet backup status during reset',
+        error,
+        stackTrace,
+      );
+    }
   }
 
   Future<void> _deleteHtlcSwapsData() async {

@@ -34,6 +34,9 @@ class MobileAppShell extends StatefulWidget {
     this.initialTabIndex = 0,
     this.mobileAuthService,
     this.mobilePrivacyScreenService,
+    this.walletBackupStatusCubit,
+    this.backupSecurityHooks,
+    this.confirmSeedBuilder,
     this.onShareText,
     this.onNodeChanged,
     super.key,
@@ -60,6 +63,16 @@ class MobileAppShell extends StatefulWidget {
   /// Optional privacy screen service override for widget testing.
   final MobilePrivacyScreenService? mobilePrivacyScreenService;
 
+  /// Optional wallet backup status cubit override for widget testing.
+  final WalletBackupStatusCubit? walletBackupStatusCubit;
+
+  /// Optional capture protection / screenshot detection hooks for the guided
+  /// backup flow.
+  final WalletBackupSecurityHooks? backupSecurityHooks;
+
+  /// Optional 3-word confirmation quiz builder seam for the guided backup flow.
+  final SeedSpotCheckQuizBuilder? confirmSeedBuilder;
+
   /// Optional share text override for widget testing.
   final Future<void> Function(String text)? onShareText;
 
@@ -71,19 +84,38 @@ class MobileAppShell extends StatefulWidget {
   State<MobileAppShell> createState() => _MobileAppShellState();
 }
 
-class _MobileAppShellState extends State<MobileAppShell> {
+class _MobileAppShellState extends State<MobileAppShell>
+    with WidgetsBindingObserver {
   static final NumberFormat _intFormat = NumberFormat.decimalPattern();
   late int _currentIndex = widget.initialTabIndex.clamp(0, 3);
   late WalletNetwork _activeNetwork = widget.network;
   MobileEarnSection _earnSection = MobileEarnSection.staking;
+  WalletBackupStatusCubit? _ownedBackupStatusCubit;
+
+  WalletBackupStatusCubit get _backupStatusCubit =>
+      widget.walletBackupStatusCubit ?? _ownedBackupStatusCubit!;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (widget.walletBackupStatusCubit == null) {
+      _ownedBackupStatusCubit = WalletBackupStatusCubit(
+        multipleBalanceBloc: _tryReadBloc<MultipleBalanceBloc>(context),
+        pendingTransactionsBloc: _tryReadBloc<PendingTransactionsBloc>(context),
+      );
+    }
     kLastWalletConnectUriNotifier.addListener(_onIncomingWalletConnectUri);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _onIncomingWalletConnectUri();
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _backupStatusCubit.refresh();
+    }
   }
 
   @override
@@ -92,12 +124,55 @@ class _MobileAppShellState extends State<MobileAppShell> {
     if (oldWidget.network != widget.network) {
       _activeNetwork = widget.network;
     }
+    if (oldWidget.walletBackupStatusCubit != widget.walletBackupStatusCubit) {
+      if (widget.walletBackupStatusCubit == null &&
+          _ownedBackupStatusCubit == null) {
+        _ownedBackupStatusCubit = WalletBackupStatusCubit(
+          multipleBalanceBloc: _tryReadBloc<MultipleBalanceBloc>(context),
+          pendingTransactionsBloc: _tryReadBloc<PendingTransactionsBloc>(
+            context,
+          ),
+        );
+      } else if (widget.walletBackupStatusCubit != null &&
+          _ownedBackupStatusCubit != null) {
+        unawaited(_ownedBackupStatusCubit!.close());
+        _ownedBackupStatusCubit = null;
+      }
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     kLastWalletConnectUriNotifier.removeListener(_onIncomingWalletConnectUri);
+    unawaited(_ownedBackupStatusCubit?.close());
     super.dispose();
+  }
+
+  T? _tryReadBloc<T extends Object>(BuildContext context) {
+    try {
+      return context.read<T>();
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> _handleRefreshRequested() async {
+    _backupStatusCubit.refresh();
+    await widget.onRefreshRequested();
+  }
+
+  Future<void> _openGuidedBackup() async {
+    await openGuidedWalletBackup(
+      context: context,
+      backupStatusCubit: _backupStatusCubit,
+      mobileAuthService: widget.mobileAuthService,
+      securityHooks: widget.backupSecurityHooks,
+      confirmSeedBuilder: widget.confirmSeedBuilder,
+    );
+    if (mounted) {
+      _backupStatusCubit.refresh();
+    }
   }
 
   void _onIncomingWalletConnectUri() {
@@ -184,6 +259,8 @@ class _MobileAppShellState extends State<MobileAppShell> {
         address: address,
         addressLabel: ZenonAddressUtils.getLabel(address),
         onShareText: widget.onShareText,
+        backupStatusCubit: _backupStatusCubit,
+        onBackUpPressed: () => unawaited(_openGuidedBackup()),
       ),
     );
   }
@@ -228,46 +305,59 @@ class _MobileAppShellState extends State<MobileAppShell> {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
 
-    return Scaffold(
-      backgroundColor: tokens.shellBackground,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            _buildTopBar(context, tokens),
-            _buildPowBanner(context, tokens),
-            Expanded(
-              child: switch (_currentIndex) {
-                0 => MobileWalletTab(
-                  network: _activeNetwork,
-                  onSendPressed: _openSend,
-                  onReceivePressed: _openReceive,
-                  onScanQrPressed: () => unawaited(_openQrScanner()),
-                  onPlasmaPressed: _openEarnPlasma,
-                  onRefreshRequested: widget.onRefreshRequested,
-                ),
-                1 => MobileActivityTab(
-                  network: _activeNetwork,
-                  onRefreshRequested: widget.onRefreshRequested,
-                ),
-                2 => MobileEarnTab(
-                  network: _activeNetwork,
-                  initialSection: _earnSection,
-                ),
-                _ => MobileSettingsTab(
-                  network: _activeNetwork,
-                  onChangeAutoLockTime: widget.onChangeAutoLockTime,
-                  mobileAuthService: widget.mobileAuthService,
-                  mobilePrivacyScreenService: widget.mobilePrivacyScreenService,
-                  onOpenNodeManagement: () => unawaited(_openNodeManagement()),
-                ),
-              },
-            ),
-          ],
+    return BlocProvider<WalletBackupStatusCubit>.value(
+      value: _backupStatusCubit,
+      child: Scaffold(
+        backgroundColor: tokens.shellBackground,
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _buildTopBar(context, tokens),
+              _buildPowBanner(context, tokens),
+              Expanded(
+                child: switch (_currentIndex) {
+                  0 => MobileWalletTab(
+                    network: _activeNetwork,
+                    onSendPressed: _openSend,
+                    onReceivePressed: _openReceive,
+                    onScanQrPressed: () => unawaited(_openQrScanner()),
+                    onPlasmaPressed: _openEarnPlasma,
+                    onRefreshRequested: _handleRefreshRequested,
+                    onBackUpPressed: () => unawaited(_openGuidedBackup()),
+                    backupStatusCubit: _backupStatusCubit,
+                    backupSecurityHooks: widget.backupSecurityHooks,
+                    confirmSeedBuilder: widget.confirmSeedBuilder,
+                  ),
+                  1 => MobileActivityTab(
+                    network: _activeNetwork,
+                    onRefreshRequested: _handleRefreshRequested,
+                  ),
+                  2 => MobileEarnTab(
+                    network: _activeNetwork,
+                    initialSection: _earnSection,
+                  ),
+                  _ => MobileSettingsTab(
+                    network: _activeNetwork,
+                    onChangeAutoLockTime: widget.onChangeAutoLockTime,
+                    mobileAuthService: widget.mobileAuthService,
+                    mobilePrivacyScreenService:
+                        widget.mobilePrivacyScreenService,
+                    backupStatusCubit: _backupStatusCubit,
+                    backupSecurityHooks: widget.backupSecurityHooks,
+                    confirmSeedBuilder: widget.confirmSeedBuilder,
+                    onOpenGuidedBackup: () => unawaited(_openGuidedBackup()),
+                    onOpenNodeManagement: () =>
+                        unawaited(_openNodeManagement()),
+                  ),
+                },
+              ),
+            ],
+          ),
         ),
+        bottomNavigationBar: _buildBottomNavBar(context, tokens),
       ),
-      bottomNavigationBar: _buildBottomNavBar(context, tokens),
     );
   }
 

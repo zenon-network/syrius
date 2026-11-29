@@ -41,6 +41,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     void Function()? onFetchBalances,
     Future<void> Function(Object error, String title)? sendErrorNotification,
     Future<void> Function()? clearBiometricCredential,
+    this._clearWalletBackupStatus,
     this._capabilities,
     this._getWalletDirectory,
     this._fileExists,
@@ -93,6 +94,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final Future<void> Function(Object error, String title)
   _sendErrorNotification;
   final Future<void> Function() _clearBiometricCredential;
+  final Future<void> Function()? _clearWalletBackupStatus;
   final PlatformCapabilities? _capabilities;
   final Directory Function()? _getWalletDirectory;
   final bool Function(String candidatePath)? _fileExists;
@@ -223,6 +225,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       );
       if (autoEraseEnabled && updatedAttempts >= limit) {
         await _safeClearBiometricCredential();
+        await _safeClearWalletBackupStatus();
         emit(
           WalletUnlockState(
             status: WalletUnlockStatus.autoEraseTriggered,
@@ -298,6 +301,19 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   Future<void> _safeClearBiometricCredential() async {
     try {
       await _clearBiometricCredential();
+    } on Object catch (clearError, stackTrace) {
+      addError(clearError, stackTrace);
+    }
+  }
+
+  Future<void> _safeClearWalletBackupStatus() async {
+    try {
+      final Future<void> Function()? override = _clearWalletBackupStatus;
+      if (override != null) {
+        await override();
+      } else {
+        await WalletBackupStore(walletPathProvider: _getWalletPath).clear();
+      }
     } on Object catch (clearError, stackTrace) {
       addError(clearError, stackTrace);
     }

@@ -100,6 +100,12 @@ abstract class AppLocalizations {
   /// **'About'**
   String get about;
 
+  /// No description provided for @aboutToReceiveFundsBackUp.
+  ///
+  /// In en, this message translates to:
+  /// **'About to receive funds? Back up your recovery phrase so you never lose access.'**
+  String get aboutToReceiveFundsBackUp;
+
   /// No description provided for @abstain.
   ///
   /// In en, this message translates to:
@@ -358,6 +364,12 @@ abstract class AppLocalizations {
   /// **'Another address'**
   String get anotherAddress;
 
+  /// No description provided for @anyoneWithRecoveryPhraseControlsFunds.
+  ///
+  /// In en, this message translates to:
+  /// **'Anyone with your recovery phrase can access your funds.'**
+  String get anyoneWithRecoveryPhraseControlsFunds;
+
   /// No description provided for @approve.
   ///
   /// In en, this message translates to:
@@ -393,6 +405,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count} attempts left'**
   String attemptsLeft(int count);
+
+  /// No description provided for @authenticateToBackUpWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Authenticate to back up your wallet'**
+  String get authenticateToBackUpWallet;
 
   /// No description provided for @authenticateToViewRecoveryPhrase.
   ///
@@ -484,6 +502,36 @@ abstract class AppLocalizations {
   /// **'Back'**
   String get back;
 
+  /// No description provided for @backUpNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Back Up Now'**
+  String get backUpNow;
+
+  /// No description provided for @backUpRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Back Up Recovery Phrase'**
+  String get backUpRecoveryPhrase;
+
+  /// No description provided for @backUpRecoveryPhraseToProtectFunds.
+  ///
+  /// In en, this message translates to:
+  /// **'Back up your recovery phrase to protect your funds'**
+  String get backUpRecoveryPhraseToProtectFunds;
+
+  /// No description provided for @backUpYourWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Back Up Your Wallet'**
+  String get backUpYourWallet;
+
+  /// No description provided for @backedUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Backed Up'**
+  String get backedUp;
+
   /// No description provided for @backedUpSeedInSafeLocation.
   ///
   /// In en, this message translates to:
@@ -495,6 +543,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Backup'**
   String get backup;
+
+  /// No description provided for @backupRecommendedTakesSixtySeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Backup recommended · Takes 60s'**
+  String get backupRecommendedTakesSixtySeconds;
 
   /// No description provided for @backupSeedEncryptedOrClearText.
   ///
@@ -519,6 +573,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Balance is unavailable for the selected address'**
   String get balanceUnavailableForAddress;
+
+  /// No description provided for @beforeYouRevealRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Before you reveal your recovery phrase'**
+  String get beforeYouRevealRecoveryPhrase;
 
   /// No description provided for @beneficiaryAddress.
   ///
@@ -742,6 +802,12 @@ abstract class AppLocalizations {
   /// **'Check updates for the Syrius wallet'**
   String get checkUpdatesForSyriusWallet;
 
+  /// No description provided for @chooseHowToBackUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose how you want to back up your wallet so you can always recover access.'**
+  String get chooseHowToBackUp;
+
   /// No description provided for @chooseYourDevice.
   ///
   /// In en, this message translates to:
@@ -964,6 +1030,12 @@ abstract class AppLocalizations {
   /// **'Confirm theme'**
   String get confirmTheme;
 
+  /// No description provided for @confirmYourIdentity.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm your identity'**
+  String get confirmYourIdentity;
+
   /// No description provided for @confirmYourSeed.
   ///
   /// In en, this message translates to:
@@ -1119,6 +1191,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Create another Token'**
   String get createAnotherToken;
+
+  /// No description provided for @createPasswordEncryptedBackupFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Create a password-encrypted backup file you can store offline.'**
+  String get createPasswordEncryptedBackupFile;
 
   /// No description provided for @createPhase.
   ///
@@ -1858,6 +1936,12 @@ abstract class AppLocalizations {
   /// **'Enter your wallet password to enable biometric unlock'**
   String get enterPasswordToEnableBiometrics;
 
+  /// No description provided for @enterPasswordToRevealRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your wallet password to continue with your backup.'**
+  String get enterPasswordToRevealRecoveryPhrase;
+
   /// No description provided for @enterPublicKey.
   ///
   /// In en, this message translates to:
@@ -2320,6 +2404,12 @@ abstract class AppLocalizations {
   /// **'Export'**
   String get export;
 
+  /// No description provided for @exportEncryptedSeedVault.
+  ///
+  /// In en, this message translates to:
+  /// **'Export Encrypted Seed Vault'**
+  String get exportEncryptedSeedVault;
+
   /// No description provided for @exportSeed.
   ///
   /// In en, this message translates to:
@@ -2602,6 +2692,12 @@ abstract class AppLocalizations {
   /// **'Huge'**
   String get huge;
 
+  /// No description provided for @iHaveWrittenItDown.
+  ///
+  /// In en, this message translates to:
+  /// **'I\'ve Written It Down'**
+  String get iHaveWrittenItDown;
+
   /// No description provided for @icons.
   ///
   /// In en, this message translates to:
@@ -2865,6 +2961,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Last 7 days'**
   String get lastSevenDays;
+
+  /// No description provided for @laterTwentyFourHours.
+  ///
+  /// In en, this message translates to:
+  /// **'Later (24h)'**
+  String get laterTwentyFourHours;
 
   /// No description provided for @latestTransactionsDescription.
   ///
@@ -3262,6 +3364,12 @@ abstract class AppLocalizations {
   /// **'Network'**
   String get network;
 
+  /// No description provided for @neverShareOrScreenshotRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Never share your words or take a screenshot.'**
+  String get neverShareOrScreenshotRecoveryPhrase;
+
   /// No description provided for @newOwnerAddress.
   ///
   /// In en, this message translates to:
@@ -3553,6 +3661,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not a valid keystore file'**
   String get notAValidKeystoreFile;
+
+  /// No description provided for @notBackedUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Not Backed Up'**
+  String get notBackedUp;
 
   /// No description provided for @notConnectedToNetwork.
   ///
@@ -4514,6 +4628,30 @@ abstract class AppLocalizations {
   /// **'Reconnect'**
   String get reconnect;
 
+  /// No description provided for @recoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery Phrase'**
+  String get recoveryPhrase;
+
+  /// No description provided for @recoveryPhraseHiddenForSecurity.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery phrase hidden for your security. Authenticate again to view.'**
+  String get recoveryPhraseHiddenForSecurity;
+
+  /// No description provided for @recoveryPhraseOrEncryptedVault.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery phrase or encrypted Seed Vault'**
+  String get recoveryPhraseOrEncryptedVault;
+
+  /// No description provided for @recoveryPhraseVerifiedStoreOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Your recovery phrase has been verified. Store it somewhere safe and offline.'**
+  String get recoveryPhraseVerifiedStoreOffline;
+
   /// No description provided for @refresh.
   ///
   /// In en, this message translates to:
@@ -4638,6 +4776,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Return to project list'**
   String get returnToProjectList;
+
+  /// No description provided for @revealRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Reveal Recovery Phrase'**
+  String get revealRecoveryPhrase;
 
   /// No description provided for @revocationWindowOpen.
   ///
@@ -4855,6 +4999,12 @@ abstract class AppLocalizations {
   /// **'Select duration'**
   String get selectDuration;
 
+  /// No description provided for @selectMatchingWordsToConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Select the matching words to confirm your backup.'**
+  String get selectMatchingWordsToConfirm;
+
   /// No description provided for @selectOptionToAccessWallet.
   ///
   /// In en, this message translates to:
@@ -4884,6 +5034,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'selected'**
   String get selected;
+
+  /// No description provided for @selectedWordsDidNotMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Selected words did not match. Please try again.'**
+  String get selectedWordsDidNotMatch;
 
   /// No description provided for @send.
   ///
@@ -6323,6 +6479,12 @@ abstract class AppLocalizations {
   /// **'You are receiving a token that is not in your favorites. Please verify that the token standard is correct: {tokenStandard}'**
   String verifyNonFavoriteToken(String tokenStandard);
 
+  /// No description provided for @verifyRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify Recovery Phrase'**
+  String get verifyRecoveryPhrase;
+
   /// No description provided for @verifySignature.
   ///
   /// In en, this message translates to:
@@ -6485,6 +6647,12 @@ abstract class AppLocalizations {
   /// **'Wallet appearance and theme settings'**
   String get walletAppearanceAndThemeSettings;
 
+  /// No description provided for @walletBackedUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet Backed Up'**
+  String get walletBackedUp;
+
   /// No description provided for @walletConnect.
   ///
   /// In en, this message translates to:
@@ -6629,11 +6797,41 @@ abstract class AppLocalizations {
   /// **'Withdraw'**
   String get withdraw;
 
+  /// Displays the 1-based position of a recovery phrase word.
+  ///
+  /// In en, this message translates to:
+  /// **'Word {index}'**
+  String wordNumber(int index);
+
+  /// Progress counter showing how many recovery words have been selected.
+  ///
+  /// In en, this message translates to:
+  /// **'{selected} of {total} selected'**
+  String wordsConfirmedCount(int selected, int total);
+
   /// No description provided for @writeDownAndExportSeedSafely.
   ///
   /// In en, this message translates to:
   /// **'Please carefully write down your seed and export it to a safe location'**
   String get writeDownAndExportSeedSafely;
+
+  /// No description provided for @writeDownOnPaperStoreOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Write your words down on paper and keep them in a safe offline place.'**
+  String get writeDownOnPaperStoreOffline;
+
+  /// No description provided for @writeDownRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Write Down Recovery Phrase'**
+  String get writeDownRecoveryPhrase;
+
+  /// No description provided for @writeWordsOnPaperAndVerify.
+  ///
+  /// In en, this message translates to:
+  /// **'Write your recovery words on paper and verify 3 words (~60s).'**
+  String get writeWordsOnPaperAndVerify;
 
   /// No description provided for @writtenBySenderNotSyrius.
   ///

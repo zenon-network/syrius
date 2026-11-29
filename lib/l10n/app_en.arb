@@ -1,6 +1,7 @@
 {
   "@@locale": "en",
   "about": "About",
+  "aboutToReceiveFundsBackUp": "About to receive funds? Back up your recovery phrase so you never lose access.",
   "abstain": "Abstain",
   "accelerator": "Accelerator",
   "acceleratorAvailableBalance": "Accelerator available balance",
@@ -67,6 +68,7 @@
   "alreadyVoted": "Already voted",
   "amount": "Amount",
   "anotherAddress": "Another address",
+  "anyoneWithRecoveryPhraseControlsFunds": "Anyone with your recovery phrase can access your funds.",
   "approve": "Approve",
   "apps": "Apps",
   "areYouSureTranfer": "Are you sure you want to transfer {amount} {symbol} to {recipient} ?",
@@ -82,6 +84,7 @@
       }
     }
   },
+  "authenticateToBackUpWallet": "Authenticate to back up your wallet",
   "authenticateToViewRecoveryPhrase": "Authenticate to view your recovery phrase",
   "autoEraseLimitChanged": "Auto-erase attempts limit successfully changed",
   "autoEraseLimitNowAttempts": "The auto-erase limit has now {attempts} attempt(s)",
@@ -125,12 +128,19 @@
     }
   },
   "back": "Back",
+  "backUpNow": "Back Up Now",
+  "backUpRecoveryPhrase": "Back Up Recovery Phrase",
+  "backUpRecoveryPhraseToProtectFunds": "Back up your recovery phrase to protect your funds",
+  "backUpYourWallet": "Back Up Your Wallet",
+  "backedUp": "Backed Up",
   "backedUpSeedInSafeLocation": "I have backed up my seed in a safe location",
   "backup": "Backup",
+  "backupRecommendedTakesSixtySeconds": "Backup recommended · Takes 60s",
   "backupSeedEncryptedOrClearText": "Backup your seed using the syrius standard format JSON (encrypted, recommended) or show it on the screen (clear text, not recommended)",
   "backupWallet": "Backup wallet",
   "balance": "Balance",
   "balanceUnavailableForAddress": "Balance is unavailable for the selected address",
+  "beforeYouRevealRecoveryPhrase": "Before you reveal your recovery phrase",
   "beneficiaryAddress": "Beneficiary address",
   "biometricAuthenticationFailed": "Biometric authentication failed",
   "biometricCredentialsInvalidatedEnterPassword": "Biometrics changed. Please enter your password to unlock.",
@@ -195,6 +205,7 @@
   "checkSentinelStatus": " to check the Sentinel status",
   "checkUpdate": "Check update",
   "checkUpdatesForSyriusWallet": "Check updates for the Syrius wallet",
+  "chooseHowToBackUp": "Choose how you want to back up your wallet so you can always recover access.",
   "chooseYourDevice": "Choose your device",
   "classicAnimationsSubtitle": "The animations from the original Syrius wallet.",
   "classicAnimationsTitle": "Originals",
@@ -265,6 +276,7 @@
   "confirmScale": "Confirm scale",
   "confirmStake": "Confirm stake",
   "confirmTheme": "Confirm theme",
+  "confirmYourIdentity": "Confirm your identity",
   "confirmYourSeed": "Confirm your seed",
   "connect": "Connect",
   "connectAndUnlockYourDevice": "Please connect and unlock your device",
@@ -324,6 +336,7 @@
   "createAnotherPhase": "Create another phase",
   "createAnotherProject": "Create another project",
   "createAnotherToken": "Create another Token",
+  "createPasswordEncryptedBackupFile": "Create a password-encrypted backup file you can store offline.",
   "createPhase": "Create phase",
   "createPhaseForYourProject": "Create a phase for your project. The project can be divided into several phases. You will unlock the funds if you get enough votes from the Pillars.",
   "createPillarDescription": "Start the process of deploying a Pillar Node in the network",
@@ -513,6 +526,7 @@
   "enterMessage": "Enter message",
   "enterPasswordToAccessWallet": "Enter the password to access the wallet",
   "enterPasswordToEnableBiometrics": "Enter your wallet password to enable biometric unlock",
+  "enterPasswordToRevealRecoveryPhrase": "Enter your wallet password to continue with your backup.",
   "enterPublicKey": "Enter public key",
   "enterSignature": "Enter signature",
   "enterSignedHash": "Enter signed hash",
@@ -613,6 +627,7 @@
   "explorer": "Explorer",
   "explorers": "Explorers",
   "export": "Export",
+  "exportEncryptedSeedVault": "Export Encrypted Seed Vault",
   "exportSeed": "Export Seed",
   "exportSeedVault": "Export Seed Vault",
   "failedToClearLocalWalletData": "Failed to clear local wallet data:\n{error}\n\nWould you like to retry?",
@@ -710,6 +725,7 @@
   },
   "howItWorks": "How it works",
   "huge": "Huge",
+  "iHaveWrittenItDown": "I've Written It Down",
   "icons": "Icons",
   "idWithValue": "ID {id}",
   "@idWithValue": {
@@ -788,6 +804,7 @@
   "large": "Large",
   "lastAttemptWalletWillReset": "Last attempt. The wallet will be reset if this attempt fails",
   "lastSevenDays": "Last 7 days",
+  "laterTwentyFourHours": "Later (24h)",
   "latestTransactionsDescription": "This card displays the latest transactions (including ZTS tokens) of your selected address",
   "latestTransactionsTitle": "Latest Transactions",
   "latestTransactionsTransferDescription": "This card displays the latest transactions (including ZTS tokens) involving your wallet addresses",
@@ -933,6 +950,7 @@
   "needsVoting": "Needs voting",
   "needsYou": "Needs you",
   "network": "Network",
+  "neverShareOrScreenshotRecoveryPhrase": "Never share your words or take a screenshot.",
   "newOwnerAddress": "New owner address",
   "newPassword": "New password",
   "newest": "Newest",
@@ -1015,6 +1033,7 @@
   "noneYet": "None yet",
   "normal": "Normal",
   "notAValidKeystoreFile": "Not a valid keystore file",
+  "notBackedUp": "Not Backed Up",
   "notConnectedToNetwork": "Not connected to the network",
   "notDelegated": "Not delegated",
   "notEnoughMomentums": "Not enough momentums",
@@ -1205,6 +1224,10 @@
   "reclaimed": "Reclaimed",
   "reclaimingFundsPleaseWait": "Reclaiming. This will take a moment.",
   "reconnect": "Reconnect",
+  "recoveryPhrase": "Recovery Phrase",
+  "recoveryPhraseHiddenForSecurity": "Recovery phrase hidden for your security. Authenticate again to view.",
+  "recoveryPhraseOrEncryptedVault": "Recovery phrase or encrypted Seed Vault",
+  "recoveryPhraseVerifiedStoreOffline": "Your recovery phrase has been verified. Store it somewhere safe and offline.",
   "refresh": "Refresh",
   "register": "Register",
   "registerAnotherPillar": "Register another Pillar",
@@ -1241,6 +1264,7 @@
   "resolvingAddressConfirmOnDevice": "Resolving address, please confirm the address on your hardware device",
   "retry": "Retry",
   "returnToProjectList": "Return to project list",
+  "revealRecoveryPhrase": "Reveal Recovery Phrase",
   "revocationWindowOpen": "Revocation window is open",
   "rewardAddress": "Reward address",
   "rewardSharing": "Reward sharing",
@@ -1298,11 +1322,13 @@
   "selectAddress": "Select address",
   "selectDefaultAddressForOperations": "Select the default address that will be used throughout the wallet for any network operation",
   "selectDuration": "Select duration",
+  "selectMatchingWordsToConfirm": "Select the matching words to confirm your backup.",
   "selectOptionToAccessWallet": "Select an option to access your wallet",
   "selectRemoteNodeExplanation": "Connect to a remote Zenon node to synchronize your wallet with the Network of Momentum.",
   "selectRowsToCancelTogether": "Select rows to cancel together",
   "selectToConnectDevice": "Select to connect the device",
   "selected": "selected",
+  "selectedWordsDidNotMatch": "Selected words did not match. Please try again.",
   "send": "Send",
   "sendToTypedAddressAnyway": "Send to the typed address anyway",
   "sendTransaction": "send transaction",
@@ -1693,6 +1719,7 @@
       }
     }
   },
+  "verifyRecoveryPhrase": "Verify Recovery Phrase",
   "verifySignature": "Verify a signature",
   "viewMyTokens": "View my Tokens",
   "viewOnExplorer": "View on explorer",
@@ -1736,6 +1763,7 @@
   "waitingForNode": "Waiting for the node",
   "wallet": "Wallet",
   "walletAppearanceAndThemeSettings": "Wallet appearance and theme settings",
+  "walletBackedUp": "Wallet Backed Up",
   "walletConnect": "WalletConnect",
   "walletConnectLink": "WalletConnect Link",
   "walletConnectPairingDescription": "A pairing refers to the initial process of establishing a secure connection between a wallet and the dApp. Once the pairing is complete, a session is established, which allows the dApp to communicate with the wallet securely over the Internet",
@@ -1760,7 +1788,34 @@
   "whatChanged": "What changed",
   "willSecurelyStoreSeedVault": "I will securely store the Seed Vault & Seed Vault Key",
   "withdraw": "Withdraw",
+  "wordNumber": "Word {index}",
+  "@wordNumber": {
+    "description": "Displays the 1-based position of a recovery phrase word.",
+    "placeholders": {
+      "index": {
+        "type": "int",
+        "example": "1"
+      }
+    }
+  },
+  "wordsConfirmedCount": "{selected} of {total} selected",
+  "@wordsConfirmedCount": {
+    "description": "Progress counter showing how many recovery words have been selected.",
+    "placeholders": {
+      "selected": {
+        "type": "int",
+        "example": "2"
+      },
+      "total": {
+        "type": "int",
+        "example": "3"
+      }
+    }
+  },
   "writeDownAndExportSeedSafely": "Please carefully write down your seed and export it to a safe location",
+  "writeDownOnPaperStoreOffline": "Write your words down on paper and keep them in a safe offline place.",
+  "writeDownRecoveryPhrase": "Write Down Recovery Phrase",
+  "writeWordsOnPaperAndVerify": "Write your recovery words on paper and verify 3 words (~60s).",
   "writtenBySenderNotSyrius": "Written by the sender, not by Syrius.",
   "writtenDownMySeed": "I have written down my seed",
   "yes": "yes",

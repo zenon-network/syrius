@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -25,6 +26,13 @@ class MobileSettingsTab extends StatefulWidget {
     required this.onChangeAutoLockTime,
     this.mobileAuthService,
     this.mobilePrivacyScreenService,
+    this.backupStatusCubit,
+    this.backupStore,
+    this.onOpenGuidedBackup,
+    this.backupSecurityHooks,
+    this.confirmSeedBuilder,
+    this.decryptWalletFile,
+    this.authenticateAndLoadMnemonic,
     this.onOpenNodeManagement,
     this.onNodeChanged,
     super.key,
@@ -41,6 +49,28 @@ class MobileSettingsTab extends StatefulWidget {
 
   /// Optional privacy screen service override for testing.
   final MobilePrivacyScreenService? mobilePrivacyScreenService;
+
+  /// Optional wallet backup status cubit override for testing or shell wiring.
+  final WalletBackupStatusCubit? backupStatusCubit;
+
+  /// Optional backup store override when [backupStatusCubit] is not provided.
+  final WalletBackupStore? backupStore;
+
+  /// Optional callback invoked when the user taps the unified backup tile.
+  final VoidCallback? onOpenGuidedBackup;
+
+  /// Optional capture protection / screenshot listener hooks for guided backup.
+  final WalletBackupSecurityHooks? backupSecurityHooks;
+
+  /// Optional 3-word confirmation quiz builder seam for guided backup.
+  final SeedSpotCheckQuizBuilder? confirmSeedBuilder;
+
+  /// Optional keystore decryptor override for testing fresh re-authentication.
+  final WalletBackupDecryptor? decryptWalletFile;
+
+  /// Optional fresh re-authentication override for testing Seed Vault export.
+  final Future<String?> Function(BuildContext context)?
+  authenticateAndLoadMnemonic;
 
   /// Optional callback invoked when the user taps the Node Management row.
   ///
@@ -367,26 +397,77 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     }
   }
 
+  WalletBackupStatusCubit? _resolveBackupCubit(BuildContext context) {
+    if (widget.backupStatusCubit != null) {
+      return widget.backupStatusCubit;
+    }
+    try {
+      return context.read<WalletBackupStatusCubit>();
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> _openGuidedBackupFlow(BuildContext context) async {
+    final VoidCallback? override = widget.onOpenGuidedBackup;
+    if (override != null) {
+      override();
+      return;
+    }
+    await openGuidedWalletBackup(
+      context: context,
+      backupStatusCubit: _resolveBackupCubit(context),
+      backupStore: widget.backupStore,
+      mobileAuthService: _authService,
+      decryptWalletFile: widget.decryptWalletFile,
+      securityHooks: widget.backupSecurityHooks,
+      confirmSeedBuilder: widget.confirmSeedBuilder,
+    );
+    if (mounted && context.mounted) {
+      _resolveBackupCubit(context)?.refresh();
+      setState(() {});
+    }
+  }
+
+  Future<void> _markExportedBackupComplete(BuildContext context) async {
+    final WalletBackupStatusCubit? cubit = _resolveBackupCubit(context);
+    if (cubit != null) {
+      await cubit.markBackedUp();
+    } else {
+      await (widget.backupStore ?? WalletBackupStore()).markBackedUp();
+    }
+    unawaited(HapticFeedback.mediumImpact());
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   Future<void> _openExportSeedVault(BuildContext context) async {
     final WalletFile? walletFile = kWalletFile;
     if (walletFile == null || walletFile.isHardwareWallet) {
       return;
     }
     try {
-      final String? mnemonic = await walletFile.access<String?>((
-        Wallet wallet,
-      ) async {
-        if (wallet is KeyStore) {
-          return wallet.mnemonic;
-        }
-        return null;
-      });
+      final Future<String?> Function(BuildContext)? authOverride =
+          widget.authenticateAndLoadMnemonic;
+      final String? mnemonic = authOverride != null
+          ? await authOverride(context)
+          : await authenticateAndLoadBackupMnemonic(
+              context: context,
+              walletFile: walletFile,
+              mobileAuthService: _authService,
+              decryptWalletFile: widget.decryptWalletFile,
+            );
       if (!context.mounted || mnemonic == null || mnemonic.isEmpty) {
         return;
       }
       NavigationUtils.push(
         context,
-        ExportWalletInfoScreen(mnemonic, backupWalletFlow: true),
+        ExportWalletInfoScreen(
+          mnemonic,
+          backupWalletFlow: true,
+          onExportSuccess: () => _markExportedBackupComplete(context),
+        ),
       );
     } on Object catch (error) {
       if (context.mounted) {
@@ -457,7 +538,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
           ),
         ]),
         const SizedBox(height: 16),
-        _buildSectionTitle(tokens, context.l10n.security),
+        _buildSecuritySectionHeader(context, tokens),
         const SizedBox(height: 6),
         _buildCardGroup(<Widget>[
           if (_biometricAvailable) ...<Widget>[
@@ -571,16 +652,18 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
           const SyriusDivider(),
           _buildNavTile(
             tokens,
-            icon: Icons.key_rounded,
-            title: context.l10n.dumpMnemonic,
-            onTap: () =>
-                NavigationUtils.push(context, const DumpMnemonicScreen()),
+            key: const Key('mobile_settings_backup_tile'),
+            icon: Icons.shield_outlined,
+            title: context.l10n.backUpRecoveryPhrase,
+            subtitle: context.l10n.recoveryPhraseOrEncryptedVault,
+            onTap: () => unawaited(_openGuidedBackupFlow(context)),
           ),
           const SyriusDivider(),
           _buildNavTile(
             tokens,
+            key: const Key('mobile_settings_export_seed_vault_tile'),
             icon: Icons.upload_file_rounded,
-            title: context.l10n.exportSeedVault,
+            title: context.l10n.exportEncryptedSeedVault,
             onTap: () => unawaited(_openExportSeedVault(context)),
           ),
           const SyriusDivider(),
@@ -725,6 +808,58 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Text(title.toUpperCase(), style: tokens.microLabelStyle()),
+    );
+  }
+
+  Widget _buildSecuritySectionHeader(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    final WalletBackupStatusCubit? cubit = _resolveBackupCubit(context);
+
+    Widget buildHeader({required bool isBackedUp}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                context.l10n.security.toUpperCase(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: tokens.microLabelStyle(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SyriusStatusBadge(
+              key: const Key('mobile_settings_backup_status_badge'),
+              label: isBackedUp
+                  ? context.l10n.backedUp
+                  : context.l10n.notBackedUp,
+              tone: isBackedUp
+                  ? SyriusBadgeTone.success
+                  : SyriusBadgeTone.warning,
+              icon: isBackedUp
+                  ? Icons.check_circle_outline_rounded
+                  : Icons.warning_amber_rounded,
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (cubit == null) {
+      final bool isBackedUp =
+          (widget.backupStore ?? WalletBackupStore()).read()?.isBackedUp ??
+          true;
+      return buildHeader(isBackedUp: isBackedUp);
+    }
+
+    return BlocBuilder<WalletBackupStatusCubit, WalletBackupStatusState>(
+      bloc: cubit,
+      builder: (BuildContext context, WalletBackupStatusState state) {
+        return buildHeader(isBackedUp: state.isBackedUp);
+      },
     );
   }
 

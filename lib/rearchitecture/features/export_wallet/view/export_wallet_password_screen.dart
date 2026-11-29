@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_svg/svg.dart';
@@ -16,17 +18,23 @@ class ExportWalletPasswordScreen extends StatelessWidget {
     this._seed, {
     this._backupWalletFlow = false,
     this._bloc,
+    this._onExportSuccess,
     super.key,
   });
 
   final String _seed;
   final bool _backupWalletFlow;
   final ExportWalletBloc? _bloc;
+  final FutureOr<void> Function()? _onExportSuccess;
 
   @override
   Widget build(BuildContext context) {
     final ExportWalletBloc? injected = _bloc;
-    final Widget view = _View(seed: _seed, backupWalletFlow: _backupWalletFlow);
+    final Widget view = _View(
+      seed: _seed,
+      backupWalletFlow: _backupWalletFlow,
+      onExportSuccess: _onExportSuccess,
+    );
     if (injected != null) {
       return BlocProvider<ExportWalletBloc>.value(value: injected, child: view);
     }
@@ -39,10 +47,15 @@ class ExportWalletPasswordScreen extends StatelessWidget {
 }
 
 class _View extends StatefulWidget {
-  const _View({required this._seed, required this._backupWalletFlow});
+  const _View({
+    required this._seed,
+    required this._backupWalletFlow,
+    this._onExportSuccess,
+  });
 
   final String _seed;
   final bool _backupWalletFlow;
+  final FutureOr<void> Function()? _onExportSuccess;
 
   @override
   State<_View> createState() => _ViewState();
@@ -67,6 +80,11 @@ class _ViewState extends State<_View> {
             if (state is ExportWalletSuccess) {
               if (!state.backupWalletFlow) {
                 _updateExportedSeedList(context);
+              }
+              final FutureOr<void> Function()? onExportSuccess =
+                  widget._onExportSuccess;
+              if (onExportSuccess != null) {
+                unawaited(Future<void>.sync(onExportSuccess));
               }
               NavigationUtils.popRepeated(context, 2);
             }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:ai_barcode_scanner/ai_barcode_scanner.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile_qr_parser.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
@@ -26,6 +27,7 @@ class _MobileQrScannerScreenState extends State<MobileQrScannerScreen> {
   );
   Timer? _errorPopTimer;
   bool _hasDetected = false;
+  bool _hasTriggeredErrorHaptic = false;
 
   @override
   void dispose() {
@@ -66,6 +68,7 @@ class _MobileQrScannerScreenState extends State<MobileQrScannerScreen> {
               return;
             }
             _hasDetected = true;
+            unawaited(HapticFeedback.selectionClick());
             _logger.info('Detected valid QR code in mobile scanner');
             if (mounted && Navigator.of(context).canPop()) {
               Navigator.of(context).pop(result);
@@ -73,6 +76,10 @@ class _MobileQrScannerScreenState extends State<MobileQrScannerScreen> {
           },
           errorBuilder:
               (BuildContext errorContext, MobileScannerException error) {
+                if (!_hasTriggeredErrorHaptic) {
+                  _hasTriggeredErrorHaptic = true;
+                  unawaited(HapticFeedback.heavyImpact());
+                }
                 _errorPopTimer ??= Timer(const Duration(seconds: 10), () {
                   if (mounted && Navigator.of(context).canPop()) {
                     Navigator.of(context).pop();

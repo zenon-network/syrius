@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_vector_icons/flutter_vector_icons.dart';
@@ -13,11 +15,13 @@ class ExportWalletInfoScreen extends StatefulWidget {
   const ExportWalletInfoScreen(
     this._seed, {
     this._backupWalletFlow = false,
+    this._onExportSuccess,
     super.key,
   });
 
   final String _seed;
   final bool _backupWalletFlow;
+  final FutureOr<void> Function()? _onExportSuccess;
 
   @override
   State<ExportWalletInfoScreen> createState() => _ExportWalletInfoScreenState();
@@ -299,6 +303,7 @@ class _ExportWalletInfoScreenState extends State<ExportWalletInfoScreen> {
                 ExportWalletPasswordScreen(
                   widget._seed,
                   backupWalletFlow: widget._backupWalletFlow,
+                  onExportSuccess: widget._onExportSuccess,
                 ),
               );
             }

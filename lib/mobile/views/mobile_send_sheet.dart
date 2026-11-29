@@ -158,6 +158,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         _qrTokenError = message;
         if (showSnackBar && !_hasShownInitialQrSnackBar) {
           _hasShownInitialQrSnackBar = true;
+          unawaited(HapticFeedback.heavyImpact());
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) {
               return;
@@ -220,6 +221,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
           final String message = context.l10n.tokenNotAvailableInAccount(
             tokenStandard,
           );
+          unawaited(HapticFeedback.heavyImpact());
           setState(() {
             _qrTokenError = message;
           });
@@ -313,6 +315,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                   previous.status != current.status,
           listener: (BuildContext context, SendTransactionState state) {
             if (state.status == SendTransactionStatus.success) {
+              unawaited(HapticFeedback.mediumImpact());
               if (sl.isRegistered<NotificationsBloc>() && state.data != null) {
                 unawaited(
                   sl<NotificationsBloc>().addNotification(
@@ -334,6 +337,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
               }
             } else if (state.status == SendTransactionStatus.failure &&
                 state.error != null) {
+              unawaited(HapticFeedback.heavyImpact());
               unawaited(
                 NotificationUtils.sendNotificationError(
                   state.error!,

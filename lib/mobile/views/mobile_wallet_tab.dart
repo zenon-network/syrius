@@ -72,6 +72,10 @@ class MobileWalletTab extends StatelessWidget {
     required this.onScanQrPressed,
     required this.onPlasmaPressed,
     required this.onRefreshRequested,
+    this.onBackUpPressed,
+    this.backupStatusCubit,
+    this.backupSecurityHooks,
+    this.confirmSeedBuilder,
     super.key,
   });
 
@@ -92,6 +96,21 @@ class MobileWalletTab extends StatelessWidget {
 
   /// Invoked on pull-to-refresh.
   final Future<void> Function() onRefreshRequested;
+
+  /// Optional callback invoked when the user taps a backup reminder CTA.
+  final VoidCallback? onBackUpPressed;
+
+  /// Optional wallet backup status cubit override for standalone rendering or
+  /// widget tests.
+  final WalletBackupStatusCubit? backupStatusCubit;
+
+  /// Optional security hooks passed when launching the guided backup flow
+  /// directly from standalone [MobileWalletTab] rendering.
+  final WalletBackupSecurityHooks? backupSecurityHooks;
+
+  /// Optional 3-word quiz builder seam passed when launching guided backup
+  /// directly.
+  final SeedSpotCheckQuizBuilder? confirmSeedBuilder;
 
   static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
 
@@ -247,6 +266,36 @@ class MobileWalletTab extends StatelessWidget {
     refreshMobileAddressScopedBlocs(context, picked);
   }
 
+  WalletBackupStatusCubit? _resolveBackupCubit(BuildContext context) {
+    if (backupStatusCubit != null) {
+      return backupStatusCubit;
+    }
+    try {
+      return context.read<WalletBackupStatusCubit>();
+    } on Object {
+      return null;
+    }
+  }
+
+  void _triggerBackupFlow(
+    BuildContext context,
+    WalletBackupStatusCubit? backupCubit,
+  ) {
+    final VoidCallback? callback = onBackUpPressed;
+    if (callback != null) {
+      callback();
+      return;
+    }
+    unawaited(
+      openGuidedWalletBackup(
+        context: context,
+        backupStatusCubit: backupCubit,
+        securityHooks: backupSecurityHooks,
+        confirmSeedBuilder: confirmSeedBuilder,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
@@ -257,20 +306,183 @@ class MobileWalletTab extends StatelessWidget {
         kSelectedAddress ??
         kDefaultAddressList.whereType<String>().firstOrNull ??
         '';
+    final WalletBackupStatusCubit? backupCubit = _resolveBackupCubit(context);
 
-    return RefreshIndicator(
-      color: tokens.znnGreen,
-      onRefresh: onRefreshRequested,
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+    Widget buildList(WalletBackupStatusState? backupState) {
+      final Widget? backupBanner = _buildBackupBanner(
+        context,
+        tokens,
+        backupCubit: backupCubit,
+        backupState: backupState,
+      );
+      return RefreshIndicator(
+        color: tokens.znnGreen,
+        onRefresh: onRefreshRequested,
+        child: ListView(
+          key: const Key('mobile_wallet_tab_list_view'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+          children: <Widget>[
+            if (backupBanner != null) ...<Widget>[
+              backupBanner,
+              const SizedBox(height: 12),
+            ],
+            _buildHeroBanner(context, tokens, uiPrefs, selected),
+            const SizedBox(height: 12),
+            _buildTokensCard(context, tokens, uiPrefs, selected),
+            const SizedBox(height: 12),
+            _buildPendingCard(context, tokens, uiPrefs),
+          ],
+        ),
+      );
+    }
+
+    if (backupCubit == null) {
+      return buildList(null);
+    }
+
+    return BlocBuilder<WalletBackupStatusCubit, WalletBackupStatusState>(
+      bloc: backupCubit,
+      builder: (BuildContext context, WalletBackupStatusState backupState) {
+        return buildList(backupState);
+      },
+    );
+  }
+
+  Widget? _buildBackupBanner(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required WalletBackupStatusCubit? backupCubit,
+    required WalletBackupStatusState? backupState,
+  }) {
+    if (backupState == null) {
+      return null;
+    }
+    return switch (backupState.urgency) {
+      BackupUrgency.none => null,
+      BackupUrgency.criticalFunded => _buildCriticalBackupBanner(
+        context,
+        tokens,
+        backupCubit: backupCubit,
+      ),
+      BackupUrgency.gentle => _buildGentleBackupCard(
+        context,
+        tokens,
+        backupCubit: backupCubit,
+      ),
+    };
+  }
+
+  Widget _buildCriticalBackupBanner(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required WalletBackupStatusCubit? backupCubit,
+  }) {
+    return Container(
+      key: const Key('mobile_wallet_critical_backup_banner'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: tokens.warningSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: tokens.warningBorder, width: 1.25),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _buildHeroBanner(context, tokens, uiPrefs, selected),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 20,
+                color: tokens.warning,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  context.l10n.backUpRecoveryPhraseToProtectFunds,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 12),
-          _buildTokensCard(context, tokens, uiPrefs, selected),
-          const SizedBox(height: 12),
-          _buildPendingCard(context, tokens, uiPrefs),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: SyriusGradientButton(
+                  key: const Key('mobile_wallet_backup_now_button'),
+                  label: context.l10n.backUpNow,
+                  icon: Icons.shield_outlined,
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  expanded: true,
+                  onPressed: () => _triggerBackupFlow(context, backupCubit),
+                ),
+              ),
+              if (backupCubit != null) ...<Widget>[
+                const SizedBox(width: 8),
+                SyriusGhostButton(
+                  key: const Key('mobile_wallet_backup_snooze_button'),
+                  label: context.l10n.laterTwentyFourHours,
+                  color: tokens.textSecondary,
+                  onPressed: () {
+                    unawaited(HapticFeedback.selectionClick());
+                    unawaited(backupCubit.snooze());
+                  },
+                ),
+              ],
+            ],
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildGentleBackupCard(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required WalletBackupStatusCubit? backupCubit,
+  }) {
+    return SyriusCard(
+      key: const Key('mobile_wallet_gentle_backup_banner'),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: () => _triggerBackupFlow(context, backupCubit),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.shield_outlined, size: 18, color: tokens.znnGreen),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    context.l10n.backupRecommendedTakesSixtySeconds,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: tokens.textMuted,
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

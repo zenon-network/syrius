@@ -6,6 +6,7 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/wallet_backup_store.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -33,12 +34,9 @@ class WalletUtils {
     try {
       await walletFile.close();
     } on Object catch (error, stackTrace) {
-      Logger('WalletUtils').log(
-        Level.WARNING,
-        'Failed to close WalletFile',
-        error,
-        stackTrace,
-      );
+      Logger(
+        'WalletUtils',
+      ).log(Level.WARNING, 'Failed to close WalletFile', error, stackTrace);
     }
   }
 
@@ -107,6 +105,8 @@ class WalletUtils {
     @visibleForTesting
     Future<void> Function(String? walletPath)? storeWalletPath,
     @visibleForTesting Future<void> Function()? clearBiometricCredential,
+    @visibleForTesting
+    Future<void> Function(String? walletPath)? clearWalletBackupStatus,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     final KeyStoreWalletFile createdWalletFile =
@@ -128,9 +128,37 @@ class WalletUtils {
       rethrow;
     }
     await _safeClearBiometricCredential(clearBiometricCredential);
+    await _safeClearWalletBackupStatus(kWalletPath, clearWalletBackupStatus);
     kWalletPath = createdWalletFile.walletPath;
     await _safeClearBiometricCredential(clearBiometricCredential);
+    await _safeClearWalletBackupStatus(
+      createdWalletFile.walletPath,
+      clearWalletBackupStatus,
+    );
     await setWalletFile(createdWalletFile);
+  }
+
+  static Future<void> _safeClearWalletBackupStatus(
+    String? walletPath,
+    Future<void> Function(String? walletPath)? override,
+  ) async {
+    if (walletPath == null || walletPath.trim().isEmpty) {
+      return;
+    }
+    try {
+      if (override != null) {
+        await override(walletPath);
+      } else {
+        await WalletBackupStore().clear(walletPath: walletPath);
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to clear stored wallet backup status',
+        error,
+        stackTrace,
+      );
+    }
   }
 
   static Future<void> _safeClearBiometricCredential(
@@ -165,6 +193,7 @@ class WalletUtils {
     Directory? walletDirectory,
     bool Function(String candidatePath)? fileExists,
     Future<void> Function()? clearBiometricCredential,
+    Future<void> Function(String? walletPath)? clearWalletBackupStatus,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     if (kWalletPath == null) {
@@ -221,6 +250,16 @@ class WalletUtils {
           'Persisted mobile wallet file not found at resolved path; '
           'clearing stale reference to allow onboarding/recovery',
         );
+        await _safeClearWalletBackupStatus(
+          resolvedPath,
+          clearWalletBackupStatus,
+        );
+        if (path.basename(storedPath) != path.basename(resolvedPath)) {
+          await _safeClearWalletBackupStatus(
+            storedPath,
+            clearWalletBackupStatus,
+          );
+        }
         await keyStoreBox.clear();
         kWalletPath = null;
         await _safeClearBiometricCredential(clearBiometricCredential);
