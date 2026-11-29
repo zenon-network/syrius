@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive_ce.dart';
 import 'package:layout/layout.dart';
+import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
@@ -28,8 +32,11 @@ class _MockKeyStoreWalletFile extends Mock implements KeyStoreWalletFile {}
 class _MockMobileAuthService extends Mock implements MobileAuthService {}
 
 class _FakeAutoNodeConnector implements MobileAutoNodeConnector {
+  _FakeAutoNodeConnector({this.ensureGate});
+
   static const String _defaultNode = 'wss://community-1.zenon.example:35998';
 
+  final Completer<void>? ensureGate;
   int ensureCalls = 0;
   int connectCalls = 0;
   final List<String> events = <String>[];
@@ -37,6 +44,10 @@ class _FakeAutoNodeConnector implements MobileAutoNodeConnector {
   @override
   Future<String?> ensureDefaultNodeSelected() async {
     ensureCalls += 1;
+    events.add('ensureNodeStart');
+    if (ensureGate != null) {
+      await ensureGate!.future;
+    }
     events.add('ensureNode');
     kCurrentNode = _defaultNode;
     return _defaultNode;
@@ -457,6 +468,187 @@ void main() {
         expect(prefs.store.containsKey(kSelectedNodeKey), isFalse);
       },
     );
+
+    test('connectInBackground fails over sequentially to the third shuffled '
+        'wss:// node when earlier nodes fail or throw, and persists the healthy '
+        'node', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      kCurrentNode = null;
+
+      const List<String> communityNodes = <String>[
+        'ws://insecure.zenon.example:35998',
+        'wss://node-a.zenon.example:35998',
+        'wss://node-b.zenon.example:35998',
+        'wss://node-c.zenon.example:35998',
+      ];
+
+      final List<String> attempted = <String>[];
+      String? nodeAtReconnect;
+      int reconnectCalls = 0;
+
+      final DefaultMobileAutoNodeConnector connector =
+          DefaultMobileAutoNodeConnector(
+            capabilities: const RuntimePlatformCapabilities.ios(),
+            prefsProvider: () => prefs,
+            communityNodes: communityNodes,
+            random: Random(11),
+            establishConnection: (String url) async {
+              attempted.add(url);
+              if (attempted.length == 1) {
+                return false;
+              }
+              if (attempted.length == 2) {
+                throw StateError('connection refused');
+              }
+              return true;
+            },
+            reconnectWebSocket: () async {
+              reconnectCalls += 1;
+              nodeAtReconnect = kCurrentNode;
+            },
+          );
+
+      final String? selected = await connector.ensureDefaultNodeSelected();
+      expect(selected, isNotNull);
+      expect(selected, startsWith('wss://'));
+      expect(connector.shuffledCandidates, hasLength(3));
+      expect(connector.shuffledCandidates.first, selected);
+      expect(connector.shuffledCandidates, everyElement(startsWith('wss://')));
+      expect(prefs.store[kSelectedNodeKey], selected);
+
+      await connector.connectInBackground();
+
+      final String expectedWinner = connector.shuffledCandidates[2];
+      expect(attempted, connector.shuffledCandidates);
+      expect(kCurrentNode, expectedWinner);
+      expect(prefs.store[kSelectedNodeKey], expectedWinner);
+      expect(reconnectCalls, 1);
+      expect(nodeAtReconnect, expectedWinner);
+    });
+
+    test('connectInBackground fails over after timeout to the second shuffled '
+        'wss:// node and stops without probing remaining candidates', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      kCurrentNode = null;
+
+      const List<String> communityNodes = <String>[
+        'wss://slow-first.zenon.example:35998',
+        'wss://healthy-second.zenon.example:35998',
+        'wss://unused-third.zenon.example:35998',
+      ];
+
+      final List<String> attempted = <String>[];
+      int reconnectCalls = 0;
+
+      final DefaultMobileAutoNodeConnector connector =
+          DefaultMobileAutoNodeConnector(
+            capabilities: const RuntimePlatformCapabilities.android(),
+            prefsProvider: () => prefs,
+            communityNodes: communityNodes,
+            random: Random(5),
+            connectionTimeout: const Duration(milliseconds: 25),
+            establishConnection: (String url) {
+              attempted.add(url);
+              if (attempted.length == 1) {
+                return Completer<bool>().future;
+              }
+              return Future<bool>.value(true);
+            },
+            reconnectWebSocket: () async => reconnectCalls += 1,
+          );
+
+      final String? selected = await connector.ensureDefaultNodeSelected();
+      expect(selected, connector.shuffledCandidates.first);
+
+      await connector.connectInBackground();
+
+      final String secondNode = connector.shuffledCandidates[1];
+      expect(attempted, <String>[selected!, secondNode]);
+      expect(kCurrentNode, secondNode);
+      expect(prefs.store[kSelectedNodeKey], secondNode);
+      expect(reconnectCalls, 1);
+    });
+
+    test(
+      'connectInBackground fails over from an unreachable persisted node to a '
+      'healthy shuffled wss:// candidate and persists it',
+      () async {
+        const String deadSavedNode = 'wss://dead-saved.zenon.example:35998';
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService()
+          ..store[kSelectedNodeKey] = deadSavedNode;
+        kCurrentNode = null;
+
+        const List<String> communityNodes = <String>[
+          'wss://backup-a.zenon.example:35998',
+          'wss://backup-b.zenon.example:35998',
+        ];
+
+        final List<String> attempted = <String>[];
+        int reconnectCalls = 0;
+
+        final DefaultMobileAutoNodeConnector connector =
+            DefaultMobileAutoNodeConnector(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              prefsProvider: () => prefs,
+              communityNodes: communityNodes,
+              random: Random(19),
+              establishConnection: (String url) async {
+                attempted.add(url);
+                return url != deadSavedNode;
+              },
+              reconnectWebSocket: () async => reconnectCalls += 1,
+            );
+
+        final String? selected = await connector.ensureDefaultNodeSelected();
+        expect(selected, deadSavedNode);
+
+        await connector.connectInBackground();
+
+        expect(attempted.first, deadSavedNode);
+        expect(attempted, hasLength(2));
+        final String failoverWinner = attempted[1];
+        expect(failoverWinner, isIn(communityNodes));
+        expect(kCurrentNode, failoverWinner);
+        expect(prefs.store[kSelectedNodeKey], failoverWinner);
+        expect(reconnectCalls, 1);
+      },
+    );
+
+    test('connectInBackground keeps initial selected node when all shuffled '
+        'wss:// candidates fail', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      kCurrentNode = null;
+
+      const List<String> communityNodes = <String>[
+        'wss://down-a.zenon.example:35998',
+        'wss://down-b.zenon.example:35998',
+        'wss://down-c.zenon.example:35998',
+      ];
+
+      final List<String> attempted = <String>[];
+      int reconnectCalls = 0;
+
+      final DefaultMobileAutoNodeConnector connector =
+          DefaultMobileAutoNodeConnector(
+            capabilities: const RuntimePlatformCapabilities.android(),
+            prefsProvider: () => prefs,
+            communityNodes: communityNodes,
+            random: Random(23),
+            establishConnection: (String url) async {
+              attempted.add(url);
+              return false;
+            },
+            reconnectWebSocket: () async => reconnectCalls += 1,
+          );
+
+      final String? selected = await connector.ensureDefaultNodeSelected();
+      await connector.connectInBackground();
+
+      expect(attempted, connector.shuffledCandidates);
+      expect(kCurrentNode, selected);
+      expect(prefs.store[kSelectedNodeKey], selected);
+      expect(reconnectCalls, 1);
+    });
   });
 
   group('KeyStoreFileBloc onWalletCreated hook', () {
@@ -1153,76 +1345,263 @@ void main() {
       },
     );
 
-    testWidgets('shows inline error banner and Retry CTA on keystore failure', (
-      WidgetTester tester,
-    ) async {
-      await _registerCapabilities(const RuntimePlatformCapabilities.ios());
-      _configureViewport(tester, _mobileViewports.last);
+    testWidgets(
+      'shows clean localized error banner, logs raw exception, and offers '
+      'Retry CTA on keystore failure without exposing raw Exception text',
+      (WidgetTester tester) async {
+        await _registerCapabilities(const RuntimePlatformCapabilities.ios());
+        _configureViewport(tester, _mobileViewports.last);
 
-      final _MockMobileAuthService authService = _MockMobileAuthService();
-      when(authService.isBiometricAvailable).thenAnswer((_) async => false);
+        final List<LogRecord> logRecords = <LogRecord>[];
+        final StreamSubscription<LogRecord> logSub = Logger(
+          'MobileCreateWalletScreen',
+        ).onRecord.listen(logRecords.add);
+        addTearDown(logSub.cancel);
 
-      final KeyStoreFileBloc failingBloc = KeyStoreFileBloc(
-        createKeyStoreWalletFile: (_, _) =>
-            Future<void>.error(Exception('disk full')),
-        initWalletAfterDecryption: (_) async {},
-        getWalletFile: () => null,
-      );
+        final _MockMobileAuthService authService = _MockMobileAuthService();
+        when(authService.isBiometricAvailable).thenAnswer((_) async => false);
 
-      try {
-        await _expectNoFlutterErrors(tester, () async {
-          await tester.pumpWidget(
-            _buildTestApp(
-              MobileCreateWalletScreen(
-                keyStoreFileBloc: failingBloc,
-                mobileAuthService: authService,
-                autoNodeConnector: _FakeAutoNodeConnector(),
-                clearAddressesBox: () async {},
-                capabilities: const RuntimePlatformCapabilities.ios(),
+        final KeyStoreFileBloc failingBloc = KeyStoreFileBloc(
+          createKeyStoreWalletFile: (_, _) =>
+              Future<void>.error(Exception('disk full')),
+          initWalletAfterDecryption: (_) async {},
+          getWalletFile: () => null,
+        );
+
+        try {
+          await _expectNoFlutterErrors(tester, () async {
+            await tester.pumpWidget(
+              _buildTestApp(
+                MobileCreateWalletScreen(
+                  keyStoreFileBloc: failingBloc,
+                  mobileAuthService: authService,
+                  autoNodeConnector: _FakeAutoNodeConnector(),
+                  capabilities: const RuntimePlatformCapabilities.ios(),
+                ),
               ),
-            ),
-          );
-          await _pumpTransition(tester);
+            );
+            await _pumpTransition(tester);
 
-          await tester.enterText(
-            find.descendant(
-              of: find.byKey(const Key('mobile_create_password_field')),
-              matching: find.byType(TextFormField),
-            ),
-            'StrongPass1!',
-          );
-          await tester.enterText(
-            find.descendant(
-              of: find.byKey(const Key('mobile_create_confirm_password_field')),
-              matching: find.byType(TextFormField),
-            ),
-            'StrongPass1!',
-          );
-          await tester.pump();
+            await tester.enterText(
+              find.descendant(
+                of: find.byKey(const Key('mobile_create_password_field')),
+                matching: find.byType(TextFormField),
+              ),
+              'StrongPass1!',
+            );
+            await tester.enterText(
+              find.descendant(
+                of: find.byKey(
+                  const Key('mobile_create_confirm_password_field'),
+                ),
+                matching: find.byType(TextFormField),
+              ),
+              'StrongPass1!',
+            );
+            await tester.pump();
 
-          final Finder submitButton = find.byKey(
-            const Key('mobile_create_wallet_submit_button'),
-          );
-          await tester.ensureVisible(submitButton);
-          await tester.tap(submitButton);
-          await _pumpTransition(tester);
+            final Finder submitButton = find.byKey(
+              const Key('mobile_create_wallet_submit_button'),
+            );
+            await tester.ensureVisible(submitButton);
+            await tester.tap(submitButton);
+            await _pumpTransition(tester);
 
-          expect(find.textContaining('disk full'), findsOneWidget);
-          expect(find.text('Retry'), findsOneWidget);
-        });
-      } finally {
-        await _closeBloc(tester, failingBloc);
-      }
-    });
+            expect(find.text('Something went wrong'), findsOneWidget);
+            expect(find.textContaining('Exception:'), findsNothing);
+            expect(find.textContaining('disk full'), findsNothing);
+            expect(find.text('Retry'), findsOneWidget);
+            expect(
+              logRecords.any(
+                (LogRecord record) =>
+                    record.error.toString().contains('disk full'),
+              ),
+              isTrue,
+            );
+          });
+        } finally {
+          await _closeBloc(tester, failingBloc);
+        }
+      },
+    );
+
+    testWidgets(
+      'displays localized SyriusException message in MobileCreateWalletScreen '
+      'error banner',
+      (WidgetTester tester) async {
+        await _registerCapabilities(const RuntimePlatformCapabilities.ios());
+        _configureViewport(tester, _mobileViewports.last);
+
+        final _MockMobileAuthService authService = _MockMobileAuthService();
+        when(authService.isBiometricAvailable).thenAnswer((_) async => false);
+
+        final KeyStoreFileBloc failingBloc = KeyStoreFileBloc(
+          createKeyStoreWalletFile: (_, _) => Future<void>.error(
+            LocalizedSyriusException(SyriusErrorCode.walletNotUnlocked),
+          ),
+          initWalletAfterDecryption: (_) async {},
+          getWalletFile: () => null,
+        );
+
+        try {
+          await _expectNoFlutterErrors(tester, () async {
+            await tester.pumpWidget(
+              _buildTestApp(
+                MobileCreateWalletScreen(
+                  keyStoreFileBloc: failingBloc,
+                  mobileAuthService: authService,
+                  autoNodeConnector: _FakeAutoNodeConnector(),
+                  capabilities: const RuntimePlatformCapabilities.ios(),
+                ),
+              ),
+            );
+            await _pumpTransition(tester);
+
+            await tester.enterText(
+              find.descendant(
+                of: find.byKey(const Key('mobile_create_password_field')),
+                matching: find.byType(TextFormField),
+              ),
+              'StrongPass1!',
+            );
+            await tester.enterText(
+              find.descendant(
+                of: find.byKey(
+                  const Key('mobile_create_confirm_password_field'),
+                ),
+                matching: find.byType(TextFormField),
+              ),
+              'StrongPass1!',
+            );
+            await tester.pump();
+
+            final Finder submitButton = find.byKey(
+              const Key('mobile_create_wallet_submit_button'),
+            );
+            await tester.ensureVisible(submitButton);
+            await tester.tap(submitButton);
+            await _pumpTransition(tester);
+
+            expect(find.text('Wallet is not unlocked.'), findsOneWidget);
+            expect(find.text('Retry'), findsOneWidget);
+          });
+        } finally {
+          await _closeBloc(tester, failingBloc);
+        }
+      },
+    );
+
+    testWidgets(
+      'does NOT clear existing kAddressesBox entries before wallet creation '
+      '(preserving legacy wallet addresses if creation fails)',
+      (WidgetTester tester) async {
+        await _registerCapabilities(const RuntimePlatformCapabilities.ios());
+        _configureViewport(tester, _mobileViewports.first);
+
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'mobile_create_preserve_addresses_',
+        );
+        Hive.init(tempDir.path);
+
+        const List<String> legacyAddresses = <String>[
+          'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+          'z1qxemdeddedxt0kenxxxxxxxxxxxxxxxxh9amk0',
+        ];
+        final Box<dynamic> addressesBox = (await tester.runAsync(() async {
+          final Box<dynamic> box = await Hive.openBox<dynamic>(kAddressesBox);
+          await box.addAll(legacyAddresses);
+          return box;
+        }))!;
+
+        final _MockMobileAuthService authService = _MockMobileAuthService();
+        when(authService.isBiometricAvailable).thenAnswer((_) async => false);
+
+        int clearCallbackCalls = 0;
+        final KeyStoreFileBloc failingBloc = KeyStoreFileBloc(
+          createKeyStoreWalletFile: (_, _) =>
+              Future<void>.error(Exception('interrupted')),
+          initWalletAfterDecryption: (_) async {},
+          getWalletFile: () => null,
+        );
+
+        try {
+          await _expectNoFlutterErrors(tester, () async {
+            await tester.pumpWidget(
+              _buildTestApp(
+                MobileCreateWalletScreen(
+                  keyStoreFileBloc: failingBloc,
+                  mobileAuthService: authService,
+                  autoNodeConnector: _FakeAutoNodeConnector(),
+                  clearAddressesBox: () async => clearCallbackCalls += 1,
+                  capabilities: const RuntimePlatformCapabilities.ios(),
+                ),
+              ),
+            );
+            await _pumpTransition(tester);
+
+            await tester.enterText(
+              find.descendant(
+                of: find.byKey(const Key('mobile_create_password_field')),
+                matching: find.byType(TextFormField),
+              ),
+              'StrongPass1!',
+            );
+            await tester.enterText(
+              find.descendant(
+                of: find.byKey(
+                  const Key('mobile_create_confirm_password_field'),
+                ),
+                matching: find.byType(TextFormField),
+              ),
+              'StrongPass1!',
+            );
+            await tester.pump();
+
+            final Finder submitButton = find.byKey(
+              const Key('mobile_create_wallet_submit_button'),
+            );
+            await tester.ensureVisible(submitButton);
+            await tester.tap(submitButton);
+            await _pumpTransition(tester);
+
+            expect(clearCallbackCalls, 0);
+            expect(addressesBox.values.toList(), legacyAddresses);
+          });
+        } finally {
+          await _closeBloc(tester, failingBloc);
+          await tester.runAsync(() async {
+            await Hive.close();
+            if (tempDir.existsSync()) {
+              tempDir.deleteSync(recursive: true);
+            }
+          });
+        }
+      },
+    );
   });
 
   group('Import wallet marks isBackedUp: true', () {
     testWidgets(
-      'ImportWalletPasswordScreen persists isBackedUp: true under shared '
-      'wallet_backup_status_v1_<basename> key when keystore creation succeeds',
+      'mobile ImportWalletPasswordScreen -> CreateKeyStoreScreen auto-selects '
+      'wss:// node before keystore creation, persists isBackedUp: true, '
+      'triggers haptics & background connect, skips NodeManagementScreen & '
+      'WalletSuccessScreen, and lands directly on MainAppContainer',
       (WidgetTester tester) async {
         await _registerCapabilities(const RuntimePlatformCapabilities.ios());
         _configureViewport(tester, _mobileViewports.first);
+
+        final List<MethodCall> platformCalls = <MethodCall>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (
+              MethodCall call,
+            ) async {
+              platformCalls.add(call);
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+        });
 
         final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
         sharedPrefsService = prefs;
@@ -1232,6 +1611,258 @@ void main() {
           () => walletFile.walletPath,
         ).thenReturn('/app/znn/wallet/imported_seed_wallet');
 
+        final Completer<void> nodeSelectionGate = Completer<void>();
+        final _FakeAutoNodeConnector autoNodeConnector = _FakeAutoNodeConnector(
+          ensureGate: nodeSelectionGate,
+        );
+        int createWalletCalls = 0;
+        String? landedRouteName;
+        bool? canPopFromHome;
+        KeyStoreFileBloc? createdBloc;
+
+        try {
+          await _expectNoFlutterErrors(tester, () async {
+            await tester.pumpWidget(
+              _buildTestApp(
+                ImportWalletPasswordScreen(
+                  _sample12WordMnemonic,
+                  progressBarNumLevels: 4,
+                  backupStatusWriter: SharedPrefsOnboardingBackupStatusWriter(
+                    prefsProvider: () => prefs,
+                    clock: () =>
+                        DateTime.fromMillisecondsSinceEpoch(1730000200000),
+                  ),
+                  autoNodeConnector: autoNodeConnector,
+                  keyStoreFileBlocFactory:
+                      (
+                        Future<void> Function(KeyStoreWalletFile walletFile)?
+                        onWalletCreated,
+                      ) {
+                        createdBloc = KeyStoreFileBloc(
+                          createKeyStoreWalletFile: (_, _) async {
+                            createWalletCalls += 1;
+                            autoNodeConnector.events.add('createKeystore');
+                          },
+                          initWalletAfterDecryption: (_) async {
+                            autoNodeConnector.events.add('initWallet');
+                          },
+                          getWalletFile: () => walletFile,
+                          onWalletCreated: (KeyStoreWalletFile file) async {
+                            autoNodeConnector.events.add('onWalletCreated');
+                            await onWalletCreated?.call(file);
+                          },
+                        );
+                        return createdBloc!;
+                      },
+                  nodeManagementBuilder: (VoidCallback onConfirmed) => Center(
+                    child: ElevatedButton(
+                      onPressed: onConfirmed,
+                      child: const Text('confirm-imported-node'),
+                    ),
+                  ),
+                  homeBuilder: (BuildContext context) {
+                    landedRouteName = ModalRoute.of(context)?.settings.name;
+                    canPopFromHome = Navigator.of(context).canPop();
+                    return const Scaffold(
+                      body: Center(child: Text('Imported Mobile Home')),
+                    );
+                  },
+                ),
+              ),
+            );
+            await tester.pump();
+
+            final Finder fields = find.byType(TextFormField);
+            await tester.enterText(fields.at(0), 'StrongPass1!');
+            await tester.enterText(fields.at(1), 'StrongPass1!');
+            await tester.pump();
+
+            final Finder confirmButton = find.byWidgetPredicate(
+              (Widget w) =>
+                  w is OnboardingButton && w.text == 'Confirm password',
+            );
+            await tester.ensureVisible(confirmButton);
+            await tester.pump();
+            await tester.tap(confirmButton);
+            await _pumpTransition(tester);
+
+            expect(find.byType(CreateKeyStoreScreen), findsOneWidget);
+            expect(autoNodeConnector.ensureCalls, 1);
+            // KeyStore creation waits for default node selection first.
+            expect(createWalletCalls, 0);
+
+            nodeSelectionGate.complete();
+            await _pumpTransition(tester);
+
+            expect(createWalletCalls, 1);
+            expect(find.text('confirm-imported-node'), findsNothing);
+            expect(find.byType(NodeManagementScreen), findsNothing);
+            expect(find.byType(WalletSuccessScreen), findsNothing);
+            expect(find.text('Imported Mobile Home'), findsOneWidget);
+            expect(landedRouteName, MainAppContainer.route);
+            expect(canPopFromHome, isFalse);
+
+            expect(autoNodeConnector.ensureCalls, 1);
+            expect(autoNodeConnector.connectCalls, 1);
+            expect(
+              autoNodeConnector.events.indexOf('ensureNode'),
+              lessThan(autoNodeConnector.events.indexOf('createKeystore')),
+            );
+            expect(
+              autoNodeConnector.events.indexOf('onWalletCreated'),
+              lessThan(autoNodeConnector.events.indexOf('connectNode')),
+            );
+
+            expect(
+              platformCalls.any(
+                (MethodCall call) =>
+                    call.method == 'HapticFeedback.vibrate' &&
+                    call.arguments == 'HapticFeedbackType.mediumImpact',
+              ),
+              isTrue,
+            );
+
+            const String expectedKey =
+                'wallet_backup_status_v1_imported_seed_wallet';
+            expect(prefs.store.containsKey(expectedKey), isTrue);
+            final Map<String, dynamic> decoded =
+                jsonDecode(prefs.store[expectedKey] as String)
+                    as Map<String, dynamic>;
+            expect(decoded['isBackedUp'], isTrue);
+            expect(decoded['createdAtMs'], 1730000200000);
+            expect(decoded['snoozedUntilMs'], isNull);
+            expect(decoded['firstReceivePromptShown'], isFalse);
+          });
+        } finally {
+          if (createdBloc != null) {
+            await _closeBloc(tester, createdBloc!);
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'mobile ImportWalletPasswordScreen with injected KeyStoreFileBloc marks '
+      'isBackedUp: true, auto-connects, and lands directly on MainAppContainer',
+      (WidgetTester tester) async {
+        await _registerCapabilities(
+          const RuntimePlatformCapabilities.android(),
+        );
+        _configureViewport(tester, _mobileViewports.first);
+
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+
+        final _MockKeyStoreWalletFile walletFile = _MockKeyStoreWalletFile();
+        when(
+          () => walletFile.walletPath,
+        ).thenReturn('/app/znn/wallet/android_imported_wallet');
+
+        final _FakeAutoNodeConnector autoNodeConnector =
+            _FakeAutoNodeConnector();
+        final KeyStoreFileBloc keyStoreBloc = KeyStoreFileBloc(
+          createKeyStoreWalletFile: (_, _) async {},
+          initWalletAfterDecryption: (_) async {},
+          getWalletFile: () => walletFile,
+        );
+        String? landedRouteName;
+
+        try {
+          await _expectNoFlutterErrors(tester, () async {
+            await tester.pumpWidget(
+              _buildTestApp(
+                ImportWalletPasswordScreen(
+                  _sample12WordMnemonic,
+                  progressBarNumLevels: 4,
+                  backupStatusWriter: SharedPrefsOnboardingBackupStatusWriter(
+                    prefsProvider: () => prefs,
+                    clock: () =>
+                        DateTime.fromMillisecondsSinceEpoch(1730000250000),
+                  ),
+                  keyStoreFileBloc: keyStoreBloc,
+                  autoNodeConnector: autoNodeConnector,
+                  nodeManagementBuilder: (VoidCallback onConfirmed) => Center(
+                    child: ElevatedButton(
+                      onPressed: onConfirmed,
+                      child: const Text('confirm-imported-node'),
+                    ),
+                  ),
+                  homeBuilder: (BuildContext context) {
+                    landedRouteName = ModalRoute.of(context)?.settings.name;
+                    return const Scaffold(
+                      body: Center(child: Text('Android Imported Home')),
+                    );
+                  },
+                ),
+              ),
+            );
+            await tester.pump();
+
+            final Finder fields = find.byType(TextFormField);
+            await tester.enterText(fields.at(0), 'StrongPass1!');
+            await tester.enterText(fields.at(1), 'StrongPass1!');
+            await tester.pump();
+
+            final Finder confirmButton = find.byWidgetPredicate(
+              (Widget w) =>
+                  w is OnboardingButton && w.text == 'Confirm password',
+            );
+            await tester.ensureVisible(confirmButton);
+            await tester.pump();
+            await tester.tap(confirmButton);
+            await _pumpTransition(tester);
+
+            expect(find.byType(CreateKeyStoreScreen), findsOneWidget);
+            expect(autoNodeConnector.ensureCalls, 1);
+
+            keyStoreBloc.add(
+              const KeyStoreFileCreateRequested(
+                mnemonic: _sample12WordMnemonic,
+                password: 'StrongPass1!',
+              ),
+            );
+            await _pumpTransition(tester);
+
+            expect(find.text('confirm-imported-node'), findsNothing);
+            expect(find.byType(NodeManagementScreen), findsNothing);
+            expect(find.byType(WalletSuccessScreen), findsNothing);
+            expect(find.text('Android Imported Home'), findsOneWidget);
+            expect(landedRouteName, MainAppContainer.route);
+            expect(autoNodeConnector.connectCalls, 1);
+
+            const String expectedKey =
+                'wallet_backup_status_v1_android_imported_wallet';
+            expect(prefs.store.containsKey(expectedKey), isTrue);
+            final Map<String, dynamic> decoded =
+                jsonDecode(prefs.store[expectedKey] as String)
+                    as Map<String, dynamic>;
+            expect(decoded['isBackedUp'], isTrue);
+          });
+        } finally {
+          await _closeBloc(tester, keyStoreBloc);
+        }
+      },
+    );
+
+    testWidgets(
+      'desktop ImportWalletPasswordScreen -> CreateKeyStoreScreen still routes '
+      'to NodeManagementScreen -> WalletSuccessScreen unchanged',
+      (WidgetTester tester) async {
+        await _registerCapabilities(const RuntimePlatformCapabilities.macOS());
+        tester.view.physicalSize = const Size(1400, 950);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+
+        final _MockKeyStoreWalletFile walletFile = _MockKeyStoreWalletFile();
+        when(
+          () => walletFile.walletPath,
+        ).thenReturn('/Users/tester/znn/wallet/desktop_imported_wallet');
+
+        final _FakeAutoNodeConnector autoNodeConnector =
+            _FakeAutoNodeConnector();
         final KeyStoreFileBloc keyStoreBloc = KeyStoreFileBloc(
           createKeyStoreWalletFile: (_, _) async {},
           initWalletAfterDecryption: (_) async {},
@@ -1248,16 +1879,21 @@ void main() {
                   backupStatusWriter: SharedPrefsOnboardingBackupStatusWriter(
                     prefsProvider: () => prefs,
                     clock: () =>
-                        DateTime.fromMillisecondsSinceEpoch(1730000200000),
+                        DateTime.fromMillisecondsSinceEpoch(1730000300000),
                   ),
                   keyStoreFileBloc: keyStoreBloc,
+                  autoNodeConnector: autoNodeConnector,
                   nodeManagementBuilder: (VoidCallback onConfirmed) => Center(
                     child: ElevatedButton(
                       onPressed: onConfirmed,
-                      child: const Text('confirm-imported-node'),
+                      child: const Text('confirm-desktop-node'),
                     ),
                   ),
+                  homeBuilder: (_) => const Scaffold(
+                    body: Center(child: Text('Should Not Skip Desktop')),
+                  ),
                 ),
+                textScaleFactor: 0.6,
               ),
             );
             await tester.pump();
@@ -1286,24 +1922,51 @@ void main() {
             );
             await _pumpTransition(tester);
 
-            expect(find.text('confirm-imported-node'), findsOneWidget);
+            expect(find.text('confirm-desktop-node'), findsOneWidget);
+            expect(find.text('Should Not Skip Desktop'), findsNothing);
+            expect(autoNodeConnector.ensureCalls, 0);
+            expect(autoNodeConnector.connectCalls, 0);
 
             const String expectedKey =
-                'wallet_backup_status_v1_imported_seed_wallet';
+                'wallet_backup_status_v1_desktop_imported_wallet';
             expect(prefs.store.containsKey(expectedKey), isTrue);
             final Map<String, dynamic> decoded =
                 jsonDecode(prefs.store[expectedKey] as String)
                     as Map<String, dynamic>;
             expect(decoded['isBackedUp'], isTrue);
-            expect(decoded['createdAtMs'], 1730000200000);
-            expect(decoded['snoozedUntilMs'], isNull);
-            expect(decoded['firstReceivePromptShown'], isFalse);
+
+            await tester.tap(find.text('confirm-desktop-node'));
+            await _pumpTransition(tester);
+            expect(find.byType(WalletSuccessScreen), findsOneWidget);
           });
         } finally {
           await _closeBloc(tester, keyStoreBloc);
         }
       },
     );
+
+    testWidgets('CreateKeyStoreScreen.defaultHomeBuilder constructs '
+        'MainAppContainer(redirectedFromWalletSuccess: true)', (
+      WidgetTester tester,
+    ) async {
+      late Widget built;
+      await tester.pumpWidget(
+        Builder(
+          builder: (BuildContext context) {
+            built = CreateKeyStoreScreen.defaultHomeBuilder(context);
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+      expect(
+        built,
+        isA<MainAppContainer>().having(
+          (MainAppContainer c) => c.redirectedFromWalletSuccess,
+          'redirectedFromWalletSuccess',
+          isTrue,
+        ),
+      );
+    });
 
     testWidgets(
       'ImportWalletDecryptScreen -> ImportWalletPasswordScreen -> '

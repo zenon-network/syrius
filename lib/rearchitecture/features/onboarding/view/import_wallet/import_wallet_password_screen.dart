@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/onboarding_password_view.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -12,7 +13,11 @@ class ImportWalletPasswordScreen extends StatelessWidget {
     this._progressBarNumLevels = 5,
     this._backupStatusWriter,
     this._keyStoreFileBloc,
+    this._keyStoreFileBlocFactory,
     this._nodeManagementBuilder,
+    this._autoNodeConnector,
+    this._homeBuilder,
+    this._capabilities,
     super.key,
   });
 
@@ -20,7 +25,14 @@ class ImportWalletPasswordScreen extends StatelessWidget {
   final int _progressBarNumLevels;
   final OnboardingBackupStatusWriter? _backupStatusWriter;
   final KeyStoreFileBloc? _keyStoreFileBloc;
+  final KeyStoreFileBloc Function(
+    Future<void> Function(KeyStoreWalletFile walletFile)? onWalletCreated,
+  )?
+  _keyStoreFileBlocFactory;
   final Widget Function(VoidCallback onConfirmed)? _nodeManagementBuilder;
+  final MobileAutoNodeConnector? _autoNodeConnector;
+  final WidgetBuilder? _homeBuilder;
+  final PlatformCapabilities? _capabilities;
 
   @override
   Widget build(BuildContext context) {
@@ -37,8 +49,12 @@ class ImportWalletPasswordScreen extends StatelessWidget {
             password,
             progressBarNumLevels: _progressBarNumLevels,
             keyStoreFileBloc: _keyStoreFileBloc,
+            keyStoreFileBlocFactory: _keyStoreFileBlocFactory,
             nodeManagementBuilder: _nodeManagementBuilder,
             onWalletCreated: _markImportedWalletBackedUp,
+            autoNodeConnector: _autoNodeConnector,
+            homeBuilder: _homeBuilder,
+            capabilities: _capabilities,
           ),
         );
       },

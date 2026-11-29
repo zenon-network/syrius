@@ -431,7 +431,8 @@ void main() {
     );
 
     testWidgets(
-      'MobileCreateWalletScreen does not clear kAddressesBox until submit',
+      'MobileCreateWalletScreen does not eagerly clear kAddressesBox on mount '
+      'or submit',
       (WidgetTester tester) async {
         sl.registerSingleton<PlatformCapabilities>(
           const RuntimePlatformCapabilities.ios(),
@@ -499,7 +500,10 @@ void main() {
           await tester.tap(submit);
           await tester.pumpAndSettle();
 
-          expect(clearCalls, 1);
+          // ZenonAddressUtils.setAddresses isolates & migrates per wallet by
+          // baseAddress on decryption, so kAddressesBox is never cleared
+          // eagerly before wallet creation.
+          expect(clearCalls, 0);
           expect(find.text('Wallet 2 Home'), findsOneWidget);
         } finally {
           await keyStoreBloc.close();

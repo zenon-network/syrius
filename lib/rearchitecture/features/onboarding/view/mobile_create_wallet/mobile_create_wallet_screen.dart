@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/bloc/key_store_file_bloc.dart';
@@ -22,13 +21,20 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// `isBackedUp: false`, and lands directly in [MainAppContainer].
 class MobileCreateWalletScreen extends StatelessWidget {
   /// Creates a [MobileCreateWalletScreen].
+  ///
+  /// The optional [clearAddressesBox] parameter is retained for backwards
+  /// compatibility; [ZenonAddressUtils.setAddresses] isolates and migrates
+  /// addresses per wallet by base address on decryption so this screen does
+  /// not eagerly clear `kAddressesBox` before wallet creation.
   const MobileCreateWalletScreen({
     this._keyStoreFileBloc,
     this._mobileAuthService,
     this._backupStatusWriter,
     this._autoNodeConnector,
     this._mnemonicGenerator,
-    this._clearAddressesBox,
+    // Retained for backwards compatibility with existing callers/tests.
+    // ignore: avoid_unused_constructor_parameters
+    Future<void> Function()? clearAddressesBox,
     this._homeBuilder,
     this._capabilities,
     super.key,
@@ -44,7 +50,6 @@ class MobileCreateWalletScreen extends StatelessWidget {
   final OnboardingBackupStatusWriter? _backupStatusWriter;
   final MobileAutoNodeConnector? _autoNodeConnector;
   final String Function(int strength)? _mnemonicGenerator;
-  final Future<void> Function()? _clearAddressesBox;
   final WidgetBuilder? _homeBuilder;
   final PlatformCapabilities? _capabilities;
 
@@ -61,7 +66,6 @@ class MobileCreateWalletScreen extends StatelessWidget {
           _autoNodeConnector ??
           DefaultMobileAutoNodeConnector(capabilities: caps),
       mnemonicGenerator: _mnemonicGenerator ?? Mnemonic.generateMnemonic,
-      clearAddressesBox: _clearAddressesBox ?? _defaultClearAddressesBox,
       homeBuilder: _homeBuilder ?? defaultHomeBuilder,
       capabilities: caps,
     );
@@ -79,16 +83,6 @@ class MobileCreateWalletScreen extends StatelessWidget {
       child: view,
     );
   }
-
-  static Future<void> _defaultClearAddressesBox() async {
-    final bool addressesBoxExists = await Hive.boxExists(kAddressesBox);
-    if (addressesBoxExists) {
-      final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
-        kAddressesBox,
-      );
-      await addressesBox.clear();
-    }
-  }
 }
 
 class _View extends StatefulWidget {
@@ -97,7 +91,6 @@ class _View extends StatefulWidget {
     required this._backupStatusWriter,
     required this._autoNodeConnector,
     required this._mnemonicGenerator,
-    required this._clearAddressesBox,
     required this._homeBuilder,
     required this._capabilities,
   });
@@ -106,7 +99,6 @@ class _View extends StatefulWidget {
   final OnboardingBackupStatusWriter _backupStatusWriter;
   final MobileAutoNodeConnector _autoNodeConnector;
   final String Function(int strength) _mnemonicGenerator;
-  final Future<void> Function() _clearAddressesBox;
   final WidgetBuilder _homeBuilder;
   final PlatformCapabilities _capabilities;
 
@@ -135,16 +127,6 @@ class _ViewState extends State<_View> {
   void initState() {
     super.initState();
     unawaited(_loadBiometricAvailability());
-  }
-
-  Future<void> _clearCachedAddresses() async {
-    try {
-      await widget._clearAddressesBox();
-    } on Object catch (error, stackTrace) {
-      Logger(
-        'MobileCreateWalletScreen',
-      ).log(Level.WARNING, '_clearCachedAddresses', error, stackTrace);
-    }
   }
 
   Future<void> _loadBiometricAvailability() async {
@@ -185,7 +167,6 @@ class _ViewState extends State<_View> {
     });
 
     try {
-      await _clearCachedAddresses();
       try {
         await widget._autoNodeConnector.ensureDefaultNodeSelected();
       } on Object catch (error, stackTrace) {
@@ -325,6 +306,9 @@ class _ViewState extends State<_View> {
           case KeyStoreFileSuccess(:final KeyStoreWalletFile walletFile):
             unawaited(_completeCreation(context, walletFile));
           case KeyStoreFileFailure(:final Object error):
+            Logger(
+              'MobileCreateWalletScreen',
+            ).log(Level.WARNING, 'Wallet creation failed', error);
             _pendingPassword = null;
             unawaited(HapticFeedback.lightImpact());
             if (mounted) {
@@ -704,14 +688,22 @@ class _ViewState extends State<_View> {
     );
   }
 
+  String _resolveErrorMessage(BuildContext context, Object error) {
+    if (error is SyriusException) {
+      final String localized = error.localizedMessage(context.l10n).trim();
+      if (localized.isNotEmpty) {
+        return localized;
+      }
+    }
+    return context.l10n.somethingWentWrong;
+  }
+
   Widget _buildErrorBanner(
     BuildContext context,
     SyriusThemeTokens tokens,
     Object error,
   ) {
-    final String message = error is SyriusException
-        ? error.localizedMessage(context.l10n)
-        : error.toString();
+    final String message = _resolveErrorMessage(context, error);
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
