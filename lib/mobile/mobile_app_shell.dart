@@ -354,7 +354,12 @@ class _MobileAppShellState extends State<MobileAppShell>
       override();
       return;
     }
-    NavigationUtils.push(context, const AccessWalletScreen());
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: AccessWalletScreen.route),
+        builder: (_) => const AccessWalletScreen(),
+      ),
+    );
   }
 
   @override

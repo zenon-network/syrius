@@ -53,12 +53,25 @@ class _View extends StatelessWidget {
                   ),
                 );
 
+                final bool canGoBack = Navigator.of(context).canPop();
                 final Widget optionsColumn = ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 400),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
+                      if (canGoBack) ...<Widget>[
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: SyriusGhostButton(
+                            key: const Key('access_wallet_back_button'),
+                            label: context.l10n.back,
+                            icon: Icons.chevron_left,
+                            onPressed: () => Navigator.of(context).maybePop(),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
                       Text(
                         context.l10n.welcome,
                         style: TextStyle(

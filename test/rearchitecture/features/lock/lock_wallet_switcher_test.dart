@@ -157,88 +157,97 @@ void main() {
           onFetchBalances: () {},
           sendErrorNotification: (_, _) async {},
         );
-        addTearDown(bloc.close);
 
-        await tester.pumpWidget(
-          _buildTestApp(
-            LockTabChild(
-              (_) async {},
-              () {},
-              unlockBloc: bloc,
-              mobileAuthService: authService,
-              backupStore: backupStore,
-              listWalletFiles: () async => <WalletFileEntry>[walletA, walletB],
-              selectWalletPath: (String p) async {
-                selectedPaths.add(p);
-                activePath = p;
-                kWalletPath = p;
-              },
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                mobileAuthService: authService,
+                backupStore: backupStore,
+                listWalletFiles: () async => <WalletFileEntry>[
+                  walletA,
+                  walletB,
+                ],
+                selectWalletPath: (String p) async {
+                  selectedPaths.add(p);
+                  activePath = p;
+                  kWalletPath = p;
+                },
+              ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
+          );
+          await tester.pumpAndSettle();
 
-        expect(tester.takeException(), isNull);
-        expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsOneWidget);
-        expect(find.text('Main'), findsOneWidget);
-        expect(
-          find.byKey(const Key('wallet_biometric_unlock_button')),
-          findsNothing,
-        );
+          expect(tester.takeException(), isNull);
+          expect(
+            find.byIcon(Icons.keyboard_arrow_down_rounded),
+            findsOneWidget,
+          );
+          expect(find.text('Main'), findsOneWidget);
+          expect(
+            find.byKey(const Key('wallet_biometric_unlock_button')),
+            findsNothing,
+          );
 
-        // Trigger a failed attempt on Wallet A (remaining attempts: 3 -> 2).
-        await tester.enterText(
-          find.descendant(
-            of: find.byKey(const Key('wallet_password_field')),
-            matching: find.byType(TextFormField),
-          ),
-          'wrong-pass',
-        );
-        await tester.tap(find.byKey(const Key('wallet_unlock_button')));
-        await tester.pumpAndSettle();
-        expect(bloc.state.status, WalletUnlockStatus.failure);
-        expect(bloc.state.remainingAttempts, 2);
+          // Trigger a failed attempt on Wallet A (remaining attempts: 3 -> 2).
+          await tester.enterText(
+            find.descendant(
+              of: find.byKey(const Key('wallet_password_field')),
+              matching: find.byType(TextFormField),
+            ),
+            'wrong-pass',
+          );
+          await tester.tap(find.byKey(const Key('wallet_unlock_button')));
+          await tester.pumpAndSettle();
+          expect(bloc.state.status, WalletUnlockStatus.failure);
+          expect(bloc.state.remainingAttempts, 2);
 
-        // Tap active wallet tile to open bottom sheet picker.
-        await tester.tap(find.byKey(const Key('lock_wallet_switcher_tile')));
-        await tester.pumpAndSettle();
+          // Tap active wallet tile to open bottom sheet picker.
+          await tester.tap(find.byKey(const Key('lock_wallet_switcher_tile')));
+          await tester.pumpAndSettle();
 
-        expect(find.text('Select wallet'), findsOneWidget);
-        expect(find.text('Savings'), findsOneWidget);
-        expect(find.text('Backed Up'), findsOneWidget);
-        expect(find.text('Not Backed Up'), findsOneWidget);
-        expect(
-          find.byKey(const Key('lock_wallet_picker_add_wallet_button')),
-          findsOneWidget,
-        );
+          expect(find.text('Select wallet'), findsOneWidget);
+          expect(find.text('Savings'), findsOneWidget);
+          expect(find.text('Backed Up'), findsOneWidget);
+          expect(find.text('Not Backed Up'), findsOneWidget);
+          expect(
+            find.byKey(const Key('lock_wallet_picker_add_wallet_button')),
+            findsOneWidget,
+          );
 
-        // Select Wallet B ("Savings").
-        await tester.tap(
-          find.byKey(const Key('lock_wallet_picker_item_Savings')),
-        );
-        await tester.pumpAndSettle();
+          // Select Wallet B ("Savings").
+          await tester.tap(
+            find.byKey(const Key('lock_wallet_picker_item_Savings')),
+          );
+          await tester.pumpAndSettle();
 
-        expect(selectedPaths, <String>[walletB.path]);
-        expect(find.text('Savings'), findsOneWidget);
+          expect(selectedPaths, <String>[walletB.path]);
+          expect(find.text('Savings'), findsOneWidget);
 
-        // Password input cleared, transient failure cleared, remainingAttempts
-        // strictly preserved at 2 (LAWS.bend intact!).
-        final TextFormField field = tester.widget<TextFormField>(
-          find.descendant(
-            of: find.byKey(const Key('wallet_password_field')),
-            matching: find.byType(TextFormField),
-          ),
-        );
-        expect(field.controller!.text, isEmpty);
-        expect(bloc.state.status, WalletUnlockStatus.initial);
-        expect(bloc.state.remainingAttempts, 2);
-        expect(failedAttempts, 1);
+          // Password input cleared, transient failure cleared,
+          // remainingAttempts strictly preserved at 2 (LAWS.bend intact!).
+          final TextFormField field = tester.widget<TextFormField>(
+            find.descendant(
+              of: find.byKey(const Key('wallet_password_field')),
+              matching: find.byType(TextFormField),
+            ),
+          );
+          expect(field.controller!.text, isEmpty);
+          expect(bloc.state.status, WalletUnlockStatus.initial);
+          expect(bloc.state.remainingAttempts, 2);
+          expect(failedAttempts, 1);
 
-        // Biometric availability reloaded for Wallet B -> button now visible!
-        expect(
-          find.byKey(const Key('wallet_biometric_unlock_button')),
-          findsOneWidget,
-        );
+          // Biometric availability reloaded for Wallet B -> button visible!
+          expect(
+            find.byKey(const Key('wallet_biometric_unlock_button')),
+            findsOneWidget,
+          );
+        } finally {
+          await bloc.close();
+        }
       },
     );
 
@@ -268,48 +277,67 @@ void main() {
           onFetchBalances: () {},
           sendErrorNotification: (_, _) async {},
         );
-        addTearDown(bloc.close);
 
-        debugPrint('STEP 1: before pumpWidget');
-        await tester.pumpWidget(
-          _buildTestApp(
-            LockTabChild(
-              (_) async {},
-              () {},
-              unlockBloc: bloc,
-              listWalletFiles: () async => <WalletFileEntry>[walletA],
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                listWalletFiles: () async => <WalletFileEntry>[walletA],
+              ),
             ),
-          ),
-        );
-        debugPrint('STEP 2: after pumpWidget, before pump');
-        await tester.pump();
-        debugPrint('STEP 3: after pump, before pumpAndSettle');
-        await tester.pumpAndSettle();
-        debugPrint('STEP 4: after pumpAndSettle');
+          );
+          await tester.pumpAndSettle();
 
-        // Chevron present and clickable even with only 1 wallet.
-        expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsOneWidget);
-        await tester.tap(find.byKey(const Key('lock_wallet_switcher_tile')));
-        debugPrint('STEP 5: after tap switcher tile');
-        await tester.pumpAndSettle();
-        debugPrint('STEP 6: after dialog pumpAndSettle');
+          // Chevron present and clickable even with only 1 wallet.
+          expect(
+            find.byIcon(Icons.keyboard_arrow_down_rounded),
+            findsOneWidget,
+          );
+          await tester.tap(find.byKey(const Key('lock_wallet_switcher_tile')));
+          await tester.pumpAndSettle();
 
-        expect(find.byType(Dialog), findsOneWidget);
-        expect(find.text('Select wallet'), findsOneWidget);
-        expect(
-          find.byKey(const Key('lock_wallet_picker_item_Main')),
-          findsOneWidget,
-        );
+          expect(find.byType(Dialog), findsOneWidget);
+          expect(find.text('Select wallet'), findsOneWidget);
+          expect(
+            find.byKey(const Key('lock_wallet_picker_item_Main')),
+            findsOneWidget,
+          );
 
-        // Tap "Add a wallet" inside dialog -> navigates to AccessWalletScreen.
-        await tester.tap(
-          find.byKey(const Key('lock_wallet_picker_add_wallet_button')),
-        );
-        debugPrint('STEP 7: after tap add wallet');
-        await tester.pumpAndSettle();
-        debugPrint('STEP 8: after add wallet pumpAndSettle');
+          // Tap "Add a wallet" inside dialog -> navigates to
+          // AccessWalletScreen.
+          await tester.tap(
+            find.byKey(const Key('lock_wallet_picker_add_wallet_button')),
+          );
+          await tester.pumpAndSettle();
 
-        expect(find.byType(AccessWalletScreen), findsOneWidget);
+          expect(find.byType(AccessWalletScreen), findsOneWidget);
+          final BuildContext accessContext = tester.element(
+            find.byType(AccessWalletScreen),
+          );
+          expect(
+            ModalRoute.of(accessContext)?.settings.name,
+            AccessWalletScreen.route,
+          );
+
+          // Back button on pushed AccessWalletScreen returns cleanly to Lock.
+          final Finder backButton = find.byKey(
+            const Key('access_wallet_back_button'),
+          );
+          expect(backButton, findsOneWidget);
+          await tester.tap(backButton);
+          await tester.pumpAndSettle();
+
+          expect(find.byType(AccessWalletScreen), findsNothing);
+          expect(
+            find.byKey(const Key('lock_wallet_switcher_tile')),
+            findsOneWidget,
+          );
+        } finally {
+          await bloc.close();
+        }
       },
     );
   });

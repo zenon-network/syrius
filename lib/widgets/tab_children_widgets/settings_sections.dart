@@ -2384,9 +2384,13 @@ class _WalletSettingsPane extends StatelessWidget {
                       icon: Icons.add,
                       compact: true,
                       onPressed: () {
-                        NavigationUtils.push(
-                          context,
-                          const AccessWalletScreen(),
+                        Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            settings: const RouteSettings(
+                              name: AccessWalletScreen.route,
+                            ),
+                            builder: (_) => const AccessWalletScreen(),
+                          ),
                         );
                       },
                     ),

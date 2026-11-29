@@ -41,14 +41,10 @@ const Size kLoadingButtonMinSize = Size(120, 40);
 const Size kSettingsButtonMinSize = Size(100, 35);
 
 /// Standard vertical spacer between form sections.
-const SizedBox kVerticalSpacing = SizedBox(
-  height: 15,
-);
+const SizedBox kVerticalSpacing = SizedBox(height: 15);
 
 /// Standard horizontal spacer between paired action buttons.
-const SizedBox kSpacingBetweenActionButtons = SizedBox(
-  width: 70,
-);
+const SizedBox kSpacingBetweenActionButtons = SizedBox(width: 70);
 
 /// Size of Accelerator-Z project voting progress bars.
 const Size kAcceleratorProgressBarSize = Size(300, 10);
@@ -426,9 +422,7 @@ const Map<BlockTypeEnum, Color> kBlockTypeColorMap = <BlockTypeEnum, Color>{
 
 // Duration constants
 /// Cooldown duration after account block creation calls.
-const Duration kDelayAfterAccountBlockCreationCall = Duration(
-  seconds: 31,
-);
+const Duration kDelayAfterAccountBlockCreationCall = Duration(seconds: 31);
 
 /// Voting window duration for Accelerator-Z projects and phases.
 const Duration kProjectVotingPeriod = Duration(days: 14);
@@ -451,9 +445,7 @@ const List<Tabs> kTabsWithTextTitles = <Tabs>[
 
 // P2P swap constants
 /// Default lock duration for an initiator's initial HTLC.
-const Duration kInitialHtlcDuration = Duration(
-  hours: 8,
-);
+const Duration kInitialHtlcDuration = Duration(hours: 8);
 
 /// Default lock duration for a counterparty's counter HTLC.
 const Duration kCounterHtlcDuration = Duration(hours: 1);

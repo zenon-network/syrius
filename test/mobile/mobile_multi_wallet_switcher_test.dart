@@ -317,7 +317,6 @@ void main() {
             MobileAppShell(
               network: WalletNetwork.zenon(
                 rpcUrl: 'wss://my.hc1node.com:35998',
-                chainIdentifier: 1,
                 explorerUrl: kHubCommunityExplorer,
               ),
               onLockPressed: () => lockCalls += 1,
@@ -377,7 +376,6 @@ void main() {
               initialTabIndex: 3,
               network: WalletNetwork.zenon(
                 rpcUrl: 'wss://my.hc1node.com:35998',
-                chainIdentifier: 1,
                 explorerUrl: kHubCommunityExplorer,
               ),
               onLockPressed: () => lockCalls += 1,
@@ -398,7 +396,11 @@ void main() {
         final Finder walletsTile = find.byKey(
           const Key('mobile_settings_wallets_tile'),
         );
-        await tester.scrollUntilVisible(walletsTile, 250);
+        await tester.scrollUntilVisible(
+          walletsTile,
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
         await tester.pumpAndSettle();
 
         expect(walletsTile, findsOneWidget);
@@ -446,59 +448,62 @@ void main() {
           initWalletAfterDecryption: (_) async {},
           getWalletFile: () => created,
         );
-        addTearDown(keyStoreBloc.close);
 
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: AppTheme.darkTheme,
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: MobileCreateWalletScreen(
-              keyStoreFileBloc: keyStoreBloc,
-              mobileAuthService: _FakeMobileAuthService(),
-              backupStatusWriter: _FakeBackupStatusWriter(),
-              autoNodeConnector: _FakeAutoNodeConnector(),
-              mnemonicGenerator: (_) =>
-                  'abandon abandon abandon abandon abandon abandon '
-                  'abandon abandon abandon abandon abandon about',
-              clearAddressesBox: () async {
-                clearCalls += 1;
-              },
-              homeBuilder: (_) => const Scaffold(body: Text('Wallet 2 Home')),
-              capabilities: const RuntimePlatformCapabilities.ios(),
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: MobileCreateWalletScreen(
+                keyStoreFileBloc: keyStoreBloc,
+                mobileAuthService: _FakeMobileAuthService(),
+                backupStatusWriter: _FakeBackupStatusWriter(),
+                autoNodeConnector: _FakeAutoNodeConnector(),
+                mnemonicGenerator: (_) =>
+                    'abandon abandon abandon abandon abandon abandon '
+                    'abandon abandon abandon abandon abandon about',
+                clearAddressesBox: () async {
+                  clearCalls += 1;
+                },
+                homeBuilder: (_) => const Scaffold(body: Text('Wallet 2 Home')),
+                capabilities: const RuntimePlatformCapabilities.ios(),
+              ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
+          );
+          await tester.pumpAndSettle();
 
-        // Opening the screen (or backing out) MUST NOT wipe Wallet 1's box.
-        expect(clearCalls, 0);
+          // Opening the screen (or backing out) MUST NOT wipe Wallet 1's box.
+          expect(clearCalls, 0);
 
-        await tester.enterText(
-          find.descendant(
-            of: find.byKey(const Key('mobile_create_password_field')),
-            matching: find.byType(TextFormField),
-          ),
-          'StrongPass1!',
-        );
-        await tester.enterText(
-          find.descendant(
-            of: find.byKey(const Key('mobile_create_confirm_password_field')),
-            matching: find.byType(TextFormField),
-          ),
-          'StrongPass1!',
-        );
-        await tester.pumpAndSettle();
+          await tester.enterText(
+            find.descendant(
+              of: find.byKey(const Key('mobile_create_password_field')),
+              matching: find.byType(TextFormField),
+            ),
+            'StrongPass1!',
+          );
+          await tester.enterText(
+            find.descendant(
+              of: find.byKey(const Key('mobile_create_confirm_password_field')),
+              matching: find.byType(TextFormField),
+            ),
+            'StrongPass1!',
+          );
+          await tester.pumpAndSettle();
 
-        final Finder submit = find.byKey(
-          const Key('mobile_create_wallet_submit_button'),
-        );
-        await tester.ensureVisible(submit);
-        await tester.tap(submit);
-        await tester.pumpAndSettle();
+          final Finder submit = find.byKey(
+            const Key('mobile_create_wallet_submit_button'),
+          );
+          await tester.ensureVisible(submit);
+          await tester.tap(submit);
+          await tester.pumpAndSettle();
 
-        expect(clearCalls, 1);
-        expect(find.text('Wallet 2 Home'), findsOneWidget);
+          expect(clearCalls, 1);
+          expect(find.text('Wallet 2 Home'), findsOneWidget);
+        } finally {
+          await keyStoreBloc.close();
+        }
       },
     );
   });

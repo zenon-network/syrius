@@ -81,8 +81,8 @@ Map<String, dynamic> _validEncryptedFileJson({
   String? walletType = keyStoreWalletType,
 }) {
   return <String, dynamic>{
-    if (baseAddress != null) baseAddressKey: baseAddress,
-    if (walletType != null) walletTypeKey: walletType,
+    baseAddressKey: ?baseAddress,
+    walletTypeKey: ?walletType,
     'timestamp': 1700000000,
     'version': 1,
     'crypto': <String, dynamic>{
@@ -380,15 +380,15 @@ void main() {
 
       // Noise files that must be ignored:
       Directory(path.join(tempDir.path, 'subdir')).createSync();
-      File(path.join(tempDir.path, '.hidden_wallet')).writeAsStringSync(
-        jsonEncode(_validEncryptedFileJson()),
-      );
-      File(path.join(tempDir.path, 'Bravo.tmp')).writeAsStringSync(
-        jsonEncode(_validEncryptedFileJson()),
-      );
-      File(path.join(tempDir.path, 'Bravo.tmp.123.456.0')).writeAsStringSync(
-        jsonEncode(_validEncryptedFileJson()),
-      );
+      File(
+        path.join(tempDir.path, '.hidden_wallet'),
+      ).writeAsStringSync(jsonEncode(_validEncryptedFileJson()));
+      File(
+        path.join(tempDir.path, 'Bravo.tmp'),
+      ).writeAsStringSync(jsonEncode(_validEncryptedFileJson()));
+      File(
+        path.join(tempDir.path, 'Bravo.tmp.123.456.0'),
+      ).writeAsStringSync(jsonEncode(_validEncryptedFileJson()));
       File(path.join(tempDir.path, 'corrupt.json')).writeAsStringSync('not{}');
       File(path.join(tempDir.path, 'unsupported')).writeAsStringSync(
         jsonEncode(_validEncryptedFileJson(walletType: 'unknown_type')),
@@ -419,7 +419,8 @@ void main() {
         'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
       );
 
-      // On desktop: includes Ledger wallet and sorts alphabetically after active.
+      // On desktop: includes Ledger wallet and sorts alphabetically after
+      // active.
       final List<WalletFileEntry> desktopEntries =
           await WalletUtils.listWalletFiles(
             walletDirectory: tempDir,
@@ -435,18 +436,22 @@ void main() {
       expect(desktopEntries[2].isHardwareWallet, isTrue);
     });
 
-    test('listWalletFiles returns empty list when directory does not exist', () async {
-      final Directory missing = Directory(
-        path.join(
-          Directory.systemTemp.path,
-          'syrius_nonexistent_wallets_${DateTime.now().microsecondsSinceEpoch}',
-        ),
-      );
-      final List<WalletFileEntry> entries = await WalletUtils.listWalletFiles(
-        walletDirectory: missing,
-      );
-      expect(entries, isEmpty);
-    });
+    test(
+      'listWalletFiles returns empty list when directory does not exist',
+      () async {
+        final int nonce = DateTime.now().microsecondsSinceEpoch;
+        final Directory missing = Directory(
+          path.join(
+            Directory.systemTemp.path,
+            'syrius_nonexistent_wallets_$nonce',
+          ),
+        );
+        final List<WalletFileEntry> entries = await WalletUtils.listWalletFiles(
+          walletDirectory: missing,
+        );
+        expect(entries, isEmpty);
+      },
+    );
 
     test('selectWalletPath persists encoded path, closes open WalletFile, '
         'flushes previous default address, resets init flag, and preserves '
@@ -552,7 +557,8 @@ void main() {
       const String walletAPath = '/sandbox/wallet/wallet_a';
       const String walletBPath = '/sandbox/wallet/wallet_b';
 
-      // Seed Wallet A credential + backup status AND a stale record for Wallet B.
+      // Seed Wallet A credential + backup status AND a stale record for
+      // Wallet B.
       kWalletPath = walletAPath;
       await authService.enableBiometricUnlock(
         password: 'PassA1!',
@@ -585,7 +591,8 @@ void main() {
       expect(kWalletFile, same(createdWalletB));
       verify(previousWallet.close).called(1);
 
-      // Wallet A's biometric credential and backup status MUST remain untouched.
+      // Wallet A's biometric credential and backup status MUST remain
+      // untouched.
       expect(
         credStore.values['${kMobileBiometricCredentialStorageKey}_wallet_a'],
         'PassA1!',

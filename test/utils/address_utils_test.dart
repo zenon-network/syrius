@@ -223,7 +223,8 @@ void main() {
       final Box<dynamic> box = await Hive.openBox<dynamic>(kAddressesBox);
       await box.addAll(<String>[walletA0, walletA1]);
 
-      // Opening Wallet A migrates its existing 2 addresses into per-wallet prefs.
+      // Opening Wallet A migrates its existing 2 addresses into per-wallet
+      // prefs.
       await ZenonAddressUtils.setAddresses(walletA);
       expect(kDefaultAddressList, <String>[walletA0, walletA1]);
       expect(
@@ -254,7 +255,8 @@ void main() {
       expect(kAddressLabelMap[walletA0], 'Vault');
       expect(kAddressLabelMap[walletA1], 'Address 2');
 
-      // Switch to Wallet B — box is already non-empty, yet Wallet B gets labels!
+      // Switch to Wallet B — box is already non-empty, yet Wallet B gets
+      // labels!
       kDefaultAddressList = <String?>[walletB0, walletB1];
       await ZenonAddressUtils.setAddressLabels();
       expect(kAddressLabelMap[walletB0], 'Address 1');
@@ -262,39 +264,42 @@ void main() {
       expect(kAddressLabelMap[walletA0], 'Vault');
     });
 
-    test('setDefaultAddress isolates selected address per wallet and falls '
-        'back to index 0 when stored address belongs to another wallet', () async {
-      // Wallet A selects Address 2.
-      kDefaultAddressList = <String?>[walletA0, walletA1];
-      await ZenonAddressUtils.persistDefaultAddress(walletA1);
-      await ZenonAddressUtils.setDefaultAddress();
-      expect(kSelectedAddress, walletA1);
+    test(
+      'setDefaultAddress isolates selected address per wallet and falls '
+      'back to index 0 when stored address belongs to another wallet',
+      () async {
+        // Wallet A selects Address 2.
+        kDefaultAddressList = <String?>[walletA0, walletA1];
+        await ZenonAddressUtils.persistDefaultAddress(walletA1);
+        await ZenonAddressUtils.setDefaultAddress();
+        expect(kSelectedAddress, walletA1);
 
-      // Switch to Wallet B: global key holds walletA1 (not in Wallet B!) ->
-      // MUST fall back to walletB0.
-      kDefaultAddressList = <String?>[walletB0, walletB1];
-      await ZenonAddressUtils.setDefaultAddress();
-      expect(kSelectedAddress, walletB0);
-      expect(fakePrefs.get(kDefaultAddressKey), walletB0);
+        // Switch to Wallet B: global key holds walletA1 (not in Wallet B!) ->
+        // MUST fall back to walletB0.
+        kDefaultAddressList = <String?>[walletB0, walletB1];
+        await ZenonAddressUtils.setDefaultAddress();
+        expect(kSelectedAddress, walletB0);
+        expect(fakePrefs.get(kDefaultAddressKey), walletB0);
 
-      // Select walletB1 on Wallet B.
-      await ZenonAddressUtils.persistDefaultAddress(walletB1);
-      expect(
-        fakePrefs.get(
-          ZenonAddressUtils.walletDefaultAddressStorageKey(walletB0),
-        ),
-        walletB1,
-      );
+        // Select walletB1 on Wallet B.
+        await ZenonAddressUtils.persistDefaultAddress(walletB1);
+        expect(
+          fakePrefs.get(
+            ZenonAddressUtils.walletDefaultAddressStorageKey(walletB0),
+          ),
+          walletB1,
+        );
 
-      // Switch back to Wallet A -> restores walletA1!
-      kDefaultAddressList = <String?>[walletA0, walletA1];
-      await ZenonAddressUtils.setDefaultAddress();
-      expect(kSelectedAddress, walletA1);
+        // Switch back to Wallet A -> restores walletA1!
+        kDefaultAddressList = <String?>[walletA0, walletA1];
+        await ZenonAddressUtils.setDefaultAddress();
+        expect(kSelectedAddress, walletA1);
 
-      // Switch back to Wallet B -> restores walletB1!
-      kDefaultAddressList = <String?>[walletB0, walletB1];
-      await ZenonAddressUtils.setDefaultAddress();
-      expect(kSelectedAddress, walletB1);
-    });
+        // Switch back to Wallet B -> restores walletB1!
+        kDefaultAddressList = <String?>[walletB0, walletB1];
+        await ZenonAddressUtils.setDefaultAddress();
+        expect(kSelectedAddress, walletB1);
+      },
+    );
   });
 }

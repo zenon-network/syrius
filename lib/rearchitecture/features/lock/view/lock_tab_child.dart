@@ -877,7 +877,10 @@ class _ViewState extends State<_View> {
 
   Future<void> _openAccessWallet(BuildContext context) async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(builder: (_) => const AccessWalletScreen()),
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: AccessWalletScreen.route),
+        builder: (_) => const AccessWalletScreen(),
+      ),
     );
     if (!mounted) {
       return;

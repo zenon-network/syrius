@@ -535,10 +535,7 @@ void main() {
           remainingAttempts: 1,
           nonce: 2,
         ),
-        WalletUnlockState(
-          remainingAttempts: 1,
-          nonce: 3,
-        ),
+        WalletUnlockState(remainingAttempts: 1, nonce: 3),
         WalletUnlockState(
           status: WalletUnlockStatus.decrypting,
           remainingAttempts: 1,

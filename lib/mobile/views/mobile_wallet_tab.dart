@@ -205,7 +205,12 @@ Future<void> showMobileWalletSwitcherSheet({
       if (onAddWalletPressed != null) {
         onAddWalletPressed();
       } else {
-        NavigationUtils.push(context, const AccessWalletScreen());
+        Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            settings: const RouteSettings(name: AccessWalletScreen.route),
+            builder: (_) => const AccessWalletScreen(),
+          ),
+        );
       }
   }
 }
@@ -369,7 +374,12 @@ class MobileWalletTab extends StatelessWidget {
         if (onAddWalletPressed != null) {
           onAddWalletPressed!();
         } else {
-          NavigationUtils.push(context, const AccessWalletScreen());
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              settings: const RouteSettings(name: AccessWalletScreen.route),
+              builder: (_) => const AccessWalletScreen(),
+            ),
+          );
         }
     }
   }

@@ -320,61 +320,65 @@ void main() {
       );
     });
 
-    test('migrates legacy single-file htlc_swaps.sqlite only to its owning '
-        'wallet and never blocks another wallet with a different key', () async {
-      // Seed a legacy single-wallet database owned by Wallet A.
-      final File legacyFile = File(
-        '${multiWalletCacheDir.path}/$kHtlcSwapsDatabase',
-      );
-      final HtlcSwapLocalStorageApi legacyApi = HtlcSwapLocalStorageApi(
-        databaseFile: legacyFile,
-      );
-      final HtlcSwapRepository legacyRepo = HtlcSwapRepository(
-        chainIdProvider: () => kNodeChainId,
-        dataProvider: legacyApi,
-      );
-      final HtlcSwap swapA = _buildSwap(
-        id: 'legacy-swap-a',
-        selfAddress: walletA,
-      );
-      await legacyApi.open(encryptionKey);
-      await legacyRepo.storeSwap(swapA);
-      await legacyApi.close();
-      expect(legacyFile.existsSync(), isTrue);
+    test(
+      'migrates legacy single-file htlc_swaps.sqlite only to its owning '
+      'wallet and never blocks another wallet with a different key',
+      () async {
+        // Seed a legacy single-wallet database owned by Wallet A.
+        final File legacyFile = File(
+          '${multiWalletCacheDir.path}/$kHtlcSwapsDatabase',
+        );
+        final HtlcSwapLocalStorageApi legacyApi = HtlcSwapLocalStorageApi(
+          databaseFile: legacyFile,
+        );
+        final HtlcSwapRepository legacyRepo = HtlcSwapRepository(
+          chainIdProvider: () => kNodeChainId,
+          dataProvider: legacyApi,
+        );
+        final HtlcSwap swapA = _buildSwap(
+          id: 'legacy-swap-a',
+          selfAddress: walletA,
+        );
+        await legacyApi.open(encryptionKey);
+        await legacyRepo.storeSwap(swapA);
+        await legacyApi.close();
+        expect(legacyFile.existsSync(), isTrue);
 
-      // Opening Wallet B (different key) must succeed and leave legacy DB intact.
-      await multiStorage.open(
-        newEncryptionKey,
-        walletBaseAddress: walletB,
-        walletAddresses: const <String>[walletB],
-      );
-      expect(await multiRepo.getAllSwaps(), isEmpty);
-      expect(legacyFile.existsSync(), isTrue);
+        // Opening Wallet B (different key) must succeed and leave legacy DB
+        // intact.
+        await multiStorage.open(
+          newEncryptionKey,
+          walletBaseAddress: walletB,
+          walletAddresses: const <String>[walletB],
+        );
+        expect(await multiRepo.getAllSwaps(), isEmpty);
+        expect(legacyFile.existsSync(), isTrue);
 
-      // Even if Wallet B opened with the SAME key, its addresses don't match
-      // Wallet A's legacy swaps, so it must not steal Wallet A's legacy DB.
-      await multiStorage.close();
-      await HtlcSwapLocalStorageApi.storageFileForWallet(
-        walletB,
-        cacheDirectory: multiWalletCacheDir,
-      ).delete();
-      await multiStorage.open(
-        encryptionKey,
-        walletBaseAddress: walletB,
-        walletAddresses: const <String>[walletB],
-      );
-      expect(await multiRepo.getAllSwaps(), isEmpty);
-      expect(legacyFile.existsSync(), isTrue);
+        // Even if Wallet B opened with the SAME key, its addresses don't match
+        // Wallet A's legacy swaps, so it must not steal Wallet A's legacy DB.
+        await multiStorage.close();
+        await HtlcSwapLocalStorageApi.storageFileForWallet(
+          walletB,
+          cacheDirectory: multiWalletCacheDir,
+        ).delete();
+        await multiStorage.open(
+          encryptionKey,
+          walletBaseAddress: walletB,
+          walletAddresses: const <String>[walletB],
+        );
+        expect(await multiRepo.getAllSwaps(), isEmpty);
+        expect(legacyFile.existsSync(), isTrue);
 
-      // Opening Wallet A migrates legacy DB seamlessly and preserves swapA!
-      await multiStorage.open(
-        encryptionKey,
-        walletBaseAddress: walletA,
-        walletAddresses: const <String>[walletA],
-      );
-      expect(await multiRepo.getAllSwaps(), <HtlcSwap>[swapA]);
-      expect(legacyFile.existsSync(), isFalse);
-    });
+        // Opening Wallet A migrates legacy DB seamlessly and preserves swapA!
+        await multiStorage.open(
+          encryptionKey,
+          walletBaseAddress: walletA,
+          walletAddresses: const <String>[walletA],
+        );
+        expect(await multiRepo.getAllSwaps(), <HtlcSwap>[swapA]);
+        expect(legacyFile.existsSync(), isFalse);
+      },
+    );
   });
 }
 

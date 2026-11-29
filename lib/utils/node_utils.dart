@@ -133,8 +133,9 @@ class NodeUtils {
         nodeChainId = value.chainIdentifier;
       });
     } on Object catch (e, stackTrace) {
-      Logger('NodeUtils')
-          .log(Level.WARNING, 'getNodeChainIdentifier', e, stackTrace);
+      Logger(
+        'NodeUtils',
+      ).log(Level.WARNING, 'getNodeChainIdentifier', e, stackTrace);
     }
     return nodeChainId;
   }
@@ -158,24 +159,24 @@ class NodeUtils {
         kCurrentNode == kEmbeddedNode) {
       if (kEmbeddedNodeRunning) {
         await sl.get<NotificationsBloc>().addNotification(
-              WalletNotification(
-                title: 'Waiting for Embedded Node to stop',
-                timestamp: DateTime.now().millisecondsSinceEpoch,
-                details:
-                    'The app will close after the Embedded Node has been '
-                    'stopped',
-                type: NotificationType.changedNode,
-              ),
-            );
+          WalletNotification(
+            title: 'Waiting for Embedded Node to stop',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details:
+                'The app will close after the Embedded Node has been '
+                'stopped',
+            type: NotificationType.changedNode,
+          ),
+        );
 
         // If the message is null, it means that the isolate has closed
         final Completer<void> embeddedStoppedCompleter = Completer<void>();
-        sl<Stream<dynamic>>(instanceName: 'embeddedStoppedStream').listen(
-          (dynamic message) {
-            kEmbeddedNodeRunning = false;
-            embeddedStoppedCompleter.complete();
-          },
-        );
+        sl<Stream<dynamic>>(instanceName: 'embeddedStoppedStream').listen((
+          dynamic message,
+        ) {
+          kEmbeddedNodeRunning = false;
+          embeddedStoppedCompleter.complete();
+        });
 
         if (EmbeddedNode.stopNode()) {
           await embeddedStoppedCompleter.future;
@@ -233,12 +234,9 @@ class NodeUtils {
       try {
         await (initClient ?? initWebSocketClient)();
       } on Object catch (error, stackTrace) {
-        Logger('NodeUtils').log(
-          Level.WARNING,
-          'reconnectWebSocketIfNeeded',
-          error,
-          stackTrace,
-        );
+        Logger(
+          'NodeUtils',
+        ).log(Level.WARNING, 'reconnectWebSocketIfNeeded', error, stackTrace);
       } finally {
         _pendingReconnect = null;
       }
@@ -260,11 +258,7 @@ class NodeUtils {
       connected = await establishConnectionToNode(url);
     } on Object catch (_) {}
     if (!connected) {
-      unawaited(
-        zenon!.wsClient.initialize(
-          url,
-        ),
-      );
+      unawaited(zenon!.wsClient.initialize(url));
     }
   }
 
@@ -289,9 +283,9 @@ class NodeUtils {
 
       unawaited(sl<AutoReceiveTxWorker>().autoReceive());
       unawaited(
-        Future<void>.delayed(const Duration(seconds: 30)).then(
-          (_) => NotificationUtils.sendNodeSyncingNotification(),
-        ),
+        Future<void>.delayed(
+          const Duration(seconds: 30),
+        ).then((_) => NotificationUtils.sendNodeSyncingNotification()),
       );
       _initListenForUnreceivedAccountBlocks(allResponseBroadcaster);
     });
@@ -299,14 +293,9 @@ class NodeUtils {
 
   /// Fetches and queues unreceived transactions for every wallet address.
   static Future<void> getUnreceivedTransactions() async {
-    await Future.forEach<String?>(
-      kDefaultAddressList,
-      (String? address) async {
-        await getUnreceivedTransactionsByAddress(
-          Address.parse(address!),
-        );
-      },
-    );
+    await Future.forEach<String?>(kDefaultAddressList, (String? address) async {
+      await getUnreceivedTransactionsByAddress(Address.parse(address!));
+    });
   }
 
   /// Fetches unreceived account blocks for [address] and enqueues them when
@@ -315,10 +304,7 @@ class NodeUtils {
     Address address,
   ) async {
     final List<AccountBlock> unreceivedBlocks =
-        (await zenon!.ledger.getUnreceivedBlocksByAddress(
-      address,
-    ))
-            .list!;
+        (await zenon!.ledger.getUnreceivedBlocksByAddress(address)).list!;
 
     if (unreceivedBlocks.isNotEmpty) {
       for (final AccountBlock unreceivedBlock in unreceivedBlocks) {
@@ -341,15 +327,16 @@ class NodeUtils {
     const Duration maxAllowedDiscrepancy = Duration(minutes: 5);
     try {
       final SyncInfo syncInfo = await zenon!.stats.syncInfo();
-      final bool nodeIsSynced = syncInfo.state == SyncState.syncDone ||
+      final bool nodeIsSynced =
+          syncInfo.state == SyncState.syncDone ||
           (syncInfo.targetHeight > 0 &&
               syncInfo.currentHeight > 0 &&
               (syncInfo.targetHeight - syncInfo.currentHeight) < 20);
       if (nodeIsSynced) {
         final int frontierTime =
             (await zenon!.ledger.getFrontierMomentum()).timestamp;
-        final int timeDifference =
-            (frontierTime - DateTime.now().unixTimestamp).abs();
+        final int timeDifference = (frontierTime - DateTime.now().unixTimestamp)
+            .abs();
         if (timeDifference > maxAllowedDiscrepancy.inSeconds) {
           await NotificationUtils.sendNotificationError(
             Exception('Local time discrepancy detected.'),
@@ -358,8 +345,9 @@ class NodeUtils {
         }
       }
     } on Object catch (e, stackTrace) {
-      Logger('NodeUtils')
-          .log(Level.WARNING, 'checkForLocalTimeDiscrepancy', e, stackTrace);
+      Logger(
+        'NodeUtils',
+      ).log(Level.WARNING, 'checkForLocalTimeDiscrepancy', e, stackTrace);
     }
   }
 
@@ -367,45 +355,44 @@ class NodeUtils {
     Stream<Map<String, dynamic>?> broadcaster,
   ) {
     unawaited(_unreceivedBlocksSubscription?.cancel());
-    _unreceivedBlocksSubscription = broadcaster.listen(
-      (Map<String, dynamic>? event) {
-        // Only process unreceived account blocks when autoReceive is enabled
-        if (event != null &&
-            event.containsKey('method') &&
-            event['method'] == 'ledger.subscription' &&
-            (sharedPrefsService!.get(
-                  kAutoReceiveKey,
-                  defaultValue: kAutoReceiveDefaultValue,
-                )
-                as bool)) {
-          final Map<dynamic, dynamic> params =
-              event['params'] as Map<dynamic, dynamic>;
-          final List<dynamic> results = params['result'] as List<dynamic>;
-          for (int i = 0; i < results.length; i += 1) {
-            final Map<dynamic, dynamic> tx =
-                results[i] as Map<dynamic, dynamic>;
-            if (tx.containsKey('toAddress') &&
-                kDefaultAddressList.contains(tx['toAddress'])) {
-              final Hash hash = Hash.parse(tx['hash'] as String);
-              unawaited(sl<AutoReceiveTxWorker>().addHash(hash));
-            }
-          }
-
-          final Map<dynamic, dynamic> result =
-              results.first as Map<dynamic, dynamic>;
-          final Object? height = result['height'];
-          if (!result.containsKey('blockType') &&
-              height is int &&
-              (_kHeight == 0 || height >= _kHeight + 1)) {
-            _kHeight = height;
-            if (sl<AutoReceiveTxWorker>().pool.isNotEmpty &&
-                kWalletFile != null) {
-              unawaited(sl<AutoReceiveTxWorker>().autoReceive());
-            }
+    _unreceivedBlocksSubscription = broadcaster.listen((
+      Map<String, dynamic>? event,
+    ) {
+      // Only process unreceived account blocks when autoReceive is enabled
+      if (event != null &&
+          event.containsKey('method') &&
+          event['method'] == 'ledger.subscription' &&
+          (sharedPrefsService!.get(
+                kAutoReceiveKey,
+                defaultValue: kAutoReceiveDefaultValue,
+              )
+              as bool)) {
+        final Map<dynamic, dynamic> params =
+            event['params'] as Map<dynamic, dynamic>;
+        final List<dynamic> results = params['result'] as List<dynamic>;
+        for (int i = 0; i < results.length; i += 1) {
+          final Map<dynamic, dynamic> tx = results[i] as Map<dynamic, dynamic>;
+          if (tx.containsKey('toAddress') &&
+              kDefaultAddressList.contains(tx['toAddress'])) {
+            final Hash hash = Hash.parse(tx['hash'] as String);
+            unawaited(sl<AutoReceiveTxWorker>().addHash(hash));
           }
         }
-      },
-    );
+
+        final Map<dynamic, dynamic> result =
+            results.first as Map<dynamic, dynamic>;
+        final Object? height = result['height'];
+        if (!result.containsKey('blockType') &&
+            height is int &&
+            (_kHeight == 0 || height >= _kHeight + 1)) {
+          _kHeight = height;
+          if (sl<AutoReceiveTxWorker>().pool.isNotEmpty &&
+              kWalletFile != null) {
+            unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+          }
+        }
+      }
+    });
   }
 
   static Future<void> _getSubscriptionForMomentums() =>
@@ -492,8 +479,7 @@ class NodeUtils {
         await Isolate.spawn(
           EmbeddedNode.runNode,
           <String>[''],
-          onExit:
-              sl<ReceivePort>(instanceName: 'embeddedStoppedPort').sendPort,
+          onExit: sl<ReceivePort>(instanceName: 'embeddedStoppedPort').sendPort,
         );
 
         kEmbeddedNodeRunning = true;

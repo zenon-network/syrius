@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:lottie/lottie.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -120,15 +119,16 @@ class _View extends StatelessWidget {
                           const SizedBox(height: 24),
                           OnboardingButton(
                             onPressed: () {
-                              Navigator.popUntil(
-                                context,
-                                ModalRoute.withName(AccessWalletScreen.route),
-                              );
-                              NavigationUtils.pushReplacement(
-                                context,
-                                const MainAppContainer(
-                                  redirectedFromWalletSuccess: true,
+                              Navigator.of(context).pushAndRemoveUntil<void>(
+                                MaterialPageRoute<void>(
+                                  settings: const RouteSettings(
+                                    name: MainAppContainer.route,
+                                  ),
+                                  builder: (_) => const MainAppContainer(
+                                    redirectedFromWalletSuccess: true,
+                                  ),
                                 ),
+                                (_) => false,
                               );
                             },
                             text: context.l10n.accessWallet,

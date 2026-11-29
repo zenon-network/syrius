@@ -3,7 +3,8 @@ import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show kDebugMode, kIsWeb, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -107,18 +108,13 @@ void pruneSyriusLogDirectory(
   }
   try {
     final List<File> logFiles =
-        logDirectory
-            .listSync()
-            .whereType<File>()
-            .where((File file) {
-              final String name = path.basename(file.path);
-              return name.startsWith('syrius-') && name.endsWith('.log');
-            })
-            .toList()
-          ..sort(
-            (File a, File b) =>
-                path.basename(b.path).compareTo(path.basename(a.path)),
-          );
+        logDirectory.listSync().whereType<File>().where((File file) {
+          final String name = path.basename(file.path);
+          return name.startsWith('syrius-') && name.endsWith('.log');
+        }).toList()..sort(
+          (File a, File b) =>
+              path.basename(b.path).compareTo(path.basename(a.path)),
+        );
     if (logFiles.length <= maxFiles) {
       return;
     }
@@ -160,9 +156,7 @@ Future<void> initializeLocalNotifications({
       requestBadgePermission: false,
       requestSoundPermission: false,
     ),
-    linux: LinuxInitializationSettings(
-      defaultActionName: 'Open notification',
-    ),
+    linux: LinuxInitializationSettings(defaultActionName: 'Open notification'),
     windows: WindowsInitializationSettings(
       appName: 's y r i u s',
       appUserModelId: 'Network.Zenon.Syrius',
@@ -172,9 +166,7 @@ Future<void> initializeLocalNotifications({
     ),
   );
 
-  await localNotificationsPlugin.initialize(
-    settings: initializationSettings,
-  );
+  await localNotificationsPlugin.initialize(settings: initializationSettings);
 }
 
 /// Backwards-compatible wrapper for [initializeLocalNotifications].
@@ -303,9 +295,7 @@ Future<void> main() async {
 
   unawaited(hostWindowService.configureInitialWindow(sharedPrefsService));
 
-  runApp(
-    const MyApp(),
-  );
+  runApp(const MyApp());
 }
 
 /// Loads default community nodes from `assets/community-nodes.json` and merges
@@ -375,9 +365,7 @@ void setup({
   }
   sl.registerSingleton<Zenon>(Zenon());
   zenon = sl<Zenon>();
-  sl.registerSingleton<NodeSyncMonitor>(
-    NodeSyncMonitor(zenon: sl<Zenon>()),
-  );
+  sl.registerSingleton<NodeSyncMonitor>(NodeSyncMonitor(zenon: sl<Zenon>()));
   sl.registerLazySingletonAsync<SharedPrefsService>(
     () => SharedPrefsService.getInstance().then(
       (SharedPrefsService? value) => value!,
@@ -393,9 +381,7 @@ void setup({
     ),
   );
   sl.registerLazySingleton<LegacyHtlcSwapsMigrator>(
-    () => LegacyHtlcSwapsMigrator(
-      swapRepository: sl<HtlcSwapRepository>(),
-    ),
+    () => LegacyHtlcSwapsMigrator(swapRepository: sl<HtlcSwapRepository>()),
   );
 
   // Initialize WalletConnect service
@@ -409,25 +395,17 @@ void setup({
 
   sl
     ..registerSingleton<LatestTransactionsBloc>(
-      LatestTransactionsBloc(
-        zenon: zenon!,
-      ),
+      LatestTransactionsBloc(zenon: zenon!),
     )
     ..registerSingleton<PendingTransactionsBloc>(
-      PendingTransactionsBloc(
-        zenon: zenon!,
-      ),
+      PendingTransactionsBloc(zenon: zenon!),
     )
-    ..registerSingleton<MultipleBalanceBloc>(
-      MultipleBalanceBloc(zenon: zenon!),
-    )
+    ..registerSingleton<MultipleBalanceBloc>(MultipleBalanceBloc(zenon: zenon!))
     ..registerSingleton<AutoReceiveTxWorker>(AutoReceiveTxWorker())
     ..registerSingleton<NotificationsBloc>(NotificationsBloc());
   sl.registerSingleton<HtlcSwapUnlockService>(
     HtlcSwapUnlockService(
-      accountBlockUtils: AccountBlockUtils(
-        publishSuccessNotification: false,
-      ),
+      accountBlockUtils: AccountBlockUtils(publishSuccessNotification: false),
       zenon: sl<Zenon>(),
     ),
   );
@@ -462,32 +440,22 @@ void setup({
 /// Builds the root [MultiBlocProvider] list for [MyApp].
 @visibleForTesting
 List<SingleChildWidget> buildMyAppBlocProviders() => <SingleChildWidget>[
-  BlocProvider<NotificationsBloc>.value(
-    value: sl.get<NotificationsBloc>(),
-  ),
+  BlocProvider<NotificationsBloc>.value(value: sl.get<NotificationsBloc>()),
   BlocProvider<LatestTransactionsBloc>.value(
     value: sl.get<LatestTransactionsBloc>(),
   ),
   BlocProvider<PendingTransactionsBloc>.value(
     value: sl.get<PendingTransactionsBloc>(),
   ),
-  BlocProvider<SendTransactionBloc>(
-    create: (_) => SendTransactionBloc(),
-  ),
-  BlocProvider<MultipleBalanceBloc>.value(
-    value: sl.get<MultipleBalanceBloc>(),
-  ),
+  BlocProvider<SendTransactionBloc>(create: (_) => SendTransactionBloc()),
+  BlocProvider<MultipleBalanceBloc>.value(value: sl.get<MultipleBalanceBloc>()),
   BlocProvider<AllTokensBloc>(
-    create: (_) => AllTokensBloc(zenon: zenon!)
-      ..add(
-        const AllTokensRequested(),
-      ),
+    create: (_) =>
+        AllTokensBloc(zenon: zenon!)..add(const AllTokensRequested()),
   ),
   BlocProvider<PlasmaStatsBloc>(
-    create: (_) => PlasmaStatsBloc(zenon: zenon!)
-      ..add(
-        const InfiniteListRequested(),
-      ),
+    create: (_) =>
+        PlasmaStatsBloc(zenon: zenon!)..add(const InfiniteListRequested()),
   ),
 ];
 
@@ -579,88 +547,89 @@ class _MyAppState extends State<MyApp>
             create: (_) => AppUiPreferencesNotifier(),
           ),
           ChangeNotifierProvider<ValueNotifier<List<String>>>(
-            create: (_) => ValueNotifier<List<String>>(
-              <String>[],
-            ),
+            create: (_) => ValueNotifier<List<String>>(<String>[]),
           ),
-          BlocProvider<LockBloc>(
-            create: (_) => LockBloc(),
-          ),
+          BlocProvider<LockBloc>(create: (_) => LockBloc()),
         ],
         child: Consumer<AppThemeNotifier>(
           builder:
               (BuildContext context, AppThemeNotifier appThemeNotifier, _) {
-            final LockBloc lockBloc = context.read<LockBloc>();
-            return OverlaySupport(
-              child: Listener(
-                onPointerSignal: (PointerSignalEvent event) {
-                  if (event is PointerScrollEvent) {
-                    lockBloc.add(const LockTimerResetRequested());
-                  }
-                },
-                onPointerCancel: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                onPointerDown: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                onPointerHover: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                onPointerMove: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                onPointerUp: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                child: MouseRegion(
-                  onEnter: (_) => lockBloc.add(const LockTimerResetRequested()),
-                  onExit: (_) => lockBloc.add(const LockTimerResetRequested()),
-                  child: KeyboardListener(
-                    focusNode: _keyboardFocusNode,
-                    onKeyEvent: (KeyEvent event) {
-                      lockBloc.add(const LockTimerResetRequested());
+                final LockBloc lockBloc = context.read<LockBloc>();
+                return OverlaySupport(
+                  child: Listener(
+                    onPointerSignal: (PointerSignalEvent event) {
+                      if (event is PointerScrollEvent) {
+                        lockBloc.add(const LockTimerResetRequested());
+                      }
                     },
-                    child: MobilePrivacyCurtain(
-                      visible: _privacyCurtainVisible,
-                      child: Layout(
-                        child: MaterialApp(
-                        title: 's y r i u s',
-                        navigatorKey: globalNavigatorKey,
-                        debugShowCheckedModeBanner: false,
-                        theme: AppTheme.lightTheme,
-                        darkTheme: AppTheme.darkTheme,
-                        themeMode: appThemeNotifier.currentThemeMode,
-                        initialRoute: SplashScreen.route,
-                        scrollBehavior: RemoveOverscrollEffect(),
-                        localizationsDelegates:
-                            AppLocalizations.localizationsDelegates,
-                        supportedLocales: AppLocalizations.supportedLocales,
-                        routes: <String, WidgetBuilder>{
-                          AccessWalletScreen.route: (BuildContext context) =>
-                              const AccessWalletScreen(),
-                          SplashScreen.route: (BuildContext context) =>
-                              const SplashScreen(),
-                          MainAppContainer.route: (BuildContext context) =>
-                              const MainAppContainer(),
-                          NodeManagementScreen.route: (_) =>
-                              const NodeManagementScreen(),
+                    onPointerCancel: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    onPointerDown: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    onPointerHover: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    onPointerMove: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    onPointerUp: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    child: MouseRegion(
+                      onEnter: (_) =>
+                          lockBloc.add(const LockTimerResetRequested()),
+                      onExit: (_) =>
+                          lockBloc.add(const LockTimerResetRequested()),
+                      child: KeyboardListener(
+                        focusNode: _keyboardFocusNode,
+                        onKeyEvent: (KeyEvent event) {
+                          lockBloc.add(const LockTimerResetRequested());
                         },
-                        onGenerateRoute: (RouteSettings settings) {
-                          if (settings.name == SyriusErrorWidget.route) {
-                            final CustomSyriusErrorWidgetArguments args =
-                                settings.arguments!
-                                    as CustomSyriusErrorWidgetArguments;
-                            return MaterialPageRoute<dynamic>(
-                              builder: (BuildContext context) =>
-                                  SyriusErrorWidget(args.errorText),
-                            );
-                          }
-                          return null;
-                        },
+                        child: MobilePrivacyCurtain(
+                          visible: _privacyCurtainVisible,
+                          child: Layout(
+                            child: MaterialApp(
+                              title: 's y r i u s',
+                              navigatorKey: globalNavigatorKey,
+                              debugShowCheckedModeBanner: false,
+                              theme: AppTheme.lightTheme,
+                              darkTheme: AppTheme.darkTheme,
+                              themeMode: appThemeNotifier.currentThemeMode,
+                              initialRoute: SplashScreen.route,
+                              scrollBehavior: RemoveOverscrollEffect(),
+                              localizationsDelegates:
+                                  AppLocalizations.localizationsDelegates,
+                              supportedLocales:
+                                  AppLocalizations.supportedLocales,
+                              routes: <String, WidgetBuilder>{
+                                AccessWalletScreen.route:
+                                    (BuildContext context) =>
+                                        const AccessWalletScreen(),
+                                SplashScreen.route: (BuildContext context) =>
+                                    const SplashScreen(),
+                                MainAppContainer.route:
+                                    (BuildContext context) =>
+                                        const MainAppContainer(),
+                                NodeManagementScreen.route: (_) =>
+                                    const NodeManagementScreen(),
+                              },
+                              onGenerateRoute: (RouteSettings settings) {
+                                if (settings.name == SyriusErrorWidget.route) {
+                                  final CustomSyriusErrorWidgetArguments args =
+                                      settings.arguments!
+                                          as CustomSyriusErrorWidgetArguments;
+                                  return MaterialPageRoute<dynamic>(
+                                    builder: (BuildContext context) =>
+                                        SyriusErrorWidget(args.errorText),
+                                  );
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                    ),
                   ),
-                ),
-              ),
-            );
-          },
+                );
+              },
         ),
       ),
     );
@@ -671,9 +640,7 @@ class _MyAppState extends State<MyApp>
     await _hostWindowService.persistWindowBounds(sharedPrefsService);
 
     sl<Zenon>().wsClient.stop();
-    unawaited(
-      Future<void>.delayed(const Duration(seconds: 60), () => exit(0)),
-    );
+    unawaited(Future<void>.delayed(const Duration(seconds: 60), () => exit(0)));
     await sl<HtlcSwapSyncService>().stop();
     await sl<HtlcSwapLocalStorageApi>().close();
     await NodeUtils.closeEmbeddedNode();
