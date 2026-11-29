@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 import '../support/accelerator_devnet_helpers.dart';
@@ -97,23 +97,20 @@ Future<void> submitsAcceleratorzProjectAndFromTheCreateProjectStepper(
     await tester.tap(step2Continue);
     await tester.pump(const Duration(milliseconds: 200));
 
-    final Finder submitContainer = find.byKey(
+    final Finder submitButton = find.byKey(
       const Key('create_project_submit_button'),
     );
     await pumpUntilFound(
       tester,
-      submitContainer,
+      submitButton,
       description: 'Create Project Submit button',
     );
-    final Finder submitButton = find.descendant(
-      of: submitContainer,
-      matching: find.byType(LoadingButton),
-    );
+    expect(tester.widget(submitButton), isA<SyriusGradientButton>());
     await tester.ensureVisible(submitButton);
     await tester.pump(const Duration(milliseconds: 100));
 
     final CreateProjectBloc createProjectBloc = tester
-        .element(submitContainer)
+        .element(submitButton)
         .read<CreateProjectBloc>();
     final Completer<AccountBlockTemplate> completer =
         Completer<AccountBlockTemplate>();

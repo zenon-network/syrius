@@ -117,14 +117,19 @@ class _JoinP2pSwapFormState extends State<JoinP2pSwapForm> {
                             context.l10n.youSend.toUpperCase(),
                             style: tokens.microLabelStyle(),
                           ),
-                          const Spacer(),
-                          Text(
-                            '$recipientLabel · '
-                            '${_formatBalance(balance, _token.decimals)} '
-                            '${_token.symbol}',
-                            style: tokens.monoStyle(
-                              fontSize: 11.5,
-                              color: tokens.textMuted,
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '$recipientLabel · '
+                              '${_formatBalance(balance, _token.decimals)} '
+                              '${_token.symbol}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: tokens.monoStyle(
+                                fontSize: 11.5,
+                                color: tokens.textMuted,
+                              ),
                             ),
                           ),
                         ],
@@ -309,11 +314,7 @@ class _JoinP2pSwapFormState extends State<JoinP2pSwapForm> {
               ),
             ),
             const SizedBox(width: 4),
-            Icon(
-              Icons.keyboard_arrow_down,
-              size: 14,
-              color: tokens.textMuted,
-            ),
+            Icon(Icons.keyboard_arrow_down, size: 14, color: tokens.textMuted),
           ],
         ),
       ),

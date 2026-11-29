@@ -11,7 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 import '../support/devnet_test_context.dart';
@@ -95,17 +95,11 @@ iCreateATokenWithNameSymbolWebsiteMintableBurnableDecimalsMaxSupplyTotalSupplyUt
     value: isUtility,
   );
 
-  final Finder createButtonContainer = find.byKey(
-    const Key('token_create_button'),
-  );
-  await _pumpUntilFound(tester, createButtonContainer);
-  await tester.ensureVisible(createButtonContainer);
+  final Finder createButton = find.byKey(const Key('token_create_button'));
+  await _pumpUntilFound(tester, createButton);
+  await tester.ensureVisible(createButton);
   await tester.pumpAndSettle();
-  final Finder createButton = find.descendant(
-    of: createButtonContainer,
-    matching: find.byType(LoadingButton),
-  );
-  expect(createButton, findsOneWidget);
+  expect(tester.widget(createButton), isA<SyriusGradientButton>());
 
   final IssueTokenBloc issueTokenBloc = tester
       .element(createButton)
@@ -132,8 +126,7 @@ iCreateATokenWithNameSymbolWebsiteMintableBurnableDecimalsMaxSupplyTotalSupplyUt
     await subscription.cancel();
   }
 
-  await tester.pump();
-  expect(find.byType(TokenCreatedSuccess), findsOneWidget);
+  await _pumpUntilFound(tester, find.byType(TokenCreatedSuccess));
 }
 
 Future<void> _enterText(WidgetTester tester, Key key, String value) async {
