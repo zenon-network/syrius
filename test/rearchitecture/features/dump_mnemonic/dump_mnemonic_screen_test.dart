@@ -229,10 +229,10 @@ void main() {
         );
         await tester.pump();
 
-        // Compact CTA hierarchy: Continue sits above Go back.
+        // Compact CTA hierarchy: Continue sits above Cancel.
         final Rect continueRect = tester.getRect(find.text('Continue'));
-        final Rect goBackRect = tester.getRect(find.text('Go back'));
-        expect(continueRect.bottom, lessThanOrEqualTo(goBackRect.top));
+        final Rect cancelRect = tester.getRect(find.text('Cancel'));
+        expect(continueRect.bottom, lessThanOrEqualTo(cancelRect.top));
 
         await tester.enterText(find.byType(TextFormField), 'StrongPass1!');
         await tester.pump();
@@ -515,7 +515,7 @@ void main() {
           find.byKey(const Key('dump_mnemonic_biometric_button')),
           findsNothing,
         );
-        expect(find.text('Go back'), findsOneWidget);
+        expect(find.text('Cancel'), findsOneWidget);
         expect(find.text('Continue'), findsOneWidget);
       } finally {
         await _closeBloc(tester, bloc);

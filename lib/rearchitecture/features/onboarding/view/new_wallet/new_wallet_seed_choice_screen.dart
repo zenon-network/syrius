@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
@@ -8,7 +7,8 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-/// Screen generating and presenting a 12- or 24-word recovery seed for backup.
+/// Screen generating and presenting a 12- or 24-word recovery seed for backup
+/// (New Wallet Step 1 of 4).
 class NewWalletSeedChoiceScreen extends StatelessWidget {
   /// Creates a [NewWalletSeedChoiceScreen].
   ///
@@ -42,7 +42,7 @@ class _View extends StatefulWidget {
 }
 
 class _ViewState extends State<_View> {
-  bool _isSeed12Selected = false;
+  bool _isSeed12Selected = true;
   bool _isSeedSecure = false;
   bool _isSeedWrittenDown = false;
 
@@ -61,211 +61,217 @@ class _ViewState extends State<_View> {
     _generatedSeed12 = Mnemonic.generateMnemonic(128).split(' ');
   }
 
+  void _onBackPressed(BuildContext context) {
+    if (widget._export) {
+      Navigator.popUntil(
+        context,
+        (Route<dynamic> route) =>
+            route.settings.name == AccessWalletScreen.route || route.isFirst,
+      );
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     final bool isCompact = isCompactOnboardingViewport(context);
+    final bool isSeedGridReady =
+        !(_seedGridKey.currentState?.continueButtonDisabled ?? false);
+    final bool canContinue =
+        _isSeedSecure && _isSeedWrittenDown && isSeedGridReady;
+
+    final Widget wordCountToggle = SyriusSegmentedControl<bool>(
+      compact: true,
+      selected: _isSeed12Selected,
+      onChanged: (bool is12) {
+        setState(() {
+          _isSeedWrittenDown = false;
+          _isSeed12Selected = is12;
+          _seedGridKey.currentState?.changedSeed(
+            is12 ? _generatedSeed12 : _generatedSeed24,
+          );
+        });
+      },
+      options: <SyriusSegmentOption<bool>>[
+        SyriusSegmentOption<bool>(
+          value: true,
+          label: context.l10n.wordsCount(12),
+        ),
+        SyriusSegmentOption<bool>(
+          value: false,
+          label: context.l10n.wordsCount(24),
+        ),
+      ],
+    );
 
     return Scaffold(
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints constraints) {
-            if (isCompact) {
-              return SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 20,
-                ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 480),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        const CompactStepProgressBar(currentLevel: 1),
-                        const SizedBox(height: 20),
-                        Text(
-                          context.l10n.thisIsYourWordsSeed(
-                            _isSeed12Selected ? 12 : 24,
-                          ),
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.headlineLarge,
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          context.l10n.writeDownAndExportSeedSafely,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.headlineMedium,
-                        ),
-                        if (!_isSeedSecure) ...<Widget>[
-                          const SizedBox(height: 16),
-                          Center(child: _buildSeedChoice()),
-                        ],
-                        const SizedBox(height: 16),
-                        CompactSeedWordsGrid(seedWords: _activeSeedWords),
-                        if (!_isSeedSecure) ...<Widget>[
-                          const SizedBox(height: 16),
-                          _buildBackUpSeedButton(context, isCompact: true),
-                        ],
-                        const SizedBox(height: 16),
-                        _buildConfirmSecureCheckbox(context, isCompact: true),
-                        _buildConfirmWrittenDownCheckbox(
-                          context,
-                          isCompact: true,
-                        ),
-                        const SizedBox(height: 20),
-                        _buildActionButtons(context, isCompact: true),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            return SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 24),
+      body: SyriusAmbientBackdrop(
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.all(isCompact ? 16 : 24),
               child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight: (constraints.maxHeight - 60).clamp(
-                    0.0,
-                    double.infinity,
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: SyriusCard(
+                  bordered: true,
+                  borderRadius: 12,
+                  padding: EdgeInsets.fromLTRB(
+                    isCompact ? 18 : 28,
+                    isCompact ? 20 : 24,
+                    isCompact ? 18 : 28,
+                    isCompact ? 20 : 26,
                   ),
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: <Widget>[
-                    Column(
-                      children: <Widget>[
-                        const ProgressBar(currentLevel: 1),
-                        const SizedBox(height: 30),
-                        Text(
-                          context.l10n.thisIsYourWordsSeed(
-                            _isSeed12Selected ? 12 : 24,
-                          ),
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.headlineLarge,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      if (isCompact) ...<Widget>[
+                        Row(
+                          children: <Widget>[
+                            SyriusGhostButton(
+                              label: context.l10n.back,
+                              icon: Icons.chevron_left,
+                              onPressed: () => _onBackPressed(context),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                context.l10n.thisIsYourWordsSeed(
+                                  _isSeed12Selected ? 12 : 24,
+                                ),
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        kVerticalSpacing,
-                        Text(
-                          context.l10n.writeDownAndExportSeedSafely,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.headlineMedium,
+                        const SizedBox(height: 12),
+                        Center(child: wordCountToggle),
+                      ] else
+                        Row(
+                          children: <Widget>[
+                            SyriusGhostButton(
+                              label: context.l10n.back,
+                              icon: Icons.chevron_left,
+                              onPressed: () => _onBackPressed(context),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                context.l10n.thisIsYourWordsSeed(
+                                  _isSeed12Selected ? 12 : 24,
+                                ),
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                            wordCountToggle,
+                          ],
                         ),
-                        kVerticalSpacing,
-                        SizedBox(
-                          height: 45,
-                          child: Visibility(
-                            visible: !_isSeedSecure,
-                            child: _buildSeedChoice(),
-                          ),
-                        ),
-                        kVerticalSpacing,
-                        _buildSeedGrid(),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      height: 40,
-                      child: Visibility(
-                        visible: !_isSeedSecure,
-                        child: _buildBackUpSeedButton(
-                          context,
-                          isCompact: false,
+                      const SizedBox(height: 16),
+                      SyriusHorizontalStepper(
+                        steps: <String>[
+                          context.l10n.seed,
+                          context.l10n.confirm,
+                          context.l10n.password,
+                          context.l10n.ready,
+                        ],
+                        currentStep: 0,
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        context.l10n.writeDownAndExportSeedSafely,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          color: tokens.textSecondary,
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    Column(
-                      children: <Widget>[
-                        _buildConfirmSecureCheckbox(context, isCompact: false),
-                        _buildConfirmWrittenDownCheckbox(
-                          context,
-                          isCompact: false,
+                      const SizedBox(height: 16),
+                      if (isCompact)
+                        CompactSeedWordsGrid(seedWords: _activeSeedWords)
+                      else
+                        SeedGrid(
+                          _activeSeedWords,
+                          enableSeedInputFields: false,
+                          key: _seedGridKey,
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    _buildActionButtons(context, isCompact: false),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSeedGrid() {
-    return SeedGrid(
-      _activeSeedWords,
-      enableSeedInputFields: false,
-      key: _seedGridKey,
-    );
-  }
-
-  Widget _buildSeedChoice() {
-    return SeedChoice(
-      isSeed12Selected: _isSeed12Selected,
-      onSeed24Selected: () {
-        setState(() {
-          _isSeedWrittenDown = false;
-          _isSeed12Selected = false;
-          _seedGridKey.currentState?.changedSeed(_generatedSeed24);
-        });
-      },
-      onSeed12Selected: () {
-        setState(() {
-          _isSeedWrittenDown = false;
-          _isSeed12Selected = true;
-          _seedGridKey.currentState?.changedSeed(_generatedSeed12);
-        });
-      },
-    );
-  }
-
-  Widget _buildBackUpSeedButton(
-    BuildContext context, {
-    required bool isCompact,
-  }) {
-    return Consumer<ValueNotifier<List<String>>>(
-      builder: (_, ValueNotifier<List<String>> exportedSeed, _) => Container(
-        decoration: BoxDecoration(
-          color: _isSeedExported(exportedSeed.value)
-              ? AppColors.znnColor
-              : Colors.transparent,
-          borderRadius: const BorderRadius.all(Radius.circular(8)),
-          border: Border.all(color: AppColors.znnColor),
-        ),
-        child: InkWell(
-          borderRadius: const BorderRadius.all(Radius.circular(8)),
-          onTap: () {
-            final String seed = _activeSeedWords.join(' ');
-            NavigationUtils.push(context, ExportWalletInfoScreen(seed));
-          },
-          child: FocusableActionDetector(
-            child: SizedBox(
-              height: isCompact ? 44 : 50,
-              width: isCompact ? double.infinity : 150,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  ColoredBox(
-                    color: Colors.transparent,
-                    child: SvgPicture.asset(
-                      'assets/svg/ic_export_seed.svg',
-                      colorFilter: ColorFilter.mode(
-                        Theme.of(context).textTheme.headlineSmall!.color!,
-                        BlendMode.srcIn,
+                      const SizedBox(height: 16),
+                      Divider(height: 1, color: tokens.border),
+                      const SizedBox(height: 12),
+                      _buildCheckboxRow(
+                        tokens: tokens,
+                        value: _isSeedSecure,
+                        label: context.l10n.backedUpSeedInSafeLocation,
+                        onChanged: (bool value) {
+                          setState(() => _isSeedSecure = value);
+                        },
                       ),
-                      height: 18,
-                    ),
+                      const SizedBox(height: 4),
+                      _buildCheckboxRow(
+                        tokens: tokens,
+                        value: _isSeedWrittenDown,
+                        label: context.l10n.writtenDownMySeed,
+                        onChanged: (bool value) {
+                          setState(() => _isSeedWrittenDown = value);
+                        },
+                      ),
+                      const SizedBox(height: 20),
+                      if (isCompact)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            SyriusGradientButton(
+                              key: const Key('new_wallet_seed_continue_button'),
+                              label: context.l10n.continueText,
+                              height: 44,
+                              expanded: true,
+                              onPressed: canContinue
+                                  ? () {
+                                      NavigationUtils.push(
+                                        context,
+                                        NewWalletConfirmSeedScreen(
+                                          _activeSeedWords,
+                                        ),
+                                      );
+                                    }
+                                  : null,
+                            ),
+                            const SizedBox(height: 10),
+                            _buildBackUpSeedButton(context),
+                          ],
+                        )
+                      else
+                        Row(
+                          children: <Widget>[
+                            _buildBackUpSeedButton(context),
+                            const Spacer(),
+                            SyriusGradientButton(
+                              key: const Key('new_wallet_seed_continue_button'),
+                              label: context.l10n.continueText,
+                              onPressed: canContinue
+                                  ? () {
+                                      NavigationUtils.push(
+                                        context,
+                                        NewWalletConfirmSeedScreen(
+                                          _activeSeedWords,
+                                        ),
+                                      );
+                                    }
+                                  : null,
+                            ),
+                          ],
+                        ),
+                    ],
                   ),
-                  const SizedBox(width: 12),
-                  Text(
-                    context.l10n.exportSeed,
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -274,166 +280,77 @@ class _ViewState extends State<_View> {
     );
   }
 
-  Widget _buildConfirmSecureCheckbox(
-    BuildContext context, {
-    required bool isCompact,
+  Widget _buildCheckboxRow({
+    required SyriusThemeTokens tokens,
+    required bool value,
+    required String label,
+    required ValueChanged<bool> onChanged,
   }) {
-    final Widget checkbox = Checkbox(
-      value: _isSeedSecure,
-      checkColor: Theme.of(context).colorScheme.primary,
-      activeColor: AppColors.znnColor,
-      onChanged: (bool? value) {
-        setState(() {
-          _isSeedSecure = value ?? false;
-        });
-      },
-    );
-
-    if (isCompact) {
-      return InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: () {
-          setState(() {
-            _isSeedSecure = !_isSeedSecure;
-          });
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            children: <Widget>[
-              checkbox,
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  context.l10n.backedUpSeedInSafeLocation,
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
+    return InkWell(
+      onTap: () => onChanged(!value),
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: <Widget>[
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: Checkbox(
+                value: value,
+                onChanged: (bool? next) => onChanged(next ?? false),
               ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+              ),
+            ),
+          ],
         ),
-      );
-    }
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        checkbox,
-        Flexible(
-          child: Text(
-            context.l10n.backedUpSeedInSafeLocation,
-            style: Theme.of(context).textTheme.headlineSmall,
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  Widget _buildConfirmWrittenDownCheckbox(
-    BuildContext context, {
-    required bool isCompact,
-  }) {
-    final Widget checkbox = Checkbox(
-      value: _isSeedWrittenDown,
-      checkColor: Theme.of(context).colorScheme.primary,
-      activeColor: AppColors.znnColor,
-      onChanged: (bool? value) {
-        setState(() {
-          _isSeedWrittenDown = value ?? false;
-        });
-      },
-    );
+  Widget _buildBackUpSeedButton(BuildContext context) {
+    final ValueNotifier<List<String>>? exportedNotifier =
+        _maybeReadExportedNotifier(context);
 
-    if (isCompact) {
-      return InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: () {
-          setState(() {
-            _isSeedWrittenDown = !_isSeedWrittenDown;
-          });
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            children: <Widget>[
-              checkbox,
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  context.l10n.writtenDownMySeed,
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        checkbox,
-        Flexible(
-          child: Text(
-            context.l10n.writtenDownMySeed,
-            style: Theme.of(context).textTheme.headlineSmall,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildActionButtons(BuildContext context, {required bool isCompact}) {
-    final bool isSeedGridReady =
-        !(_seedGridKey.currentState?.continueButtonDisabled ?? false);
-    final bool canContinue =
-        _isSeedSecure && _isSeedWrittenDown && isSeedGridReady;
-
-    final Widget goBackButton = OnboardingButton(
-      onPressed: () {
-        if (widget._export) {
-          Navigator.popUntil(
+    Widget buildButton(List<String> exportedSeeds) {
+      final bool exported = _isSeedExported(exportedSeeds);
+      return SyriusPillButton(
+        label: context.l10n.exportSeed,
+        icon: exported ? Icons.check_rounded : Icons.download_outlined,
+        highlighted: exported,
+        onPressed: () {
+          NavigationUtils.push(
             context,
-            ModalRoute.withName(AccessWalletScreen.route),
+            ExportWalletInfoScreen(_activeSeedWords.join(' ')),
           );
-        } else {
-          Navigator.pop(context);
-        }
-      },
-      text: context.l10n.goBack,
-    );
-    final Widget continueButton = OnboardingButton(
-      onPressed: canContinue
-          ? () {
-              NavigationUtils.push(
-                context,
-                NewWalletConfirmSeedScreen(_activeSeedWords),
-              );
-            }
-          : null,
-      text: context.l10n.continueText,
-    );
-
-    if (isCompact) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          continueButton,
-          const SizedBox(height: 12),
-          goBackButton,
-        ],
+        },
       );
     }
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        goBackButton,
-        kSpacingBetweenActionButtons,
-        continueButton,
-      ],
+    if (exportedNotifier == null) {
+      return buildButton(const <String>[]);
+    }
+
+    return ValueListenableBuilder<List<String>>(
+      valueListenable: exportedNotifier,
+      builder: (_, List<String> exportedSeeds, _) => buildButton(exportedSeeds),
     );
+  }
+
+  ValueNotifier<List<String>>? _maybeReadExportedNotifier(
+    BuildContext context,
+  ) {
+    try {
+      return Provider.of<ValueNotifier<List<String>>>(context, listen: false);
+    } on ProviderNotFoundException {
+      return null;
+    }
   }
 
   bool _isSeedExported(List<String> exportedSeeds) =>

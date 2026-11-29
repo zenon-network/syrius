@@ -1,14 +1,18 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:hex/hex.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/functions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -110,11 +114,50 @@ class SettingsSecurityBloc
     Emitter<SettingsSecurityState> emit,
   ) async {
     final int minutesToSave = state.autoLockMinutes;
-    emit(state.copyWith(isConfirmingAutoLock: true));
+    final bool enabledToSave = minutesToSave > 0;
+    dynamic storedMinutes;
+    dynamic storedEnabled;
     try {
-      await _prefs.put(kAutoLockWalletMinutesKey, minutesToSave);
-      kAutoLockWalletMinutes = minutesToSave;
-      _committedAutoLockMinutes = minutesToSave;
+      storedMinutes = _prefs.get(kAutoLockWalletMinutesKey);
+      storedEnabled = _prefs.get(kAutoLockEnabledKey);
+    } on Object catch (_) {}
+    final int previousLegacyMinutes = storedMinutes is int && storedMinutes > 0
+        ? storedMinutes
+        : ((kAutoLockWalletMinutes != null && kAutoLockWalletMinutes! > 0)
+              ? kAutoLockWalletMinutes!
+              : (_committedAutoLockMinutes > 0
+                    ? _committedAutoLockMinutes
+                    : kAutoLockWalletDefaultIntervalMinutes));
+    final bool hasStoredEnabled = storedEnabled is bool;
+    final bool previousEnabled = hasStoredEnabled
+        ? storedEnabled
+        : (kAutoLockWalletMinutes == null || kAutoLockWalletMinutes! > 0);
+    // Never persist 0 to the legacy numeric interval key so older releases
+    // (which pass kAutoLockWalletMinutes directly to Timer.periodic) cannot
+    // spin-lock on Duration.zero after a downgrade.
+    final int legacyMinutes = enabledToSave
+        ? minutesToSave
+        : previousLegacyMinutes;
+    final bool needsMinutesWrite =
+        enabledToSave ||
+        storedMinutes is! int ||
+        storedMinutes != legacyMinutes;
+    final bool needsEnabledWrite =
+        !hasStoredEnabled || previousEnabled != enabledToSave;
+
+    emit(state.copyWith(isConfirmingAutoLock: true));
+    bool minutesWritten = false;
+    try {
+      if (needsMinutesWrite) {
+        await _prefs.put(kAutoLockWalletMinutesKey, legacyMinutes);
+        minutesWritten = true;
+      }
+      if (needsEnabledWrite) {
+        await _prefs.put(kAutoLockEnabledKey, enabledToSave);
+      }
+      final int effectiveMinutes = enabledToSave ? minutesToSave : 0;
+      kAutoLockWalletMinutes = effectiveMinutes;
+      _committedAutoLockMinutes = effectiveMinutes;
       emit(
         state.copyWith(
           isConfirmingAutoLock: false,
@@ -123,6 +166,19 @@ class SettingsSecurityBloc
       );
     } on Object catch (error, stackTrace) {
       addError(error, stackTrace);
+      if (minutesWritten && legacyMinutes != previousLegacyMinutes) {
+        try {
+          await _prefs.put(kAutoLockWalletMinutesKey, previousLegacyMinutes);
+        } on Object catch (rollbackError, rollbackStackTrace) {
+          addError(rollbackError, rollbackStackTrace);
+          final bool persistedEnabled = hasStoredEnabled
+              ? storedEnabled
+              : (legacyMinutes > 0);
+          final int fallbackEffective = persistedEnabled ? legacyMinutes : 0;
+          kAutoLockWalletMinutes = fallbackEffective;
+          _committedAutoLockMinutes = fallbackEffective;
+        }
+      }
       emit(
         state.copyWith(
           autoLockMinutes: _committedAutoLockMinutes,
@@ -230,13 +286,41 @@ class SettingsSecurityBloc
     }
   }
 
+  /// Domain-separation prefix for file digest signatures so a signed file
+  /// payload can never collide with a 32-byte transaction hash or a message
+  /// signature payload.
+  static const String signedFilePrefix = '\x19Zenon Signed File:\n';
+
+  /// Canonical domain-separated UTF-8 payload matching WalletConnect
+  /// (`NoMService.encodeSignedMessagePayload`):
+  /// `utf8("\x19Zenon Signed Message:\n<byteLength>\n") + utf8(message)`.
+  static Uint8List encodeSignedMessagePayload(String message) {
+    final List<int> messageBytes = utf8.encode(message);
+    final List<int> prefixBytes = utf8.encode(
+      '${NoMService.signedMessagePrefix}${messageBytes.length}\n',
+    );
+    return Uint8List.fromList(<int>[...prefixBytes, ...messageBytes]);
+  }
+
+  /// Domain-separated payload signed for a file's SHA3-256 [digestBytes]:
+  /// `utf8("\x19Zenon Signed File:\n<hexLen>\n") + utf8(hex(digestBytes))`.
+  static Uint8List encodeSignedFilePayload(List<int> digestBytes) {
+    final String digestHex = HEX.encode(digestBytes);
+    final List<int> bodyBytes = utf8.encode(digestHex);
+    final List<int> prefixBytes = utf8.encode(
+      '$signedFilePrefix${bodyBytes.length}\n',
+    );
+    return Uint8List.fromList(<int>[...prefixBytes, ...bodyBytes]);
+  }
+
   FutureOr<void> _onSignMessageRequested(
     SettingsSecuritySignMessageRequested event,
     Emitter<SettingsSecurityState> emit,
   ) async {
     emit(state.copyWith(isSigningMessage: true));
     try {
-      final Signature signature = await _signBytes(event.message.codeUnits);
+      final Uint8List payload = encodeSignedMessagePayload(event.message);
+      final Signature signature = await _signBytes(payload);
       emit(
         state.copyWith(
           isSigningMessage: false,
@@ -257,11 +341,45 @@ class SettingsSecurityBloc
   ) async {
     emit(state.copyWith(isVerifyingMessage: true));
     try {
-      final bool verified = await _verifySignature(
-        FormatUtils.decodeHexString(event.signature),
-        Uint8List.fromList(event.message.codeUnits),
-        FormatUtils.decodeHexString(event.publicKey),
+      final List<int> signatureBytes = FormatUtils.decodeHexString(
+        event.signature,
       );
+      final List<int> publicKeyBytes = FormatUtils.decodeHexString(
+        event.publicKey,
+      );
+      final Uint8List canonicalPayload = encodeSignedMessagePayload(
+        event.message,
+      );
+      bool verified = await _verifySignature(
+        signatureBytes,
+        canonicalPayload,
+        publicKeyBytes,
+      );
+      if (!verified) {
+        // Fallback for legacy unprefixed UTF-8 signatures.
+        final Uint8List rawUtf8 = Uint8List.fromList(
+          utf8.encode(event.message),
+        );
+        verified = await _verifySignature(
+          signatureBytes,
+          rawUtf8,
+          publicKeyBytes,
+        );
+        if (!verified) {
+          // Fallback for legacy pre-reskin UTF-16 codeUnits signatures on
+          // non-ASCII messages.
+          final Uint8List legacyUtf16 = Uint8List.fromList(
+            event.message.codeUnits,
+          );
+          if (!listEquals(legacyUtf16, rawUtf8)) {
+            verified = await _verifySignature(
+              signatureBytes,
+              legacyUtf16,
+              publicKeyBytes,
+            );
+          }
+        }
+      }
       if (!verified) {
         throw SyriusException(event.invalidMessage);
       }
@@ -293,9 +411,10 @@ class SettingsSecurityBloc
     emit(state.copyWith(isSigningFile: true));
     try {
       final Uint8List fileBytes = await _readFileBytes(event.filePath);
-      final Signature fileSignature = await _signBytes(
+      final Uint8List payload = encodeSignedFilePayload(
         Crypto.digest(fileBytes),
       );
+      final Signature fileSignature = await _signBytes(payload);
       emit(
         state.copyWith(
           isSigningFile: false,
@@ -318,9 +437,12 @@ class SettingsSecurityBloc
     emit(state.copyWith(isVerifyingFile: true));
     try {
       final Uint8List fileBytes = await _readFileBytes(event.filePath);
+      final Uint8List payload = encodeSignedFilePayload(
+        Crypto.digest(fileBytes),
+      );
       final bool verified = await _verifySignature(
         FormatUtils.decodeHexString(event.signedHash),
-        Uint8List.fromList(Crypto.digest(fileBytes)),
+        payload,
         FormatUtils.decodeHexString(event.publicKey),
       );
       if (!verified) {

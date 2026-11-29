@@ -4,22 +4,26 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:logging/logging.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
-/// Creates an encrypted keystore file from a mnemonic and then either prompts
-/// for initial node configuration on desktop or auto-connects and enters
-/// [MainAppContainer] directly on mobile.
+/// Creates an encrypted keystore file from a mnemonic, ensures a default node
+/// is configured, and transitions cleanly to [WalletSuccessScreen] on desktop
+/// or directly to [MainAppContainer] on mobile.
 class CreateKeyStoreScreen extends StatelessWidget {
   /// Creates a [CreateKeyStoreScreen].
   const CreateKeyStoreScreen(
     this._seed,
     this._password, {
+    this._walletName,
     this._progressBarNumLevels = 5,
+    this._steps,
     this._keyStoreFileBloc,
     this._keyStoreFileBlocFactory,
     this._nodeManagementBuilder,
@@ -38,7 +42,9 @@ class CreateKeyStoreScreen extends StatelessWidget {
 
   final String _seed;
   final String _password;
+  final String? _walletName;
   final int _progressBarNumLevels;
+  final List<String>? _steps;
   final KeyStoreFileBloc? _keyStoreFileBloc;
   final KeyStoreFileBloc Function(
     Future<void> Function(KeyStoreWalletFile walletFile)? onWalletCreated,
@@ -63,11 +69,14 @@ class CreateKeyStoreScreen extends StatelessWidget {
     final Widget view = _View(
       seed: _seed,
       password: _password,
+      walletName: _walletName,
       progressBarNumLevels: _progressBarNumLevels,
+      steps: _steps,
       nodeManagementBuilder: _nodeManagementBuilder,
       onWalletCreated: injectedBloc != null ? _onWalletCreated : null,
       markBackedUp: _markBackedUp,
       isMobile: isMobile,
+      supportsEmbeddedNode: caps.supportsEmbeddedNode,
       shouldDispatchCreate: injectedBloc == null && isMobile,
       autoNodeConnector: autoNodeConnector,
       homeBuilder: _homeBuilder ?? defaultHomeBuilder,
@@ -89,6 +98,7 @@ class CreateKeyStoreScreen extends StatelessWidget {
             KeyStoreFileCreateRequested(
               mnemonic: _seed,
               password: _password,
+              walletName: _walletName,
               markBackedUp: _markBackedUp,
             ),
           );
@@ -107,8 +117,11 @@ class _View extends StatefulWidget {
     required this._progressBarNumLevels,
     required this._markBackedUp,
     required this._isMobile,
+    required this._supportsEmbeddedNode,
     required this._shouldDispatchCreate,
     required this._homeBuilder,
+    this._walletName,
+    this._steps,
     this._nodeManagementBuilder,
     this._onWalletCreated,
     this._autoNodeConnector,
@@ -116,9 +129,12 @@ class _View extends StatefulWidget {
 
   final String _seed;
   final String _password;
+  final String? _walletName;
   final int _progressBarNumLevels;
+  final List<String>? _steps;
   final bool _markBackedUp;
   final bool _isMobile;
+  final bool _supportsEmbeddedNode;
   final bool _shouldDispatchCreate;
   final WidgetBuilder _homeBuilder;
   final Widget Function(VoidCallback onConfirmed)? _nodeManagementBuilder;
@@ -130,6 +146,7 @@ class _View extends StatefulWidget {
 }
 
 class _ViewState extends State<_View> {
+  bool _navigatedToSuccess = false;
   bool _walletCreatedNotified = false;
   bool _mobileCompletionHandled = false;
   Future<void>? _ensureNodeFuture;
@@ -159,6 +176,26 @@ class _ViewState extends State<_View> {
     }
   }
 
+  List<String> _resolvedSteps(BuildContext context) {
+    final List<String>? explicit = widget._steps;
+    if (explicit != null && explicit.isNotEmpty) {
+      return explicit;
+    }
+    if (widget._progressBarNumLevels <= 4) {
+      return <String>[
+        context.l10n.seedOrFile,
+        context.l10n.password,
+        context.l10n.ready,
+      ];
+    }
+    return <String>[
+      context.l10n.seed,
+      context.l10n.confirm,
+      context.l10n.password,
+      context.l10n.ready,
+    ];
+  }
+
   Future<void> _ensureDefaultNodeSelected() async {
     final MobileAutoNodeConnector? connector = widget._autoNodeConnector;
     if (connector == null) {
@@ -185,9 +222,23 @@ class _ViewState extends State<_View> {
       KeyStoreFileCreateRequested(
         mnemonic: widget._seed,
         password: widget._password,
+        walletName: widget._walletName,
         markBackedUp: widget._markBackedUp,
       ),
     );
+  }
+
+  Future<void> _ensureDefaultNodePersisted() async {
+    if (!widget._supportsEmbeddedNode) {
+      return;
+    }
+    kCurrentNode ??= kEmbeddedNode;
+    try {
+      if (sharedPrefsService != null &&
+          sharedPrefsService!.get(kSelectedNodeKey) == null) {
+        await sharedPrefsService!.put(kSelectedNodeKey, kEmbeddedNode);
+      }
+    } on Object catch (_) {}
   }
 
   Future<void> _notifyWalletCreatedOnce(KeyStoreWalletFile walletFile) {
@@ -237,7 +288,7 @@ class _ViewState extends State<_View> {
     if (!context.mounted) {
       return;
     }
-    Navigator.of(context).pushAndRemoveUntil<void>(
+    Navigator.of(context, rootNavigator: true).pushAndRemoveUntil<void>(
       MaterialPageRoute<void>(
         settings: const RouteSettings(name: MainAppContainer.route),
         builder: widget._homeBuilder,
@@ -246,9 +297,27 @@ class _ViewState extends State<_View> {
     );
   }
 
+  void _navigateToWalletReady(BuildContext context) {
+    if (_navigatedToSuccess || !mounted) {
+      return;
+    }
+    _navigatedToSuccess = true;
+    final List<String> steps = _resolvedSteps(context);
+    NavigationUtils.pushReplacement(
+      context,
+      WalletSuccessScreen(
+        progressBarNumLevels: widget._progressBarNumLevels,
+        steps: steps,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     final bool isCompact = isCompactOnboardingViewport(context);
+    final List<String> steps = _resolvedSteps(context);
+    final int activeStep = (steps.length - 2).clamp(0, steps.length - 1);
 
     return BlocConsumer<KeyStoreFileBloc, KeyStoreFileState>(
       listener: (BuildContext context, KeyStoreFileState state) {
@@ -257,6 +326,15 @@ class _ViewState extends State<_View> {
             unawaited(_completeMobileOnboarding(context, state.walletFile));
           } else {
             unawaited(_notifyWalletCreatedOnce(state.walletFile));
+            if (widget._nodeManagementBuilder == null) {
+              unawaited(
+                _ensureDefaultNodePersisted().then((_) {
+                  if (context.mounted) {
+                    _navigateToWalletReady(context);
+                  }
+                }),
+              );
+            }
           }
         }
       },
@@ -266,21 +344,47 @@ class _ViewState extends State<_View> {
         return PopScope(
           canPop: canPop,
           child: Scaffold(
-            body: SafeArea(
-              child: Container(
-                padding: EdgeInsets.symmetric(vertical: isCompact ? 16 : 30),
-                child: Center(
-                  child: switch (state) {
-                    KeyStoreFileSuccess() =>
-                      widget._isMobile
-                          ? const SyriusLoadingWidget()
-                          : _buildNodeManagement(context, isCompact: isCompact),
-                    KeyStoreFileFailure(:final Object error) =>
-                      SyriusErrorWidget(error),
-                    KeyStoreFileInitial() ||
-                    KeyStoreFileLoading() => const SyriusLoadingWidget(),
-                  },
-                ),
+            body: SyriusAmbientBackdrop(
+              child: SafeArea(
+                child:
+                    state is KeyStoreFileSuccess &&
+                        !widget._isMobile &&
+                        widget._nodeManagementBuilder != null
+                    ? _buildInjectedNodeStep(context, steps, activeStep)
+                    : Center(
+                        child: SingleChildScrollView(
+                          padding: EdgeInsets.all(isCompact ? 16 : 24),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 540),
+                            child: SyriusCard(
+                              bordered: true,
+                              borderRadius: 12,
+                              padding: EdgeInsets.fromLTRB(
+                                isCompact ? 18 : 28,
+                                isCompact ? 20 : 24,
+                                isCompact ? 18 : 28,
+                                isCompact ? 20 : 26,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  SyriusHorizontalStepper(
+                                    steps: steps,
+                                    currentStep: activeStep,
+                                  ),
+                                  const SizedBox(height: 28),
+                                  switch (state) {
+                                    KeyStoreFileFailure(:final Object error) =>
+                                      _buildFailureBody(context, tokens, error),
+                                    _ => _buildLoadingBody(context, tokens),
+                                  },
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),
@@ -289,35 +393,104 @@ class _ViewState extends State<_View> {
     );
   }
 
-  Widget _buildNodeManagement(BuildContext context, {required bool isCompact}) {
+  Widget _buildLoadingBody(BuildContext context, SyriusThemeTokens tokens) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        const SyriusLoadingWidget(size: 38, strokeWidth: 3),
+        const SizedBox(height: 16),
+        Text(
+          context.l10n.creatingYourWallet,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            color: tokens.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          context.l10n.encryptingKeystoreDerivingFirstAddress,
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFailureBody(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    Object error,
+  ) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SyriusErrorWidget(error),
+        const SizedBox(height: 20),
+        Row(
+          children: <Widget>[
+            SyriusPillButton(
+              label: context.l10n.goBack,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            const Spacer(),
+            SyriusGradientButton(
+              label: context.l10n.retry,
+              onPressed: () {
+                context.read<KeyStoreFileBloc>().add(
+                  KeyStoreFileCreateRequested(
+                    mnemonic: widget._seed,
+                    password: widget._password,
+                    walletName: widget._walletName,
+                    markBackedUp: widget._markBackedUp,
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInjectedNodeStep(
+    BuildContext context,
+    List<String> steps,
+    int activeStep,
+  ) {
     void onConfirmed() {
       NavigationUtils.push(
         context,
-        WalletSuccessScreen(progressBarNumLevels: widget._progressBarNumLevels),
+        WalletSuccessScreen(
+          progressBarNumLevels: widget._progressBarNumLevels,
+          steps: steps,
+        ),
       );
     }
 
-    return Column(
-      children: <Widget>[
-        if (isCompact)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-            child: CompactStepProgressBar(
-              currentLevel: widget._progressBarNumLevels - 1,
-              numLevels: widget._progressBarNumLevels,
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: SyriusCard(
+            bordered: true,
+            borderRadius: 12,
+            padding: const EdgeInsets.all(26),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                SyriusHorizontalStepper(steps: steps, currentStep: activeStep),
+                const SizedBox(height: 20),
+                widget._nodeManagementBuilder!(onConfirmed),
+              ],
             ),
-          )
-        else
-          ProgressBar(
-            currentLevel: widget._progressBarNumLevels - 1,
-            numLevels: widget._progressBarNumLevels,
           ),
-        Expanded(
-          child: widget._nodeManagementBuilder != null
-              ? widget._nodeManagementBuilder!(onConfirmed)
-              : NodeManagementScreen(nodeConfirmationCallback: onConfirmed),
         ),
-      ],
+      ),
     );
   }
 }

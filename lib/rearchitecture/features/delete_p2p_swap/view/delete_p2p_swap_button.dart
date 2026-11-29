@@ -37,10 +37,7 @@ class DeleteP2pSwapButton extends StatelessWidget {
         builder: (BuildContext context, DeleteP2pSwapState state) {
           return switch (state) {
             DeleteP2pSwapLoading() => const Center(
-              child: SyriusLoadingWidget(
-                size: 20,
-                strokeWidth: 2,
-              ),
+              child: SyriusLoadingWidget(size: 20, strokeWidth: 2),
             ),
             _ => _buildButton(context),
           };
@@ -50,24 +47,26 @@ class DeleteP2pSwapButton extends StatelessWidget {
   }
 
   Widget _buildButton(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     return IconButton(
-      onPressed: () => _onPressed(context),
+      onPressed: () => unawaited(_onPressed(context)),
       style: IconButton.styleFrom(
-        foregroundColor: AppColors.errorColor,
+        foregroundColor: tokens.error,
         padding: EdgeInsets.zero,
       ),
       tooltip: context.l10n.deleteSwap,
-      icon: const Icon(Icons.delete_outline),
+      icon: const Icon(Icons.delete_outline, size: 18),
     );
   }
 
   Future<void> _onPressed(BuildContext context) async {
     final DeleteP2pSwapBloc bloc = context.read<DeleteP2pSwapBloc>();
-    final bool? deletionConfirmed = await showDialogWithNoAndYesOptions(
+    final bool? deletionConfirmed = await showSyriusConfirmDialog(
       context: context,
-      isBarrierDismissible: true,
       title: context.l10n.deleteSwap,
       description: context.l10n.deleteSwapCannotBeUndone,
+      confirmLabel: context.l10n.delete,
+      destructive: true,
     );
 
     if (deletionConfirmed ?? false) {

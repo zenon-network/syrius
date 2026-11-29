@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 
-/// Success UI shown after a token has been created.
+/// Success UI shown after a token has been created (Screen 20 / 25 shape).
 class TokenCreatedSuccess extends StatelessWidget {
   /// Creates a [TokenCreatedSuccess].
   const TokenCreatedSuccess({
@@ -25,29 +24,35 @@ class TokenCreatedSuccess extends StatelessWidget {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     return Center(
-      child: SingleChildScrollView(
+      child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            SizedBox.square(
-              dimension: 160,
-              child: Lottie.asset(
-                'assets/lottie/ic_anim_zts.json',
-                repeat: false,
-              ),
+            SyriusHoverLottie(
+              assetPath: 'assets/lottie/ic_anim_zts.json',
+              width: 180,
+              height: 180,
+              replayOnHover: false,
+              fallbackIcon: Icons.toll_outlined,
+              fallbackColor: tokens.znnInk,
             ),
             const SizedBox(height: 16),
             Text(
-              (tokenName != null && tokenName!.isNotEmpty)
-                  ? tokenName!
-                  : context.l10n.issueToken,
+              context.l10n.tokenCreated,
               style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w600,
                 color: tokens.textPrimary,
               ),
             ),
+            if (tokenName != null && tokenName!.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                tokenName!,
+                style: TextStyle(fontSize: 13.5, color: tokens.textSecondary),
+              ),
+            ],
             const SizedBox(height: 22),
             Wrap(
               spacing: 10,
@@ -81,15 +86,20 @@ class TokenCreatedSuccessAnimation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     return Positioned(
       right: 50,
       child: SizedBox(
         width: 400,
         height: 400,
         child: Center(
-          child: Lottie.asset(
-            'assets/lottie/ic_anim_zts.json',
-            repeat: false,
+          child: SyriusHoverLottie(
+            assetPath: 'assets/lottie/ic_anim_zts.json',
+            width: 320,
+            height: 320,
+            replayOnHover: false,
+            fallbackIcon: Icons.toll_outlined,
+            fallbackColor: tokens.znnInk,
           ),
         ),
       ),

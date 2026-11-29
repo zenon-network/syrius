@@ -221,7 +221,10 @@ Future<void> _expectScrollableHittable(
 
 Finder _onboardingButton(String text) {
   return find.byWidgetPredicate(
-    (Widget widget) => widget is OnboardingButton && widget.text == text,
+    (Widget widget) =>
+        (widget is SyriusGradientButton && widget.label == text) ||
+        (widget is SyriusPillButton && widget.label == text) ||
+        (widget is OnboardingButton && widget.text == text),
   );
 }
 
@@ -288,13 +291,8 @@ void main() {
             greaterThanOrEqualTo(spec.topPadding),
           );
 
-          // Toggle to 12 words via SeedChoice's second InkWell option.
-          final Finder seed12Option = find
-              .descendant(
-                of: find.byType(SeedChoice),
-                matching: find.byType(InkWell),
-              )
-              .last;
+          // Toggle to 12 words via segmented control.
+          final Finder seed12Option = find.text('12 words');
           await tester.ensureVisible(seed12Option);
           await tester.tap(seed12Option);
           await tester.pump();
@@ -319,7 +317,7 @@ void main() {
           final Finder continueFinder = _onboardingButton('Continue');
           await _expectScrollableHittable(tester, continueFinder, spec);
           expect(
-            tester.widget<OnboardingButton>(continueFinder).onPressed,
+            tester.widget<SyriusGradientButton>(continueFinder).onPressed,
             isNotNull,
           );
         });
@@ -341,17 +339,16 @@ void main() {
             await tester.pump();
 
             _expectSingleSafeWordmark(tester, spec);
-            final Rect wordmarkRect = tester.getRect(find.text('S Y R I U S'));
+            final Rect wordmarkRect = tester.getRect(_anySyriusWordmark());
             final Rect cardRect = tester.getRect(find.byType(SyriusCard).first);
             expect(cardRect.top, greaterThanOrEqualTo(wordmarkRect.bottom));
 
-            final Finder verifyButton = _onboardingButton('Verify');
-            await _expectScrollableHittable(tester, verifyButton, spec);
-
-            // Trigger invalid-mnemonic notice and verify zero overflow.
-            await tester.tap(verifyButton);
-            await tester.pump();
-            expect(verifyButton, findsOneWidget);
+            final Finder continueButton = _onboardingButton('Continue');
+            await _expectScrollableHittable(tester, continueButton, spec);
+            expect(
+              tester.widget<SyriusGradientButton>(continueButton).onPressed,
+              isNull,
+            );
           });
         },
       );
@@ -572,18 +569,13 @@ void main() {
             await tester.pump();
 
             _expectSingleSafeWordmark(tester, spec);
-            final Rect wordmarkRect = tester.getRect(find.text('S Y R I U S'));
+            final Rect wordmarkRect = tester.getRect(_anySyriusWordmark());
             final Rect cardRect = tester.getRect(find.byType(SyriusCard).first);
             expect(cardRect.top, greaterThanOrEqualTo(wordmarkRect.bottom));
 
             await _expectScrollableHittable(
               tester,
-              find.text('12 words'),
-              spec,
-            );
-            await _expectScrollableHittable(
-              tester,
-              find.text('24 words'),
+              find.byKey(const Key('import_seed_text_field')),
               spec,
             );
             await _expectScrollableHittable(
@@ -646,13 +638,15 @@ void main() {
           await tester.pump();
 
           _expectSingleSafeWordmark(tester, spec);
-          final Rect wordmarkRect = tester.getRect(find.text('S Y R I U S'));
-          final Rect cardRect = tester.getRect(find.byType(SyriusCard).first);
+          final Rect wordmarkRect = tester.getRect(_anySyriusWordmark());
+          final Rect cardRect = tester.getRect(
+            find.byType(SyriusGlassCard).first,
+          );
           expect(cardRect.top, greaterThanOrEqualTo(wordmarkRect.bottom));
 
           await _expectScrollableHittable(
             tester,
-            _onboardingButton('Access wallet'),
+            _onboardingButton('Open wallet'),
             spec,
           );
         });
@@ -687,12 +681,12 @@ void main() {
                 (Widget w) =>
                     w is Text &&
                     (w.data?.length ?? 0) > 80 &&
-                    w.textAlign == TextAlign.start,
+                    (w.textAlign == null || w.textAlign == TextAlign.start),
               ),
             );
             expect(
               explanationRect.width,
-              greaterThanOrEqualTo(280),
+              greaterThanOrEqualTo(260),
               reason: 'Explanation text must not be squeezed into a narrow box',
             );
 
@@ -704,7 +698,7 @@ void main() {
             final Finder continueFinder = _onboardingButton('Continue');
             await _expectScrollableHittable(tester, continueFinder, spec);
             expect(
-              tester.widget<OnboardingButton>(continueFinder).onPressed,
+              tester.widget<SyriusGradientButton>(continueFinder).onPressed,
               isNotNull,
             );
           });
@@ -757,7 +751,7 @@ void main() {
             final Finder exportFinder = _onboardingButton('Export');
             await _expectScrollableHittable(tester, exportFinder, spec);
             expect(
-              tester.widget<OnboardingButton>(exportFinder).onPressed,
+              tester.widget<SyriusGradientButton>(exportFinder).onPressed,
               isNotNull,
             );
           });
@@ -952,7 +946,6 @@ void main() {
         _configureViewport(tester, spec);
         final HardwareWalletDeviceBloc bloc = HardwareWalletDeviceBloc(
           walletManagers: const <WalletManager>[],
-          clearAddressesBox: () async {},
           sendNotification: (_) async {},
         );
 

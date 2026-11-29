@@ -34,6 +34,7 @@ class _MockMobileAuthService extends Mock implements MobileAuthService {}
 class _RecordingKeyStoreFileBloc extends KeyStoreFileBloc {
   _RecordingKeyStoreFileBloc({
     super.createKeyStoreWalletFile,
+    super.clearCachedAddresses,
     super.initWalletAfterDecryption,
     super.getWalletFile,
     super.getWalletPath,
@@ -743,7 +744,7 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.text('12 or 24 words'), findsOneWidget);
+        expect(find.text('A new seed of 12 or 24 words'), findsOneWidget);
         expect(
           find.text('Get started in seconds · Back up anytime'),
           findsNothing,
@@ -1048,9 +1049,7 @@ void main() {
               await _pumpTransition(tester);
 
               // Wordmark clears safe area top and sits above the card.
-              final Rect wordmarkRect = tester.getRect(
-                find.text('S Y R I U S'),
-              );
+              final Rect wordmarkRect = tester.getRect(find.text('SYRIUS'));
               final Rect cardRect = tester.getRect(
                 find.byType(SyriusCard).first,
               );
@@ -1155,6 +1154,7 @@ void main() {
         when(() => walletFile.walletPath).thenReturn('/tmp/no_bio_wallet');
         final KeyStoreFileBloc keyStoreBloc = KeyStoreFileBloc(
           createKeyStoreWalletFile: (_, _) async {},
+          clearCachedAddresses: () async {},
           initWalletAfterDecryption: (_) async {},
           getWalletFile: () => walletFile,
         );
@@ -1624,6 +1624,7 @@ void main() {
               createKeyStoreWalletFile: (_, _) async {
                 kWalletPath = createdPath;
               },
+              clearCachedAddresses: () async {},
               initWalletAfterDecryption: (_) async {
                 final Object? raw = prefs.store[backupKey];
                 persistedBeforeInit =
@@ -1743,7 +1744,6 @@ void main() {
               _buildTestApp(
                 ImportWalletPasswordScreen(
                   _sample12WordMnemonic,
-                  progressBarNumLevels: 4,
                   backupStatusWriter: SharedPrefsOnboardingBackupStatusWriter(
                     prefsProvider: () => prefs,
                     clock: () =>
@@ -1760,6 +1760,7 @@ void main() {
                             createWalletCalls += 1;
                             autoNodeConnector.events.add('createKeystore');
                           },
+                          clearCachedAddresses: () async {},
                           initWalletAfterDecryption: (_) async {
                             autoNodeConnector.events.add('initWallet');
                           },
@@ -1796,7 +1797,7 @@ void main() {
 
             final Finder confirmButton = find.byWidgetPredicate(
               (Widget w) =>
-                  w is OnboardingButton && w.text == 'Confirm password',
+                  w is SyriusGradientButton && w.label == 'Confirm password',
             );
             await tester.ensureVisible(confirmButton);
             await tester.pump();
@@ -1879,6 +1880,7 @@ void main() {
             _FakeAutoNodeConnector();
         final KeyStoreFileBloc keyStoreBloc = KeyStoreFileBloc(
           createKeyStoreWalletFile: (_, _) async {},
+          clearCachedAddresses: () async {},
           initWalletAfterDecryption: (_) async {},
           getWalletFile: () => walletFile,
         );
@@ -1890,7 +1892,6 @@ void main() {
               _buildTestApp(
                 ImportWalletPasswordScreen(
                   _sample12WordMnemonic,
-                  progressBarNumLevels: 4,
                   backupStatusWriter: SharedPrefsOnboardingBackupStatusWriter(
                     prefsProvider: () => prefs,
                     clock: () =>
@@ -1922,7 +1923,7 @@ void main() {
 
             final Finder confirmButton = find.byWidgetPredicate(
               (Widget w) =>
-                  w is OnboardingButton && w.text == 'Confirm password',
+                  w is SyriusGradientButton && w.label == 'Confirm password',
             );
             await tester.ensureVisible(confirmButton);
             await tester.pump();
@@ -1982,6 +1983,7 @@ void main() {
             _FakeAutoNodeConnector();
         final KeyStoreFileBloc keyStoreBloc = KeyStoreFileBloc(
           createKeyStoreWalletFile: (_, _) async {},
+          clearCachedAddresses: () async {},
           initWalletAfterDecryption: (_) async {},
           getWalletFile: () => walletFile,
         );
@@ -1992,7 +1994,6 @@ void main() {
               _buildTestApp(
                 ImportWalletPasswordScreen(
                   _sample12WordMnemonic,
-                  progressBarNumLevels: 4,
                   backupStatusWriter: SharedPrefsOnboardingBackupStatusWriter(
                     prefsProvider: () => prefs,
                     clock: () =>
@@ -2022,7 +2023,7 @@ void main() {
 
             final Finder confirmButton = find.byWidgetPredicate(
               (Widget w) =>
-                  w is OnboardingButton && w.text == 'Confirm password',
+                  w is SyriusGradientButton && w.label == 'Confirm password',
             );
             await tester.ensureVisible(confirmButton);
             await tester.pump();
@@ -2101,12 +2102,12 @@ void main() {
         final KeyStore keyStore = KeyStore.fromMnemonic(
           Mnemonic.generateMnemonic(128),
         );
-        when(() => tempSeedVault.access<String>(any())).thenAnswer((
+        when(() => tempSeedVault.access<String?>(any())).thenAnswer((
           Invocation invocation,
         ) async {
-          final Future<String> Function(Wallet) callback =
+          final Future<String?> Function(Wallet) callback =
               invocation.positionalArguments.first
-                  as Future<String> Function(Wallet);
+                  as Future<String?> Function(Wallet);
           return await callback(keyStore);
         });
         when(tempSeedVault.close).thenAnswer((_) async {});
@@ -2165,7 +2166,6 @@ void main() {
             _buildTestApp(
               ImportWalletPasswordScreen(
                 _sample12WordMnemonic,
-                progressBarNumLevels: 4,
                 autoNodeConnector: _FakeAutoNodeConnector(),
                 keyStoreFileBlocFactory:
                     (
@@ -2176,6 +2176,7 @@ void main() {
                         createKeyStoreWalletFile: (_, _) async {
                           kWalletPath = importedPath;
                         },
+                        clearCachedAddresses: () async {},
                         initWalletAfterDecryption: (_) async {
                           final Object? raw = prefs.store[backupKey];
                           persistedBeforeInit =
@@ -2203,7 +2204,8 @@ void main() {
           await tester.pump();
 
           final Finder confirmButton = find.byWidgetPredicate(
-            (Widget w) => w is OnboardingButton && w.text == 'Confirm password',
+            (Widget w) =>
+                w is SyriusGradientButton && w.label == 'Confirm password',
           );
           await tester.ensureVisible(confirmButton);
           await tester.pump();

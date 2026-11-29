@@ -68,8 +68,10 @@ class PillarDepositQsrBloc
         return;
       }
 
-      if (initialDepositedQsr != null) {
-        final BigInt expectedDepositedQsr = initialDepositedQsr + event.amount;
+      final BigInt? expectedDepositedQsr = initialDepositedQsr != null
+          ? initialDepositedQsr + event.amount
+          : null;
+      if (expectedDepositedQsr != null) {
         await pollUntilConfirmed<BigInt>(
           fetch: () => _zenon.embedded.pillar.getDepositedQsr(event.address),
           isConfirmed: (BigInt deposited) => deposited >= expectedDepositedQsr,
@@ -85,7 +87,12 @@ class PillarDepositQsrBloc
         return;
       }
 
-      emit(PillarDepositQsrDone(accountBlock: response));
+      emit(
+        PillarDepositQsrDone(
+          accountBlock: response,
+          expectedDepositedQsr: expectedDepositedQsr,
+        ),
+      );
 
       _zenonAddressUtils.refreshBalance();
     } on SyriusException catch (e, stackTrace) {

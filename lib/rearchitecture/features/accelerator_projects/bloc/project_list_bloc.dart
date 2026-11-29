@@ -169,6 +169,8 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
     if (forceRefresh) {
       _cacheStale = true;
     }
+    final bool samePillar =
+        pillarInfo != null && pillarInfo.name == state.pillarInfo?.name;
 
     emit(
       state.copyWith(
@@ -177,6 +179,8 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
         selectedTags: selectedTags,
         pillarInfo: pillarInfo,
         clearPillarInfo: pillarInfo == null,
+        votedProjectIds: samePillar ? state.votedProjectIds : const <Hash>{},
+        votedPhaseIds: samePillar ? state.votedPhaseIds : const <Hash>{},
         clearException: true,
       ),
     );
@@ -198,14 +202,23 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
           ? _filterBySearchKeyword(allProjects, trimmedQuery)
           : List<Project>.from(allProjects);
 
-      results = await _filterByTags(
+      Set<Hash>? fetchedVotedProjectIds;
+      Set<Hash>? fetchedVotedPhaseIds;
+
+      final ({
+        List<Project> projects,
+        Set<Hash>? votedProjectIds,
+        Set<Hash>? votedPhaseIds,
+      })
+      tagResult = await _filterByTags(
         results,
         selectedTags: selectedTags,
         pillarInfo: pillarInfo,
       );
       if (emit.isDone || requestId != _requestGeneration) return;
-
-      results = _filterByPillarVisibility(results, pillarInfo: pillarInfo);
+      results = tagResult.projects;
+      fetchedVotedProjectIds = tagResult.votedProjectIds;
+      fetchedVotedPhaseIds = tagResult.votedPhaseIds;
 
       if (_hasExplicitSort) {
         final bool appliedAscending = !sortAscending;
@@ -216,6 +229,15 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
         );
       }
 
+      final Set<Hash> initialVotedProjects = pillarInfo == null
+          ? const <Hash>{}
+          : (fetchedVotedProjectIds ??
+                (samePillar ? state.votedProjectIds : const <Hash>{}));
+      final Set<Hash> initialVotedPhases = pillarInfo == null
+          ? const <Hash>{}
+          : (fetchedVotedPhaseIds ??
+                (samePillar ? state.votedPhaseIds : const <Hash>{}));
+
       emit(
         state.copyWith(
           status: ProjectListStatus.populated,
@@ -224,9 +246,52 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
           searchQuery: searchQuery,
           pillarInfo: pillarInfo,
           clearPillarInfo: pillarInfo == null,
+          votedProjectIds: initialVotedProjects,
+          votedPhaseIds: initialVotedPhases,
           clearException: true,
         ),
       );
+
+      // Populate Pillar's voted IDs for badges / "need your pillar" counts
+      // without delaying first paint.
+      if (pillarInfo != null &&
+          fetchedVotedProjectIds == null &&
+          allProjects.isNotEmpty) {
+        final List<Project> votingProjects = allProjects
+            .where(
+              (Project p) =>
+                  p.status == AcceleratorProjectStatus.voting ||
+                  p.phases.any(
+                    (Phase ph) => ph.status == AcceleratorProjectStatus.voting,
+                  ),
+            )
+            .toList();
+        if (votingProjects.isNotEmpty) {
+          try {
+            final Set<Hash> votedProjects = await _getVotedProjectIdsByPillar(
+              pillarInfo.name,
+              votingProjects,
+            );
+            if (emit.isDone || requestId != _requestGeneration) return;
+            final Set<Hash> votedPhases = await _getVotedPhaseIdsByPillar(
+              pillarInfo.name,
+              votingProjects,
+            );
+            if (emit.isDone || requestId != _requestGeneration) return;
+            if (votedProjects != state.votedProjectIds ||
+                votedPhases != state.votedPhaseIds) {
+              emit(
+                state.copyWith(
+                  votedProjectIds: votedProjects,
+                  votedPhaseIds: votedPhases,
+                ),
+              );
+            }
+          } on Object {
+            // Best-effort lookup; preserve populated project list.
+          }
+        }
+      }
     } on SyriusException catch (e, stackTrace) {
       if (emit.isDone || requestId != _requestGeneration) return;
       addError(e, stackTrace);
@@ -262,23 +327,6 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
     return projects;
   }
 
-  List<Project> _filterByPillarVisibility(
-    List<Project> projects, {
-    required PillarInfo? pillarInfo,
-  }) {
-    if (pillarInfo != null) {
-      return projects;
-    }
-    final List<String> walletAddresses = _walletAddressesProvider();
-    return projects
-        .where(
-          (Project project) =>
-              project.status == AcceleratorProjectStatus.active ||
-              walletAddresses.contains(project.owner.toString()),
-        )
-        .toList();
-  }
-
   List<Project> _filterBySearchKeyword(
     List<Project> projects,
     String searchKeyword,
@@ -296,13 +344,24 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
         .toList();
   }
 
-  Future<List<Project>> _filterByTags(
+  Future<
+    ({
+      List<Project> projects,
+      Set<Hash>? votedProjectIds,
+      Set<Hash>? votedPhaseIds,
+    })
+  >
+  _filterByTags(
     List<Project> projects, {
     required Set<AcceleratorProjectFilterTag> selectedTags,
     required PillarInfo? pillarInfo,
   }) async {
     if (selectedTags.isEmpty) {
-      return projects;
+      return (
+        projects: projects,
+        votedProjectIds: null,
+        votedPhaseIds: null,
+      );
     }
 
     final List<String> walletAddresses = _walletAddressesProvider();
@@ -368,7 +427,11 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
       );
     }
 
-    return filtered.toList();
+    return (
+      projects: filtered.toList(),
+      votedProjectIds: votedProjectIds,
+      votedPhaseIds: votedPhaseIds,
+    );
   }
 
   Future<Set<Hash>> _getVotedProjectIdsByPillar(

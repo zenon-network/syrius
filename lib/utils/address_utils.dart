@@ -18,10 +18,13 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// Utilities for managing wallet addresses, labels, and address balances.
 class ZenonAddressUtils {
   /// Shared preferences key prefix storing per-wallet derived addresses.
-  static const String walletAddressesKeyPrefix = 'wallet_addresses_v1_';
+  static const String walletAddressesKeyPrefix = 'wallet_addresses_';
 
   /// Shared preferences key prefix storing per-wallet selected default address.
-  static const String walletDefaultAddressKeyPrefix = 'default_address_v1_';
+  static const String walletDefaultAddressKeyPrefix = 'wallet_default_address_';
+
+  /// Shared preferences key prefix storing per-wallet address labels.
+  static const String walletAddressLabelsKeyPrefix = 'wallet_address_labels_';
 
   /// Returns the per-wallet persisted address list key for [baseAddress].
   static String walletAddressesStorageKey(String baseAddress) =>
@@ -30,6 +33,10 @@ class ZenonAddressUtils {
   /// Returns the per-wallet persisted default address key for [baseAddress].
   static String walletDefaultAddressStorageKey(String baseAddress) =>
       '$walletDefaultAddressKeyPrefix$baseAddress';
+
+  /// Returns the per-wallet persisted address labels key for [baseAddress].
+  static String walletAddressLabelsStorageKey(String baseAddress) =>
+      '$walletAddressLabelsKeyPrefix$baseAddress';
 
   /// Triggers a balance refresh for all derived wallet addresses.
   void refreshBalance() {
@@ -118,7 +125,6 @@ class ZenonAddressUtils {
         }
         await addressesBox.add(listAddr.elementAt(i).toString());
         _initAddresses(addressesBox);
-        await _persistCurrentWalletAddresses();
 
         final Box<dynamic> addressLabelsBox = Hive.box<dynamic>(
           kAddressLabelsBox,
@@ -128,6 +134,7 @@ class ZenonAddressUtils {
           'Address ${kDefaultAddressList.length}',
         );
         _initAddressLabels(addressLabelsBox);
+        await snapshotActiveWalletAddresses();
         unawaited(NodeUtils.getUnreceivedTransactionsByAddress(listAddr[i]!));
         callback?.call();
       }
@@ -140,121 +147,302 @@ class ZenonAddressUtils {
     });
   }
 
-  /// Opens the address labels box, populates defaults for any unlabeled
-  /// address in [kDefaultAddressList] while preserving custom labels, and loads
-  /// [kAddressLabelMap].
+  /// Snapshots the currently loaded wallet's addresses, selected default
+  /// address, and address labels under that wallet's base address so switching
+  /// between wallets preserves every wallet's derived addresses and labels.
+  static Future<void> snapshotActiveWalletAddresses() async {
+    if (sharedPrefsService == null) {
+      return;
+    }
+    List<String> addresses = kDefaultAddressList
+        .whereType<String>()
+        .where((String a) => a.isNotEmpty)
+        .toList();
+    if (addresses.isEmpty) {
+      try {
+        if (Hive.isBoxOpen(kAddressesBox) ||
+            await Hive.boxExists(kAddressesBox)) {
+          final Box<dynamic> box = Hive.isBoxOpen(kAddressesBox)
+              ? Hive.box<dynamic>(kAddressesBox)
+              : await Hive.openBox<dynamic>(kAddressesBox);
+          addresses = box.values
+              .whereType<String>()
+              .where((String a) => a.isNotEmpty)
+              .toList();
+        }
+      } on Object catch (_) {}
+    }
+    if (addresses.isEmpty) {
+      return;
+    }
+    final String baseAddress = addresses.first;
+    await sharedPrefsService!.put(
+      walletAddressesStorageKey(baseAddress),
+      addresses,
+    );
+
+    final String? selected =
+        kSelectedAddress ??
+        sharedPrefsService!.get(kDefaultAddressKey) as String?;
+    if (selected != null && addresses.contains(selected)) {
+      await sharedPrefsService!.put(
+        walletDefaultAddressStorageKey(baseAddress),
+        selected,
+      );
+    }
+
+    final Map<String, String> labels = <String, String>{};
+    try {
+      Box<dynamic>? labelsBox;
+      if (Hive.isBoxOpen(kAddressLabelsBox)) {
+        labelsBox = Hive.box<dynamic>(kAddressLabelsBox);
+      } else if (await Hive.boxExists(kAddressLabelsBox)) {
+        labelsBox = await Hive.openBox<dynamic>(kAddressLabelsBox);
+      }
+      for (final String address in addresses) {
+        final Object? raw =
+            labelsBox?.get(address) ?? kAddressLabelMap[address];
+        if (raw is String && raw.isNotEmpty) {
+          labels[address] = raw;
+        }
+      }
+    } on Object catch (_) {
+      for (final String address in addresses) {
+        final String? label = kAddressLabelMap[address];
+        if (label != null && label.isNotEmpty) {
+          labels[address] = label;
+        }
+      }
+    }
+    if (labels.isNotEmpty) {
+      await sharedPrefsService!.put(
+        walletAddressLabelsStorageKey(baseAddress),
+        jsonEncode(labels),
+      );
+    }
+  }
+
+  /// Deletes the persisted per-wallet address list, default address, and
+  /// address labels associated with [baseAddress] without affecting other
+  /// wallets on disk.
+  static Future<void> deletePerWalletAddressData(String baseAddress) async {
+    final String normalizedBase = baseAddress.trim();
+    if (normalizedBase.isEmpty) {
+      return;
+    }
+    final Set<String> ownedAddresses = <String>{normalizedBase};
+    if (sharedPrefsService != null) {
+      final List<String>? saved = _readPersistedAddresses(normalizedBase);
+      if (saved != null) {
+        ownedAddresses.addAll(saved);
+      }
+      await sharedPrefsService!.put(
+        walletAddressesStorageKey(normalizedBase),
+        null,
+      );
+      await sharedPrefsService!.put(
+        walletDefaultAddressStorageKey(normalizedBase),
+        null,
+      );
+      await sharedPrefsService!.put(
+        walletAddressLabelsStorageKey(normalizedBase),
+        null,
+      );
+    }
+
+    try {
+      if (Hive.isBoxOpen(kAddressesBox) ||
+          await Hive.boxExists(kAddressesBox)) {
+        final Box<dynamic> addressesBox = Hive.isBoxOpen(kAddressesBox)
+            ? Hive.box<dynamic>(kAddressesBox)
+            : await Hive.openBox<dynamic>(kAddressesBox);
+        final List<String> current = addressesBox.values
+            .whereType<String>()
+            .toList();
+        if (current.isNotEmpty && current.first == normalizedBase) {
+          ownedAddresses.addAll(current);
+          await addressesBox.clear();
+          kDefaultAddressList = <String?>[];
+          kSelectedAddress = null;
+          await sharedPrefsService?.put(kDefaultAddressKey, null);
+        }
+      }
+    } on Object catch (_) {}
+
+    try {
+      if (Hive.isBoxOpen(kAddressLabelsBox) ||
+          await Hive.boxExists(kAddressLabelsBox)) {
+        final Box<dynamic> labelsBox = Hive.isBoxOpen(kAddressLabelsBox)
+            ? Hive.box<dynamic>(kAddressLabelsBox)
+            : await Hive.openBox<dynamic>(kAddressLabelsBox);
+        for (final String address in ownedAddresses) {
+          if (labelsBox.containsKey(address)) {
+            await labelsBox.delete(address);
+          }
+          kAddressLabelMap.remove(address);
+        }
+      }
+    } on Object catch (_) {}
+  }
+
+  /// Opens the address labels box, restores per-wallet labels, seeds defaults
+  /// for every address missing a label, and loads [kAddressLabelMap].
   static Future<void> setAddressLabels() async {
     final Box<dynamic> addressLabelsBox = await Hive.openBox<dynamic>(
       kAddressLabelsBox,
     );
 
-    for (int index = 0; index < kDefaultAddressList.length; index++) {
-      final String? address = kDefaultAddressList[index];
-      if (address == null || address.isEmpty) {
-        continue;
+    final String? baseAddress = kDefaultAddressList.isNotEmpty
+        ? kDefaultAddressList.first
+        : null;
+    if (baseAddress != null && sharedPrefsService != null) {
+      final Object? rawSaved = sharedPrefsService!.get(
+        walletAddressLabelsStorageKey(baseAddress),
+      );
+      if (rawSaved is String && rawSaved.isNotEmpty) {
+        try {
+          final Object? decoded = jsonDecode(rawSaved);
+          if (decoded is Map<String, dynamic>) {
+            for (final MapEntry<String, dynamic> entry in decoded.entries) {
+              if (entry.value is String &&
+                  !addressLabelsBox.containsKey(entry.key)) {
+                await addressLabelsBox.put(entry.key, entry.value);
+              }
+            }
+          }
+        } on Object catch (_) {}
       }
-      if (!addressLabelsBox.containsKey(address)) {
-        await addressLabelsBox.put(address, 'Address ${index + 1}');
+    }
+
+    for (int i = 0; i < kDefaultAddressList.length; i++) {
+      final String? address = kDefaultAddressList[i];
+      if (address != null &&
+          address.isNotEmpty &&
+          !addressLabelsBox.containsKey(address)) {
+        await addressLabelsBox.put(address, 'Address ${i + 1}');
       }
     }
     _initAddressLabels(addressLabelsBox);
+    await snapshotActiveWalletAddresses();
   }
 
-  /// Initializes [kSelectedAddress] from persisted preferences scoped to the
-  /// active wallet's base address, falling back to `kDefaultAddressList[0]`
-  /// whenever the persisted address does not belong to the active wallet.
+  /// Initializes [kSelectedAddress] from per-wallet or persisted preferences,
+  /// ensuring it belongs to [kDefaultAddressList] and defaulting to index 0.
   static Future<void> setDefaultAddress() async {
-    final List<String> addresses = kDefaultAddressList
+    final List<String> activeAddresses = kDefaultAddressList
         .whereType<String>()
         .where((String a) => a.isNotEmpty)
-        .toList(growable: false);
-    if (addresses.isEmpty) {
+        .toList();
+    if (activeAddresses.isEmpty) {
       kSelectedAddress = null;
       return;
     }
+    final String baseAddress = activeAddresses.first;
+    final String? perWalletSaved =
+        sharedPrefsService?.get(walletDefaultAddressStorageKey(baseAddress))
+            as String?;
+    final String? globalSaved =
+        sharedPrefsService?.get(kDefaultAddressKey) as String?;
 
-    final String baseAddress = addresses.first;
-    final String scopedKey = walletDefaultAddressStorageKey(baseAddress);
-
-    final Object? rawGlobal = sharedPrefsService?.get(kDefaultAddressKey);
-    final String? globalAddress = rawGlobal is String ? rawGlobal : null;
-    final Object? rawScoped = sharedPrefsService?.get(scopedKey);
-    final String? scopedAddress = rawScoped is String ? rawScoped : null;
-
-    final String resolvedAddress;
-    if (globalAddress != null && addresses.contains(globalAddress)) {
-      resolvedAddress = globalAddress;
-    } else if (scopedAddress != null && addresses.contains(scopedAddress)) {
-      resolvedAddress = scopedAddress;
+    final String resolved;
+    if (perWalletSaved != null && activeAddresses.contains(perWalletSaved)) {
+      resolved = perWalletSaved;
+    } else if (globalSaved != null && activeAddresses.contains(globalSaved)) {
+      resolved = globalSaved;
     } else {
-      resolvedAddress = addresses.first;
+      resolved = activeAddresses.first;
     }
 
-    if (sharedPrefsService != null) {
-      await sharedPrefsService!.put(scopedKey, resolvedAddress);
-      await sharedPrefsService!.put(kDefaultAddressKey, resolvedAddress);
-    }
-    kSelectedAddress = resolvedAddress;
+    await sharedPrefsService?.put(kDefaultAddressKey, resolved);
+    await sharedPrefsService?.put(
+      walletDefaultAddressStorageKey(baseAddress),
+      resolved,
+    );
+    kSelectedAddress = resolved;
   }
 
-  /// Opens the addresses box, verifies the active wallet's base address,
-  /// restores or derives per-wallet addresses so addresses never leak across
-  /// wallets, and loads [kDefaultAddressList].
+  /// Opens the addresses box, snapshots/restores per-wallet derived addresses
+  /// for [walletFile] (deriving initial addresses only when no snapshot
+  /// exists), and loads [kDefaultAddressList].
   static Future<void> setAddresses(WalletFile? walletFile) async {
     final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
       kAddressesBox,
     );
-    await walletFile!.access<void>((Wallet wallet) async {
-      final String baseAddress =
-          (await (await wallet.getAccount()).getAddress()).toString();
-      final List<String> boxAddresses = addressesBox.values
-          .whereType<String>()
-          .where((String a) => a.isNotEmpty)
-          .toList(growable: false);
-      final List<String>? persistedAddresses = _readPersistedAddresses(
-        baseAddress,
-      );
 
-      final List<String> targetAddresses;
-      if (persistedAddresses != null &&
-          persistedAddresses.isNotEmpty &&
-          persistedAddresses.first == baseAddress) {
-        targetAddresses = persistedAddresses;
-      } else if (boxAddresses.isNotEmpty && boxAddresses.first == baseAddress) {
-        // Migrate existing single-wallet addresses box into per-wallet prefs.
-        targetAddresses = boxAddresses;
-      } else {
-        final List<String> derived = <String>[baseAddress];
-        if (kNumOfInitialAddresses > 1) {
-          final List<String> additional = await Future.wait<String>(
+    String? baseAddress;
+    if (walletFile != null) {
+      final WalletFileMetadata? meta = await WalletFile.peekMetadata(
+        walletFile.walletPath,
+      );
+      baseAddress = meta?.baseAddress;
+      if (baseAddress == null || baseAddress.isEmpty) {
+        baseAddress = await walletFile.access<String>(
+          (Wallet wallet) async =>
+              (await (await wallet.getAccount()).getAddress()).toString(),
+        );
+      }
+    }
+
+    final List<String> existing = addressesBox.values
+        .whereType<String>()
+        .where((String a) => a.isNotEmpty)
+        .toList();
+
+    if (baseAddress != null &&
+        existing.isNotEmpty &&
+        existing.first != baseAddress) {
+      // Snapshot previous wallet's addresses/labels before swapping.
+      await snapshotActiveWalletAddresses();
+      await addressesBox.clear();
+    }
+
+    if (addressesBox.isEmpty) {
+      List<String>? restored;
+      if (baseAddress != null) {
+        final List<String>? candidate = _readPersistedAddresses(baseAddress);
+        if (candidate != null &&
+            candidate.isNotEmpty &&
+            candidate.first == baseAddress) {
+          restored = candidate;
+        }
+      }
+
+      if (restored != null) {
+        for (final String element in restored) {
+          await addressesBox.add(element);
+        }
+      } else if (walletFile != null) {
+        await walletFile.access<void>((Wallet wallet) async {
+          final List<String> addresses = await Future.wait<String>(
             List<Future<String>>.generate(
-              kNumOfInitialAddresses - 1,
-              (int offset) async => (await (await wallet.getAccount(
-                offset + 1,
+              kNumOfInitialAddresses,
+              (int index) async => (await (await wallet.getAccount(
+                index,
               )).getAddress()).toString(),
             ),
           );
-          derived.addAll(additional);
-        }
-        targetAddresses = derived;
+          for (final String element in addresses) {
+            await addressesBox.add(element);
+          }
+        });
       }
+    }
 
-      await _writePersistedAddresses(baseAddress, targetAddresses);
-
-      if (!_listsEqual(boxAddresses, targetAddresses)) {
-        await addressesBox.clear();
-        for (final String element in targetAddresses) {
-          await addressesBox.add(element);
-        }
-      }
-    });
     _initAddresses(addressesBox);
+    await snapshotActiveWalletAddresses();
   }
 
   static List<String>? _readPersistedAddresses(String baseAddress) {
     final Object? raw = sharedPrefsService?.get(
       walletAddressesStorageKey(baseAddress),
     );
+    if (raw is List<dynamic>) {
+      final List<String> parsed = raw
+          .whereType<String>()
+          .where((String a) => a.isNotEmpty)
+          .toList(growable: false);
+      return parsed.isEmpty ? null : parsed;
+    }
     if (raw is String && raw.isNotEmpty) {
       try {
         final Object? decoded = jsonDecode(raw);
@@ -269,66 +457,29 @@ class ZenonAddressUtils {
         return null;
       }
     }
-    if (raw is List<dynamic>) {
-      final List<String> parsed = raw
-          .whereType<String>()
-          .where((String a) => a.isNotEmpty)
-          .toList(growable: false);
-      return parsed.isEmpty ? null : parsed;
-    }
     return null;
-  }
-
-  static Future<void> _writePersistedAddresses(
-    String baseAddress,
-    List<String> addresses,
-  ) async {
-    if (sharedPrefsService == null ||
-        baseAddress.isEmpty ||
-        addresses.isEmpty) {
-      return;
-    }
-    await sharedPrefsService!.put(
-      walletAddressesStorageKey(baseAddress),
-      jsonEncode(addresses),
-    );
-  }
-
-  static Future<void> _persistCurrentWalletAddresses() async {
-    final List<String> addresses = kDefaultAddressList
-        .whereType<String>()
-        .where((String a) => a.isNotEmpty)
-        .toList(growable: false);
-    if (addresses.isEmpty) {
-      return;
-    }
-    await _writePersistedAddresses(addresses.first, addresses);
-  }
-
-  static bool _listsEqual(List<String> a, List<String> b) {
-    if (a.length != b.length) {
-      return false;
-    }
-    for (int i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) {
-        return false;
-      }
-    }
-    return true;
   }
 
   static void _initAddresses(Box<dynamic> addressesBox) =>
       kDefaultAddressList = List<String?>.from(addressesBox.values);
 
-  static void _initAddressLabels(Box<dynamic> box) =>
-      kAddressLabelMap = box.keys.toList().fold<Map<String, String>>(
-        <String, String>{},
-        (Map<String, String> previousValue, dynamic key) {
-          final dynamic value = box.get(key);
-          if (key is String && value is String) {
-            previousValue[key] = value;
-          }
-          return previousValue;
-        },
-      );
+  static void _initAddressLabels(Box<dynamic> box) {
+    final Set<String> activeAddresses = kDefaultAddressList
+        .whereType<String>()
+        .where((String a) => a.isNotEmpty)
+        .toSet();
+    final bool filterToActive = activeAddresses.isNotEmpty;
+    kAddressLabelMap = box.keys.toList().fold<Map<String, String>>(
+      <String, String>{},
+      (Map<String, String> previousValue, dynamic key) {
+        final Object? value = box.get(key);
+        if (key is String &&
+            value is String &&
+            (!filterToActive || activeAddresses.contains(key))) {
+          previousValue[key] = value;
+        }
+        return previousValue;
+      },
+    );
+  }
 }

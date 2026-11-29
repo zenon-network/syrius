@@ -160,6 +160,12 @@ abstract class AppLocalizations {
   /// **'Account-chain height'**
   String get accountChainHeight;
 
+  /// No description provided for @accountChainOf.
+  ///
+  /// In en, this message translates to:
+  /// **'Account chain of {label}'**
+  String accountChainOf(String label);
+
   /// No description provided for @accountChainStats.
   ///
   /// In en, this message translates to:
@@ -172,11 +178,35 @@ abstract class AppLocalizations {
   /// **'Acknowledged'**
   String get acknowledged;
 
+  /// No description provided for @actionCannotBeUndoneConfirmOnceMore.
+  ///
+  /// In en, this message translates to:
+  /// **'This action cannot be undone. Confirm once more to proceed.'**
+  String get actionCannotBeUndoneConfirmOnceMore;
+
   /// No description provided for @actionsLabel.
   ///
   /// In en, this message translates to:
   /// **'Actions'**
   String get actionsLabel;
+
+  /// No description provided for @activate.
+  ///
+  /// In en, this message translates to:
+  /// **'Activate'**
+  String get activate;
+
+  /// No description provided for @activateSpork.
+  ///
+  /// In en, this message translates to:
+  /// **'Activate spork'**
+  String get activateSpork;
+
+  /// No description provided for @activatedAtHeight.
+  ///
+  /// In en, this message translates to:
+  /// **'Activated #{height}'**
+  String activatedAtHeight(String height);
 
   /// No description provided for @active.
   ///
@@ -238,6 +268,12 @@ abstract class AppLocalizations {
   /// **'Add node'**
   String get addNode;
 
+  /// No description provided for @addressCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Address copied'**
+  String get addressCopied;
+
   /// No description provided for @addWallet.
   ///
   /// In en, this message translates to:
@@ -255,12 +291,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Address is already saved in contacts'**
   String get addressAlreadyInContacts;
-
-  /// No description provided for @addressCopied.
-  ///
-  /// In en, this message translates to:
-  /// **'Address copied'**
-  String get addressCopied;
 
   /// No description provided for @addressLabel.
   ///
@@ -334,12 +364,6 @@ abstract class AppLocalizations {
   /// **'All donated funds go directly into the Accelerator address'**
   String get allDonatedFundsGoToAccelerator;
 
-  /// No description provided for @allLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'All'**
-  String get allLabel;
-
   /// No description provided for @allWalletDataErasedPermanently.
   ///
   /// In en, this message translates to:
@@ -358,6 +382,12 @@ abstract class AppLocalizations {
   /// **'Already voted'**
   String get alreadyVoted;
 
+  /// No description provided for @alsoTheEyeOnHome.
+  ///
+  /// In en, this message translates to:
+  /// **'Also the eye on Home'**
+  String get alsoTheEyeOnHome;
+
   /// No description provided for @amount.
   ///
   /// In en, this message translates to:
@@ -369,6 +399,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Another address'**
   String get anotherAddress;
+
+  /// No description provided for @anyFileNameAcceptedAsSyriusKeyfile.
+  ///
+  /// In en, this message translates to:
+  /// **'Any file name. It is accepted if it decrypts as a Syrius keyfile.'**
+  String get anyFileNameAcceptedAsSyriusKeyfile;
 
   /// No description provided for @anyoneWithRecoveryPhraseControlsFunds.
   ///
@@ -387,6 +423,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Apps'**
   String get apps;
+
+  /// No description provided for @aprEst.
+  ///
+  /// In en, this message translates to:
+  /// **'APR est.'**
+  String get aprEst;
 
   /// No description provided for @areYouSureTranfer.
   ///
@@ -424,6 +466,12 @@ abstract class AppLocalizations {
   /// **'Authenticate to view your recovery phrase'**
   String get authenticateToViewRecoveryPhrase;
 
+  /// No description provided for @auto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto'**
+  String get auto;
+
   /// No description provided for @autoEraseLimitChanged.
   ///
   /// In en, this message translates to:
@@ -442,17 +490,17 @@ abstract class AppLocalizations {
   /// **'Auto-erase wallet'**
   String get autoEraseWallet;
 
-  /// No description provided for @autoLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Auto'**
-  String get autoLabel;
-
   /// No description provided for @autoLockWallet.
   ///
   /// In en, this message translates to:
   /// **'Auto-lock wallet'**
   String get autoLockWallet;
+
+  /// No description provided for @autoReceive.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-receive'**
+  String get autoReceive;
 
   /// No description provided for @autoReceiveOff.
   ///
@@ -484,6 +532,18 @@ abstract class AppLocalizations {
   /// **'Auto-receiver {status}'**
   String autoReceiverStatus(String status);
 
+  /// No description provided for @autoShownWhenSelectedAddressOwnsOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto: shown when the selected address owns one'**
+  String get autoShownWhenSelectedAddressOwnsOne;
+
+  /// No description provided for @automaticUpdateChecks.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic update checks'**
+  String get automaticUpdateChecks;
+
   /// No description provided for @automaticallyReceiveTransactions.
   ///
   /// In en, this message translates to:
@@ -502,35 +562,17 @@ abstract class AppLocalizations {
   /// **'Your available balance must be at least {minValue}'**
   String availableBalanceMustBeAtLeast(String minValue);
 
+  /// No description provided for @avgCaps.
+  ///
+  /// In en, this message translates to:
+  /// **'AVG'**
+  String get avgCaps;
+
   /// No description provided for @back.
   ///
   /// In en, this message translates to:
   /// **'Back'**
   String get back;
-
-  /// No description provided for @backUpNow.
-  ///
-  /// In en, this message translates to:
-  /// **'Back Up Now'**
-  String get backUpNow;
-
-  /// No description provided for @backUpRecoveryPhrase.
-  ///
-  /// In en, this message translates to:
-  /// **'Back Up Recovery Phrase'**
-  String get backUpRecoveryPhrase;
-
-  /// No description provided for @backUpRecoveryPhraseToProtectFunds.
-  ///
-  /// In en, this message translates to:
-  /// **'Back up your recovery phrase to protect your funds'**
-  String get backUpRecoveryPhraseToProtectFunds;
-
-  /// No description provided for @backUpYourWallet.
-  ///
-  /// In en, this message translates to:
-  /// **'Back Up Your Wallet'**
-  String get backUpYourWallet;
 
   /// No description provided for @backedUp.
   ///
@@ -550,11 +592,29 @@ abstract class AppLocalizations {
   /// **'Backup'**
   String get backup;
 
+  /// No description provided for @backUpNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Back Up Now'**
+  String get backUpNow;
+
   /// No description provided for @backupRecommendedTakesSixtySeconds.
   ///
   /// In en, this message translates to:
   /// **'Backup recommended · Takes 60s'**
   String get backupRecommendedTakesSixtySeconds;
+
+  /// No description provided for @backUpRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Back Up Recovery Phrase'**
+  String get backUpRecoveryPhrase;
+
+  /// No description provided for @backUpRecoveryPhraseToProtectFunds.
+  ///
+  /// In en, this message translates to:
+  /// **'Back up your recovery phrase to protect your funds'**
+  String get backUpRecoveryPhraseToProtectFunds;
 
   /// No description provided for @backupSeedEncryptedOrClearText.
   ///
@@ -567,6 +627,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Backup wallet'**
   String get backupWallet;
+
+  /// No description provided for @backUpYourWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Back Up Your Wallet'**
+  String get backUpYourWallet;
 
   /// No description provided for @balance.
   ///
@@ -585,6 +651,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Before you reveal your recovery phrase'**
   String get beforeYouRevealRecoveryPhrase;
+
+  /// No description provided for @beneficiary.
+  ///
+  /// In en, this message translates to:
+  /// **'Beneficiary'**
+  String get beneficiary;
 
   /// No description provided for @beneficiaryAddress.
   ///
@@ -622,17 +694,47 @@ abstract class AppLocalizations {
   /// **'Unlock your wallet using Face ID, Touch ID, or fingerprint'**
   String get biometricUnlockDescription;
 
+  /// No description provided for @block.
+  ///
+  /// In en, this message translates to:
+  /// **'Block'**
+  String get block;
+
+  /// No description provided for @blockAndDelegateShare.
+  ///
+  /// In en, this message translates to:
+  /// **'{block}% block · {delegate}% delegate'**
+  String blockAndDelegateShare(int block, int delegate);
+
   /// No description provided for @blockHash.
   ///
   /// In en, this message translates to:
   /// **'Block hash'**
   String get blockHash;
 
+  /// No description provided for @blockPublished.
+  ///
+  /// In en, this message translates to:
+  /// **'Block published'**
+  String get blockPublished;
+
+  /// No description provided for @blocksCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} blocks'**
+  String blocksCount(int count);
+
   /// No description provided for @budget.
   ///
   /// In en, this message translates to:
   /// **'Budget'**
   String get budget;
+
+  /// No description provided for @build.
+  ///
+  /// In en, this message translates to:
+  /// **'Build'**
+  String get build;
 
   /// No description provided for @burn.
   ///
@@ -700,17 +802,41 @@ abstract class AppLocalizations {
   /// **'Cancel and withdraw'**
   String get cancelAndWithdraw;
 
+  /// No description provided for @cancelFusesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Cancel 1 fuse} other{Cancel {count} fuses}}'**
+  String cancelFusesCount(int count);
+
   /// No description provided for @cancelPlasmaConfirmation.
   ///
   /// In en, this message translates to:
   /// **'Are you sure you want to cancel the Plasma fusion?'**
   String get cancelPlasmaConfirmation;
 
+  /// No description provided for @cancelUnlockedStakeAndWithdrawZnn.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel this unlocked stake and withdraw the ZNN back to this address?'**
+  String get cancelUnlockedStakeAndWithdrawZnn;
+
   /// No description provided for @cancelable.
   ///
   /// In en, this message translates to:
   /// **'Cancelable'**
   String get cancelable;
+
+  /// No description provided for @cancelledFusesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Cancelled 1 fuse} other{Cancelled {count} fuses}}'**
+  String cancelledFusesCount(int count);
+
+  /// No description provided for @cancelledOfTotalFusesFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled {succeeded} of {total} fuses; {failed} failed.'**
+  String cancelledOfTotalFusesFailed(int succeeded, int total, int failed);
 
   /// No description provided for @cannotJoinOwnSwap.
   ///
@@ -754,6 +880,12 @@ abstract class AppLocalizations {
   /// **'The chain identifier is used in transaction signing to prevent replay attacks'**
   String get chainIdentifierPreventsReplayAttacks;
 
+  /// No description provided for @chainNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain {id}'**
+  String chainNumber(int id);
+
   /// No description provided for @change.
   ///
   /// In en, this message translates to:
@@ -790,6 +922,12 @@ abstract class AppLocalizations {
   /// **'Successfully changed client chain identifier from {oldChainId} to {newChainId}'**
   String changedClientChainIdentifierFromTo(int oldChainId, int newChainId);
 
+  /// No description provided for @checkGithubReleasesPeriodically.
+  ///
+  /// In en, this message translates to:
+  /// **'Check GitHub releases periodically for Syrius and embedded node updates.'**
+  String get checkGithubReleasesPeriodically;
+
   /// No description provided for @checkPillarStatus.
   ///
   /// In en, this message translates to:
@@ -813,6 +951,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Check updates for the Syrius wallet'**
   String get checkUpdatesForSyriusWallet;
+
+  /// No description provided for @checked.
+  ///
+  /// In en, this message translates to:
+  /// **'Checked'**
+  String get checked;
+
+  /// No description provided for @checking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking...'**
+  String get checking;
 
   /// No description provided for @chooseHowToBackUp.
   ///
@@ -885,6 +1035,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Client chain identifier: {clientChainId}\nNode chain identifier: {nodeChainId}'**
   String clientAndNodeChainIdentifiers(int clientChainId, int nodeChainId);
+
+  /// No description provided for @clientChainDiffersFromNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Client chain {clientChainId} differs from connected node chain {nodeChainId}.'**
+  String clientChainDiffersFromNode(int clientChainId, int nodeChainId);
 
   /// No description provided for @clientChainIdentifier.
   ///
@@ -1018,6 +1174,12 @@ abstract class AppLocalizations {
   /// **'Confirm node'**
   String get confirmNode;
 
+  /// No description provided for @confirmOnLedgerAfterSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm on the Ledger after Send.'**
+  String get confirmOnLedgerAfterSend;
+
   /// No description provided for @confirmPassword.
   ///
   /// In en, this message translates to:
@@ -1029,6 +1191,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Confirm scale'**
   String get confirmScale;
+
+  /// No description provided for @confirmSeedWordsToContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm these words from your seed phrase to continue:'**
+  String get confirmSeedWordsToContinue;
 
   /// No description provided for @confirmStake.
   ///
@@ -1054,6 +1222,12 @@ abstract class AppLocalizations {
   /// **'Confirm your seed'**
   String get confirmYourSeed;
 
+  /// No description provided for @confirmedInMomentum.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirmed in momentum {height}'**
+  String confirmedInMomentum(String height);
+
   /// No description provided for @connect.
   ///
   /// In en, this message translates to:
@@ -1072,11 +1246,23 @@ abstract class AppLocalizations {
   /// **'Connect by link'**
   String get connectByLink;
 
+  /// No description provided for @connectDeviceOverUsbAndScan.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your device over USB and scan to verify address 1.'**
+  String get connectDeviceOverUsbAndScan;
+
   /// No description provided for @connected.
   ///
   /// In en, this message translates to:
   /// **'Connected'**
   String get connected;
+
+  /// No description provided for @connecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting...'**
+  String get connecting;
 
   /// No description provided for @connectingToCommunityNode.
   ///
@@ -1114,6 +1300,18 @@ abstract class AppLocalizations {
   /// **'Continue'**
   String get continueText;
 
+  /// No description provided for @copiedToClipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied to clipboard'**
+  String get copiedToClipboard;
+
+  /// No description provided for @copy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy'**
+  String get copy;
+
   /// No description provided for @copyAddress.
   ///
   /// In en, this message translates to:
@@ -1138,6 +1336,12 @@ abstract class AppLocalizations {
   /// **'Copy image'**
   String get copyImage;
 
+  /// No description provided for @copyPaymentLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy payment link'**
+  String get copyPaymentLink;
+
   /// No description provided for @copyPaymentRequest.
   ///
   /// In en, this message translates to:
@@ -1155,6 +1359,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Couldn\'t send {amount} {symbol} to {recipient}'**
   String couldNotSend(Object amount, Object recipient, Object symbol);
+
+  /// No description provided for @countOfTotal.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} of {total}'**
+  String countOfTotal(int count, int total);
 
   /// Progress counter showing how many items have been completed out of a total.
   ///
@@ -1327,7 +1537,7 @@ abstract class AppLocalizations {
   /// No description provided for @creatingYourWallet.
   ///
   /// In en, this message translates to:
-  /// **'Creating your wallet...'**
+  /// **'Creating your wallet…'**
   String get creatingYourWallet;
 
   /// No description provided for @currentAmounts.
@@ -1360,11 +1570,23 @@ abstract class AppLocalizations {
   /// **'Current Sentinel Slot fee\n{coins} {kQsrCoinSymbol}'**
   String currentSentinelSlotFee(Object coins, Object kQsrCoinSymbol);
 
+  /// No description provided for @customId.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom ID'**
+  String get customId;
+
   /// No description provided for @dark.
   ///
   /// In en, this message translates to:
   /// **'Dark'**
   String get dark;
+
+  /// No description provided for @data.
+  ///
+  /// In en, this message translates to:
+  /// **'Data'**
+  String get data;
 
   /// No description provided for @date.
   ///
@@ -1372,11 +1594,23 @@ abstract class AppLocalizations {
   /// **'Date'**
   String get date;
 
+  /// No description provided for @daysAgo.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} d ago'**
+  String daysAgo(int count);
+
   /// No description provided for @daysCount.
   ///
   /// In en, this message translates to:
   /// **'{count} days'**
   String daysCount(int count);
+
+  /// No description provided for @daysShortCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} d'**
+  String daysShortCount(int count);
 
   /// No description provided for @decimals.
   ///
@@ -1407,6 +1641,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'DELEGATE'**
   String get delegateKey;
+
+  /// No description provided for @delegateToPillar.
+  ///
+  /// In en, this message translates to:
+  /// **'Delegate to a pillar'**
+  String get delegateToPillar;
 
   /// No description provided for @delegated.
   ///
@@ -1509,6 +1749,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This option will delete the wallet cache and close the application'**
   String get deleteWalletCacheAndCloseApp;
+
+  /// No description provided for @deletesEncryptedWalletFileFromComputer.
+  ///
+  /// In en, this message translates to:
+  /// **'This deletes the encrypted wallet file from this computer. You will need the seed phrase or a Seed Vault to recover it.'**
+  String get deletesEncryptedWalletFileFromComputer;
 
   /// No description provided for @deposit.
   ///
@@ -1618,6 +1864,18 @@ abstract class AppLocalizations {
   /// **'All the deposited {kQsrCoinSymbol} will be burned in order to create the Pillar Slot'**
   String depositedCoinWillBurn(Object kQsrCoinSymbol);
 
+  /// No description provided for @depositedLowercase.
+  ///
+  /// In en, this message translates to:
+  /// **'deposited'**
+  String get depositedLowercase;
+
+  /// No description provided for @depositedText.
+  ///
+  /// In en, this message translates to:
+  /// **'Deposited'**
+  String get depositedText;
+
   /// No description provided for @description.
   ///
   /// In en, this message translates to:
@@ -1660,11 +1918,35 @@ abstract class AppLocalizations {
   /// **'Details'**
   String get details;
 
+  /// No description provided for @device.
+  ///
+  /// In en, this message translates to:
+  /// **'Device'**
+  String get device;
+
   /// No description provided for @deviceNotConnectedTryAgain.
   ///
   /// In en, this message translates to:
   /// **'Not connected, please connect the device and try again.'**
   String get deviceNotConnectedTryAgain;
+
+  /// No description provided for @disableMinting.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable minting'**
+  String get disableMinting;
+
+  /// No description provided for @disableMintingForSymbolPermanent.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabling minting for {symbol} is permanent and cannot be undone. Once disabled, minting cannot be re-enabled on-chain.'**
+  String disableMintingForSymbolPermanent(String symbol);
+
+  /// No description provided for @disableMintingPermanently.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable minting permanently?'**
+  String get disableMintingPermanently;
 
   /// No description provided for @disabled.
   ///
@@ -1672,17 +1954,35 @@ abstract class AppLocalizations {
   /// **'disabled'**
   String get disabled;
 
+  /// No description provided for @disablingMintingCannotBeUndone.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabling minting is permanent and cannot be undone.'**
+  String get disablingMintingCannotBeUndone;
+
   /// No description provided for @disassemble.
   ///
   /// In en, this message translates to:
   /// **'DISASSEMBLE'**
   String get disassemble;
 
+  /// No description provided for @disassemblePillarPermanentlyRevokes.
+  ///
+  /// In en, this message translates to:
+  /// **'Disassemble Pillar \"{name}\"? This permanently revokes the Pillar and unlocks the 15,000 ZNN collateral. Burned QSR is not returned.'**
+  String disassemblePillarPermanentlyRevokes(String name);
+
   /// No description provided for @disassemblePillarToUnlockCoin.
   ///
   /// In en, this message translates to:
   /// **'You will be able to unlock the {kZnnCoinSymbol} if you choose to disassemble the Pillar'**
   String disassemblePillarToUnlockCoin(Object kZnnCoinSymbol);
+
+  /// No description provided for @disassembleSentinelPermanentlyRevokes.
+  ///
+  /// In en, this message translates to:
+  /// **'Disassemble this Sentinel? This permanently revokes the Sentinel and unlocks its 5,000 ZNN and 50,000 QSR. This address cannot be reused to register another Sentinel.'**
+  String get disassembleSentinelPermanentlyRevokes;
 
   /// No description provided for @disassembleSentinelToUnlockCoin.
   ///
@@ -1737,6 +2037,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This card displays information about Zenon community resources'**
   String get displaysZenonCommunityResources;
+
+  /// No description provided for @docsExplorersCommunity.
+  ///
+  /// In en, this message translates to:
+  /// **'Docs, explorers, community'**
+  String get docsExplorersCommunity;
 
   /// No description provided for @documentation.
   ///
@@ -1798,6 +2104,12 @@ abstract class AppLocalizations {
   /// **'Down'**
   String get down;
 
+  /// No description provided for @downloadAndVerify.
+  ///
+  /// In en, this message translates to:
+  /// **'Download and verify'**
+  String get downloadAndVerify;
+
   /// No description provided for @dragAndDropWordsCorrectOrder.
   ///
   /// In en, this message translates to:
@@ -1834,11 +2146,23 @@ abstract class AppLocalizations {
   /// **'Duration'**
   String get duration;
 
+  /// No description provided for @dustTransferArrivedAgo.
+  ///
+  /// In en, this message translates to:
+  /// **'A dust transfer from this address arrived {when} ago.'**
+  String dustTransferArrivedAgo(String when);
+
   /// No description provided for @eachProjectComprisedOfPhases.
   ///
   /// In en, this message translates to:
   /// **'Each project can be comprised of one or more phases. Each phase needs to be voted. Phases can be updated by the owner of the project to reflect current progress of the project.'**
   String get eachProjectComprisedOfPhases;
+
+  /// No description provided for @earlier.
+  ///
+  /// In en, this message translates to:
+  /// **'Earlier'**
+  String get earlier;
 
   /// No description provided for @earn.
   ///
@@ -1851,6 +2175,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Edit'**
   String get edit;
+
+  /// No description provided for @editContact.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit contact'**
+  String get editContact;
 
   /// No description provided for @editNode.
   ///
@@ -1918,17 +2248,17 @@ abstract class AppLocalizations {
   /// **'Enable desktop notifications'**
   String get enableDesktopNotifications;
 
-  /// No description provided for @enableFaceIdOrBiometrics.
-  ///
-  /// In en, this message translates to:
-  /// **'Enable Face ID / Biometrics'**
-  String get enableFaceIdOrBiometrics;
-
   /// No description provided for @enabled.
   ///
   /// In en, this message translates to:
   /// **'enabled'**
   String get enabled;
+
+  /// No description provided for @enableFaceIdOrBiometrics.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Face ID / Biometrics'**
+  String get enableFaceIdOrBiometrics;
 
   /// No description provided for @encryptedConnection.
   ///
@@ -1936,11 +2266,29 @@ abstract class AppLocalizations {
   /// **'Encrypted connection'**
   String get encryptedConnection;
 
+  /// No description provided for @encryptedFileOfSeed.
+  ///
+  /// In en, this message translates to:
+  /// **'An encrypted file of the seed'**
+  String get encryptedFileOfSeed;
+
+  /// No description provided for @encryptingKeystoreDerivingFirstAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Encrypting your keystore and deriving your first address.'**
+  String get encryptingKeystoreDerivingFirstAddress;
+
   /// No description provided for @english.
   ///
   /// In en, this message translates to:
   /// **'English'**
   String get english;
+
+  /// No description provided for @englishOnlyLanguageAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'English is the only language currently available'**
+  String get englishOnlyLanguageAvailable;
 
   /// No description provided for @enoughForAboutSends.
   ///
@@ -1959,6 +2307,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter message'**
   String get enterMessage;
+
+  /// No description provided for @enterNomAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter NoM address'**
+  String get enterNomAddress;
 
   /// No description provided for @enterPasswordToAccessWallet.
   ///
@@ -2055,6 +2409,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Error while accessing wallet for backup'**
   String get errorAccessingWalletForBackup;
+
+  /// No description provided for @errorActivatingSpork.
+  ///
+  /// In en, this message translates to:
+  /// **'Error activating spork'**
+  String get errorActivatingSpork;
 
   /// No description provided for @errorAddingNewNode.
   ///
@@ -2236,6 +2596,12 @@ abstract class AppLocalizations {
   /// **'Error removing {name} token from favorites'**
   String errorRemovingTokenFromFavorites(Object name);
 
+  /// No description provided for @errorRemovingWalletFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Error removing wallet file'**
+  String get errorRemovingWalletFile;
+
   /// No description provided for @errorSettingAutoReceivePreference.
   ///
   /// In en, this message translates to:
@@ -2308,6 +2674,12 @@ abstract class AppLocalizations {
   /// **'Error while updating Pillar'**
   String get errorUpdatingPillar;
 
+  /// No description provided for @errorUpdatingTokenFlags.
+  ///
+  /// In en, this message translates to:
+  /// **'Error updating token flags'**
+  String get errorUpdatingTokenFlags;
+
   /// No description provided for @errorVerifyingFileHash.
   ///
   /// In en, this message translates to:
@@ -2379,6 +2751,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Error: {message}'**
   String errorWithMessage(String message);
+
+  /// No description provided for @estimate.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimate'**
+  String get estimate;
 
   /// No description provided for @exchangeRate.
   ///
@@ -2458,6 +2836,12 @@ abstract class AppLocalizations {
   /// **'Export Seed Vault'**
   String get exportSeedVault;
 
+  /// No description provided for @failedToCancelFusesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Failed to cancel 1 fuse.} other{Failed to cancel {count} fuses.}}'**
+  String failedToCancelFusesCount(int count);
+
   /// Error dialog body shown when clearing local wallet or cache data fails and offers a retry.
   ///
   /// In en, this message translates to:
@@ -2518,11 +2902,35 @@ abstract class AppLocalizations {
   /// **'File hash was successfully verified with the signed hash: {signedHash}'**
   String fileHashVerifiedWithSignedHash(String signedHash);
 
+  /// No description provided for @firstTimeSendingToAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'First time sending to this address.'**
+  String get firstTimeSendingToAddress;
+
   /// No description provided for @flags.
   ///
   /// In en, this message translates to:
   /// **'Flags'**
   String get flags;
+
+  /// No description provided for @followNodeChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow node ({chainId})'**
+  String followNodeChain(int chainId);
+
+  /// No description provided for @followsTheNode.
+  ///
+  /// In en, this message translates to:
+  /// **'{chainId} · follows the node'**
+  String followsTheNode(int chainId);
+
+  /// No description provided for @forText.
+  ///
+  /// In en, this message translates to:
+  /// **'For'**
+  String get forText;
 
   /// No description provided for @forgotPassword.
   ///
@@ -2541,6 +2949,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'From'**
   String get from;
+
+  /// No description provided for @fromAddressToAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'From {from} to {to}'**
+  String fromAddressToAddress(String from, String to);
+
+  /// No description provided for @fromFusedQsrNoWait.
+  ///
+  /// In en, this message translates to:
+  /// **'From fused QSR, no wait'**
+  String get fromFusedQsrNoWait;
 
   /// No description provided for @fuelForTheMothership.
   ///
@@ -2704,6 +3124,12 @@ abstract class AppLocalizations {
   /// **'Hide QR'**
   String get hideQr;
 
+  /// No description provided for @highCaps.
+  ///
+  /// In en, this message translates to:
+  /// **'HIGH'**
+  String get highCaps;
+
   /// No description provided for @home.
   ///
   /// In en, this message translates to:
@@ -2728,17 +3154,17 @@ abstract class AppLocalizations {
   /// **'How it works'**
   String get howItWorks;
 
+  /// No description provided for @htlcFundingLocksOnlySentAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'Funding only locks your sent amount in an HTLC. It does not enforce what the counterparty deposits — verify their HTLC before completing the swap.'**
+  String get htlcFundingLocksOnlySentAmount;
+
   /// No description provided for @huge.
   ///
   /// In en, this message translates to:
   /// **'Huge'**
   String get huge;
-
-  /// No description provided for @iHaveWrittenItDown.
-  ///
-  /// In en, this message translates to:
-  /// **'I\'ve Written It Down'**
-  String get iHaveWrittenItDown;
 
   /// No description provided for @icons.
   ///
@@ -2746,11 +3172,29 @@ abstract class AppLocalizations {
   /// **'Icons'**
   String get icons;
 
+  /// No description provided for @iconsOnlyLabelsOnHover.
+  ///
+  /// In en, this message translates to:
+  /// **'Icons only, labels on hover'**
+  String get iconsOnlyLabelsOnHover;
+
   /// No description provided for @idWithValue.
   ///
   /// In en, this message translates to:
   /// **'ID {id}'**
   String idWithValue(String id);
+
+  /// No description provided for @idle.
+  ///
+  /// In en, this message translates to:
+  /// **'Idle'**
+  String get idle;
+
+  /// No description provided for @iHaveWrittenItDown.
+  ///
+  /// In en, this message translates to:
+  /// **'I\'ve Written It Down'**
+  String get iHaveWrittenItDown;
 
   /// No description provided for @importWallet.
   ///
@@ -2770,11 +3214,47 @@ abstract class AppLocalizations {
   /// **'Importing seed'**
   String get importingSeed;
 
+  /// No description provided for @inDaysAndHours.
+  ///
+  /// In en, this message translates to:
+  /// **'in {days} d {hours} h'**
+  String inDaysAndHours(int days, int hours);
+
+  /// No description provided for @inEntriesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{in 1 entry} other{in {count} entries}}'**
+  String inEntriesCount(int count);
+
+  /// No description provided for @inHours.
+  ///
+  /// In en, this message translates to:
+  /// **'in {hours} h'**
+  String inHours(int hours);
+
+  /// No description provided for @incomingAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming {amount} {symbol}'**
+  String incomingAmount(String amount, String symbol);
+
+  /// No description provided for @incomingFundsAndZapsInTray.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming funds and zaps when the window is in the tray'**
+  String get incomingFundsAndZapsInTray;
+
   /// No description provided for @incorrectPassword.
   ///
   /// In en, this message translates to:
   /// **'Incorrect password'**
   String get incorrectPassword;
+
+  /// No description provided for @incorrectPasswordTriesLeftRemoved.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Incorrect password. 1 try left, then this wallet is removed from this computer.} other{Incorrect password. {count} tries left, then this wallet is removed from this computer.}}'**
+  String incorrectPasswordTriesLeftRemoved(int count);
 
   /// No description provided for @initializingWalletPleaseWait.
   ///
@@ -2823,6 +3303,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Inputted number has too many decimals'**
   String get inputtedNumberHasTooManyDecimals;
+
+  /// No description provided for @installFromFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Install from file'**
+  String get installFromFile;
+
+  /// No description provided for @installRestartNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Install, restart node'**
+  String get installRestartNode;
 
   /// No description provided for @integratedFullNodeEnhancedSecurity.
   ///
@@ -2938,11 +3430,29 @@ abstract class AppLocalizations {
   /// **'Join the Aliens building the future on Network of Momentum'**
   String get joinTheAliensBuildingNom;
 
+  /// No description provided for @joinsProducersWithinAFewMomentums.
+  ///
+  /// In en, this message translates to:
+  /// **'It joins the producers within a few momentums.'**
+  String get joinsProducersWithinAFewMomentums;
+
+  /// No description provided for @keepLedgerUnlockedZenonAppOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep your Ledger unlocked with the Zenon app open.'**
+  String get keepLedgerUnlockedZenonAppOpen;
+
   /// No description provided for @keptOnThisComputerUntilTheyJoin.
   ///
   /// In en, this message translates to:
   /// **'Kept on this computer until they join'**
   String get keptOnThisComputerUntilTheyJoin;
+
+  /// No description provided for @keystoreDoesNotContainRecoveryPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'This keystore file does not contain a recovery phrase.'**
+  String get keystoreDoesNotContainRecoveryPhrase;
 
   /// No description provided for @labelAlreadyExists.
   ///
@@ -2997,6 +3507,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Last attempt. The wallet will be reset if this attempt fails'**
   String get lastAttemptWalletWillReset;
+
+  /// No description provided for @lastSentAgo.
+  ///
+  /// In en, this message translates to:
+  /// **'Last sent {when} ago.'**
+  String lastSentAgo(String when);
 
   /// No description provided for @lastSevenDays.
   ///
@@ -3064,11 +3580,29 @@ abstract class AppLocalizations {
   /// **'Ledger {name}'**
   String ledgerWithName(String name);
 
+  /// No description provided for @ledgerWithZenonAppOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Ledger, with the Zenon app open'**
+  String get ledgerWithZenonAppOpen;
+
   /// No description provided for @leftUnderMaxSupply.
   ///
   /// In en, this message translates to:
   /// **'{amount} left under the max supply.'**
   String leftUnderMaxSupply(Object amount);
+
+  /// No description provided for @lettersNumbersThreeToForty.
+  ///
+  /// In en, this message translates to:
+  /// **'Letters, numbers, 3 to 40.'**
+  String get lettersNumbersThreeToForty;
+
+  /// No description provided for @lettersNumbersThreeToFortyFree.
+  ///
+  /// In en, this message translates to:
+  /// **'Letters, numbers, 3 to 40. Free.'**
+  String get lettersNumbersThreeToFortyFree;
 
   /// No description provided for @level.
   ///
@@ -3099,6 +3633,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Links'**
   String get links;
+
+  /// No description provided for @linksFollowChainNoneOffChainOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Links follow the chain. None off chain 1.'**
+  String get linksFollowChainNoneOffChainOne;
 
   /// No description provided for @listContainsAllProjects.
   ///
@@ -3142,11 +3682,23 @@ abstract class AppLocalizations {
   /// **'Lock after {minutes} minutes of inactivity'**
   String lockAfterMinutesOfInactivity(int minutes);
 
+  /// No description provided for @lockLowercase.
+  ///
+  /// In en, this message translates to:
+  /// **'lock'**
+  String get lockLowercase;
+
   /// No description provided for @locked.
   ///
   /// In en, this message translates to:
   /// **'{kQsrCoinSymbol} locked'**
   String locked(Object kQsrCoinSymbol);
+
+  /// No description provided for @lockedText.
+  ///
+  /// In en, this message translates to:
+  /// **'Locked'**
+  String get lockedText;
 
   /// No description provided for @locks.
   ///
@@ -3159,6 +3711,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Looks like {name}, but is not'**
   String looksLikeContactButIsNot(Object name);
+
+  /// No description provided for @lowCaps.
+  ///
+  /// In en, this message translates to:
+  /// **'LOW'**
+  String get lowCaps;
+
+  /// No description provided for @main.
+  ///
+  /// In en, this message translates to:
+  /// **'Main'**
+  String get main;
+
+  /// No description provided for @mainOptional.
+  ///
+  /// In en, this message translates to:
+  /// **'Main (optional)'**
+  String get mainOptional;
 
   /// No description provided for @mainWallet.
   ///
@@ -3268,6 +3838,18 @@ abstract class AppLocalizations {
   /// **'Mintable token'**
   String get mintableToken;
 
+  /// No description provided for @mintingDisabledCannotBeReEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Minting is disabled and cannot be re-enabled.'**
+  String get mintingDisabledCannotBeReEnabled;
+
+  /// No description provided for @mintingDisabledForThisToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Minting is disabled for this token.'**
+  String get mintingDisabledForThisToken;
+
   /// No description provided for @minutesAgo.
   ///
   /// In en, this message translates to:
@@ -3328,6 +3910,30 @@ abstract class AppLocalizations {
   /// **'Momentum reward'**
   String get momentumReward;
 
+  /// No description provided for @momentums.
+  ///
+  /// In en, this message translates to:
+  /// **'Momentums'**
+  String get momentums;
+
+  /// No description provided for @monthsAgo.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} mo ago'**
+  String monthsAgo(int count);
+
+  /// No description provided for @monthsAndDaysCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{months} mo {days} d'**
+  String monthsAndDaysCount(int months, int days);
+
+  /// No description provided for @monthsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 month} other{{count} months}}'**
+  String monthsCount(int count);
+
   /// No description provided for @morePlasmaRequired.
   ///
   /// In en, this message translates to:
@@ -3345,6 +3951,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'More yes than no votes'**
   String get moreYesThanNoVotes;
+
+  /// No description provided for @move.
+  ///
+  /// In en, this message translates to:
+  /// **'move'**
+  String get move;
 
   /// No description provided for @mustBeAddressFromWallet.
   ///
@@ -3376,6 +3988,18 @@ abstract class AppLocalizations {
   /// **'Name and symbol'**
   String get nameAndSymbol;
 
+  /// No description provided for @nameIsRegistered.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is registered'**
+  String nameIsRegistered(String name);
+
+  /// No description provided for @nameUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} updated'**
+  String nameUpdated(String name);
+
   /// No description provided for @necessaryBudgetToCompletePhase.
   ///
   /// In en, this message translates to:
@@ -3393,6 +4017,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Needs {quorum} votes and more yes than no.'**
   String needsQuorumAndMoreYes(Object quorum);
+
+  /// No description provided for @needsSeedOrSeedVault.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs the seed or a Seed Vault'**
+  String get needsSeedOrSeedVault;
 
   /// No description provided for @needsVoting.
   ///
@@ -3412,6 +4042,12 @@ abstract class AppLocalizations {
   /// **'Network'**
   String get network;
 
+  /// No description provided for @networkProtocolUpgradesOnChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Network protocol upgrades published on-chain.'**
+  String get networkProtocolUpgradesOnChain;
+
   /// No description provided for @neverShareOrScreenshotRecoveryPhrase.
   ///
   /// In en, this message translates to:
@@ -3429,6 +4065,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'New password'**
   String get newPassword;
+
+  /// No description provided for @newSeedOfTwelveOrTwentyFourWords.
+  ///
+  /// In en, this message translates to:
+  /// **'A new seed of 12 or 24 words'**
+  String get newSeedOfTwelveOrTwentyFourWords;
 
   /// No description provided for @newest.
   ///
@@ -3489,6 +4131,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No delegation stats available'**
   String get noDelegationStatsAvailable;
+
+  /// No description provided for @nodeUrlMustUseWss.
+  ///
+  /// In en, this message translates to:
+  /// **'Node URL must use wss://'**
+  String get nodeUrlMustUseWss;
 
   /// No description provided for @noFusedPlasmaEntries.
   ///
@@ -3574,6 +4222,18 @@ abstract class AppLocalizations {
   /// **'No swaps yet'**
   String get noSwapsYet;
 
+  /// No description provided for @notBackedUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Not Backed Up'**
+  String get notBackedUp;
+
+  /// No description provided for @notDelegated.
+  ///
+  /// In en, this message translates to:
+  /// **'Not delegated'**
+  String get notDelegated;
+
   /// No description provided for @noTokensYet.
   ///
   /// In en, this message translates to:
@@ -3634,6 +4294,18 @@ abstract class AppLocalizations {
   /// **'Node {node} already exists'**
   String nodeAlreadyExistsNamed(String node);
 
+  /// No description provided for @nodeAndChainChangedLaterInSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Node and chain can be changed later in Settings.'**
+  String get nodeAndChainChangedLaterInSettings;
+
+  /// No description provided for @nodeDataAndNotificationsLabelsStay.
+  ///
+  /// In en, this message translates to:
+  /// **'Node data and notifications. Labels, contacts, favorites, and paired apps stay.'**
+  String get nodeDataAndNotificationsLabelsStay;
+
   /// No description provided for @nodeHasDifferentChainIdentifier.
   ///
   /// In en, this message translates to:
@@ -3662,6 +4334,12 @@ abstract class AppLocalizations {
   /// **'Node Management'**
   String get nodeManagement;
 
+  /// No description provided for @nodeMomentumsBehind.
+  ///
+  /// In en, this message translates to:
+  /// **'Node is {count} momentums behind.'**
+  String nodeMomentumsBehind(int count);
+
   /// No description provided for @nodeNotSynced.
   ///
   /// In en, this message translates to:
@@ -3674,12 +4352,6 @@ abstract class AppLocalizations {
   /// **'Node selection'**
   String get nodeSelection;
 
-  /// No description provided for @nodeUrlMustUseWss.
-  ///
-  /// In en, this message translates to:
-  /// **'Node URL must use wss://'**
-  String get nodeUrlMustUseWss;
-
   /// No description provided for @nodes.
   ///
   /// In en, this message translates to:
@@ -3691,6 +4363,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Non-alphanet chain identifier'**
   String get nonAlphanetChainIdentifier;
+
+  /// No description provided for @noneCaps.
+  ///
+  /// In en, this message translates to:
+  /// **'NONE'**
+  String get noneCaps;
+
+  /// No description provided for @noneOffChainOne.
+  ///
+  /// In en, this message translates to:
+  /// **'None (off chain 1)'**
+  String get noneOffChainOne;
 
   /// No description provided for @noneYet.
   ///
@@ -3710,23 +4394,11 @@ abstract class AppLocalizations {
   /// **'Not a valid keystore file'**
   String get notAValidKeystoreFile;
 
-  /// No description provided for @notBackedUp.
-  ///
-  /// In en, this message translates to:
-  /// **'Not Backed Up'**
-  String get notBackedUp;
-
   /// No description provided for @notConnectedToNetwork.
   ///
   /// In en, this message translates to:
   /// **'Not connected to the network'**
   String get notConnectedToNetwork;
-
-  /// No description provided for @notDelegated.
-  ///
-  /// In en, this message translates to:
-  /// **'Not delegated'**
-  String get notDelegated;
 
   /// No description provided for @notEnoughMomentums.
   ///
@@ -3746,6 +4418,12 @@ abstract class AppLocalizations {
   /// **'Notifications'**
   String get notifications;
 
+  /// No description provided for @now.
+  ///
+  /// In en, this message translates to:
+  /// **'now'**
+  String get now;
+
   /// No description provided for @numberOfDecimals.
   ///
   /// In en, this message translates to:
@@ -3758,17 +4436,41 @@ abstract class AppLocalizations {
   /// **'Number required'**
   String get numberRequired;
 
+  /// No description provided for @ofAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'of {amount}'**
+  String ofAmount(String amount);
+
+  /// No description provided for @ofAmountSymbol.
+  ///
+  /// In en, this message translates to:
+  /// **'of {amount} {symbol}'**
+  String ofAmountSymbol(String amount, String symbol);
+
+  /// No description provided for @ofInactivity.
+  ///
+  /// In en, this message translates to:
+  /// **'Of inactivity'**
+  String get ofInactivity;
+
   /// No description provided for @off.
   ///
   /// In en, this message translates to:
   /// **'Off'**
   String get off;
 
-  /// No description provided for @offLabel.
+  /// No description provided for @offReceiveEachTransactionByHand.
   ///
   /// In en, this message translates to:
-  /// **'Off'**
-  String get offLabel;
+  /// **'Off: receive each transaction by hand'**
+  String get offReceiveEachTransactionByHand;
+
+  /// No description provided for @offline.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline'**
+  String get offline;
 
   /// No description provided for @ok.
   ///
@@ -3788,23 +4490,35 @@ abstract class AppLocalizations {
   /// **'The oldest swap entry will be deleted when a new swap is started.'**
   String get oldestSwapDeletedWhenFull;
 
+  /// No description provided for @on.
+  ///
+  /// In en, this message translates to:
+  /// **'On'**
+  String get on;
+
+  /// No description provided for @onByDefaultWalletDeletedAfterLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'On by default. The wallet file is deleted after the limit. Back up the seed first.'**
+  String get onByDefaultWalletDeletedAfterLimit;
+
   /// No description provided for @onClose.
   ///
   /// In en, this message translates to:
   /// **'On close'**
   String get onClose;
 
-  /// No description provided for @onLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'On'**
-  String get onLabel;
-
   /// No description provided for @onScreenQrScanner.
   ///
   /// In en, this message translates to:
   /// **'On-screen QR Scanner'**
   String get onScreenQrScanner;
+
+  /// No description provided for @oneBlockWithOptionalMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'One account block with optional UTF-8 message'**
+  String get oneBlockWithOptionalMessage;
 
   /// No description provided for @oneWalletEveryAddress.
   ///
@@ -3823,6 +4537,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Only macOS is supported at the moment'**
   String get onlyMacOsSupported;
+
+  /// No description provided for @open.
+  ///
+  /// In en, this message translates to:
+  /// **'open'**
+  String get open;
+
+  /// No description provided for @openDataFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open data folder'**
+  String get openDataFolder;
+
+  /// No description provided for @openReleasePage.
+  ///
+  /// In en, this message translates to:
+  /// **'Open release page'**
+  String get openReleasePage;
+
+  /// No description provided for @openSettingsAppsToConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Settings · Apps to connect to {uri}'**
+  String openSettingsAppsToConnect(String uri);
 
   /// No description provided for @openWallet.
   ///
@@ -3871,12 +4609,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Owner {address}'**
   String ownerWithAddress(String address);
-
-  /// No description provided for @p2pSwapAddressHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter NoM address'**
-  String get p2pSwapAddressHint;
 
   /// No description provided for @p2pSwapCounterpartyAddressDescription.
   ///
@@ -3986,6 +4718,18 @@ abstract class AppLocalizations {
   /// **'Pages'**
   String get pages;
 
+  /// No description provided for @pagesLowercase.
+  ///
+  /// In en, this message translates to:
+  /// **'pages'**
+  String get pagesLowercase;
+
+  /// No description provided for @pagesOnThisComputerMayConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Pages on this computer may ask to connect.'**
+  String get pagesOnThisComputerMayConnect;
+
   /// No description provided for @paid.
   ///
   /// In en, this message translates to:
@@ -3998,12 +4742,6 @@ abstract class AppLocalizations {
   /// **'Pair'**
   String get pair;
 
-  /// No description provided for @pairWithDapp.
-  ///
-  /// In en, this message translates to:
-  /// **'Pair with dApp'**
-  String get pairWithDapp;
-
   /// No description provided for @pairingFailed.
   ///
   /// In en, this message translates to:
@@ -4015,6 +4753,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Pairing Topic'**
   String get pairingTopic;
+
+  /// No description provided for @pairWithDapp.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair with dApp'**
+  String get pairWithDapp;
 
   /// No description provided for @password.
   ///
@@ -4033,6 +4777,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This is the password that will be required to unlock the wallet'**
   String get passwordRequiredToUnlockWallet;
+
+  /// No description provided for @passwordStillWorksLater.
+  ///
+  /// In en, this message translates to:
+  /// **'The password still works. Later.'**
+  String get passwordStillWorksLater;
 
   /// No description provided for @passwordsDoNotMatch.
   ///
@@ -4057,6 +4807,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Paste the WalletConnect link here'**
   String get pasteWalletConnectLinkHere;
+
+  /// No description provided for @pathsPlatformWalletType.
+  ///
+  /// In en, this message translates to:
+  /// **'Paths, platform, wallet type'**
+  String get pathsPlatformWalletType;
 
   /// No description provided for @peers.
   ///
@@ -4165,6 +4921,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Pick another'**
   String get pickAnother;
+
+  /// No description provided for @pickedFromWhatYourNodeReports.
+  ///
+  /// In en, this message translates to:
+  /// **'Picked from what your node reports, so the node can steer it. Two blocks, two confirmations on a hardware wallet.'**
+  String get pickedFromWhatYourNodeReports;
 
   /// No description provided for @pillar.
   ///
@@ -4322,6 +5084,12 @@ abstract class AppLocalizations {
   /// **'Pillars: {number}'**
   String pillarsWithNumber(Object number);
 
+  /// No description provided for @plannedRate.
+  ///
+  /// In en, this message translates to:
+  /// **'Planned rate'**
+  String get plannedRate;
+
   /// No description provided for @plasma.
   ///
   /// In en, this message translates to:
@@ -4370,6 +5138,12 @@ abstract class AppLocalizations {
   /// **'Please scan a valid WalletConnect QR code'**
   String get pleaseScanValidWalletConnectQr;
 
+  /// No description provided for @powWillBeGenerated.
+  ///
+  /// In en, this message translates to:
+  /// **'PoW will be generated (usually about 25 s)'**
+  String get powWillBeGenerated;
+
   /// No description provided for @preferences.
   ///
   /// In en, this message translates to:
@@ -4406,6 +5180,22 @@ abstract class AppLocalizations {
   /// **'Proceed anyway'**
   String get proceedAnyway;
 
+  /// No description provided for @producedOfExpectedMomentums.
+  ///
+  /// In en, this message translates to:
+  /// **'{produced} of {expected} · {uptime}%'**
+  String producedOfExpectedMomentums(
+    String produced,
+    String expected,
+    String uptime,
+  );
+
+  /// No description provided for @producer.
+  ///
+  /// In en, this message translates to:
+  /// **'Producer'**
+  String get producer;
+
   /// No description provided for @producerAddress.
   ///
   /// In en, this message translates to:
@@ -4417,6 +5207,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Producing'**
   String get producing;
+
+  /// No description provided for @project.
+  ///
+  /// In en, this message translates to:
+  /// **'Project'**
+  String get project;
 
   /// No description provided for @projectCreation.
   ///
@@ -4490,6 +5286,12 @@ abstract class AppLocalizations {
   /// **'Public Key'**
   String get publicKey;
 
+  /// No description provided for @qrCarriesAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'The QR carries the amount. Syrius and the extension read it.'**
+  String get qrCarriesAmount;
+
   /// No description provided for @qrCodeScanFailed.
   ///
   /// In en, this message translates to:
@@ -4538,11 +5340,23 @@ abstract class AppLocalizations {
   /// **'A random alien'**
   String get randomAlien;
 
+  /// No description provided for @rank.
+  ///
+  /// In en, this message translates to:
+  /// **'Rank'**
+  String get rank;
+
   /// No description provided for @rate.
   ///
   /// In en, this message translates to:
   /// **'Rate'**
   String get rate;
+
+  /// No description provided for @ratePlannerNotLockedInHtlc.
+  ///
+  /// In en, this message translates to:
+  /// **'Rate planner only — not locked in your HTLC deposit.'**
+  String get ratePlannerNotLockedInHtlc;
 
   /// No description provided for @reachable.
   ///
@@ -4598,11 +5412,23 @@ abstract class AppLocalizations {
   /// **'Received'**
   String get received;
 
+  /// No description provided for @receivedInLastSevenDaysFound.
+  ///
+  /// In en, this message translates to:
+  /// **'Received something in the last 7 days · {count} found'**
+  String receivedInLastSevenDaysFound(int count);
+
   /// No description provided for @receiver.
   ///
   /// In en, this message translates to:
   /// **'Receiver'**
   String get receiver;
+
+  /// No description provided for @receiving.
+  ///
+  /// In en, this message translates to:
+  /// **'Receiving'**
+  String get receiving;
 
   /// No description provided for @receivingWrongTokenOrAmount.
   ///
@@ -4658,6 +5484,12 @@ abstract class AppLocalizations {
   /// **'Reclaim transaction sent. You will receive the funds shortly.'**
   String get reclaimTransactionSentFundsShortly;
 
+  /// No description provided for @reclaimable.
+  ///
+  /// In en, this message translates to:
+  /// **'Reclaimable'**
+  String get reclaimable;
+
   /// No description provided for @reclaimableFunds.
   ///
   /// In en, this message translates to:
@@ -4712,6 +5544,12 @@ abstract class AppLocalizations {
   /// **'Refresh'**
   String get refresh;
 
+  /// No description provided for @refreshLowercase.
+  ///
+  /// In en, this message translates to:
+  /// **'refresh'**
+  String get refreshLowercase;
+
   /// No description provided for @register.
   ///
   /// In en, this message translates to:
@@ -4735,6 +5573,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Register Sentinel'**
   String get registerSentinel;
+
+  /// No description provided for @registered.
+  ///
+  /// In en, this message translates to:
+  /// **'Registered'**
+  String get registered;
 
   /// No description provided for @registeredUse.
   ///
@@ -4765,6 +5609,18 @@ abstract class AppLocalizations {
     String qsrSymbol,
   );
 
+  /// No description provided for @remove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get remove;
+
+  /// No description provided for @removeName.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name}?'**
+  String removeName(String name);
+
   /// No description provided for @removeWallet.
   ///
   /// In en, this message translates to:
@@ -4776,6 +5632,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Remove this wallet after wrong passwords'**
   String get removeWalletAfterWrongPasswords;
+
+  /// No description provided for @rename.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get rename;
+
+  /// No description provided for @renameRemoveAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename, remove, add'**
+  String get renameRemoveAdd;
+
+  /// No description provided for @renameWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename wallet'**
+  String get renameWallet;
+
+  /// No description provided for @renameWalletFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename wallet file'**
+  String get renameWalletFile;
 
   /// No description provided for @repeatNewPassword.
   ///
@@ -4837,11 +5717,35 @@ abstract class AppLocalizations {
   /// **'Reveal Recovery Phrase'**
   String get revealRecoveryPhrase;
 
+  /// No description provided for @revocable.
+  ///
+  /// In en, this message translates to:
+  /// **'Revocable'**
+  String get revocable;
+
+  /// No description provided for @revocableIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Revocable {when}'**
+  String revocableIn(String when);
+
   /// No description provided for @revocationWindowOpen.
   ///
   /// In en, this message translates to:
   /// **'Revocation window is open'**
   String get revocationWindowOpen;
+
+  /// No description provided for @revoked.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoked'**
+  String get revoked;
+
+  /// No description provided for @reward.
+  ///
+  /// In en, this message translates to:
+  /// **'Reward'**
+  String get reward;
 
   /// No description provided for @rewardAddress.
   ///
@@ -4861,6 +5765,18 @@ abstract class AppLocalizations {
   /// **'Rewards'**
   String get rewards;
 
+  /// No description provided for @running.
+  ///
+  /// In en, this message translates to:
+  /// **'Running'**
+  String get running;
+
+  /// No description provided for @sameFirstAndLastDifferentMiddle.
+  ///
+  /// In en, this message translates to:
+  /// **'Same first and last characters, different middle.'**
+  String get sameFirstAndLastDifferentMiddle;
+
   /// No description provided for @save.
   ///
   /// In en, this message translates to:
@@ -4873,6 +5789,12 @@ abstract class AppLocalizations {
   /// **'Save QR'**
   String get saveQr;
 
+  /// No description provided for @scanAddressOrWalletConnectQr.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan a Zenon address or WalletConnect QR code'**
+  String get scanAddressOrWalletConnectQr;
+
   /// No description provided for @scanDevices.
   ///
   /// In en, this message translates to:
@@ -4884,12 +5806,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Scan QR'**
   String get scanQr;
-
-  /// No description provided for @scanAddressOrWalletConnectQr.
-  ///
-  /// In en, this message translates to:
-  /// **'Scan a Zenon address or WalletConnect QR code'**
-  String get scanAddressOrWalletConnectQr;
 
   /// No description provided for @scanWalletConnectQrFromDapp.
   ///
@@ -4999,6 +5915,12 @@ abstract class AppLocalizations {
   /// **'Seed or file'**
   String get seedOrFile;
 
+  /// No description provided for @seedOrWalletFileDroppedHere.
+  ///
+  /// In en, this message translates to:
+  /// **'A seed, or a wallet file dropped here'**
+  String get seedOrWalletFileDroppedHere;
+
   /// No description provided for @seedPhrase.
   ///
   /// In en, this message translates to:
@@ -5077,23 +5999,29 @@ abstract class AppLocalizations {
   /// **'Select to connect the device'**
   String get selectToConnectDevice;
 
-  /// No description provided for @selectWallet.
-  ///
-  /// In en, this message translates to:
-  /// **'Select wallet'**
-  String get selectWallet;
-
   /// No description provided for @selected.
   ///
   /// In en, this message translates to:
   /// **'selected'**
   String get selected;
 
+  /// No description provided for @selectWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Select wallet'**
+  String get selectWallet;
+
   /// No description provided for @send.
   ///
   /// In en, this message translates to:
   /// **'Send'**
   String get send;
+
+  /// No description provided for @sendTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Send to'**
+  String get sendTo;
 
   /// No description provided for @sendToTypedAddressAnyway.
   ///
@@ -5107,6 +6035,12 @@ abstract class AppLocalizations {
   /// **'send transaction'**
   String get sendTransaction;
 
+  /// No description provided for @sendWaitsUntilCaughtUp.
+  ///
+  /// In en, this message translates to:
+  /// **'A send waits until it catches up.'**
+  String get sendWaitsUntilCaughtUp;
+
   /// No description provided for @sender.
   ///
   /// In en, this message translates to:
@@ -5118,6 +6052,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The address from which the transaction will be sent'**
   String get senderAddressDescription;
+
+  /// No description provided for @sendingAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending {amount} {symbol}'**
+  String sendingAmount(String amount, String symbol);
 
   /// No description provided for @sendingTransaction.
   ///
@@ -5232,6 +6172,12 @@ abstract class AppLocalizations {
   /// **'Session Topic'**
   String get sessionTopic;
 
+  /// No description provided for @sessionsAndPairingsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{sessions, plural, =1{1 session} other{{sessions} sessions}} · {pairings, plural, =1{1 pairing} other{{pairings} pairings}}'**
+  String sessionsAndPairingsCount(int sessions, int pairings);
+
   /// No description provided for @setBudgetForProject.
   ///
   /// In en, this message translates to:
@@ -5249,6 +6195,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This card allows one to set the ZNN Node used to connect to. By default the wallet is connected to the Embedded Node. If you are running a local ZNN Node, please use the localhost option'**
   String get setZnnNodeToConnect;
+
+  /// No description provided for @settingUpHardwareWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Setting up hardware wallet…'**
+  String get settingUpHardwareWallet;
 
   /// No description provided for @settings.
   ///
@@ -5273,6 +6225,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Share QR'**
   String get shareQr;
+
+  /// No description provided for @shares.
+  ///
+  /// In en, this message translates to:
+  /// **'Shares'**
+  String get shares;
+
+  /// No description provided for @sharing.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing'**
+  String get sharing;
 
   /// No description provided for @show.
   ///
@@ -5303,6 +6267,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Showcase the progress of your project (e.g. Git PR/commit)'**
   String get showcaseProgressOfProject;
+
+  /// No description provided for @shownInClearAnyoneCanAccessFunds.
+  ///
+  /// In en, this message translates to:
+  /// **'Shown on screen, in clear. Anyone with these words can access your funds.'**
+  String get shownInClearAnyoneCanAccessFunds;
+
+  /// No description provided for @shownOnScreenInClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Shown on screen, in clear'**
+  String get shownOnScreenInClear;
 
   /// No description provided for @sign.
   ///
@@ -5339,6 +6315,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Signed hash'**
   String get signedHash;
+
+  /// No description provided for @site.
+  ///
+  /// In en, this message translates to:
+  /// **'Site'**
+  String get site;
 
   /// No description provided for @slotFee.
   ///
@@ -5406,6 +6388,12 @@ abstract class AppLocalizations {
   /// **'Sporks'**
   String get sporks;
 
+  /// No description provided for @sporksMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Sporks mode'**
+  String get sporksMode;
+
   /// No description provided for @stake.
   ///
   /// In en, this message translates to:
@@ -5424,6 +6412,12 @@ abstract class AppLocalizations {
   /// **'Stake Collect'**
   String get stakeCollectTitle;
 
+  /// No description provided for @staked.
+  ///
+  /// In en, this message translates to:
+  /// **'Staked'**
+  String get staked;
+
   /// Confirmation prompt shown before locking ZNN in a staking entry.
   ///
   /// In en, this message translates to:
@@ -5434,12 +6428,6 @@ abstract class AppLocalizations {
     int months,
     String unlockDate,
   );
-
-  /// No description provided for @staked.
-  ///
-  /// In en, this message translates to:
-  /// **'Staked'**
-  String get staked;
 
   /// No description provided for @stakes.
   ///
@@ -5542,6 +6530,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Status'**
   String get status;
+
+  /// No description provided for @stopDelegatingToPillar.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop delegating this address to \"{name}\"? Your ZNN remains unlocked and you can delegate again anytime.'**
+  String stopDelegatingToPillar(String name);
 
   /// No description provided for @storeSeedVaultOfflineLocations.
   ///
@@ -5737,6 +6731,18 @@ abstract class AppLocalizations {
   /// **'Swaps'**
   String get swaps;
 
+  /// No description provided for @switchOrLockToRenameActiveWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch wallet or lock to rename active wallet'**
+  String get switchOrLockToRenameActiveWallet;
+
+  /// No description provided for @switchPillar.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch pillar'**
+  String get switchPillar;
+
   /// No description provided for @switchWallet.
   ///
   /// In en, this message translates to:
@@ -5790,6 +6796,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Syrius git origin url'**
   String get syriusGitOriginUrl;
+
+  /// No description provided for @syriusVersionIsOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Syrius {version} is out'**
+  String syriusVersionIsOut(String version);
 
   /// No description provided for @syriusWalletPath.
   ///
@@ -5881,6 +6893,18 @@ abstract class AppLocalizations {
   /// **'Theme mode successfully changed to {mode}'**
   String themeModeChangedDetails(String mode);
 
+  /// No description provided for @theyJoinWithinOrDepositComesBack.
+  ///
+  /// In en, this message translates to:
+  /// **'They join within {window}, or your deposit comes back.'**
+  String theyJoinWithinOrDepositComesBack(String window);
+
+  /// No description provided for @theyJoinWithinWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'They join within {window}'**
+  String theyJoinWithinWindow(String window);
+
   /// No description provided for @thisAddress.
   ///
   /// In en, this message translates to:
@@ -5898,6 +6922,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This is your {wordCount} words seed'**
   String thisIsYourWordsSeed(int wordCount);
+
+  /// No description provided for @thisText.
+  ///
+  /// In en, this message translates to:
+  /// **'this'**
+  String get thisText;
 
   /// No description provided for @time.
   ///
@@ -5923,11 +6953,23 @@ abstract class AppLocalizations {
   /// **'To collect'**
   String get toCollect;
 
+  /// Error shown when a payment request references a token standard that is not held or recognized by the active account.
+  ///
+  /// In en, this message translates to:
+  /// **'Token {tokenStandard} is not available in this account'**
+  String tokenNotAvailableInAccount(String tokenStandard);
+
   /// No description provided for @toReceive.
   ///
   /// In en, this message translates to:
   /// **'To receive'**
   String get toReceive;
+
+  /// No description provided for @toRecipient.
+  ///
+  /// In en, this message translates to:
+  /// **'to {recipient}'**
+  String toRecipient(String recipient);
 
   /// No description provided for @toReclaim.
   ///
@@ -5970,6 +7012,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'When enabled, any holder can burn tokens from their own balance. When disabled, only the token owner can burn.'**
   String get tokenBurnTooltip;
+
+  /// No description provided for @tokenCreated.
+  ///
+  /// In en, this message translates to:
+  /// **'Token created'**
+  String get tokenCreated;
 
   /// No description provided for @tokenCreation.
   ///
@@ -6060,12 +7108,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Token name must be at most {maxLength} characters'**
   String tokenNameMaxLength(int maxLength);
-
-  /// Error shown when a payment request references a token standard that is not held or recognized by the active account.
-  ///
-  /// In en, this message translates to:
-  /// **'Token {tokenStandard} is not available in this account'**
-  String tokenNotAvailableInAccount(String tokenStandard);
 
   /// No description provided for @tokenNotInFavorites.
   ///
@@ -6287,6 +7329,12 @@ abstract class AppLocalizations {
   /// **'12 or 24 words'**
   String get twelveOrTwentyFourWords;
 
+  /// No description provided for @twoBlocksOnePerCoin.
+  ///
+  /// In en, this message translates to:
+  /// **'Two blocks, one per coin'**
+  String get twoBlocksOnePerCoin;
+
   /// No description provided for @type.
   ///
   /// In en, this message translates to:
@@ -6298,6 +7346,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Type your seed, or drop a wallet file'**
   String get typeSeedOrDropWalletFile;
+
+  /// No description provided for @typeSporkNameToConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Type \"{name}\" to confirm activating this spork from the selected address.'**
+  String typeSporkNameToConfirm(String name);
+
+  /// No description provided for @typed.
+  ///
+  /// In en, this message translates to:
+  /// **'Typed'**
+  String get typed;
 
   /// No description provided for @unableToAddDepositAddressToWallet.
   ///
@@ -6316,6 +7376,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unable to verify the deposit creation time.'**
   String get unableToVerifyDepositCreationTime;
+
+  /// No description provided for @unableToVerifySeedPhrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to verify seed phrase.'**
+  String get unableToVerifySeedPhrase;
 
   /// No description provided for @unavailable.
   ///
@@ -6347,6 +7413,12 @@ abstract class AppLocalizations {
   /// **'Unencrypted connection'**
   String get unencryptedConnection;
 
+  /// No description provided for @unknownAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown address'**
+  String get unknownAddress;
+
   /// No description provided for @unlock.
   ///
   /// In en, this message translates to:
@@ -6365,17 +7437,23 @@ abstract class AppLocalizations {
   /// **'Unlock with biometrics'**
   String get unlockWithBiometrics;
 
+  /// No description provided for @unlockWithTouchId.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock with Touch ID'**
+  String get unlockWithTouchId;
+
+  /// No description provided for @unlockWithWindowsHello.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock with Windows Hello'**
+  String get unlockWithWindowsHello;
+
   /// No description provided for @unlockYourSeedVault.
   ///
   /// In en, this message translates to:
   /// **'Unlock your Seed Vault'**
   String get unlockYourSeedVault;
-
-  /// No description provided for @unlockYourSyriusWallet.
-  ///
-  /// In en, this message translates to:
-  /// **'Unlock your Syrius wallet'**
-  String get unlockYourSyriusWallet;
 
   /// No description provided for @unlocked.
   ///
@@ -6388,6 +7466,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unlocks'**
   String get unlocks;
+
+  /// No description provided for @unlockYourSyriusWallet.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock your Syrius wallet'**
+  String get unlockYourSyriusWallet;
 
   /// No description provided for @unsuccessful.
   ///
@@ -6431,6 +7515,12 @@ abstract class AppLocalizations {
   /// **'Update Pillar settings'**
   String get updatePillarSettings;
 
+  /// No description provided for @updatedAddressesAndSharesNextMomentum.
+  ///
+  /// In en, this message translates to:
+  /// **'Your updated addresses and reward shares take effect on the next momentum.'**
+  String get updatedAddressesAndSharesNextMomentum;
+
   /// No description provided for @updatingPhaseResetsVotes.
   ///
   /// In en, this message translates to:
@@ -6461,6 +7551,18 @@ abstract class AppLocalizations {
   /// **'MM/dd/yyyy'**
   String get usDateFormat;
 
+  /// No description provided for @useBundledNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Use bundled node'**
+  String get useBundledNode;
+
+  /// No description provided for @useName.
+  ///
+  /// In en, this message translates to:
+  /// **'Use {name}'**
+  String useName(String name);
+
   /// No description provided for @useStrongPasswordRequirements.
   ///
   /// In en, this message translates to:
@@ -6473,6 +7575,12 @@ abstract class AppLocalizations {
   /// **'Use a 24-word recovery phrase'**
   String get useTwentyFourWordRecoveryPhrase;
 
+  /// No description provided for @useZnnControllerDeploySentinel.
+  ///
+  /// In en, this message translates to:
+  /// **'Use znn-controller to deploy your Sentinel node and check its status.'**
+  String get useZnnControllerDeploySentinel;
+
   /// No description provided for @userCanceledQrScanning.
   ///
   /// In en, this message translates to:
@@ -6484,6 +7592,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'User QR scan canceled'**
   String get userQrScanCanceled;
+
+  /// No description provided for @usuallyAboutSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'usually about {seconds} s'**
+  String usuallyAboutSeconds(int seconds);
 
   /// No description provided for @utility.
   ///
@@ -6562,6 +7676,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Verify a signature'**
   String get verifySignature;
+
+  /// No description provided for @versionIsOut.
+  ///
+  /// In en, this message translates to:
+  /// **'{version} is out'**
+  String versionIsOut(String version);
+
+  /// No description provided for @via.
+  ///
+  /// In en, this message translates to:
+  /// **'Via'**
+  String get via;
 
   /// No description provided for @viewMyTokens.
   ///
@@ -6647,6 +7773,18 @@ abstract class AppLocalizations {
   /// **'Voting closes in {duration}'**
   String votingClosesIn(String duration);
 
+  /// No description provided for @votingClosesInDaysHours.
+  ///
+  /// In en, this message translates to:
+  /// **'Voting closes in {days} d {hours} h.'**
+  String votingClosesInDaysHours(int days, int hours);
+
+  /// No description provided for @votingClosesInHoursMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'Voting closes in {hours} h {minutes} m.'**
+  String votingClosesInHoursMinutes(int hours, int minutes);
+
   /// No description provided for @votingLabel.
   ///
   /// In en, this message translates to:
@@ -6701,6 +7839,12 @@ abstract class AppLocalizations {
   /// **'Waiting for data fetching'**
   String get waitingForDataFetching;
 
+  /// No description provided for @waitingForMomentum.
+  ///
+  /// In en, this message translates to:
+  /// **'waiting for a momentum'**
+  String get waitingForMomentum;
+
   /// No description provided for @waitingForNode.
   ///
   /// In en, this message translates to:
@@ -6712,6 +7856,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Wallet'**
   String get wallet;
+
+  /// No description provided for @walletAlreadyOnThisComputer.
+  ///
+  /// In en, this message translates to:
+  /// **'This wallet is already on this computer ({walletName}).'**
+  String walletAlreadyOnThisComputer(String walletName);
 
   /// No description provided for @walletAppearanceAndThemeSettings.
   ///
@@ -6736,6 +7886,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'WalletConnect Link'**
   String get walletConnectLink;
+
+  /// No description provided for @walletConnectLinkDetected.
+  ///
+  /// In en, this message translates to:
+  /// **'WalletConnect link detected'**
+  String get walletConnectLinkDetected;
 
   /// No description provided for @walletConnectPairingDescription.
   ///
@@ -6779,6 +7935,30 @@ abstract class AppLocalizations {
   /// **'Wallet file is too large to be a valid keystore file'**
   String get walletFileTooLarge;
 
+  /// No description provided for @walletName.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet name'**
+  String get walletName;
+
+  /// No description provided for @walletNameAlreadyExists.
+  ///
+  /// In en, this message translates to:
+  /// **'A wallet with that name already exists'**
+  String get walletNameAlreadyExists;
+
+  /// No description provided for @walletNameCannotBeEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet name cannot be empty'**
+  String get walletNameCannotBeEmpty;
+
+  /// No description provided for @walletNameInvalidCharacters.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet name contains invalid characters'**
+  String get walletNameInvalidCharacters;
+
   /// No description provided for @walletNotAutoLocked.
   ///
   /// In en, this message translates to:
@@ -6815,12 +7995,6 @@ abstract class AppLocalizations {
   /// **'Wallet reset failed'**
   String get walletResetFailed;
 
-  /// No description provided for @walletSuccessfullyCreated.
-  ///
-  /// In en, this message translates to:
-  /// **'The wallet has been successfully created'**
-  String get walletSuccessfullyCreated;
-
   /// No description provided for @wallets.
   ///
   /// In en, this message translates to:
@@ -6833,11 +8007,23 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 wallet} other{{count} wallets}}'**
   String walletsCount(int count);
 
+  /// No description provided for @walletSuccessfullyCreated.
+  ///
+  /// In en, this message translates to:
+  /// **'The wallet has been successfully created'**
+  String get walletSuccessfullyCreated;
+
   /// No description provided for @walletsOnThisComputer.
   ///
   /// In en, this message translates to:
   /// **'Wallets on this computer'**
   String get walletsOnThisComputer;
+
+  /// No description provided for @webApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Web app'**
+  String get webApp;
 
   /// No description provided for @webApps.
   ///
@@ -6875,6 +8061,12 @@ abstract class AppLocalizations {
   /// **'What changed'**
   String get whatChanged;
 
+  /// No description provided for @whereTheTokenIsDescribed.
+  ///
+  /// In en, this message translates to:
+  /// **'Where the token is described.'**
+  String get whereTheTokenIsDescribed;
+
   /// No description provided for @willSecurelyStoreSeedVault.
   ///
   /// In en, this message translates to:
@@ -6887,11 +8079,29 @@ abstract class AppLocalizations {
   /// **'Withdraw'**
   String get withdraw;
 
+  /// No description provided for @withdrawQsr.
+  ///
+  /// In en, this message translates to:
+  /// **'Withdraw QSR'**
+  String get withdrawQsr;
+
+  /// No description provided for @wordDoesNotMatchTryAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'That word does not match. Try again.'**
+  String get wordDoesNotMatchTryAgain;
+
   /// Displays the 1-based position of a recovery phrase word.
   ///
   /// In en, this message translates to:
   /// **'Word {index}'**
   String wordNumber(int index);
+
+  /// No description provided for @wordsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} words'**
+  String wordsCount(int count);
 
   /// No description provided for @writeDownAndExportSeedSafely.
   ///
@@ -6928,6 +8138,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'I have written down my seed'**
   String get writtenDownMySeed;
+
+  /// No description provided for @yearsAgo.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} y ago'**
+  String yearsAgo(int count);
 
   /// No description provided for @yes.
   ///
@@ -6976,6 +8192,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'You are sending'**
   String get youAreSending;
+
+  /// No description provided for @youGotZappedHaveAGreatDay.
+  ///
+  /// In en, this message translates to:
+  /// **'You got zapped. Have a great day, alien.'**
+  String get youGotZappedHaveAGreatDay;
 
   /// No description provided for @youHaveDeposited.
   ///
@@ -7252,6 +8474,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'ZNN Amount'**
   String get znnAmount;
+
+  /// No description provided for @znnAndQsrAtCoingeckoPrice.
+  ///
+  /// In en, this message translates to:
+  /// **'ZNN and QSR at CoinGecko\'s price, asked once a minute while a value is on screen. Mainnet\'s price on every chain.'**
+  String get znnAndQsrAtCoingeckoPrice;
 
   /// No description provided for @znnController.
   ///

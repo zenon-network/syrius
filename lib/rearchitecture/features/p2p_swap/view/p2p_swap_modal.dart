@@ -15,10 +15,7 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// Displays the current status and details of a peer-to-peer swap.
 class P2pSwapModal extends StatelessWidget {
   /// Creates a modal for the swap identified by [_swapId].
-  const P2pSwapModal({
-    required this._swapId,
-    super.key,
-  });
+  const P2pSwapModal({required this._swapId, super.key});
 
   final String _swapId;
 
@@ -50,26 +47,35 @@ class _View extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return BlocListener<CompleteSwapBloc, CompleteSwapState>(
-      listener: _onCompleteSwapStateChanged,
-      child: BlocBuilder<P2pSwapBloc, P2pSwapBlocState>(
-        builder: (BuildContext context, P2pSwapBlocState state) {
-          return switch (state) {
-            P2pSwapPopulated(:final HtlcSwap swap) => BaseModal(
-              title: swap.state.statusText(context),
-              child: _buildContent(swap),
-            ),
-            P2pSwapFailure(:final SyriusException exception) => BaseModal(
-              title: context.l10n.error,
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: SyriusErrorWidget(exception),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 500),
+      child: BlocListener<CompleteSwapBloc, CompleteSwapState>(
+        listener: _onCompleteSwapStateChanged,
+        child: BlocBuilder<P2pSwapBloc, P2pSwapBlocState>(
+          builder: (BuildContext context, P2pSwapBlocState state) {
+            return switch (state) {
+              P2pSwapPopulated(:final HtlcSwap swap) => SyriusModalShell(
+                title: swap.state.statusText(context),
+                child: _buildContent(swap),
               ),
-            ),
-            P2pSwapInitial() => const SyriusLoadingWidget(),
-            P2pSwapLoading() => const SyriusLoadingWidget(),
-          };
-        },
+              P2pSwapFailure(:final SyriusException exception) =>
+                SyriusModalShell(
+                  title: context.l10n.error,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: SyriusErrorWidget(exception),
+                  ),
+                ),
+              P2pSwapInitial() || P2pSwapLoading() => SyriusModalShell(
+                title: context.l10n.swap,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 32),
+                  child: SyriusLoadingWidget(),
+                ),
+              ),
+            };
+          },
+        ),
       ),
     );
   }
@@ -90,9 +96,7 @@ class _View extends StatelessWidget {
     CompleteSwapState state,
   ) {
     if (state case CompleteSwapDone(:final AccountBlockTemplate block)) {
-      context.read<P2pSwapBloc>().add(
-        const P2pSwapRequested(),
-      );
+      context.read<P2pSwapBloc>().add(const P2pSwapRequested());
       unawaited(
         NotificationUtils.showForegroundNotification(
           context,
@@ -124,17 +128,18 @@ class _Pending extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final double height = context.customDialogMaxHeight / 4;
-
-    return SizedBox(
-      height: height,
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 28),
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Text(
             context.l10n.startingSwapPleaseWait,
-            style: context.textTheme.titleMedium,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14, color: tokens.textPrimary),
           ),
+          const SizedBox(height: 20),
           const SyriusLoadingWidget(),
         ],
       ),

@@ -1,5 +1,26 @@
 part of 'settings_tab_child.dart';
 
+/// Optional filesystem identity override used by tests to simulate a
+/// case-sensitive filesystem when verifying case-only wallet rename collisions.
+@visibleForTesting
+bool Function(String pathA, String pathB)? debugWalletRenameIdenticalCheck;
+
+String _formatRelativeAge(BuildContext context, int timestampMs) {
+  final Duration diff = DateTime.now().difference(
+    DateTime.fromMillisecondsSinceEpoch(timestampMs),
+  );
+  if (diff.isNegative || diff.inMinutes < 1) {
+    return context.l10n.minutesCount(1);
+  }
+  if (diff.inMinutes < 60) {
+    return context.l10n.minutesCount(diff.inMinutes);
+  }
+  if (diff.inHours < 24) {
+    return context.l10n.hoursCount(diff.inHours);
+  }
+  return context.l10n.daysShortCount(diff.inDays);
+}
+
 /// Shared collapsible card section used across Settings panes.
 class _SettingsCollapsibleCard extends StatefulWidget {
   const _SettingsCollapsibleCard({
@@ -7,12 +28,18 @@ class _SettingsCollapsibleCard extends StatefulWidget {
     required this.child,
     this.count,
     this.trailingSummary,
+    this.trailingSummaryColor,
+    this.expanded,
+    this.onToggle,
   });
 
   final String title;
   final int? count;
   final String? trailingSummary;
+  final Color? trailingSummaryColor;
   final Widget child;
+  final bool? expanded;
+  final VoidCallback? onToggle;
 
   @override
   State<_SettingsCollapsibleCard> createState() =>
@@ -20,51 +47,87 @@ class _SettingsCollapsibleCard extends StatefulWidget {
 }
 
 class _SettingsCollapsibleCardState extends State<_SettingsCollapsibleCard> {
-  bool _expanded = false;
+  bool _internalExpanded = false;
+
+  bool get _isExpanded => widget.expanded ?? _internalExpanded;
+
+  void _handleToggle() {
+    if (widget.onToggle != null) {
+      widget.onToggle!();
+    } else {
+      setState(() => _internalExpanded = !_internalExpanded);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool expanded = _isExpanded;
     return SyriusCard(
       padding: EdgeInsets.zero,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           InkWell(
-            onTap: () => setState(() => _expanded = !_expanded),
-            borderRadius: BorderRadius.circular(12),
+            onTap: _handleToggle,
+            borderRadius: BorderRadius.circular(8),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
               child: Row(
                 children: <Widget>[
-                  Text(
-                    widget.title,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: tokens.textPrimary,
+                  Flexible(
+                    flex: 3,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            widget.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (widget.count != null) ...<Widget>[
+                          const SizedBox(width: 8),
+                          Text(
+                            '${widget.count}',
+                            style: tokens.monoStyle(
+                              fontSize: 12.5,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  if (widget.count != null) ...<Widget>[
-                    const SizedBox(width: 8),
-                    Text(
-                      '${widget.count}',
-                      style: tokens.monoStyle(
-                        fontSize: 12.5,
-                        color: tokens.textMuted,
+                  if (widget.trailingSummary != null) ...<Widget>[
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          widget.trailingSummary!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color:
+                                widget.trailingSummaryColor ?? tokens.textMuted,
+                          ),
+                        ),
                       ),
                     ),
-                  ],
-                  const Spacer(),
-                  if (widget.trailingSummary != null) ...<Widget>[
-                    Text(
-                      widget.trailingSummary!,
-                      style: TextStyle(fontSize: 12.5, color: tokens.textMuted),
-                    ),
                     const SizedBox(width: 8),
-                  ],
+                  ] else
+                    const Spacer(),
                   Icon(
-                    _expanded
+                    expanded
                         ? Icons.keyboard_arrow_down
                         : Icons.chevron_right_rounded,
                     size: 16,
@@ -75,7 +138,7 @@ class _SettingsCollapsibleCardState extends State<_SettingsCollapsibleCard> {
             ),
           ),
           Visibility(
-            visible: _expanded,
+            visible: expanded,
             maintainState: true,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -106,7 +169,7 @@ class _SettingsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       child: Row(
         children: <Widget>[
           Expanded(
@@ -125,7 +188,11 @@ class _SettingsRow extends StatelessWidget {
                   const SizedBox(height: 3),
                   Text(
                     subtitle!,
-                    style: TextStyle(fontSize: 12, color: tokens.textMuted),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: tokens.textMuted,
+                      height: 1.35,
+                    ),
                   ),
                 ],
               ],
@@ -190,10 +257,53 @@ class _AddressesSettingsPane extends StatelessWidget {
     context.read<DelegationStatsBloc>().add(FetchRequestData(address: parsed));
   }
 
+  void _onLabelError(BuildContext context, SettingsAddressesState state) {
+    final SettingsAddressLabelError? error = state.labelError;
+    if (error == null) {
+      return;
+    }
+    final String failedLabel = state.failedLabel ?? '';
+    switch (error) {
+      case SettingsAddressLabelError.empty:
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            context.l10n.labelCannotBeEmpty,
+            context.l10n.errorChangingAddressLabel,
+          ),
+        );
+      case SettingsAddressLabelError.tooLong:
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            context.l10n.labelExceedsMaxLength(
+              failedLabel,
+              failedLabel.length,
+              kAddressLabelMaxLength,
+            ),
+            context.l10n.labelHasTooManyCharacters(kAddressLabelMaxLength),
+          ),
+        );
+      case SettingsAddressLabelError.alreadyExists:
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            context.l10n.labelAlreadyExistsInDatabase(failedLabel),
+            context.l10n.labelAlreadyExists,
+          ),
+        );
+      case SettingsAddressLabelError.unexpected:
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            state.labelErrorCause ?? Exception('Failed to update label'),
+            context.l10n.errorChangingAddressLabel,
+          ),
+        );
+    }
+  }
+
   Future<void> _showEditLabelDialog(
     BuildContext context, {
     required String address,
     required String currentLabel,
+    required Map<String, String> existingLabels,
   }) async {
     final SettingsAddressesBloc bloc = context.read<SettingsAddressesBloc>();
     await showSyriusBlurredDialog<void>(
@@ -202,6 +312,7 @@ class _AddressesSettingsPane extends StatelessWidget {
       builder: (_) => _EditAddressLabelDialog(
         address: address,
         currentLabel: currentLabel,
+        existingLabels: existingLabels,
         bloc: bloc,
       ),
     );
@@ -230,6 +341,7 @@ class _AddressesSettingsPane extends StatelessWidget {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final AppUiPreferencesNotifier uiPrefs = context
         .watch<AppUiPreferencesNotifier>();
+    context.watch<SelectedAddressNotifier>();
     final Map<String, String> contacts = uiPrefs.contacts;
 
     return MultiBlocListener(
@@ -240,6 +352,13 @@ class _AddressesSettingsPane extends StatelessWidget {
                   prev.defaultAddressChangeNonce !=
                   curr.defaultAddressChangeNonce,
           listener: _onDefaultAddressChanged,
+        ),
+        BlocListener<SettingsAddressesBloc, SettingsAddressesState>(
+          listenWhen:
+              (SettingsAddressesState prev, SettingsAddressesState curr) =>
+                  prev.labelUpdateNonce != curr.labelUpdateNonce &&
+                  curr.labelError != null,
+          listener: _onLabelError,
         ),
         BlocListener<SettingsAddressesBloc, SettingsAddressesState>(
           listenWhen:
@@ -256,296 +375,461 @@ class _AddressesSettingsPane extends StatelessWidget {
           },
         ),
       ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          BlocBuilder<SettingsAddressesBloc, SettingsAddressesState>(
-            builder: (BuildContext context, SettingsAddressesState state) {
-              return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
-                builder: (_, MultipleBalanceState balState) {
-                  final Map<String, AccountInfo> balances =
-                      balState.data ?? const <String, AccountInfo>{};
-                  return SyriusCard(
-                    padding: EdgeInsets.zero,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
-                          child: Row(
-                            children: <Widget>[
-                              Text(
-                                context.l10n.yourAddresses,
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: tokens.textPrimary,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                '${state.addresses.length}',
-                                style: tokens.monoStyle(
-                                  fontSize: 12.5,
-                                  color: tokens.textMuted,
-                                ),
-                              ),
-                              const Spacer(),
-                              SyriusPillButton(
-                                label: context.l10n.addAddress,
-                                icon: Icons.add,
-                                compact: true,
-                                onPressed: () {
-                                  context.read<SettingsAddressesBloc>().add(
-                                    const SettingsAddressesGenerateRequested(
-                                      count: 1,
-                                    ),
-                                  );
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                        Divider(height: 1, color: tokens.border),
-                        if (state.status == SettingsAddressesStatus.loading)
-                          const Padding(
-                            padding: EdgeInsets.all(24),
-                            child: SyriusLoadingWidget(),
-                          )
-                        else
-                          ListView.separated(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            itemCount: state.addresses.length,
-                            separatorBuilder: (_, _) =>
-                                Divider(height: 1, color: tokens.border),
-                            itemBuilder: (BuildContext context, int index) {
-                              final String addr = state.addresses[index];
-                              final bool selected =
-                                  addr == state.selectedAddress;
-                              final String label =
-                                  state.addressLabels[addr] ??
-                                  context.l10n.addressNumber(index + 1);
-                              final AccountInfo? info = balances[addr];
-                              final String znnVal = uiPrefs.hideBalances
-                                  ? '••••'
-                                  : (info?.getBalance(kZnnCoin.tokenStandard) ??
-                                            BigInt.zero)
-                                        .addDecimals(coinDecimals);
-                              final String qsrVal = uiPrefs.hideBalances
-                                  ? '••••'
-                                  : (info?.getBalance(kQsrCoin.tokenStandard) ??
-                                            BigInt.zero)
-                                        .addDecimals(coinDecimals);
+      child: BlocBuilder<SettingsAddressesBloc, SettingsAddressesState>(
+        builder: (BuildContext context, SettingsAddressesState state) {
+          final String? activeAddr = kSelectedAddress ?? state.selectedAddress;
+          final int selectedIndex = activeAddr == null
+              ? 0
+              : state.addresses.indexOf(activeAddr);
+          final String selectedLabel =
+              state.addressLabels[activeAddr] ??
+              context.l10n.addressNumber(
+                selectedIndex >= 0 ? selectedIndex + 1 : 1,
+              );
 
-                              return InkWell(
-                                onTap: () {
-                                  context.read<SettingsAddressesBloc>().add(
-                                    SettingsAddressesDefaultChanged(
-                                      address: addr,
-                                    ),
-                                  );
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 18,
-                                    vertical: 12,
-                                  ),
-                                  child: Row(
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _buildAddressesCard(context, tokens, state, uiPrefs),
+              const SizedBox(height: 14),
+              _buildContactsCard(context, tokens, uiPrefs, contacts),
+              const SizedBox(height: 14),
+              _buildAccountChainCard(context, tokens, selectedLabel),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildAddressesCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    SettingsAddressesState state,
+    AppUiPreferencesNotifier uiPrefs,
+  ) {
+    return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
+      builder: (_, MultipleBalanceState balState) {
+        final Map<String, AccountInfo> balances =
+            balState.data ?? const <String, AccountInfo>{};
+        return SyriusCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
+                child: Row(
+                  children: <Widget>[
+                    Text(
+                      context.l10n.yourAddresses,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${state.addresses.length}',
+                      style: tokens.monoStyle(
+                        fontSize: 12.5,
+                        color: tokens.textMuted,
+                      ),
+                    ),
+                    const Spacer(),
+                    SyriusPillButton(
+                      label: context.l10n.addAddress,
+                      icon: Icons.add,
+                      compact: true,
+                      onPressed: () {
+                        context.read<SettingsAddressesBloc>().add(
+                          const SettingsAddressesGenerateRequested(count: 1),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: tokens.border),
+              if (state.status == SettingsAddressesStatus.loading)
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: SyriusLoadingWidget(),
+                )
+              else
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: state.addresses.length,
+                  separatorBuilder: (_, _) =>
+                      Divider(height: 1, color: tokens.border),
+                  itemBuilder: (BuildContext context, int index) {
+                    final String addr = state.addresses[index];
+                    final bool selected = addr == state.selectedAddress;
+                    final String defaultName = context.l10n.addressNumber(
+                      index + 1,
+                    );
+                    final String label =
+                        state.addressLabels[addr] ?? defaultName;
+                    final bool hasCustomLabel = label != defaultName;
+                    final AccountInfo? info = balances[addr];
+                    final String znnVal = uiPrefs.hideBalances
+                        ? '••••'
+                        : (info?.getBalance(kZnnCoin.tokenStandard) ??
+                                  BigInt.zero)
+                              .addDecimals(coinDecimals);
+                    final String qsrVal = uiPrefs.hideBalances
+                        ? '••••'
+                        : (info?.getBalance(kQsrCoin.tokenStandard) ??
+                                  BigInt.zero)
+                              .addDecimals(coinDecimals);
+
+                    return InkWell(
+                      onTap: () {
+                        context.read<SettingsAddressesBloc>().add(
+                          SettingsAddressesDefaultChanged(address: addr),
+                        );
+                      },
+                      child: LayoutBuilder(
+                        builder: (BuildContext context, BoxConstraints box) {
+                          final bool compact = box.maxWidth < 600;
+                          final double balWidth = compact ? 84 : 120;
+                          final double balGap = compact ? 8 : 16;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 11,
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                SyriusRadioDot(selected: selected),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: <Widget>[
-                                      Container(
-                                        width: 3,
-                                        height: 26,
-                                        decoration: BoxDecoration(
-                                          color: selected
-                                              ? tokens.znnGreen
-                                              : tokens.borderStrong,
-                                          borderRadius: BorderRadius.circular(
-                                            999,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 14),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: <Widget>[
-                                            Row(
-                                              children: <Widget>[
-                                                Text(
-                                                  label,
-                                                  style: TextStyle(
-                                                    fontSize: 13.5,
-                                                    fontWeight: FontWeight.w500,
-                                                    color: tokens.textPrimary,
-                                                  ),
-                                                ),
-                                                if (selected) ...<Widget>[
-                                                  const SizedBox(width: 8),
-                                                  SyriusStatusBadge(
-                                                    label:
-                                                        context.l10n.selected,
-                                                    tone:
-                                                        SyriusBadgeTone.success,
-                                                  ),
-                                                ],
-                                              ],
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: <Widget>[
+                                          Text(
+                                            label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w500,
+                                              color: tokens.textPrimary,
                                             ),
-                                            const SizedBox(height: 3),
+                                          ),
+                                          if (hasCustomLabel)
                                             Text(
-                                              addr,
+                                              defaultName,
+                                              maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
-                                              style: tokens.monoStyle(
-                                                fontSize: 11.5,
+                                              style: TextStyle(
+                                                fontSize: 12,
                                                 color: tokens.textMuted,
                                               ),
                                             ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(width: 16),
-                                      SizedBox(
-                                        width: 120,
-                                        child: Text(
-                                          '$znnVal ${kZnnCoin.symbol}',
-                                          textAlign: TextAlign.right,
-                                          style: tokens.monoStyle(
-                                            fontWeight: FontWeight.w500,
-                                            color: tokens.textPrimary,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 16),
-                                      SizedBox(
-                                        width: 120,
-                                        child: Text(
-                                          '$qsrVal ${kQsrCoin.symbol}',
-                                          textAlign: TextAlign.right,
-                                          style: tokens.monoStyle(
-                                            color: tokens.textSecondary,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      IconButton(
-                                        tooltip: context.l10n.edit,
-                                        iconSize: 15,
-                                        splashRadius: 16,
-                                        color: tokens.textMuted,
-                                        onPressed: () => unawaited(
-                                          _showEditLabelDialog(
-                                            context,
-                                            address: addr,
-                                            currentLabel: label,
-                                          ),
-                                        ),
-                                        icon: const Icon(Icons.edit_outlined),
-                                      ),
-                                      IconButton(
-                                        tooltip: context.l10n.copyAddress,
-                                        iconSize: 15,
-                                        splashRadius: 16,
-                                        color: tokens.textMuted,
-                                        onPressed: () =>
-                                            ClipboardUtils.copyToClipboard(
-                                              addr,
-                                              context,
+                                          if (selected)
+                                            SyriusStatusBadge(
+                                              label: context.l10n.selected,
+                                              tone: SyriusBadgeTone.success,
                                             ),
-                                        icon: const Icon(Icons.copy_rounded),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        addr,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: tokens.monoStyle(
+                                          fontSize: 11.5,
+                                          color: tokens.textMuted,
+                                        ),
                                       ),
                                     ],
                                   ),
                                 ),
-                              );
-                            },
-                          ),
-                      ],
-                    ),
-                  );
-                },
-              );
-            },
+                                SizedBox(width: balGap),
+                                SizedBox(
+                                  width: balWidth,
+                                  child: Text(
+                                    '$znnVal ${kZnnCoin.symbol}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.right,
+                                    style: tokens.monoStyle(
+                                      fontWeight: FontWeight.w500,
+                                      color: tokens.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(width: balGap),
+                                SizedBox(
+                                  width: balWidth,
+                                  child: Text(
+                                    '$qsrVal ${kQsrCoin.symbol}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.right,
+                                    style: tokens.monoStyle(
+                                      color: tokens.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(width: compact ? 4 : 12),
+                                IconButton(
+                                  tooltip: context.l10n.edit,
+                                  iconSize: 15,
+                                  splashRadius: 16,
+                                  color: tokens.textMuted,
+                                  onPressed: () => unawaited(
+                                    _showEditLabelDialog(
+                                      context,
+                                      address: addr,
+                                      currentLabel: label,
+                                      existingLabels: state.addressLabels,
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.edit_outlined),
+                                ),
+                                IconButton(
+                                  tooltip: context.l10n.copyAddress,
+                                  iconSize: 15,
+                                  splashRadius: 16,
+                                  color: tokens.textMuted,
+                                  onPressed: () =>
+                                      ClipboardUtils.copyToClipboard(
+                                        addr,
+                                        context,
+                                      ),
+                                  icon: const Icon(Icons.copy_rounded),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    );
+                  },
+                ),
+            ],
           ),
-          const SizedBox(height: 16),
-          SyriusCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+        );
+      },
+    );
+  }
+
+  Widget _buildContactsCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AppUiPreferencesNotifier uiPrefs,
+    Map<String, String> contacts,
+  ) {
+    return SyriusCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
+            child: Row(
               children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
+                Text(
+                  context.l10n.contacts,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${contacts.length}',
+                  style: tokens.monoStyle(
+                    fontSize: 12.5,
+                    color: tokens.textMuted,
+                  ),
+                ),
+                const Spacer(),
+                SyriusPillButton(
+                  label: context.l10n.addContact,
+                  icon: Icons.add,
+                  compact: true,
+                  onPressed: () => unawaited(_showAddContactDialog(context)),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: tokens.border),
+          if (contacts.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(20),
+              child: Text(
+                context.l10n.noneYet,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: tokens.textMuted),
+              ),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: contacts.length,
+              separatorBuilder: (_, _) =>
+                  Divider(height: 1, color: tokens.border),
+              itemBuilder: (BuildContext context, int index) {
+                final MapEntry<String, String> entry = contacts.entries
+                    .elementAt(index);
+                final int? lastUsedMs = uiPrefs.lastUsedTimestampFor(entry.key);
+                final String lastUsedText = lastUsedMs != null
+                    ? context.l10n.lastSentAgo(
+                        _formatRelativeAge(context, lastUsedMs),
+                      )
+                    : '—';
+                return Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 11,
+                  ),
                   child: Row(
                     children: <Widget>[
-                      Text(
-                        context.l10n.contacts,
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w600,
-                          color: tokens.textPrimary,
+                      SizedBox(
+                        width: 140,
+                        child: Text(
+                          entry.value,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: tokens.textPrimary,
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${contacts.length}',
-                        style: tokens.monoStyle(
-                          fontSize: 12.5,
-                          color: tokens.textMuted,
+                      Expanded(
+                        child: Text(
+                          entry.key,
+                          overflow: TextOverflow.ellipsis,
+                          style: tokens.monoStyle(
+                            fontSize: 12,
+                            color: tokens.textSecondary,
+                          ),
                         ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 12),
+                      SizedBox(
+                        width: 145,
+                        child: Text(
+                          lastUsedText,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.right,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
                       SyriusPillButton(
-                        label: context.l10n.addContact,
-                        icon: Icons.add,
+                        label: context.l10n.send,
                         compact: true,
+                        height: 28,
+                        onPressed: () {
+                          Provider.of<ShellNavigationController?>(
+                            context,
+                            listen: false,
+                          )?.requestTransfer(
+                            mode: TransferMode.send,
+                            recipientAddress: entry.key,
+                          );
+                        },
+                      ),
+                      IconButton(
+                        tooltip: context.l10n.edit,
+                        iconSize: 15,
+                        splashRadius: 16,
+                        color: tokens.textMuted,
+                        onPressed: () => unawaited(
+                          _showAddContactDialog(
+                            context,
+                            initialAddress: entry.key,
+                            initialName: entry.value,
+                          ),
+                        ),
+                        icon: const Icon(Icons.edit_outlined),
+                      ),
+                      IconButton(
+                        tooltip: context.l10n.delete,
+                        iconSize: 15,
+                        splashRadius: 16,
+                        color: tokens.textMuted,
                         onPressed: () =>
-                            unawaited(_showAddContactDialog(context)),
+                            unawaited(uiPrefs.removeContact(entry.key)),
+                        icon: const Icon(Icons.delete_outline),
                       ),
                     ],
                   ),
-                ),
-                Divider(height: 1, color: tokens.border),
-                if (contacts.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Text(
-                      context.l10n.noneYet,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 13, color: tokens.textMuted),
-                    ),
-                  )
-                else
-                  ListView.separated(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: contacts.length,
-                    separatorBuilder: (_, _) =>
-                        Divider(height: 1, color: tokens.border),
-                    itemBuilder: (BuildContext context, int index) {
-                      final MapEntry<String, String> entry = contacts.entries
-                          .elementAt(index);
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 11,
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAccountChainCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    String selectedLabel,
+  ) {
+    return BlocBuilder<AccountChainStatsBloc, FetchState<AccountChainStats>>(
+      builder:
+          (BuildContext context, FetchState<AccountChainStats> statsState) {
+            final String summary =
+                statsState is FetchPopulated<AccountChainStats>
+                ? context.l10n.blocksCount(statsState.data.blockCount)
+                : '';
+            return _SettingsCollapsibleCard(
+              title: context.l10n.accountChainOf(selectedLabel),
+              trailingSummary: summary,
+              child: switch (statsState) {
+                FetchInitial<AccountChainStats>() =>
+                  const SyriusLoadingWidget(),
+                FetchFailure<AccountChainStats>(
+                  :final SyriusException exception,
+                ) =>
+                  SyriusErrorWidget(
+                    exception is EmptyAccountChainException
+                        ? context.l10n.emptyAccountChain
+                        : exception,
+                  ),
+                FetchPopulated<AccountChainStats>(
+                  :final AccountChainStats data,
+                ) =>
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      SyriusKeyValueRow(
+                        label: context.l10n.accountChainHeight,
+                        labelWidth: 160,
+                        value: Text(
+                          '${data.blockCount}',
+                          style: tokens.monoStyle(color: tokens.textPrimary),
                         ),
-                        child: Row(
+                      ),
+                      SyriusKeyValueRow(
+                        label: context.l10n.blockHash,
+                        labelWidth: 160,
+                        value: Row(
                           children: <Widget>[
-                            SizedBox(
-                              width: 140,
-                              child: Text(
-                                entry.value,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: tokens.textPrimary,
-                                ),
-                              ),
-                            ),
                             Expanded(
                               child: Text(
-                                entry.key,
+                                data.firstHash.toString(),
                                 overflow: TextOverflow.ellipsis,
                                 style: tokens.monoStyle(
                                   fontSize: 12,
@@ -553,125 +837,15 @@ class _AddressesSettingsPane extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 12),
-                            SyriusPillButton(
-                              label: context.l10n.send,
-                              compact: true,
-                              height: 28,
-                              onPressed: () {
-                                Provider.of<ShellNavigationController?>(
-                                  context,
-                                  listen: false,
-                                )?.requestTransfer(
-                                  mode: TransferMode.send,
-                                  recipientAddress: entry.key,
-                                );
-                              },
-                            ),
-                            IconButton(
-                              tooltip: context.l10n.edit,
-                              iconSize: 15,
-                              splashRadius: 16,
-                              color: tokens.textMuted,
-                              onPressed: () => unawaited(
-                                _showAddContactDialog(
-                                  context,
-                                  initialAddress: entry.key,
-                                  initialName: entry.value,
-                                ),
-                              ),
-                              icon: const Icon(Icons.edit_outlined),
-                            ),
-                            IconButton(
-                              tooltip: context.l10n.delete,
-                              iconSize: 15,
-                              splashRadius: 16,
-                              color: tokens.textMuted,
-                              onPressed: () =>
-                                  unawaited(uiPrefs.removeContact(entry.key)),
-                              icon: const Icon(Icons.delete_outline),
-                            ),
+                            CopyToClipboardButton(data.firstHash.toString()),
                           ],
                         ),
-                      );
-                    },
+                      ),
+                    ],
                   ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          BlocBuilder<AccountChainStatsBloc, FetchState<AccountChainStats>>(
-            builder:
-                (
-                  BuildContext context,
-                  FetchState<AccountChainStats> statsState,
-                ) {
-                  final String selectedLabel =
-                      kAddressLabelMap[kSelectedAddress] ??
-                      context.l10n.addressNumber(1);
-                  final String summary =
-                      statsState is FetchPopulated<AccountChainStats>
-                      ? '${statsState.data.blockCount} blocks'
-                      : '';
-                  return _SettingsCollapsibleCard(
-                    title: 'Account chain of $selectedLabel',
-                    trailingSummary: summary,
-                    child: switch (statsState) {
-                      FetchInitial<AccountChainStats>() =>
-                        const SyriusLoadingWidget(),
-                      FetchFailure<AccountChainStats>(
-                        :final SyriusException exception,
-                      ) =>
-                        SyriusErrorWidget(
-                          exception is EmptyAccountChainException
-                              ? context.l10n.emptyAccountChain
-                              : exception,
-                        ),
-                      FetchPopulated<AccountChainStats>(
-                        :final AccountChainStats data,
-                      ) =>
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            SyriusKeyValueRow(
-                              label: context.l10n.accountChainHeight,
-                              labelWidth: 160,
-                              value: Text(
-                                '${data.blockCount}',
-                                style: tokens.monoStyle(
-                                  color: tokens.textPrimary,
-                                ),
-                              ),
-                            ),
-                            SyriusKeyValueRow(
-                              label: context.l10n.blockHash,
-                              labelWidth: 160,
-                              value: Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: Text(
-                                      data.firstHash.toString(),
-                                      overflow: TextOverflow.ellipsis,
-                                      style: tokens.monoStyle(
-                                        fontSize: 12,
-                                        color: tokens.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                  CopyToClipboardButton(
-                                    data.firstHash.toString(),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                    },
-                  );
-                },
-          ),
-        ],
-      ),
+              },
+            );
+          },
     );
   }
 }
@@ -679,6 +853,18 @@ class _AddressesSettingsPane extends StatelessWidget {
 // =============================================================================
 // 2. NODE (Screen 30)
 // =============================================================================
+
+class _NodeProbeResult {
+  const _NodeProbeResult({
+    required this.reachable,
+    this.latencyMs,
+    this.chainId,
+  });
+
+  final bool reachable;
+  final int? latencyMs;
+  final int? chainId;
+}
 
 class _NodeSettingsPane extends StatefulWidget {
   const _NodeSettingsPane({required this.onNodeChangedCallback});
@@ -691,12 +877,212 @@ class _NodeSettingsPane extends StatefulWidget {
 
 class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
   static final NumberFormat _intFormat = NumberFormat.decimalPattern();
+  static final DateFormat _releaseDateFormat = DateFormat('d MMM yyyy');
+  static final DateFormat _checkedTimeFormat = DateFormat('d MMM, HH:mm');
   final TextEditingController _chainIdController = TextEditingController();
+  final Map<String, _NodeProbeResult> _probes = <String, _NodeProbeResult>{};
+  int _probeGeneration = 0;
+  List<String> _lastProbedNodes = const <String>[];
+
+  List<Spork>? _sporks;
+  bool _loadingSporks = false;
+  String? _sporksError;
+  String? _activatingSporkId;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      final NodeManagementState state = context
+          .read<NodeManagementBloc>()
+          .state;
+      _triggerProbes(state.nodes);
+      final AppUiPreferencesNotifier prefs = context
+          .read<AppUiPreferencesNotifier>();
+      if (prefs.sporksMode != FeatureDisplayMode.off) {
+        unawaited(_loadSporks());
+      }
+      final ReleaseUpdateService? releaseUpdates =
+          Provider.of<ReleaseUpdateService?>(context, listen: false);
+      if (prefs.autoCheckUpdates && releaseUpdates != null) {
+        unawaited(releaseUpdates.checkNow());
+      }
+    });
+  }
 
   @override
   void dispose() {
+    _probeGeneration++;
     _chainIdController.dispose();
     super.dispose();
+  }
+
+  void _triggerProbes(List<String> nodes) {
+    _lastProbedNodes = List<String>.from(nodes);
+    if (WidgetsBinding.instance is! WidgetsFlutterBinding) {
+      return;
+    }
+    final int gen = ++_probeGeneration;
+    for (final String node in nodes) {
+      unawaited(_probeSingleNode(node, gen));
+    }
+  }
+
+  Future<void> _probeSingleNode(String node, int generation) async {
+    final String url = node == kEmbeddedNode ? kLocalhostDefaultNodeUrl : node;
+    final Uri? uri = Uri.tryParse(url);
+    if (uri == null || (uri.scheme != 'ws' && uri.scheme != 'wss')) {
+      if (mounted && generation == _probeGeneration) {
+        setState(() {
+          _probes[node] = const _NodeProbeResult(reachable: false);
+        });
+      }
+      return;
+    }
+
+    WebSocket? socket;
+    try {
+      final Stopwatch sw = Stopwatch()..start();
+      socket = await WebSocket.connect(
+        url,
+      ).timeout(const Duration(milliseconds: 2200));
+      final Completer<int?> chainCompleter = Completer<int?>();
+      final StreamSubscription<dynamic> sub = socket.listen(
+        (dynamic data) {
+          if (chainCompleter.isCompleted) {
+            return;
+          }
+          try {
+            final Object? decoded = json.decode(data.toString());
+            if (decoded is Map<String, dynamic>) {
+              final Object? result = decoded['result'];
+              if (result is Map<String, dynamic>) {
+                final Object? cid = result['chainIdentifier'];
+                if (cid is int) {
+                  chainCompleter.complete(cid);
+                  return;
+                }
+              }
+            }
+            chainCompleter.complete(null);
+          } on Object catch (_) {
+            if (!chainCompleter.isCompleted) {
+              chainCompleter.complete(null);
+            }
+          }
+        },
+        onError: (_) {
+          if (!chainCompleter.isCompleted) {
+            chainCompleter.complete(null);
+          }
+        },
+        onDone: () {
+          if (!chainCompleter.isCompleted) {
+            chainCompleter.complete(null);
+          }
+        },
+      );
+      socket.add(
+        json.encode(<String, Object>{
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'ledger.getFrontierMomentum',
+          'params': const <Object>[],
+        }),
+      );
+      final int? chainId = await chainCompleter.future.timeout(
+        const Duration(milliseconds: 1800),
+        onTimeout: () => null,
+      );
+      sw.stop();
+      await sub.cancel();
+      if (mounted && generation == _probeGeneration) {
+        setState(() {
+          _probes[node] = _NodeProbeResult(
+            reachable: true,
+            latencyMs: sw.elapsedMilliseconds.clamp(1, 9999),
+            chainId: chainId,
+          );
+        });
+      }
+    } on Object catch (_) {
+      if (mounted && generation == _probeGeneration) {
+        setState(() {
+          _probes[node] = const _NodeProbeResult(reachable: false);
+        });
+      }
+    } finally {
+      try {
+        await socket?.close();
+      } on Object catch (_) {}
+    }
+  }
+
+  Future<void> _loadSporks() async {
+    if (_loadingSporks) {
+      return;
+    }
+    setState(() {
+      _loadingSporks = true;
+      _sporksError = null;
+    });
+    try {
+      final Zenon? client = zenon;
+      if (client == null) {
+        throw Exception('Node client unavailable');
+      }
+      final SporkList result = await client.embedded.spork.getAll();
+      if (mounted) {
+        setState(() {
+          _sporks = result.list;
+          _loadingSporks = false;
+        });
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() {
+          _sporksError = e.toString();
+          _loadingSporks = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _confirmAndActivateSpork(
+    BuildContext context,
+    Spork spork,
+  ) async {
+    final String errorTitle = context.l10n.errorActivatingSpork;
+    final bool? confirmed = await showSyriusBlurredDialog<bool>(
+      context: context,
+      maxWidth: 440,
+      builder: (BuildContext ctx) => _ActivateSporkDialog(spork: spork),
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    setState(() => _activatingSporkId = spork.id.toString());
+    try {
+      final AccountBlockTemplate block = zenon!.embedded.spork.activateSpork(
+        spork.id,
+      );
+      await AccountBlockUtils().createAccountBlock(
+        block,
+        'activate spork ${spork.name}',
+      );
+      if (mounted) {
+        unawaited(_loadSporks());
+      }
+    } on Object catch (e) {
+      await NotificationUtils.sendNotificationError(e, errorTitle);
+    } finally {
+      if (mounted) {
+        setState(() => _activatingSporkId = null);
+      }
+    }
   }
 
   Future<void> _showAddNodeDialog(BuildContext context) async {
@@ -705,6 +1091,15 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
       context: context,
       maxWidth: 420,
       builder: (_) => _AddNodeDialog(bloc: bloc),
+    );
+  }
+
+  Future<void> _showEditNodeDialog(BuildContext context, String oldNode) async {
+    final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
+    await showSyriusBlurredDialog<void>(
+      context: context,
+      maxWidth: 420,
+      builder: (_) => _EditNodeDialog(oldNode: oldNode, bloc: bloc),
     );
   }
 
@@ -772,18 +1167,78 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
       );
   }
 
+  void _applyChainId(
+    BuildContext context,
+    NodeManagementBloc bloc,
+    NodeManagementState nodeState,
+    int nextId,
+  ) {
+    if (nextId <= 0 || nextId == nodeState.clientChainId) {
+      return;
+    }
+    bloc.add(
+      NodeManagementChainIdChanged(
+        newChainId: nextId,
+        successTitle: context.l10n.changedClientChainIdentifier(nextId),
+        successDetails: context.l10n.changedClientChainIdentifierFromTo(
+          nodeState.clientChainId,
+          nextId,
+        ),
+        errorTitle: context.l10n.errorSettingClientChainIdentifier,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final AppUiPreferencesNotifier uiPrefs = context
         .watch<AppUiPreferencesNotifier>();
+    final ReleaseUpdateService? releaseUpdates =
+        Provider.of<ReleaseUpdateService?>(context);
+
+    if (uiPrefs.sporksMode != FeatureDisplayMode.off &&
+        _sporks == null &&
+        !_loadingSporks &&
+        _sporksError == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_loadSporks());
+        }
+      });
+    }
 
     return MultiBlocListener(
       listeners: <SingleChildWidget>[
         BlocListener<NodeManagementBloc, NodeManagementState>(
           listenWhen: (NodeManagementState prev, NodeManagementState curr) =>
               prev.nodeConfirmedNonce != curr.nodeConfirmedNonce,
-          listener: (_, _) => widget.onNodeChangedCallback(),
+          listener: (_, NodeManagementState curr) {
+            widget.onNodeChangedCallback();
+            _triggerProbes(curr.nodes);
+          },
+        ),
+        BlocListener<NodeManagementBloc, NodeManagementState>(
+          listenWhen: (NodeManagementState prev, NodeManagementState curr) =>
+              !listEquals(prev.nodes, curr.nodes),
+          listener: (_, NodeManagementState curr) {
+            if (!listEquals(_lastProbedNodes, curr.nodes)) {
+              _triggerProbes(curr.nodes);
+            }
+          },
+        ),
+        BlocListener<NodeManagementBloc, NodeManagementState>(
+          listenWhen: (NodeManagementState prev, NodeManagementState curr) =>
+              prev.editNodeError != curr.editNodeError &&
+              curr.editNodeError != null,
+          listener: (BuildContext context, NodeManagementState state) {
+            unawaited(
+              NotificationUtils.sendNotificationError(
+                state.editNodeError!,
+                context.l10n.invalidNode,
+              ),
+            );
+          },
         ),
         BlocListener<NodeManagementBloc, NodeManagementState>(
           listenWhen: (NodeManagementState prev, NodeManagementState curr) =>
@@ -808,508 +1263,978 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
           final bool reconnectFailed = mismatch?.reconnectFailed ?? false;
           final bool isNodeDisconnected =
               nodeState.isDisconnected || reconnectFailed;
+
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              SyriusCard(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
-                      child: Row(
-                        children: <Widget>[
-                          Text(
-                            context.l10n.nodes,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${nodeState.nodes.length}',
-                            style: tokens.monoStyle(
-                              fontSize: 12.5,
-                              color: tokens.textMuted,
-                            ),
-                          ),
-                          const Spacer(),
-                          BlocBuilder<NodeSyncStatusCubit, NodeSyncStatusState>(
-                            builder: (_, NodeSyncStatusState sync) {
-                              final int height =
-                                  sync.data?.second.currentHeight ?? 0;
-                              return Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(
-                                      color: height > 0
-                                          ? tokens.znnGreen
-                                          : tokens.textMuted,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    'Momentum ${_intFormat.format(height)}  '
-                                    'Chain ${nodeState.clientChainId}',
-                                    style: tokens.monoStyle(
-                                      fontSize: 11.5,
-                                      color: tokens.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 14),
-                          SyriusPillButton(
-                            label: context.l10n.addNode,
-                            icon: Icons.add,
-                            compact: true,
-                            onPressed: () =>
-                                unawaited(_showAddNodeDialog(context)),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Divider(height: 1, color: tokens.border),
-                    if (reconnectFailed && mismatch != null)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: tokens.errorSurface,
-                          border: Border(
-                            bottom: BorderSide(color: tokens.border),
-                          ),
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(
-                              Icons.error_outline_rounded,
-                              size: 16,
-                              color: tokens.error,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                context.l10n.couldNotReconnectToNode(
-                                  mismatch.previousNode,
-                                ),
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: tokens.textPrimary,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            SyriusPillButton(
-                              label: context.l10n.reconnect,
-                              compact: true,
-                              height: 28,
-                              onPressed:
-                                  nodeState.isConfirmingNode ||
-                                      nodeState.isConfirmingChainId
-                                  ? null
-                                  : () => _resolveMismatch(
-                                      context,
-                                      bloc,
-                                      mismatch,
-                                      proceed: false,
-                                    ),
-                            ),
-                            const SizedBox(width: 8),
-                            SyriusPillButton(
-                              label: context.l10n.proceedAnyway,
-                              compact: true,
-                              height: 28,
-                              onPressed:
-                                  nodeState.isConfirmingNode ||
-                                      nodeState.isConfirmingChainId
-                                  ? null
-                                  : () => _resolveMismatch(
-                                      context,
-                                      bloc,
-                                      mismatch,
-                                      proceed: true,
-                                    ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else if (nodeState.isDisconnected)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: tokens.errorSurface,
-                          border: Border(
-                            bottom: BorderSide(color: tokens.border),
-                          ),
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(
-                              Icons.cloud_off_rounded,
-                              size: 16,
-                              color: tokens.error,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                context.l10n.disconnectedFromNode,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: tokens.textPrimary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ListView.separated(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: nodeState.nodes.length,
-                      separatorBuilder: (_, _) =>
-                          Divider(height: 1, color: tokens.border),
-                      itemBuilder: (BuildContext context, int index) {
-                        final String node = nodeState.nodes[index];
-                        final bool isConfirmed =
-                            node == nodeState.confirmedNode;
-                        final bool isConnected =
-                            isConfirmed && !isNodeDisconnected;
-                        final bool isCustom =
-                            !bloc.isDefaultNode(node) &&
-                            !bloc.isCommunityNode(node);
-                        final String displayTitle = node == kEmbeddedNode
-                            ? context.l10n.embeddedNode
-                            : node;
-                        final String subtitleUrl = node == kEmbeddedNode
-                            ? kLocalhostDefaultNodeUrl
-                            : node;
-
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 12,
-                          ),
-                          child: Row(
-                            children: <Widget>[
-                              Container(
-                                width: 3,
-                                height: 26,
-                                decoration: BoxDecoration(
-                                  color: isConnected
-                                      ? tokens.znnGreen
-                                      : isConfirmed
-                                      ? tokens.error
-                                      : tokens.borderStrong,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Text(
-                                      displayTitle,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w500,
-                                        color: tokens.textPrimary,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      subtitleUrl,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: tokens.monoStyle(
-                                        fontSize: 11.5,
-                                        color: tokens.textMuted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Text(
-                                'Chain ${nodeState.clientChainId}',
-                                style: tokens.monoStyle(
-                                  fontSize: 12,
-                                  color: tokens.textSecondary,
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              if (isConnected)
-                                SyriusStatusBadge(
-                                  label: context.l10n.connected,
-                                  tone: SyriusBadgeTone.success,
-                                  icon: Icons.check,
-                                )
-                              else
-                                SyriusPillButton(
-                                  label: isConfirmed
-                                      ? context.l10n.reconnect
-                                      : context.l10n.connect,
-                                  compact: true,
-                                  height: 28,
-                                  isLoading:
-                                      nodeState.isConfirmingNode &&
-                                      nodeState.selectedNode == node,
-                                  onPressed: nodeState.isConfirmingNode
-                                      ? null
-                                      : () => _connectNode(context, bloc, node),
-                                ),
-                              if (isCustom) ...<Widget>[
-                                const SizedBox(width: 6),
-                                IconButton(
-                                  tooltip: context.l10n.delete,
-                                  iconSize: 15,
-                                  splashRadius: 16,
-                                  color: tokens.textMuted,
-                                  onPressed: () {
-                                    bloc.add(
-                                      NodeManagementDeleteNodeRequested(
-                                        node: node,
-                                        errorTitle: context.l10n
-                                            .errorDeletingNodeFromDatabase(
-                                              node,
-                                            ),
-                                      ),
-                                    );
-                                  },
-                                  icon: const Icon(Icons.delete_outline),
-                                ),
-                              ],
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              BlocBuilder<AboutBloc, AboutState>(
-                builder: (_, AboutState aboutState) {
-                  final String nodeVer = aboutState is AboutPopulated
-                      ? (aboutState.nodeInfo.processInfo?.version ?? 'bundled')
-                      : 'bundled';
-                  final String dataPath = znnDefaultPaths.main.absolute.path;
-                  return SyriusCard(
-                    padding: const EdgeInsets.all(18),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Text(
-                          context.l10n.embeddedNode,
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
-                            color: tokens.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        SyriusKeyValueRow(
-                          label: 'Running',
-                          labelWidth: 96,
-                          value: Text(
-                            nodeVer,
-                            style: tokens.monoStyle(
-                              fontSize: 12.5,
-                              color: tokens.textPrimary,
-                            ),
-                          ),
-                        ),
-                        SyriusKeyValueRow(
-                          label: 'Data',
-                          labelWidth: 96,
-                          value: InkWell(
-                            onTap: () => unawaited(OpenFilex.open(dataPath)),
-                            child: Row(
-                              children: <Widget>[
-                                Flexible(
-                                  child: Text(
-                                    dataPath,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: tokens.monoStyle(
-                                      fontSize: 12,
-                                      color: tokens.textSecondary,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Icon(
-                                  Icons.open_in_new,
-                                  size: 13,
-                                  color: tokens.textMuted,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+              _buildNodesCard(
+                context,
+                tokens,
+                bloc: bloc,
+                nodeState: nodeState,
+                mismatch: mismatch,
+                reconnectFailed: reconnectFailed,
+                isNodeDisconnected: isNodeDisconnected,
               ),
               const SizedBox(height: 14),
-              _SettingsCollapsibleCard(
-                title: context.l10n.chainIdentifier,
-                trailingSummary: '${nodeState.clientChainId}',
-                child: Row(
-                  children: <Widget>[
-                    SizedBox(
-                      width: 180,
-                      child: TextField(
-                        controller: _chainIdController,
-                        inputFormatters: <TextInputFormatter>[
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText: '${nodeState.clientChainId}',
-                        ),
+              _buildEmbeddedNodeCard(
+                context,
+                tokens,
+                bloc: bloc,
+                isUsingEmbeddedNode:
+                    nodeState.confirmedNode == kEmbeddedNode &&
+                    !isNodeDisconnected,
+                releaseUpdates: releaseUpdates,
+              ),
+              const SizedBox(height: 12),
+              _buildChainIdCard(context, tokens, bloc, nodeState),
+              const SizedBox(height: 12),
+              _buildPeersCard(context, tokens),
+              if (uiPrefs.sporksMode != FeatureDisplayMode.off) ...<Widget>[
+                const SizedBox(height: 12),
+                _buildSporksCard(context, tokens),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildNodesCard(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required NodeManagementBloc bloc,
+    required NodeManagementState nodeState,
+    required NodeChainIdMismatchPrompt? mismatch,
+    required bool reconnectFailed,
+    required bool isNodeDisconnected,
+  }) {
+    return SyriusCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
+            child: Row(
+              children: <Widget>[
+                Text(
+                  context.l10n.nodes,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${nodeState.nodes.length}',
+                  style: tokens.monoStyle(
+                    fontSize: 12.5,
+                    color: tokens.textMuted,
+                  ),
+                ),
+                const Spacer(),
+                _buildNodeStatusHeaderStats(
+                  context,
+                  tokens,
+                  nodeState: nodeState,
+                  isNodeDisconnected: isNodeDisconnected,
+                ),
+                const SizedBox(width: 14),
+                SyriusPillButton(
+                  label: context.l10n.addNode,
+                  icon: Icons.add,
+                  compact: true,
+                  onPressed: () => unawaited(_showAddNodeDialog(context)),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: tokens.border),
+          if (reconnectFailed && mismatch != null)
+            _buildReconnectFailedBanner(
+              context,
+              tokens,
+              bloc: bloc,
+              nodeState: nodeState,
+              mismatch: mismatch,
+            )
+          else if (nodeState.isDisconnected)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              decoration: BoxDecoration(
+                color: tokens.errorSurface,
+                border: Border(bottom: BorderSide(color: tokens.border)),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.cloud_off_rounded, size: 16, color: tokens.error),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      context.l10n.disconnectedFromNode,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: tokens.textPrimary,
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    SyriusPillButton(
-                      label: context.l10n.confirm,
-                      isLoading: nodeState.isConfirmingChainId,
-                      onPressed: () {
-                        final int? nextId = int.tryParse(
-                          _chainIdController.text.trim(),
-                        );
-                        if (nextId == null ||
-                            nextId == nodeState.clientChainId) {
-                          return;
-                        }
-                        bloc.add(
-                          NodeManagementChainIdChanged(
-                            newChainId: nextId,
-                            successTitle: context.l10n
-                                .changedClientChainIdentifier(nextId),
-                            successDetails: context.l10n
-                                .changedClientChainIdentifierFromTo(
-                                  nodeState.clientChainId,
-                                  nextId,
-                                ),
-                            errorTitle:
-                                context.l10n.errorSettingClientChainIdentifier,
-                          ),
-                        );
-                        _chainIdController.clear();
-                      },
+                  ),
+                ],
+              ),
+            ),
+          ListView.separated(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: nodeState.nodes.length,
+            separatorBuilder: (_, _) =>
+                Divider(height: 1, color: tokens.border),
+            itemBuilder: (BuildContext context, int index) {
+              return _buildNodeRow(
+                context,
+                tokens,
+                bloc: bloc,
+                nodeState: nodeState,
+                node: nodeState.nodes[index],
+                isNodeDisconnected: isNodeDisconnected,
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNodeStatusHeaderStats(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required NodeManagementState nodeState,
+    required bool isNodeDisconnected,
+  }) {
+    return BlocBuilder<NodeSyncStatusCubit, NodeSyncStatusState>(
+      builder: (_, NodeSyncStatusState sync) {
+        return BlocBuilder<PeersBloc, PeersState>(
+          builder: (_, PeersState peersState) {
+            final SyncInfo? info = sync.data?.second;
+            final int height = info?.currentHeight ?? 0;
+            final int target = info?.targetHeight ?? 0;
+            final bool isSynced =
+                !isNodeDisconnected &&
+                info != null &&
+                (info.state == SyncState.syncDone ||
+                    (target > 0 && height > 0 && (target - height).abs() < 20));
+            final Color dotColor = isNodeDisconnected
+                ? tokens.error
+                : isSynced
+                ? tokens.znnGreen
+                : height > 0
+                ? tokens.warning
+                : tokens.textMuted;
+            final String statusLabel = isNodeDisconnected
+                ? context.l10n.offline
+                : isSynced
+                ? context.l10n.synced
+                : height > 0
+                ? context.l10n.syncing
+                : context.l10n.offline;
+            final int peerCount = peersState is PeersPopulated
+                ? peersState.peers.length
+                : 0;
+
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  statusLabel,
+                  style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                ),
+                const SizedBox(width: 14),
+                Text(
+                  '${context.l10n.momentum} ${_intFormat.format(height)}',
+                  style: tokens.monoStyle(
+                    fontSize: 11.5,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Text(
+                  '${context.l10n.peers} $peerCount',
+                  style: tokens.monoStyle(
+                    fontSize: 11.5,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Text(
+                  context.l10n.chainNumber(nodeState.clientChainId),
+                  style: tokens.monoStyle(
+                    fontSize: 11.5,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildReconnectFailedBanner(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required NodeManagementBloc bloc,
+    required NodeManagementState nodeState,
+    required NodeChainIdMismatchPrompt mismatch,
+  }) {
+    final bool busy =
+        nodeState.isConfirmingNode || nodeState.isConfirmingChainId;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+      decoration: BoxDecoration(
+        color: tokens.errorSurface,
+        border: Border(bottom: BorderSide(color: tokens.border)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.error_outline_rounded, size: 16, color: tokens.error),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              context.l10n.couldNotReconnectToNode(mismatch.previousNode),
+              style: TextStyle(fontSize: 12.5, color: tokens.textPrimary),
+            ),
+          ),
+          const SizedBox(width: 10),
+          SyriusPillButton(
+            label: context.l10n.reconnect,
+            compact: true,
+            height: 28,
+            onPressed: busy
+                ? null
+                : () =>
+                      _resolveMismatch(context, bloc, mismatch, proceed: false),
+          ),
+          const SizedBox(width: 8),
+          SyriusPillButton(
+            label: context.l10n.proceedAnyway,
+            compact: true,
+            height: 28,
+            onPressed: busy
+                ? null
+                : () =>
+                      _resolveMismatch(context, bloc, mismatch, proceed: true),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNodeRow(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required NodeManagementBloc bloc,
+    required NodeManagementState nodeState,
+    required String node,
+    required bool isNodeDisconnected,
+  }) {
+    final bool isConfirmed = node == nodeState.confirmedNode;
+    final bool isConnected = isConfirmed && !isNodeDisconnected;
+    final bool isConnecting =
+        nodeState.isConfirmingNode && nodeState.selectedNode == node;
+    final bool isCustom =
+        !bloc.isDefaultNode(node) && !bloc.isCommunityNode(node);
+    final _NodeProbeResult? probe = _probes[node];
+    final int? reportedChainId =
+        probe?.chainId ?? (isConnected ? nodeState.connectedNodeChainId : null);
+    final bool chainMismatch =
+        reportedChainId != null && reportedChainId != nodeState.clientChainId;
+    final String displayTitle = node == kEmbeddedNode
+        ? context.l10n.embeddedNode
+        : node;
+    final String? subtitleUrl = node == kEmbeddedNode
+        ? kLocalhostDefaultNodeUrl
+        : null;
+    final bool canTapConnect = !isConnected && !nodeState.isConfirmingNode;
+
+    return InkWell(
+      onTap: canTapConnect ? () => _connectNode(context, bloc, node) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+        child: Row(
+          children: <Widget>[
+            SyriusRadioDot(selected: isConfirmed),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    displayTitle,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  if (subtitleUrl != null &&
+                      subtitleUrl != displayTitle) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleUrl,
+                      overflow: TextOverflow.ellipsis,
+                      style: tokens.monoStyle(
+                        fontSize: 11.5,
+                        color: tokens.textMuted,
+                      ),
                     ),
                   ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 78),
+              child: Text(
+                reportedChainId != null
+                    ? context.l10n.chainNumber(reportedChainId)
+                    : '—',
+                style: tokens.monoStyle(
+                  fontSize: 12,
+                  color: chainMismatch ? tokens.warning : tokens.textSecondary,
                 ),
               ),
-              const SizedBox(height: 12),
-              BlocBuilder<PeersBloc, PeersState>(
-                builder: (_, PeersState peersState) {
-                  final List<Peer> peers = peersState is PeersPopulated
-                      ? peersState.peers
-                      : const <Peer>[];
-                  return _SettingsCollapsibleCard(
-                    title: context.l10n.peers,
-                    count: peers.length,
-                    child: peers.isEmpty
-                        ? Text(
-                            context.l10n.noPeersFound,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: tokens.textMuted,
-                            ),
-                          )
-                        : Column(
-                            children: peers
-                                .map(
-                                  (Peer peer) => Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 5,
-                                    ),
-                                    child: Row(
-                                      children: <Widget>[
-                                        SizedBox(
-                                          width: 150,
-                                          child: Text(
-                                            peer.ip,
-                                            style: tokens.monoStyle(
-                                              fontSize: 12,
-                                              color: tokens.textPrimary,
-                                            ),
-                                          ),
-                                        ),
-                                        Expanded(
-                                          child: Text(
-                                            peer.publicKey,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: tokens.monoStyle(
-                                              fontSize: 11.5,
-                                              color: tokens.textMuted,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                          ),
+            ),
+            const SizedBox(width: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 112),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: isConnected
+                    ? SyriusStatusBadge(
+                        label: context.l10n.connected,
+                        tone: SyriusBadgeTone.success,
+                        icon: Icons.check,
+                      )
+                    : isConnecting
+                    ? SyriusStatusBadge(
+                        label: context.l10n.connecting,
+                        tone: SyriusBadgeTone.info,
+                      )
+                    : probe == null
+                    ? Text(
+                        context.l10n.checking,
+                        style: TextStyle(fontSize: 12, color: tokens.textMuted),
+                      )
+                    : probe.reachable
+                    ? SyriusStatusBadge(
+                        label: context.l10n.reachable,
+                        icon: Icons.check,
+                      )
+                    : SyriusStatusBadge(
+                        label: context.l10n.down,
+                        tone: SyriusBadgeTone.error,
+                        icon: Icons.close,
+                      ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 58,
+              child: Text(
+                probe != null && probe.reachable && probe.latencyMs != null
+                    ? '${probe.latencyMs} ms'
+                    : '',
+                textAlign: TextAlign.right,
+                style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
+              ),
+            ),
+            if (isCustom) ...<Widget>[
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: context.l10n.edit,
+                iconSize: 15,
+                splashRadius: 16,
+                color: tokens.textMuted,
+                onPressed: () => unawaited(_showEditNodeDialog(context, node)),
+                icon: const Icon(Icons.edit_outlined),
+              ),
+              IconButton(
+                tooltip: context.l10n.delete,
+                iconSize: 15,
+                splashRadius: 16,
+                color: tokens.textMuted,
+                onPressed: () {
+                  bloc.add(
+                    NodeManagementDeleteNodeRequested(
+                      node: node,
+                      errorTitle: context.l10n.errorDeletingNodeFromDatabase(
+                        node,
+                      ),
+                    ),
                   );
                 },
+                icon: const Icon(Icons.delete_outline),
               ),
-              const SizedBox(height: 12),
-              _SettingsCollapsibleCard(
-                title: context.l10n.sporks,
-                trailingSummary: uiPrefs.sporksMode.name,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmbeddedNodeCard(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required NodeManagementBloc bloc,
+    required bool isUsingEmbeddedNode,
+    required ReleaseUpdateService? releaseUpdates,
+  }) {
+    return BlocBuilder<AboutBloc, AboutState>(
+      builder: (_, AboutState aboutState) {
+        final String? detectedVer =
+            isUsingEmbeddedNode && aboutState is AboutPopulated
+            ? aboutState.nodeInfo.processInfo?.version
+            : null;
+        if (detectedVer != null &&
+            releaseUpdates != null &&
+            releaseUpdates.currentEmbeddedNodeVersion != detectedVer) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            releaseUpdates.setCurrentEmbeddedNodeVersion(detectedVer);
+          });
+        }
+        final String nodeVer = detectedVer ?? '—';
+        final String dataPath = znnDefaultPaths.main.absolute.path;
+        final ReleaseInfo? nodeRel = releaseUpdates?.embeddedNodeRelease;
+        final bool hasNodeUpdate =
+            (releaseUpdates?.hasEmbeddedNodeUpdate ?? false) && nodeRel != null;
+        final bool isChecking = releaseUpdates?.isChecking ?? false;
+        final DateTime? lastCheckedAt = releaseUpdates?.lastCheckedAt;
+        final String newestText = nodeRel != null
+            ? nodeRel.publishedAt != null
+                  ? '${nodeRel.tagName}  '
+                        '${_releaseDateFormat.format(nodeRel.publishedAt!)}'
+                  : nodeRel.tagName
+            : '—';
+        final String checkedText = lastCheckedAt != null
+            ? _checkedTimeFormat.format(lastCheckedAt)
+            : '—';
+
+        return SyriusCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
                 child: Row(
                   children: <Widget>[
                     Text(
-                      context.l10n.modes,
+                      context.l10n.embeddedNode,
                       style: TextStyle(
-                        fontSize: 13,
-                        color: tokens.textSecondary,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.textPrimary,
                       ),
                     ),
                     const Spacer(),
-                    SyriusSegmentedControl<FeatureDisplayMode>(
-                      selected: uiPrefs.sporksMode,
-                      onChanged: uiPrefs.setSporksMode,
-                      options: <SyriusSegmentOption<FeatureDisplayMode>>[
-                        SyriusSegmentOption<FeatureDisplayMode>(
-                          value: FeatureDisplayMode.auto,
-                          label: context.l10n.autoLabel,
+                    if (hasNodeUpdate)
+                      SyriusStatusBadge(
+                        label: context.l10n.versionIsOut(nodeRel.tagName),
+                        tone: SyriusBadgeTone.release,
+                      )
+                    else if (releaseUpdates != null)
+                      SyriusGhostButton(
+                        label: context.l10n.refresh,
+                        icon: Icons.refresh_rounded,
+                        onPressed: isChecking
+                            ? null
+                            : () => unawaited(
+                                releaseUpdates.checkNow(force: true),
+                              ),
+                      ),
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: tokens.border),
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            children: <Widget>[
+                              SyriusKeyValueRow(
+                                label: context.l10n.running,
+                                labelWidth: 84,
+                                value: Text(
+                                  nodeVer,
+                                  style: tokens.monoStyle(
+                                    fontSize: 12.5,
+                                    color: tokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              SyriusKeyValueRow(
+                                label: context.l10n.data,
+                                labelWidth: 84,
+                                value: InkWell(
+                                  onTap: () =>
+                                      unawaited(OpenFilex.open(dataPath)),
+                                  child: Row(
+                                    children: <Widget>[
+                                      Flexible(
+                                        child: Text(
+                                          dataPath,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: tokens.monoStyle(
+                                            fontSize: 12,
+                                            color: tokens.textSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Icon(
+                                        Icons.open_in_new,
+                                        size: 13,
+                                        color: tokens.textMuted,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        SyriusSegmentOption<FeatureDisplayMode>(
-                          value: FeatureDisplayMode.on,
-                          label: context.l10n.onLabel,
-                        ),
-                        SyriusSegmentOption<FeatureDisplayMode>(
-                          value: FeatureDisplayMode.off,
-                          label: context.l10n.off,
+                        const SizedBox(width: 20),
+                        Expanded(
+                          child: Column(
+                            children: <Widget>[
+                              SyriusKeyValueRow(
+                                label: context.l10n.newest,
+                                labelWidth: 84,
+                                value: Text(
+                                  newestText,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: tokens.monoStyle(
+                                    fontSize: 12.5,
+                                    color: hasNodeUpdate
+                                        ? tokens.textPrimary
+                                        : tokens.textSecondary,
+                                  ),
+                                ),
+                              ),
+                              SyriusKeyValueRow(
+                                label: context.l10n.checked,
+                                labelWidth: 84,
+                                value: Text(
+                                  checkedText,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: tokens.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
+                    if (hasNodeUpdate) ...<Widget>[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.surfaceElevated,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: tokens.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Row(
+                              children: <Widget>[
+                                Icon(
+                                  Icons.system_update_alt_rounded,
+                                  size: 15,
+                                  color: tokens.znnInk,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    context.l10n.versionIsOut(nodeRel.tagName),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                      color: tokens.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: <Widget>[
+                                SyriusGradientButton(
+                                  label: context.l10n.openReleasePage,
+                                  height: 32,
+                                  fontSize: 12.5,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ),
+                                  onPressed: () => unawaited(
+                                    NavigationUtils.openUrl(nodeRel.htmlUrl),
+                                  ),
+                                ),
+                                SyriusGhostButton(
+                                  label: context.l10n.useBundledNode,
+                                  onPressed: () => _connectNode(
+                                    context,
+                                    bloc,
+                                    kEmbeddedNode,
+                                  ),
+                                ),
+                                SyriusGhostButton(
+                                  label: context.l10n.openDataFolder,
+                                  onPressed: () =>
+                                      unawaited(OpenFilex.open(dataPath)),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
             ],
-          );
-        },
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildChainIdCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    NodeManagementBloc bloc,
+    NodeManagementState nodeState,
+  ) {
+    final bool followsNode =
+        nodeState.clientChainId == nodeState.connectedNodeChainId;
+    final String summary = followsNode
+        ? context.l10n.followsTheNode(nodeState.clientChainId)
+        : '${nodeState.clientChainId} · ${nodeState.connectedNodeChainId}';
+
+    return _SettingsCollapsibleCard(
+      title: context.l10n.chainIdentifier,
+      trailingSummary: summary,
+      trailingSummaryColor: followsNode ? tokens.textMuted : tokens.warning,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (!followsNode) ...<Widget>[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: tokens.warningSurface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: tokens.warningBorder),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 15,
+                    color: tokens.warning,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      context.l10n.clientChainDiffersFromNode(
+                        nodeState.clientChainId,
+                        nodeState.connectedNodeChainId,
+                      ),
+                      style: TextStyle(fontSize: 12, color: tokens.textPrimary),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              SyriusPillButton(
+                label: context.l10n.followNodeChain(
+                  nodeState.connectedNodeChainId,
+                ),
+                compact: true,
+                highlighted: followsNode,
+                onPressed: nodeState.isConfirmingChainId || followsNode
+                    ? null
+                    : () => _applyChainId(
+                        context,
+                        bloc,
+                        nodeState,
+                        nodeState.connectedNodeChainId,
+                      ),
+              ),
+              SyriusPillButton(
+                label: context.l10n.chainNumber(1),
+                compact: true,
+                highlighted: nodeState.clientChainId == 1,
+                onPressed:
+                    nodeState.isConfirmingChainId ||
+                        nodeState.clientChainId == 1
+                    ? null
+                    : () => _applyChainId(context, bloc, nodeState, 1),
+              ),
+              SyriusPillButton(
+                label: context.l10n.chainNumber(3),
+                compact: true,
+                highlighted: nodeState.clientChainId == 3,
+                onPressed:
+                    nodeState.isConfirmingChainId ||
+                        nodeState.clientChainId == 3
+                    ? null
+                    : () => _applyChainId(context, bloc, nodeState, 3),
+              ),
+              SizedBox(
+                width: 140,
+                height: 32,
+                child: TextField(
+                  controller: _chainIdController,
+                  enabled: !nodeState.isConfirmingChainId,
+                  inputFormatters: <TextInputFormatter>[
+                    FilteringTextInputFormatter.digitsOnly,
+                  ],
+                  style: tokens.monoStyle(fontSize: 12.5),
+                  onSubmitted: (String value) {
+                    final int? nextId = int.tryParse(value.trim());
+                    if (nextId != null) {
+                      _applyChainId(context, bloc, nodeState, nextId);
+                      _chainIdController.clear();
+                    }
+                  },
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    hintText: context.l10n.customId,
+                    hintStyle: TextStyle(fontSize: 12, color: tokens.textMuted),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPeersCard(BuildContext context, SyriusThemeTokens tokens) {
+    return BlocBuilder<PeersBloc, PeersState>(
+      builder: (_, PeersState peersState) {
+        final List<Peer> peers = peersState is PeersPopulated
+            ? peersState.peers
+            : const <Peer>[];
+        return _SettingsCollapsibleCard(
+          title: context.l10n.peers,
+          count: peers.length,
+          child: peers.isEmpty
+              ? Text(
+                  context.l10n.noPeersFound,
+                  style: TextStyle(fontSize: 13, color: tokens.textMuted),
+                )
+              : Column(
+                  children: peers
+                      .map(
+                        (Peer peer) => Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            children: <Widget>[
+                              SizedBox(
+                                width: 150,
+                                child: Text(
+                                  peer.ip,
+                                  style: tokens.monoStyle(
+                                    fontSize: 12,
+                                    color: tokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  peer.publicKey,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: tokens.monoStyle(
+                                    fontSize: 11.5,
+                                    color: tokens.textMuted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                      .toList(),
+                ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSporksCard(BuildContext context, SyriusThemeTokens tokens) {
+    final List<Spork> sporks = _sporks ?? const <Spork>[];
+    return _SettingsCollapsibleCard(
+      title: context.l10n.sporks,
+      count: _sporks?.length,
+      trailingSummary: context.l10n.sporksMode,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  context.l10n.networkProtocolUpgradesOnChain,
+                  style: TextStyle(fontSize: 12, color: tokens.textMuted),
+                ),
+              ),
+              SyriusPillButton(
+                label: context.l10n.refresh,
+                icon: Icons.refresh_rounded,
+                compact: true,
+                isLoading: _loadingSporks,
+                onPressed: _loadingSporks
+                    ? null
+                    : () => unawaited(_loadSporks()),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (_loadingSporks && _sporks == null)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: SyriusLoadingWidget(),
+            )
+          else if (_sporksError != null && _sporks == null)
+            Text(
+              _sporksError!,
+              style: TextStyle(fontSize: 12.5, color: tokens.error),
+            )
+          else if (sporks.isEmpty)
+            Text(
+              context.l10n.noneYet,
+              style: TextStyle(fontSize: 13, color: tokens.textMuted),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: sporks.length,
+              separatorBuilder: (_, _) =>
+                  Divider(height: 1, color: tokens.border),
+              itemBuilder: (BuildContext context, int index) {
+                final Spork spork = sporks[index];
+                final String sporkId = spork.id.toString();
+                final bool isActivating = _activatingSporkId == sporkId;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              spork.name,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: tokens.textPrimary,
+                              ),
+                            ),
+                            if (spork.description.isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 2),
+                              Text(
+                                spork.description,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: tokens.textSecondary,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 2),
+                            Text(
+                              sporkId.short,
+                              style: tokens.monoStyle(
+                                fontSize: 11,
+                                color: tokens.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      if (spork.activated)
+                        SyriusStatusBadge(
+                          label: context.l10n.activatedAtHeight(
+                            _intFormat.format(spork.enforcementHeight),
+                          ),
+                          tone: SyriusBadgeTone.success,
+                        )
+                      else ...<Widget>[
+                        SyriusStatusBadge(
+                          label: context.l10n.pending,
+                          tone: SyriusBadgeTone.warning,
+                        ),
+                        const SizedBox(width: 8),
+                        SyriusPillButton(
+                          label: context.l10n.activate,
+                          compact: true,
+                          height: 28,
+                          isLoading: isActivating,
+                          onPressed: _activatingSporkId != null
+                              ? null
+                              : () => unawaited(
+                                  _confirmAndActivateSpork(context, spork),
+                                ),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
+            ),
+        ],
       ),
     );
   }
@@ -1359,31 +2284,56 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
     super.dispose();
   }
 
-  int _nearestLockPreset(int minutes) {
-    if (minutes <= 0) {
-      return 0;
+  List<SyriusSegmentOption<int>> _buildLockOptions(
+    BuildContext context,
+    int activeMinutes,
+  ) {
+    final int normalized = activeMinutes <= 0 ? 0 : activeMinutes;
+    final List<int> positiveValues = <int>[5, 15, 60];
+    if (normalized > 0 && !positiveValues.contains(normalized)) {
+      positiveValues
+        ..add(normalized)
+        ..sort();
     }
-    if (minutes <= 7) {
-      return 5;
-    }
-    if (minutes <= 30) {
-      return 15;
-    }
-    return 60;
+    return <SyriusSegmentOption<int>>[
+      for (final int m in positiveValues)
+        SyriusSegmentOption<int>(
+          value: m,
+          label: m % 60 == 0
+              ? context.l10n.hoursCount(m ~/ 60)
+              : context.l10n.minutesCount(m),
+        ),
+      SyriusSegmentOption<int>(value: 0, label: context.l10n.onClose),
+    ];
   }
 
-  int _nearestErasePreset(double attempts) {
-    final int rounded = attempts.round();
-    if (rounded <= 0) {
-      return 0;
+  List<SyriusSegmentOption<int>> _buildEraseOptions(
+    BuildContext context,
+    double activeAttempts,
+  ) {
+    final int rounded = activeAttempts.round();
+    final int normalized = rounded <= 0 ? 0 : rounded;
+    final List<int> positiveValues = <int>[3, 5, 10];
+    if (normalized > 0 && !positiveValues.contains(normalized)) {
+      positiveValues
+        ..add(normalized)
+        ..sort();
     }
-    if (rounded <= 4) {
-      return 3;
+    return <SyriusSegmentOption<int>>[
+      SyriusSegmentOption<int>(value: 0, label: context.l10n.off),
+      for (final int attempts in positiveValues)
+        SyriusSegmentOption<int>(value: attempts, label: '$attempts'),
+    ];
+  }
+
+  String _biometricsTitle(BuildContext context) {
+    if (Platform.isMacOS) {
+      return context.l10n.unlockWithTouchId;
     }
-    if (rounded <= 7) {
-      return 5;
+    if (Platform.isWindows) {
+      return context.l10n.unlockWithWindowsHello;
     }
-    return 10;
+    return context.l10n.unlockWithBiometrics;
   }
 
   Widget _buildPasteField({
@@ -1486,13 +2436,11 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                   children: <Widget>[
                     _SettingsRow(
                       title: context.l10n.lockAfter,
-                      subtitle: state.autoLockMinutes <= 0
-                          ? context.l10n.onClose
-                          : context.l10n.lockAfterMinutesOfInactivity(
-                              state.autoLockMinutes,
-                            ),
+                      subtitle: context.l10n.ofInactivity,
                       trailing: SyriusSegmentedControl<int>(
-                        selected: _nearestLockPreset(state.autoLockMinutes),
+                        selected: state.autoLockMinutes <= 0
+                            ? 0
+                            : state.autoLockMinutes,
                         enabled: !state.isConfirmingAutoLock,
                         onChanged: (int minutes) {
                           secBloc
@@ -1507,36 +2455,29 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                               ),
                             );
                         },
-                        options: <SyriusSegmentOption<int>>[
-                          const SyriusSegmentOption<int>(
-                            value: 5,
-                            label: '5 min',
-                          ),
-                          const SyriusSegmentOption<int>(
-                            value: 15,
-                            label: '15 min',
-                          ),
-                          const SyriusSegmentOption<int>(
-                            value: 60,
-                            label: '1 h',
-                          ),
-                          SyriusSegmentOption<int>(
-                            value: 0,
-                            label: context.l10n.onClose,
-                          ),
-                        ],
+                        options: _buildLockOptions(
+                          context,
+                          state.autoLockMinutes,
+                        ),
+                      ),
+                    ),
+                    Divider(height: 1, color: tokens.border),
+                    _SettingsRow(
+                      title: _biometricsTitle(context),
+                      subtitle: context.l10n.passwordStillWorksLater,
+                      trailing: const Opacity(
+                        opacity: 0.55,
+                        child: Switch(value: false, onChanged: null),
                       ),
                     ),
                     Divider(height: 1, color: tokens.border),
                     _SettingsRow(
                       title: context.l10n.removeWalletAfterWrongPasswords,
-                      subtitle: state.autoEraseAttempts <= 0
-                          ? context.l10n.off
-                          : context.l10n.eraseAfterFailedPasswordAttempts(
-                              state.autoEraseAttempts.toInt(),
-                            ),
+                      subtitle: context.l10n.onByDefaultWalletDeletedAfterLimit,
                       trailing: SyriusSegmentedControl<int>(
-                        selected: _nearestErasePreset(state.autoEraseAttempts),
+                        selected: state.autoEraseAttempts.round() <= 0
+                            ? 0
+                            : state.autoEraseAttempts.round(),
                         enabled: !state.isConfirmingAutoErase,
                         onChanged: (int attempts) {
                           final double val = attempts.toDouble();
@@ -1559,18 +2500,10 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                               ),
                             );
                         },
-                        options: <SyriusSegmentOption<int>>[
-                          SyriusSegmentOption<int>(
-                            value: 0,
-                            label: context.l10n.off,
-                          ),
-                          const SyriusSegmentOption<int>(value: 3, label: '3'),
-                          const SyriusSegmentOption<int>(value: 5, label: '5'),
-                          const SyriusSegmentOption<int>(
-                            value: 10,
-                            label: '10',
-                          ),
-                        ],
+                        options: _buildEraseOptions(
+                          context,
+                          state.autoEraseAttempts,
+                        ),
                       ),
                     ),
                     Divider(height: 1, color: tokens.border),
@@ -1593,7 +2526,7 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               BlocBuilder<SettingsBackupCubit, SettingsBackupState>(
                 builder: (BuildContext context, SettingsBackupState bState) {
                   final bool canBackup =
@@ -1604,7 +2537,7 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
+                          padding: const EdgeInsets.fromLTRB(18, 13, 18, 12),
                           child: Text(
                             context.l10n.backup,
                             style: TextStyle(
@@ -1617,7 +2550,7 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                         Divider(height: 1, color: tokens.border),
                         _SettingsRow(
                           title: context.l10n.seedPhrase,
-                          subtitle: context.l10n.dumpMnemonic,
+                          subtitle: context.l10n.shownOnScreenInClear,
                           trailing: SyriusPillButton(
                             label: context.l10n.show,
                             icon: Icons.visibility_outlined,
@@ -1633,7 +2566,7 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                         Divider(height: 1, color: tokens.border),
                         _SettingsRow(
                           title: context.l10n.seedVault,
-                          subtitle: context.l10n.backupSeedEncryptedOrClearText,
+                          subtitle: context.l10n.encryptedFileOfSeed,
                           trailing: SyriusPillButton(
                             label: context.l10n.export,
                             icon: Icons.download_outlined,
@@ -1910,44 +2843,30 @@ class _SecuritySettingsPaneState extends State<_SecuritySettingsPane> {
                 ),
               ),
               const SizedBox(height: 12),
-              SyriusCard(
-                padding: EdgeInsets.zero,
-                child: InkWell(
-                  onTap: () =>
-                      NavigationUtils.push(context, const ResetWalletScreen()),
-                  borderRadius: BorderRadius.circular(12),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 14,
+              _SettingsCollapsibleCard(
+                title: context.l10n.removeWallet,
+                trailingSummary: context.l10n.needsSeedOrSeedVault,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      context.l10n.eraseWalletFilesMakeSureBackup,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: tokens.textSecondary,
+                        height: 1.4,
+                      ),
                     ),
-                    child: Row(
-                      children: <Widget>[
-                        Text(
-                          context.l10n.removeWallet,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: tokens.textPrimary,
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          context.l10n.eraseWalletFilesMakeSureBackup,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: tokens.textMuted,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          size: 16,
-                          color: tokens.textMuted,
-                        ),
-                      ],
+                    const SizedBox(height: 14),
+                    SyriusPillButton(
+                      label: context.l10n.removeWallet,
+                      destructive: true,
+                      onPressed: () => NavigationUtils.push(
+                        context,
+                        const ResetWalletScreen(),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ],
@@ -1975,11 +2894,19 @@ class _DisplaySettingsPane extends StatelessWidget {
         .watch<AppUiPreferencesNotifier>();
     final SettingsDisplayCubit displayCubit = context
         .read<SettingsDisplayCubit>();
+    final int clientChainId = context.select(
+      (NodeManagementBloc b) => b.state.clientChainId,
+    );
 
     final ThemeMode currentTheme =
         themeNotifier.currentThemeMode ?? ThemeMode.dark;
-    final TextScaling currentScale =
+    final TextScaling rawScale =
         scaleNotifier.currentTextScaling ?? TextScaling.normal;
+    final TextScaling normalizedScale = switch (rawScale) {
+      TextScaling.small => TextScaling.small,
+      TextScaling.large || TextScaling.huge => TextScaling.large,
+      TextScaling.normal || TextScaling.system => TextScaling.normal,
+    };
 
     const List<MapEntry<String, String>> explorers = <MapEntry<String, String>>[
       MapEntry<String, String>('explorer.zenon.network', kExplorer),
@@ -1995,6 +2922,7 @@ class _DisplaySettingsPane extends StatelessWidget {
             .firstOrNull
             ?.key ??
         explorers.first.key;
+    final bool onMainnet = clientChainId == kChainIdDefaultValue;
 
     return SyriusCard(
       padding: EdgeInsets.zero,
@@ -2009,10 +2937,6 @@ class _DisplaySettingsPane extends StatelessWidget {
                 unawaited(
                   displayCubit.confirmThemeMode(
                     themeMode: mode,
-                    notificationTitle: context.l10n.themeModeChanged,
-                    notificationDetails: context.l10n.themeModeChangedDetails(
-                      mode.name,
-                    ),
                     errorTitle: context.l10n.themeModeChangeFailed,
                   ),
                 );
@@ -2037,16 +2961,12 @@ class _DisplaySettingsPane extends StatelessWidget {
           _SettingsRow(
             title: context.l10n.textSize,
             trailing: SyriusSegmentedControl<TextScaling>(
-              selected: currentScale,
+              selected: normalizedScale,
               onChanged: (TextScaling scale) {
                 scaleNotifier.changeTextScaling(scale);
                 unawaited(
                   displayCubit.confirmTextScaling(
                     textScaling: scale,
-                    notificationTitle: context.l10n.textScaleChanged,
-                    notificationDetails: context.l10n.textScaleChangedDetails(
-                      scale.name,
-                    ),
                     errorTitle: context.l10n.textScaleChangeFailed,
                   ),
                 );
@@ -2064,26 +2984,34 @@ class _DisplaySettingsPane extends StatelessWidget {
                   value: TextScaling.large,
                   label: context.l10n.large,
                 ),
-                SyriusSegmentOption<TextScaling>(
-                  value: TextScaling.huge,
-                  label: context.l10n.huge,
-                ),
               ],
             ),
           ),
           Divider(height: 1, color: tokens.border),
           _SettingsRow(
-            title: context.l10n.locale,
-            trailing: SyriusPillButton(
-              label: context.l10n.english,
-              compact: true,
-              onPressed: () {},
+            title: context.l10n.language,
+            trailing: Tooltip(
+              message: context.l10n.englishOnlyLanguageAvailable,
+              child: Container(
+                height: 30,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: tokens.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: tokens.border),
+                ),
+                child: Text(
+                  context.l10n.english,
+                  style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
+                ),
+              ),
             ),
           ),
           Divider(height: 1, color: tokens.border),
           _SettingsRow(
             title: context.l10n.menu,
-            subtitle: context.l10n.icons,
+            subtitle: context.l10n.iconsOnlyLabelsOnHover,
             trailing: SyriusSegmentedControl<bool>(
               selected: uiPrefs.sidebarExpanded,
               onChanged: (bool expanded) {
@@ -2104,6 +3032,7 @@ class _DisplaySettingsPane extends StatelessWidget {
           Divider(height: 1, color: tokens.border),
           _SettingsRow(
             title: context.l10n.hideBalances,
+            subtitle: context.l10n.alsoTheEyeOnHome,
             trailing: Switch(
               value: uiPrefs.hideBalances,
               onChanged: (bool v) => uiPrefs.hideBalances = v,
@@ -2112,6 +3041,7 @@ class _DisplaySettingsPane extends StatelessWidget {
           Divider(height: 1, color: tokens.border),
           _SettingsRow(
             title: context.l10n.dollarValues,
+            subtitle: context.l10n.znnAndQsrAtCoingeckoPrice,
             trailing: Switch(
               value: uiPrefs.showFiatValues,
               onChanged: (bool v) => uiPrefs.showFiatValues = v,
@@ -2120,44 +3050,62 @@ class _DisplaySettingsPane extends StatelessWidget {
           Divider(height: 1, color: tokens.border),
           _SettingsRow(
             title: context.l10n.explorer,
-            trailing: PopupMenuButton<String>(
-              onSelected: uiPrefs.setSelectedExplorer,
-              itemBuilder: (_) => explorers
-                  .map(
-                    (MapEntry<String, String> e) => PopupMenuItem<String>(
-                      value: e.value,
-                      child: Text(e.key),
-                    ),
-                  )
-                  .toList(),
-              child: Container(
-                height: 32,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  color: tokens.surfaceSubtle,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: tokens.border),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      activeExplorerLabel,
-                      style: tokens.monoStyle(
-                        fontSize: 12,
-                        color: tokens.textPrimary,
+            subtitle: context.l10n.linksFollowChainNoneOffChainOne,
+            trailing: onMainnet
+                ? SyriusPopupMenuButton<String>(
+                    onSelected: uiPrefs.setSelectedExplorer,
+                    options: explorers
+                        .map(
+                          (MapEntry<String, String> e) =>
+                              SyriusPopupMenuOption<String>(
+                                value: e.value,
+                                label: e.key,
+                                selected: e.value == uiPrefs.selectedExplorer,
+                              ),
+                        )
+                        .toList(),
+                    child: Container(
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: tokens.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: tokens.border),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            activeExplorerLabel,
+                            style: tokens.monoStyle(
+                              fontSize: 12,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Icon(
+                            Icons.keyboard_arrow_down,
+                            size: 14,
+                            color: tokens.textMuted,
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Icon(
-                      Icons.keyboard_arrow_down,
-                      size: 14,
-                      color: tokens.textMuted,
+                  )
+                : Container(
+                    height: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: tokens.border),
                     ),
-                  ],
-                ),
-              ),
-            ),
+                    child: Text(
+                      context.l10n.noneOffChainOne,
+                      style: TextStyle(fontSize: 12, color: tokens.textMuted),
+                    ),
+                  ),
           ),
         ],
       ),
@@ -2169,23 +3117,164 @@ class _DisplaySettingsPane extends StatelessWidget {
 // 5. WALLET (Screen 33)
 // =============================================================================
 
-class _WalletSettingsPane extends StatelessWidget {
+class _WalletSettingsPane extends StatefulWidget {
   const _WalletSettingsPane();
 
-  List<String> _discoverWalletFiles() {
+  @override
+  State<_WalletSettingsPane> createState() => _WalletSettingsPaneState();
+}
+
+class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
+  List<WalletFileMetadata> _wallets = const <WalletFileMetadata>[];
+  bool _isAddingWallet = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refreshWallets());
+  }
+
+  Future<void> _refreshWallets() async {
+    final List<WalletFileMetadata> found = await WalletUtils.discoverWallets();
+    if (mounted) {
+      setState(() => _wallets = found);
+    }
+  }
+
+  Future<void> _showRenameWalletDialog(
+    BuildContext context,
+    WalletFileMetadata meta,
+  ) async {
+    final bool? renamed = await showSyriusBlurredDialog<bool>(
+      context: context,
+      maxWidth: 400,
+      builder: (_) => _RenameWalletDialog(meta: meta),
+    );
+    if (renamed ?? false) {
+      await _refreshWallets();
+    }
+  }
+
+  Future<void> _confirmRemoveInactiveWallet(
+    BuildContext context,
+    WalletFileMetadata meta,
+  ) async {
+    const int maxPasswordAttempts = 3;
+    int failedAttempts = 0;
+    final NavigatorState rootNavigator = Navigator.of(
+      context,
+      rootNavigator: true,
+    );
+    final String errorTitle = context.l10n.errorRemovingWalletFile;
+    String? verifiedBaseAddress = meta.baseAddress;
+    final bool confirmed = await showSyriusPasswordConfirmDialog(
+      context: context,
+      title: context.l10n.removeName(meta.displayName),
+      description: context.l10n.deletesEncryptedWalletFileFromComputer,
+      confirmLabel: context.l10n.removeWallet,
+      passwordHint: context.l10n.password,
+      wrongPasswordText: context.l10n.incorrectPassword,
+      verifyPassword: (String password) async {
+        if (failedAttempts >= maxPasswordAttempts) {
+          return false;
+        }
+        WalletFile? decrypted;
+        try {
+          decrypted = await WalletUtils.decryptWalletFile(
+            meta.walletPath,
+            password,
+          );
+          if ((verifiedBaseAddress == null || verifiedBaseAddress!.isEmpty) &&
+              !decrypted.isHardwareWallet) {
+            try {
+              verifiedBaseAddress = await decrypted.access<String>(
+                (Wallet wallet) async =>
+                    (await (await wallet.getAccount()).getAddress()).toString(),
+              );
+            } on Object catch (_) {}
+          }
+          return true;
+        } on Object catch (_) {
+          // Cap wrong guesses per modal open without triggering auto-erase
+          // (auto-erasing here would let an attacker delete a wallet by
+          // submitting wrong guesses).
+          failedAttempts++;
+          if (failedAttempts >= maxPasswordAttempts &&
+              mounted &&
+              rootNavigator.canPop()) {
+            rootNavigator.pop(false);
+          }
+          return false;
+        } finally {
+          if (decrypted != null) {
+            try {
+              await decrypted.close();
+            } on Object catch (_) {}
+          }
+        }
+      },
+    );
+    if (!confirmed) {
+      return;
+    }
     try {
-      final Directory dir = znnDefaultWalletDirectory;
-      if (!dir.existsSync()) {
-        return const <String>[];
+      final String? baseAddress =
+          verifiedBaseAddress ??
+          (await WalletFile.peekMetadata(meta.walletPath))?.baseAddress;
+      final File file = File(meta.walletPath);
+      if (file.existsSync()) {
+        await file.delete();
       }
-      return dir
-          .listSync()
-          .whereType<File>()
-          .map((File f) => p.basename(f.path))
-          .toList()
-        ..sort();
-    } on Object catch (_) {
-      return const <String>[];
+      await WalletUtils.cleanupRemovedWalletData(
+        meta.walletPath,
+        baseAddress: baseAddress,
+      );
+      await _refreshWallets();
+    } on Object catch (e) {
+      await NotificationUtils.sendNotificationError(e, errorTitle);
+    }
+  }
+
+  Future<void> _onAddWalletPressed(BuildContext context) async {
+    if (_isAddingWallet) {
+      return;
+    }
+    final NavigatorState nav = Navigator.of(context, rootNavigator: true);
+    setState(() => _isAddingWallet = true);
+    try {
+      await InitUtils.teardownWalletSession();
+      if (!mounted) {
+        return;
+      }
+      // Replace the active unlocked shell with a locked MainAppContainer
+      // (kWalletInitCompleted is now false) beneath AccessWalletScreen so
+      // navigating back from onboarding lands on the lock screen cleanly.
+      nav
+        ..pushNamedAndRemoveUntil(MainAppContainer.route, (_) => false)
+        ..pushNamed(AccessWalletScreen.route);
+    } finally {
+      if (mounted) {
+        setState(() => _isAddingWallet = false);
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteCache(BuildContext context) async {
+    final bool? confirmed = await showSyriusConfirmDialog(
+      context: context,
+      title: context.l10n.deleteCache,
+      description:
+          '${context.l10n.nodeDataAndNotificationsLabelsStay}\n\n'
+          '${context.l10n.deleteWalletCacheAndCloseApp}',
+      confirmLabel: context.l10n.delete,
+      destructive: true,
+      leadingIcon: Icons.warning_amber_rounded,
+    );
+    if (confirmed == true && context.mounted) {
+      NavigationUtils.pushReplacement(
+        context,
+        const SplashScreen(deleteCacheFlow: true),
+      );
     }
   }
 
@@ -2194,7 +3283,6 @@ class _WalletSettingsPane extends StatelessWidget {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final AppUiPreferencesNotifier uiPrefs = context
         .watch<AppUiPreferencesNotifier>();
-    final List<String> wallets = _discoverWalletFiles();
 
     return BlocBuilder<SettingsWalletOptionsBloc, SettingsWalletOptionsState>(
       builder: (BuildContext context, SettingsWalletOptionsState state) {
@@ -2208,8 +3296,8 @@ class _WalletSettingsPane extends StatelessWidget {
               child: Column(
                 children: <Widget>[
                   _SettingsRow(
-                    title: context.l10n.autoReceiver,
-                    subtitle: context.l10n.uncheckToDisableAutoReceiver,
+                    title: context.l10n.autoReceive,
+                    subtitle: context.l10n.offReceiveEachTransactionByHand,
                     trailing: Switch(
                       value: state.autoReceive,
                       onChanged: (bool enabled) {
@@ -2234,6 +3322,7 @@ class _WalletSettingsPane extends StatelessWidget {
                   Divider(height: 1, color: tokens.border),
                   _SettingsRow(
                     title: context.l10n.desktopNotifications,
+                    subtitle: context.l10n.incomingFundsAndZapsInTray,
                     trailing: Switch(
                       value: state.enableDesktopNotifications,
                       onChanged: (bool enabled) {
@@ -2280,61 +3369,15 @@ class _WalletSettingsPane extends StatelessWidget {
                     ),
                   ],
                   Divider(height: 1, color: tokens.border),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 14,
-                    ),
-                    child: Wrap(
-                      spacing: 14,
-                      runSpacing: 10,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: <Widget>[
-                        Text(
-                          context.l10n.modes,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                            color: tokens.textPrimary,
-                          ),
-                        ),
-                        _modeChipGroup(
-                          context,
-                          tokens,
-                          label: context.l10n.pillar,
-                          value: uiPrefs.pillarMode,
-                          onChanged: uiPrefs.setPillarMode,
-                        ),
-                        _modeChipGroup(
-                          context,
-                          tokens,
-                          label: context.l10n.sentinel,
-                          value: uiPrefs.sentinelMode,
-                          onChanged: uiPrefs.setSentinelMode,
-                        ),
-                        _modeChipGroup(
-                          context,
-                          tokens,
-                          label: context.l10n.sporks,
-                          value: uiPrefs.sporksMode,
-                          onChanged: uiPrefs.setSporksMode,
-                        ),
-                      ],
-                    ),
-                  ),
+                  _buildModesRow(context, tokens, uiPrefs),
                   Divider(height: 1, color: tokens.border),
                   _SettingsRow(
                     title: context.l10n.deleteCache,
-                    subtitle: context.l10n.deleteWalletCacheAndCloseApp,
+                    subtitle: context.l10n.nodeDataAndNotificationsLabelsStay,
                     trailing: SyriusPillButton(
                       label: context.l10n.delete,
                       compact: true,
-                      onPressed: () {
-                        NavigationUtils.pushReplacement(
-                          context,
-                          const SplashScreen(deleteCacheFlow: true),
-                        );
-                      },
+                      onPressed: () => unawaited(_confirmDeleteCache(context)),
                     ),
                   ),
                 ],
@@ -2343,56 +3386,133 @@ class _WalletSettingsPane extends StatelessWidget {
             const SizedBox(height: 14),
             _SettingsCollapsibleCard(
               title: context.l10n.walletsOnThisComputer,
-              count: wallets.length,
+              count: _wallets.length,
+              trailingSummary: context.l10n.renameRemoveAdd,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  if (wallets.isEmpty)
+                  if (_wallets.isEmpty)
                     Text(
                       context.l10n.noneYet,
                       style: TextStyle(fontSize: 13, color: tokens.textMuted),
                     )
                   else
-                    for (final String w in wallets)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 5),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(
-                              Icons.account_balance_wallet_outlined,
-                              size: 15,
-                              color: tokens.textMuted,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                w,
-                                style: tokens.monoStyle(
-                                  fontSize: 12.5,
-                                  color: tokens.textPrimary,
+                    ListView.separated(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: _wallets.length,
+                      separatorBuilder: (_, _) =>
+                          Divider(height: 1, color: tokens.border),
+                      itemBuilder: (BuildContext context, int index) {
+                        final WalletFileMetadata meta = _wallets[index];
+                        final bool isActive =
+                            kWalletPath != null &&
+                            p.equals(meta.walletPath, kWalletPath!);
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(
+                                meta.isHardwareWallet
+                                    ? Icons.usb_rounded
+                                    : Icons.vpn_key_outlined,
+                                size: 16,
+                                color: isActive
+                                    ? tokens.znnGreen
+                                    : tokens.textMuted,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Row(
+                                      children: <Widget>[
+                                        Flexible(
+                                          child: Text(
+                                            meta.displayName,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w500,
+                                              color: tokens.textPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                        if (isActive) ...<Widget>[
+                                          const SizedBox(width: 8),
+                                          SyriusStatusBadge(
+                                            label: context.l10n.active,
+                                            tone: SyriusBadgeTone.success,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    if (meta
+                                        .shortBaseAddress
+                                        .isNotEmpty) ...<Widget>[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        meta.shortBaseAddress,
+                                        style: tokens.monoStyle(
+                                          fontSize: 11.5,
+                                          color: tokens.textMuted,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  const SizedBox(height: 10),
+                              Tooltip(
+                                message: isActive
+                                    ? context
+                                          .l10n
+                                          .switchOrLockToRenameActiveWallet
+                                    : context.l10n.renameWalletFile,
+                                child: SyriusGhostButton(
+                                  label: context.l10n.rename,
+                                  onPressed: isActive
+                                      ? null
+                                      : () => unawaited(
+                                          _showRenameWalletDialog(
+                                            context,
+                                            meta,
+                                          ),
+                                        ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              SyriusGhostButton(
+                                label: context.l10n.remove,
+                                color: tokens.error,
+                                onPressed: isActive
+                                    ? () => NavigationUtils.push(
+                                        context,
+                                        const ResetWalletScreen(),
+                                      )
+                                    : () => unawaited(
+                                        _confirmRemoveInactiveWallet(
+                                          context,
+                                          meta,
+                                        ),
+                                      ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  const SizedBox(height: 12),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: SyriusPillButton(
                       label: context.l10n.addAWallet,
                       icon: Icons.add,
                       compact: true,
-                      onPressed: () {
-                        Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            settings: const RouteSettings(
-                              name: AccessWalletScreen.route,
-                            ),
-                            builder: (_) => const AccessWalletScreen(),
-                          ),
-                        );
-                      },
+                      isLoading: _isAddingWallet,
+                      onPressed: _isAddingWallet
+                          ? null
+                          : () => unawaited(_onAddWalletPressed(context)),
                     ),
                   ),
                 ],
@@ -2404,7 +3524,95 @@ class _WalletSettingsPane extends StatelessWidget {
     );
   }
 
-  Widget _modeChipGroup(
+  Widget _buildModesRow(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AppUiPreferencesNotifier uiPrefs,
+  ) {
+    final Widget labelColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          context.l10n.modes,
+          style: TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+            color: tokens.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          context.l10n.autoShownWhenSelectedAddressOwnsOne,
+          style: TextStyle(fontSize: 12, color: tokens.textMuted, height: 1.35),
+        ),
+      ],
+    );
+
+    Widget buildWrap(WrapAlignment alignment) => Wrap(
+      spacing: 12,
+      runSpacing: 8,
+      alignment: alignment,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        _buildModeChipGroup(
+          context,
+          tokens,
+          label: context.l10n.pillar,
+          value: uiPrefs.pillarMode,
+          onChanged: uiPrefs.setPillarMode,
+        ),
+        _buildModeChipGroup(
+          context,
+          tokens,
+          label: context.l10n.sentinel,
+          value: uiPrefs.sentinelMode,
+          onChanged: uiPrefs.setSentinelMode,
+        ),
+        _buildModeChipGroup(
+          context,
+          tokens,
+          label: context.l10n.sporks,
+          value: uiPrefs.sporksMode,
+          onChanged: uiPrefs.setSporksMode,
+        ),
+      ],
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          if (constraints.maxWidth < 680) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                labelColumn,
+                const SizedBox(height: 10),
+                buildWrap(WrapAlignment.start),
+              ],
+            );
+          }
+          return Row(
+            children: <Widget>[
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 260),
+                child: labelColumn,
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: buildWrap(WrapAlignment.end),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildModeChipGroup(
     BuildContext context,
     SyriusThemeTokens tokens, {
     required String label,
@@ -2416,20 +3624,21 @@ class _WalletSettingsPane extends StatelessWidget {
       children: <Widget>[
         Text(
           label,
-          style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+          style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
         ),
         const SizedBox(width: 6),
         SyriusSegmentedControl<FeatureDisplayMode>(
+          compact: true,
           selected: value,
           onChanged: onChanged,
           options: <SyriusSegmentOption<FeatureDisplayMode>>[
             SyriusSegmentOption<FeatureDisplayMode>(
               value: FeatureDisplayMode.auto,
-              label: context.l10n.autoLabel,
+              label: context.l10n.auto,
             ),
             SyriusSegmentOption<FeatureDisplayMode>(
               value: FeatureDisplayMode.on,
-              label: context.l10n.onLabel,
+              label: context.l10n.on,
             ),
             SyriusSegmentOption<FeatureDisplayMode>(
               value: FeatureDisplayMode.off,
@@ -2456,7 +3665,6 @@ class _AppsSettingsPane extends StatelessWidget {
         .read<WalletConnectPairBloc>();
     await showSyriusBlurredDialog<void>(
       context: context,
-      maxWidth: 460,
       builder: (_) => _ConnectWalletLinkDialog(pairBloc: pairBloc),
     );
   }
@@ -2464,6 +3672,12 @@ class _AppsSettingsPane extends StatelessWidget {
   void _disconnectSession(BuildContext context, String topic) {
     context.read<WalletConnectSessionsBloc>().add(
       WalletConnectSessionDisconnectRequested(topic: topic),
+    );
+  }
+
+  void _deactivatePairing(BuildContext context, String topic) {
+    context.read<WalletConnectPairingsBloc>().add(
+      WalletConnectPairingDeactivateRequested(topic: topic),
     );
   }
 
@@ -2483,233 +3697,392 @@ class _AppsSettingsPane extends StatelessWidget {
     );
   }
 
+  String _resolveSessionAddressLabel(SessionData session) {
+    final Namespace? zenonNs = session.namespaces['zenon'];
+    final List<String> accounts = zenonNs?.accounts ?? const <String>[];
+    if (accounts.isEmpty) {
+      return '—';
+    }
+    final String account = accounts.first;
+    final List<String> parts = account.split(':');
+    final String addr = parts.isNotEmpty ? parts.last : account;
+    return kAddressLabelMap[addr] ?? (addr.length > 14 ? addr.short : addr);
+  }
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        if (!hasWeb3)
-          SyriusCard(child: SyriusEmptyState(message: context.l10n.noneYet))
-        else ...<Widget>[
-          BlocBuilder<WalletConnectSessionsBloc, WalletConnectSessionsState>(
-            builder: (BuildContext context, WalletConnectSessionsState sState) {
-              return SyriusCard(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
-                      child: Row(
-                        children: <Widget>[
-                          Text(
-                            context.l10n.connected,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${sState.sessions.length}',
-                            style: tokens.monoStyle(
-                              fontSize: 12.5,
-                              color: tokens.textMuted,
-                            ),
-                          ),
-                          const Spacer(),
-                          SyriusPillButton(
-                            label: context.l10n.connectByLink,
-                            icon: Icons.add,
-                            compact: true,
-                            onPressed: () =>
-                                unawaited(_showConnectLinkDialog(context)),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Divider(height: 1, color: tokens.border),
-                    if (sState.sessions.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          context.l10n.noneYet,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: tokens.textMuted,
-                          ),
-                        ),
-                      )
-                    else
-                      ListView.separated(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: sState.sessions.length,
-                        separatorBuilder: (_, _) =>
-                            Divider(height: 1, color: tokens.border),
-                        itemBuilder: (BuildContext context, int index) {
-                          final SessionData session = sState.sessions[index];
-                          final String site = walletConnectDisplayValue(
-                            session.peer.metadata.name,
-                            session.peer.metadata.url,
-                          );
-                          final bool disconnecting = sState.disconnectingTopics
-                              .contains(session.topic);
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
-                              vertical: 12,
-                            ),
-                            child: Row(
-                              children: <Widget>[
-                                SyriusTokenAvatar(symbol: site, size: 26),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  flex: 3,
-                                  child: Text(
-                                    site,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: tokens.textPrimary,
-                                    ),
-                                  ),
-                                ),
-                                Expanded(
-                                  flex: 2,
-                                  child: Text(
-                                    formatWalletConnectExpiry(session.expiry),
-                                    style: tokens.monoStyle(
-                                      fontSize: 12,
-                                      color: tokens.textSecondary,
-                                    ),
-                                  ),
-                                ),
-                                Expanded(
-                                  flex: 2,
-                                  child: Text(
-                                    context.l10n.walletConnect,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: tokens.textMuted,
-                                    ),
-                                  ),
-                                ),
-                                SyriusGhostButton(
-                                  label: disconnecting
-                                      ? '...'
-                                      : context.l10n.disconnect,
-                                  onPressed: disconnecting
-                                      ? null
-                                      : () => _disconnectSession(
-                                          context,
-                                          session.topic,
-                                        ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                  ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 14),
-          BlocBuilder<WalletConnectPairingsBloc, WalletConnectPairingsState>(
+    if (!hasWeb3) {
+      return SyriusCard(child: SyriusEmptyState(message: context.l10n.noneYet));
+    }
+
+    return MultiBlocListener(
+      listeners: <SingleChildWidget>[
+        BlocListener<WalletConnectSessionsBloc, WalletConnectSessionsState>(
+          listenWhen:
+              (
+                WalletConnectSessionsState prev,
+                WalletConnectSessionsState curr,
+              ) => curr.error != null && prev.errorCount != curr.errorCount,
+          listener: (BuildContext context, WalletConnectSessionsState state) {
+            unawaited(
+              NotificationUtils.sendNotificationError(
+                state.error!,
+                context.l10n.errorWhileDisconnectingSession,
+              ),
+            );
+          },
+        ),
+        BlocListener<WalletConnectPairingsBloc, WalletConnectPairingsState>(
+          listenWhen:
+              (
+                WalletConnectPairingsState prev,
+                WalletConnectPairingsState curr,
+              ) => curr.error != null && prev.errorCount != curr.errorCount,
+          listener: (BuildContext context, WalletConnectPairingsState state) {
+            unawaited(
+              NotificationUtils.sendNotificationError(
+                state.error!,
+                context.l10n.errorWhileDeactivatingPairing,
+              ),
+            );
+          },
+        ),
+        BlocListener<WalletConnectPairBloc, WalletConnectPairState>(
+          listenWhen:
+              (WalletConnectPairState prev, WalletConnectPairState curr) =>
+                  curr.status == WalletConnectPairStatus.failure &&
+                  curr.error != null &&
+                  prev.errorCount != curr.errorCount,
+          listener: (BuildContext context, WalletConnectPairState state) {
+            unawaited(
+              NotificationUtils.sendNotificationError(
+                state.error!,
+                context.l10n.pairingFailed,
+              ),
+            );
+          },
+        ),
+      ],
+      child: BlocBuilder<WalletConnectSessionsBloc, WalletConnectSessionsState>(
+        builder: (BuildContext context, WalletConnectSessionsState sState) {
+          return BlocBuilder<
+            WalletConnectPairingsBloc,
+            WalletConnectPairingsState
+          >(
             builder: (BuildContext context, WalletConnectPairingsState pState) {
-              return _SettingsCollapsibleCard(
-                title: context.l10n.walletConnect,
-                trailingSummary: '${pState.pairings.length} pairings',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    if (platformCapabilities.supportsClipboardWatcher)
-                      BlocBuilder<
-                        SettingsWalletOptionsBloc,
-                        SettingsWalletOptionsState
-                      >(
-                        builder:
-                            (
-                              BuildContext context,
-                              SettingsWalletOptionsState wState,
-                            ) {
-                              return Row(
+              final String wcSummary = context.l10n.sessionsAndPairingsCount(
+                sState.sessions.length,
+                pState.pairings.length,
+              );
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _buildConnectedCard(context, tokens, sState),
+                  const SizedBox(height: 14),
+                  _SettingsCollapsibleCard(
+                    title: context.l10n.walletConnect,
+                    trailingSummary: wcSummary,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        if (platformCapabilities.supportsClipboardWatcher)
+                          BlocBuilder<
+                            SettingsWalletOptionsBloc,
+                            SettingsWalletOptionsState
+                          >(
+                          builder:
+                              (
+                                BuildContext context,
+                                SettingsWalletOptionsState wState,
+                              ) {
+                                return Row(
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: Text(
+                                        context.l10n.enableClipboardWatcher,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: tokens.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                    Switch(
+                                      value: wState.enableClipboardWatcher,
+                                      onChanged: (bool enabled) =>
+                                          _toggleClipboardWatcher(
+                                            context,
+                                            enabled: enabled,
+                                          ),
+                                    ),
+                                  ],
+                                );
+                              },
+                        ),
+                        if (pState.pairings.isNotEmpty) ...<Widget>[
+                          Divider(height: 20, color: tokens.border),
+                          for (final PairingInfo pairing in pState.pairings)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 5),
+                              child: Row(
                                 children: <Widget>[
                                   Expanded(
                                     child: Text(
-                                      context.l10n.enableClipboardWatcher,
+                                      walletConnectDisplayValue(
+                                        pairing.peerMetadata?.name,
+                                        pairing.topic.short,
+                                      ),
                                       style: TextStyle(
                                         fontSize: 13,
-                                        color: tokens.textSecondary,
+                                        color: tokens.textPrimary,
                                       ),
                                     ),
                                   ),
-                                  Switch(
-                                    value: wState.enableClipboardWatcher,
-                                    onChanged: (bool enabled) =>
-                                        _toggleClipboardWatcher(
-                                          context,
-                                          enabled: enabled,
-                                        ),
+                                  SyriusGhostButton(
+                                    label:
+                                        pState.deactivatingTopics.contains(
+                                          pairing.topic,
+                                        )
+                                        ? '...'
+                                        : context.l10n.delete,
+                                    onPressed:
+                                        pState.deactivatingTopics.contains(
+                                          pairing.topic,
+                                        )
+                                        ? null
+                                        : () => _deactivatePairing(
+                                            context,
+                                            pairing.topic,
+                                          ),
                                   ),
                                 ],
-                              );
-                            },
-                      ),
-                    if (pState.pairings.isNotEmpty) ...<Widget>[
-                      Divider(height: 20, color: tokens.border),
-                      for (final PairingInfo pairing in pState.pairings)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 5),
-                          child: Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  walletConnectDisplayValue(
-                                    pairing.peerMetadata?.name,
-                                    pairing.topic.short,
-                                  ),
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: tokens.textPrimary,
-                                  ),
-                                ),
                               ),
-                              SyriusGhostButton(
-                                label: context.l10n.delete,
-                                onPressed: () {
-                                  context.read<WalletConnectPairingsBloc>().add(
-                                    WalletConnectPairingDeactivateRequested(
-                                      topic: pairing.topic,
-                                    ),
-                                  );
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ],
-                ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               );
             },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildConnectedCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    WalletConnectSessionsState sState,
+  ) {
+    return SyriusCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
+            child: Row(
+              children: <Widget>[
+                Text(
+                  context.l10n.connected,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${sState.sessions.length}',
+                  style: tokens.monoStyle(
+                    fontSize: 12.5,
+                    color: tokens.textMuted,
+                  ),
+                ),
+                const Spacer(),
+                SyriusPillButton(
+                  label: context.l10n.connectByLink,
+                  icon: Icons.add,
+                  compact: true,
+                  onPressed: () => unawaited(_showConnectLinkDialog(context)),
+                ),
+              ],
+            ),
           ),
+          Divider(height: 1, color: tokens.border),
+          if (sState.sessions.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                context.l10n.noneYet,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: tokens.textMuted),
+              ),
+            )
+          else ...<Widget>[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    flex: 3,
+                    child: Text(
+                      context.l10n.site.toUpperCase(),
+                      style: tokens.microLabelStyle(),
+                    ),
+                  ),
+                  Expanded(
+                    flex: 2,
+                    child: Text(
+                      context.l10n.address.toUpperCase(),
+                      style: tokens.microLabelStyle(),
+                    ),
+                  ),
+                  Expanded(
+                    flex: 2,
+                    child: Text(
+                      context.l10n.expires.toUpperCase(),
+                      style: tokens.microLabelStyle(),
+                    ),
+                  ),
+                  Expanded(
+                    flex: 2,
+                    child: Text(
+                      context.l10n.via.toUpperCase(),
+                      style: tokens.microLabelStyle(),
+                    ),
+                  ),
+                  const SizedBox(width: 92),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: tokens.border),
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: sState.sessions.length,
+              separatorBuilder: (_, _) =>
+                  Divider(height: 1, color: tokens.border),
+              itemBuilder: (BuildContext context, int index) {
+                final SessionData session = sState.sessions[index];
+                final String site = walletConnectDisplayValue(
+                  session.peer.metadata.name,
+                  session.peer.metadata.url,
+                );
+                final String addressLabel = _resolveSessionAddressLabel(
+                  session,
+                );
+                final bool disconnecting = sState.disconnectingTopics.contains(
+                  session.topic,
+                );
+                return Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 11,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        flex: 3,
+                        child: Row(
+                          children: <Widget>[
+                            SyriusTokenAvatar(symbol: site, size: 22),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                site,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: Text(
+                          addressLabel,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: Text(
+                          formatWalletConnectExpiry(session.expiry),
+                          overflow: TextOverflow.ellipsis,
+                          style: tokens.monoStyle(
+                            fontSize: 12,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: Text(
+                          context.l10n.walletConnect,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 92,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: SyriusGhostButton(
+                            label: disconnecting
+                                ? '...'
+                                : context.l10n.disconnect,
+                            onPressed: disconnecting
+                                ? null
+                                : () => _disconnectSession(
+                                    context,
+                                    session.topic,
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
         ],
-      ],
+      ),
     );
   }
 }
 
 // =============================================================================
-// 7. ABOUT + LICENCES + ORIGINALS EASTER EGG (Screens 36–38)
+// 7. ABOUT + LICENCES (Screens 36–37)
 // =============================================================================
+
+class _PackageLicenseInfo {
+  const _PackageLicenseInfo({
+    required this.name,
+    required this.spdxLabel,
+    required this.text,
+  });
+
+  final String name;
+  final String spdxLabel;
+  final String text;
+}
 
 class _AboutSettingsPane extends StatefulWidget {
   const _AboutSettingsPane();
@@ -2719,17 +4092,77 @@ class _AboutSettingsPane extends StatefulWidget {
 }
 
 class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
-  final TextEditingController _easterEggController = TextEditingController();
-  late final Future<List<MapEntry<String, String>>> _licensesFuture;
-  bool _showOriginals = false;
+  late final Future<List<_PackageLicenseInfo>> _licensesFuture;
+  final ScrollController _licensesScrollController = ScrollController();
+  bool _linksExpanded = false;
+  bool _computerExpanded = false;
+  bool _licencesExpanded = false;
 
   @override
   void initState() {
     super.initState();
     _licensesFuture = _loadPackageLicenses();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      final AppUiPreferencesNotifier prefs = context
+          .read<AppUiPreferencesNotifier>();
+      final ReleaseUpdateService? releaseUpdates =
+          Provider.of<ReleaseUpdateService?>(context, listen: false);
+      if (prefs.autoCheckUpdates && releaseUpdates != null) {
+        unawaited(releaseUpdates.checkNow());
+      }
+    });
   }
 
-  Future<List<MapEntry<String, String>>> _loadPackageLicenses() async {
+  @override
+  void dispose() {
+    _licensesScrollController.dispose();
+    super.dispose();
+  }
+
+  static String _detectSpdxLicense(String text) {
+    final String lower = text.toLowerCase();
+    if (lower.contains('apache license') ||
+        lower.contains('apache-2.0') ||
+        lower.contains('version 2.0, january 2004')) {
+      return 'Apache-2.0';
+    }
+    if (lower.contains('neither the name of') ||
+        lower.contains('specific prior written permission')) {
+      return 'BSD-3-Clause';
+    }
+    if (lower.contains('redistribution and use in source and binary forms')) {
+      return 'BSD-2-Clause';
+    }
+    if (lower.contains('permission is hereby granted, free of charge') ||
+        lower.contains('mit license')) {
+      return 'MIT';
+    }
+    if (lower.contains('mozilla public license')) {
+      return 'MPL-2.0';
+    }
+    if (lower.contains('isc license') ||
+        lower.contains('permission to use, copy, modify, and/or distribute')) {
+      return 'ISC';
+    }
+    if (lower.contains('lesser general public license')) {
+      return 'LGPL';
+    }
+    if (lower.contains('gnu general public license')) {
+      return 'GPL';
+    }
+    if (lower.contains('zlib')) {
+      return 'Zlib';
+    }
+    if (lower.contains('unlicense')) {
+      return 'Unlicense';
+    }
+    return 'Custom';
+  }
+
+  Future<List<_PackageLicenseInfo>> _loadPackageLicenses() async {
     final Map<String, StringBuffer> grouped = <String, StringBuffer>{};
     await for (final LicenseEntry entry in LicenseRegistry.licenses) {
       final String text = entry.paragraphs
@@ -2739,72 +4172,28 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
         grouped.putIfAbsent(pkg, StringBuffer.new).writeln(text);
       }
     }
-    final List<MapEntry<String, String>> list =
-        grouped.entries
-            .map(
-              (MapEntry<String, StringBuffer> e) =>
-                  MapEntry<String, String>(e.key, e.value.toString().trim()),
-            )
-            .toList()
-          ..sort(
-            (MapEntry<String, String> a, MapEntry<String, String> b) =>
-                a.key.compareTo(b.key),
+    final List<_PackageLicenseInfo> list =
+        grouped.entries.map((MapEntry<String, StringBuffer> e) {
+          final String body = e.value.toString().trim();
+          return _PackageLicenseInfo(
+            name: e.key,
+            spdxLabel: _detectSpdxLicense(body),
+            text: body,
           );
-    return list;
-  }
-
-  @override
-  void dispose() {
-    _easterEggController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _showLaunchReplayDialog(BuildContext context) async {
-    await showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Close',
-      barrierColor: Colors.black.withValues(alpha: 0.92),
-      pageBuilder: (BuildContext ctx, _, _) {
-        return GestureDetector(
-          onTap: () => Navigator.of(ctx).pop(),
-          child: ColoredBox(
-            color: Colors.black,
-            child: Stack(
-              children: <Widget>[
-                Center(
-                  child: Lottie.asset(
-                    'assets/lottie/ic_anim_splash.json',
-                    repeat: false,
-                  ),
-                ),
-                Positioned(
-                  bottom: 32,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: Text(
-                      context.l10n.clickOrPressAKeyToSkip,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.white54,
-                        decoration: TextDecoration.none,
-                        fontWeight: FontWeight.w400,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        }).toList()..sort(
+          (_PackageLicenseInfo a, _PackageLicenseInfo b) =>
+              a.name.compareTo(b.name),
         );
-      },
-    );
+    return list;
   }
 
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final AppUiPreferencesNotifier uiPrefs = context
+        .watch<AppUiPreferencesNotifier>();
+    final ReleaseUpdateService? releaseUpdates =
+        Provider.of<ReleaseUpdateService?>(context);
     final List<MapEntry<String, String>> communityLinks =
         <MapEntry<String, String>>[
           MapEntry<String, String>(context.l10n.zenonNetwork, kWebsite),
@@ -2841,285 +4230,463 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
 
     return BlocBuilder<AboutBloc, AboutState>(
       builder: (BuildContext context, AboutState aboutState) {
+        final bool isUsingEmbeddedNode = context.select(
+          (NodeManagementBloc b) =>
+              b.state.confirmedNode == kEmbeddedNode && !b.state.isDisconnected,
+        );
         final AboutNodeInfo nodeInfo = aboutState is AboutPopulated
             ? aboutState.nodeInfo
             : const AboutNodeInfo();
-        final String shortCommit = gitCommitHash.length > 7
-            ? gitCommitHash.substring(0, 7)
+        final String? detectedVer = isUsingEmbeddedNode
+            ? nodeInfo.processInfo?.version
+            : null;
+        if (detectedVer != null &&
+            releaseUpdates != null &&
+            releaseUpdates.currentEmbeddedNodeVersion != detectedVer) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            releaseUpdates.setCurrentEmbeddedNodeVersion(detectedVer);
+          });
+        }
+        final String shortCommit = gitCommitHash.length > 8
+            ? gitCommitHash.substring(0, 8)
             : gitCommitHash;
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            SyriusCard(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              child: Row(
-                children: <Widget>[
-                  const SyriusMetricBlock(
-                    label: 'Syrius',
-                    value: kWalletVersion,
-                  ),
-                  const SizedBox(width: 28),
-                  SyriusMetricBlock(
-                    label: context.l10n.embeddedNode,
-                    value: nodeInfo.processInfo?.version ?? 'bundled',
-                  ),
-                  const SizedBox(width: 28),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text('BUILD', style: tokens.microLabelStyle()),
-                      const SizedBox(height: 6),
-                      Text(
-                        '$shortCommit · $gitCommitDate',
-                        style: tokens.monoStyle(
-                          fontSize: 12.5,
-                          color: tokens.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  SyriusPillButton(
-                    label: context.l10n.whatChanged,
-                    compact: true,
-                    onPressed: () =>
-                        unawaited(NavigationUtils.openUrl(kGithubReleasesLink)),
-                  ),
-                  const SizedBox(width: 10),
-                  SyriusGradientButton(
-                    label: context.l10n.checkUpdate,
-                    icon: Icons.download_outlined,
-                    height: 36,
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
-                    onPressed: () =>
-                        unawaited(NavigationUtils.openUrl(kGithubReleasesLink)),
-                  ),
-                ],
-              ),
+        final Widget summaryCard = _buildSummaryCard(
+          context,
+          tokens,
+          embeddedNodeVersion: detectedVer,
+          shortCommit: shortCommit,
+          releaseUpdates: releaseUpdates,
+        );
+        final Widget autoUpdatesCard = SyriusCard(
+          padding: EdgeInsets.zero,
+          child: _SettingsRow(
+            title: context.l10n.automaticUpdateChecks,
+            subtitle: context.l10n.checkGithubReleasesPeriodically,
+            trailing: Switch(
+              value: uiPrefs.autoCheckUpdates,
+              onChanged: (bool enabled) {
+                unawaited(uiPrefs.setAutoCheckUpdates(enabled));
+                if (releaseUpdates != null) {
+                  if (enabled) {
+                    releaseUpdates.startPeriodicChecks();
+                  } else {
+                    releaseUpdates.stopPeriodicChecks();
+                  }
+                }
+              },
             ),
-            const SizedBox(height: 14),
-            _SettingsCollapsibleCard(
-              title: context.l10n.links,
-              count: communityLinks.length,
-              trailingSummary: context.l10n.community,
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 10,
-                children: communityLinks
-                    .map(
-                      (MapEntry<String, String> item) => SizedBox(
-                        width: 240,
-                        child: InkWell(
-                          onTap: () =>
-                              unawaited(NavigationUtils.openUrl(item.value)),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 6,
-                            ),
-                            child: Row(
-                              children: <Widget>[
-                                Expanded(
-                                  child: Text(
-                                    item.key,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: tokens.textPrimary,
-                                    ),
-                                  ),
-                                ),
-                                Icon(
-                                  Icons.open_in_new,
-                                  size: 13,
-                                  color: tokens.textMuted,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    )
-                    .toList(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            _SettingsCollapsibleCard(
-              title: context.l10n.thisComputer,
-              trailingSummary: Platform.operatingSystem,
-              child: Column(
-                children: <Widget>[
-                  _computerPathRow(
-                    tokens,
-                    context.l10n.zenonMainDataPath,
-                    znnDefaultPaths.main.absolute.path,
-                  ),
-                  _computerPathRow(
-                    tokens,
-                    context.l10n.syriusCachePath,
-                    znnDefaultPaths.cache.absolute.path,
-                  ),
-                  _computerPathRow(
-                    tokens,
-                    context.l10n.syriusWalletPath,
-                    znnDefaultPaths.wallet.absolute.path,
-                  ),
-                  SyriusKeyValueRow(
-                    label: context.l10n.syriusWalletType,
-                    labelWidth: 165,
-                    value: Text(
-                      kWalletFile?.walletType ?? '-',
-                      style: tokens.monoStyle(fontSize: 12.5),
-                    ),
-                  ),
-                  SyriusKeyValueRow(
-                    label: context.l10n.zenonSdkVersion,
-                    labelWidth: 165,
-                    value: Text(
-                      znnSdkVersion,
-                      style: tokens.monoStyle(fontSize: 12.5),
-                    ),
-                  ),
-                  SyriusKeyValueRow(
-                    label: context.l10n.clientHostname,
-                    labelWidth: 165,
-                    value: Text(
-                      Platform.localHostname,
-                      style: tokens.monoStyle(fontSize: 12.5),
-                    ),
-                  ),
-                  SyriusKeyValueRow(
-                    label: context.l10n.clientOperatingSystem,
-                    labelWidth: 165,
-                    value: Text(
-                      '${Platform.operatingSystem} '
-                      '(${Platform.numberOfProcessors} CPU)',
-                      style: tokens.monoStyle(fontSize: 12.5),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            _SettingsCollapsibleCard(
-              title: context.l10n.licences,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  FutureBuilder<List<MapEntry<String, String>>>(
-                    future: _licensesFuture,
-                    builder:
-                        (
-                          BuildContext context,
-                          AsyncSnapshot<List<MapEntry<String, String>>> snap,
-                        ) {
-                          final List<MapEntry<String, String>> packages =
-                              snap.data ?? const <MapEntry<String, String>>[];
-                          if (snap.connectionState == ConnectionState.waiting) {
-                            return const Padding(
-                              padding: EdgeInsets.all(12),
-                              child: SyriusLoadingWidget(),
-                            );
-                          }
-                          return ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 280),
-                            child: ListView.separated(
-                              shrinkWrap: true,
-                              itemCount: packages.length,
-                              separatorBuilder: (_, _) =>
-                                  Divider(height: 1, color: tokens.border),
-                              itemBuilder: (BuildContext context, int index) {
-                                final MapEntry<String, String> pkg =
-                                    packages[index];
-                                return InkWell(
-                                  onTap: () {
-                                    unawaited(
-                                      showSyriusBlurredDialog<void>(
-                                        context: context,
-                                        maxWidth: 560,
-                                        builder: (_) => SyriusModalShell(
-                                          title: pkg.key,
-                                          child: SelectableText(
-                                            pkg.value,
-                                            style: tokens.monoStyle(
-                                              fontSize: 11.5,
-                                              color: tokens.textSecondary,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 9,
-                                      horizontal: 4,
-                                    ),
-                                    child: Row(
-                                      children: <Widget>[
-                                        Expanded(
-                                          child: Text(
-                                            pkg.key,
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              color: tokens.textPrimary,
-                                            ),
-                                          ),
-                                        ),
-                                        Icon(
-                                          Icons.chevron_right_rounded,
-                                          size: 15,
-                                          color: tokens.textMuted,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          );
-                        },
-                  ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    width: 130,
-                    child: TextField(
-                      key: const Key('licences_easter_egg_field'),
-                      controller: _easterEggController,
-                      onChanged: (String value) {
-                        final bool unlocked = value.trim() == '321';
-                        if (unlocked != _showOriginals) {
-                          setState(() => _showOriginals = unlocked);
-                        }
-                      },
-                      style: tokens.monoStyle(),
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 9,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (_showOriginals) ...<Widget>[
-              const SizedBox(height: 14),
-              _OriginalsGalleryCard(
-                onPlayLaunch: () => unawaited(_showLaunchReplayDialog(context)),
+          ),
+        );
+        final Widget linksCard = _buildLinksCard(
+          context,
+          tokens,
+          communityLinks,
+        );
+        final Widget computerCard = _buildThisComputerCard(context, tokens);
+
+        if (_licencesExpanded) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              summaryCard,
+              const SizedBox(height: 12),
+              autoUpdatesCard,
+              const SizedBox(height: 12),
+              linksCard,
+              const SizedBox(height: 12),
+              computerCard,
+              const SizedBox(height: 12),
+              Expanded(child: _buildExpandedLicencesCard(context, tokens)),
+            ],
+          );
+        }
+
+        return SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              summaryCard,
+              const SizedBox(height: 12),
+              autoUpdatesCard,
+              const SizedBox(height: 12),
+              linksCard,
+              const SizedBox(height: 12),
+              computerCard,
+              const SizedBox(height: 12),
+              _SettingsCollapsibleCard(
+                title: context.l10n.licences,
+                expanded: false,
+                onToggle: () => setState(() {
+                  _linksExpanded = false;
+                  _computerExpanded = false;
+                  _licencesExpanded = true;
+                }),
+                child: const SizedBox.shrink(),
               ),
             ],
-          ],
+          ),
         );
       },
     );
   }
 
-  Widget _computerPathRow(SyriusThemeTokens tokens, String label, String path) {
+  Widget _buildSummaryCard(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required String? embeddedNodeVersion,
+    required String shortCommit,
+    required ReleaseUpdateService? releaseUpdates,
+  }) {
+    final ReleaseInfo? syriusRel = releaseUpdates?.syriusRelease;
+    final bool hasUpdate =
+        (releaseUpdates?.hasSyriusUpdate ?? false) && syriusRel != null;
+    final bool isChecking = releaseUpdates?.isChecking ?? false;
+
+    return SyriusCard(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      child: SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 16,
+          runSpacing: 12,
+          children: <Widget>[
+            Wrap(
+              spacing: 24,
+              runSpacing: 10,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                const SyriusMetricBlock(label: 'Syrius', value: kWalletVersion),
+                SyriusMetricBlock(
+                  label: context.l10n.embeddedNode,
+                  value: embeddedNodeVersion ?? '—',
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      context.l10n.build.toUpperCase(),
+                      style: tokens.microLabelStyle(),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '$shortCommit · $gitCommitDate',
+                      style: tokens.monoStyle(
+                        fontSize: 12.5,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                if (hasUpdate)
+                  SyriusStatusBadge(
+                    label: context.l10n.versionIsOut(syriusRel.version),
+                    tone: SyriusBadgeTone.release,
+                  ),
+                SyriusPillButton(
+                  label: context.l10n.whatChanged,
+                  compact: true,
+                  onPressed: () => unawaited(
+                    NavigationUtils.openUrl(
+                      syriusRel?.htmlUrl ?? kGithubReleasesLink,
+                    ),
+                  ),
+                ),
+                if (hasUpdate)
+                  SyriusGradientButton(
+                    label: context.l10n.downloadAndVerify,
+                    icon: Icons.download_outlined,
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    onPressed: () =>
+                        unawaited(NavigationUtils.openUrl(syriusRel.htmlUrl)),
+                  )
+                else
+                  SyriusGradientButton(
+                    label: context.l10n.checkUpdate,
+                    icon: Icons.refresh_rounded,
+                    height: 36,
+                    isLoading: isChecking,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    onPressed: releaseUpdates != null
+                        ? () => unawaited(releaseUpdates.checkNow(force: true))
+                        : () => unawaited(
+                            NavigationUtils.openUrl(kGithubReleasesLink),
+                          ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLinksCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    List<MapEntry<String, String>> communityLinks,
+  ) {
+    return _SettingsCollapsibleCard(
+      title: context.l10n.links,
+      count: communityLinks.length,
+      trailingSummary: context.l10n.docsExplorersCommunity,
+      expanded: _linksExpanded,
+      onToggle: () => setState(() {
+        _linksExpanded = !_linksExpanded;
+        if (_linksExpanded) {
+          _licencesExpanded = false;
+        }
+      }),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 10,
+        children: communityLinks
+            .map(
+              (MapEntry<String, String> item) => SizedBox(
+                width: 240,
+                child: InkWell(
+                  onTap: () => unawaited(NavigationUtils.openUrl(item.value)),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            item.key,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.open_in_new,
+                          size: 13,
+                          color: tokens.textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            )
+            .toList(),
+      ),
+    );
+  }
+
+  Widget _buildThisComputerCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    return _SettingsCollapsibleCard(
+      title: context.l10n.thisComputer,
+      trailingSummary: context.l10n.pathsPlatformWalletType,
+      expanded: _computerExpanded,
+      onToggle: () => setState(() {
+        _computerExpanded = !_computerExpanded;
+        if (_computerExpanded) {
+          _licencesExpanded = false;
+        }
+      }),
+      child: Column(
+        children: <Widget>[
+          _buildComputerPathRow(
+            tokens,
+            context.l10n.zenonMainDataPath,
+            znnDefaultPaths.main.absolute.path,
+          ),
+          _buildComputerPathRow(
+            tokens,
+            context.l10n.syriusCachePath,
+            znnDefaultPaths.cache.absolute.path,
+          ),
+          _buildComputerPathRow(
+            tokens,
+            context.l10n.syriusWalletPath,
+            znnDefaultPaths.wallet.absolute.path,
+          ),
+          SyriusKeyValueRow(
+            label: context.l10n.syriusWalletType,
+            labelWidth: 165,
+            value: Text(
+              kWalletFile?.walletType ?? '-',
+              style: tokens.monoStyle(fontSize: 12.5),
+            ),
+          ),
+          SyriusKeyValueRow(
+            label: context.l10n.zenonSdkVersion,
+            labelWidth: 165,
+            value: Text(znnSdkVersion, style: tokens.monoStyle(fontSize: 12.5)),
+          ),
+          SyriusKeyValueRow(
+            label: context.l10n.clientHostname,
+            labelWidth: 165,
+            value: Text(
+              Platform.localHostname,
+              style: tokens.monoStyle(fontSize: 12.5),
+            ),
+          ),
+          SyriusKeyValueRow(
+            label: context.l10n.clientOperatingSystem,
+            labelWidth: 165,
+            value: Text(
+              '${Platform.operatingSystem} '
+              '(${Platform.numberOfProcessors} CPU)',
+              style: tokens.monoStyle(fontSize: 12.5),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExpandedLicencesCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    return SyriusCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          InkWell(
+            onTap: () => setState(() => _licencesExpanded = false),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              child: Row(
+                children: <Widget>[
+                  Text(
+                    context.l10n.licences,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  const Spacer(),
+                  Icon(
+                    Icons.keyboard_arrow_down,
+                    size: 16,
+                    color: tokens.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Divider(height: 1, color: tokens.border),
+          Expanded(
+            child: FutureBuilder<List<_PackageLicenseInfo>>(
+              future: _licensesFuture,
+              builder:
+                  (
+                    BuildContext context,
+                    AsyncSnapshot<List<_PackageLicenseInfo>> snap,
+                  ) {
+                    if (snap.connectionState == ConnectionState.waiting) {
+                      return const Center(child: SyriusLoadingWidget());
+                    }
+                    final List<_PackageLicenseInfo> packages =
+                        snap.data ?? const <_PackageLicenseInfo>[];
+                    return Scrollbar(
+                      controller: _licensesScrollController,
+                      thumbVisibility: true,
+                      child: ListView.separated(
+                        controller: _licensesScrollController,
+                        itemCount: packages.length,
+                        separatorBuilder: (_, _) =>
+                            Divider(height: 1, color: tokens.border),
+                        itemBuilder: (BuildContext context, int index) {
+                          final _PackageLicenseInfo pkg = packages[index];
+                          return InkWell(
+                            onTap: () {
+                              unawaited(
+                                showSyriusBlurredDialog<void>(
+                                  context: context,
+                                  maxWidth: 580,
+                                  builder: (_) => SyriusModalShell(
+                                    title: '${pkg.name} (${pkg.spdxLabel})',
+                                    child: SelectableText(
+                                      pkg.text,
+                                      style: tokens.monoStyle(
+                                        fontSize: 11.5,
+                                        color: tokens.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    flex: 3,
+                                    child: Text(
+                                      pkg.name,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: tokens.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Text(
+                                      pkg.spdxLabel,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: tokens.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 15,
+                                    color: tokens.textMuted,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    );
+                  },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComputerPathRow(
+    SyriusThemeTokens tokens,
+    String label,
+    String path,
+  ) {
     return SyriusKeyValueRow(
       label: label,
       labelWidth: 165,
@@ -3149,242 +4716,21 @@ class _AboutSettingsPaneState extends State<_AboutSettingsPane> {
   }
 }
 
-/// Originals classic Syrius Lottie animation gallery (Screen 38).
-class _OriginalsGalleryCard extends StatelessWidget {
-  const _OriginalsGalleryCard({required this.onPlayLaunch});
-
-  final VoidCallback onPlayLaunch;
-
-  @override
-  Widget build(BuildContext context) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
-    const List<_OriginalAssetSpec> showcase = <_OriginalAssetSpec>[
-      _OriginalAssetSpec(
-        asset: 'assets/lottie/ic_anim_splash.json',
-        title: 'Launch',
-        subtitle: 'Every start, then the lock card',
-        pureBlack: true,
-      ),
-      _OriginalAssetSpec(
-        asset: 'assets/lottie/ic_anim_welcome.json',
-        title: 'Globe',
-        subtitle: 'Welcome',
-      ),
-      _OriginalAssetSpec(
-        asset: 'assets/lottie/ic_anim_map.json',
-        title: 'Map',
-        subtitle: 'Wallet ready',
-      ),
-      _OriginalAssetSpec(
-        asset: 'assets/lottie/ic_anim_pillar.json',
-        title: 'Pillar',
-        subtitle: 'Your pillar, Spawn',
-      ),
-      _OriginalAssetSpec(
-        asset: 'assets/lottie/ic_anim_sentinel.json',
-        title: 'Sentinel',
-        subtitle: 'Your sentinel, Spawn',
-      ),
-      _OriginalAssetSpec(
-        asset: 'assets/lottie/ic_anim_zts.json',
-        title: 'ZTS',
-        subtitle: 'Tokens, Create token',
-      ),
-    ];
-
-    return SyriusCard(
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Text(
-                context.l10n.originals,
-                style: TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w600,
-                  color: tokens.textPrimary,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                'SINCE SYRIUS 0.0.5, APRIL 2022',
-                style: tokens.monoStyle(
-                  fontSize: 10.5,
-                  color: tokens.textMuted,
-                ),
-              ),
-              const SizedBox(width: 12),
-              SyriusPillButton(
-                label: context.l10n.playLaunch,
-                icon: Icons.replay_rounded,
-                compact: true,
-                onPressed: onPlayLaunch,
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              final int cols = constraints.maxWidth > 720 ? 6 : 3;
-              const double spacing = 12;
-              final double tileWidth =
-                  (constraints.maxWidth - spacing * (cols - 1)) / cols;
-              return Wrap(
-                spacing: spacing,
-                runSpacing: 14,
-                children: showcase
-                    .map(
-                      (_OriginalAssetSpec spec) => SizedBox(
-                        width: tileWidth,
-                        child: _HoverLottieTile(spec: spec),
-                      ),
-                    )
-                    .toList(),
-              );
-            },
-          ),
-          const SizedBox(height: 16),
-          Divider(height: 1, color: tokens.border),
-          const SizedBox(height: 12),
-          Row(
-            children: <Widget>[
-              _microLottie(
-                tokens,
-                'assets/lottie/ic_anim_plasma_generation.json',
-                'Generating plasma, in the strip',
-              ),
-              const SizedBox(width: 22),
-              _microLottie(
-                tokens,
-                'assets/lottie/ic_anim_eye.json',
-                'Hidden balances',
-              ),
-              const SizedBox(width: 22),
-              _microLottie(
-                tokens,
-                'assets/lottie/ic_anim_no_data.json',
-                'Empty lists',
-              ),
-              const Spacer(),
-              Text(
-                'Hover to play',
-                style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _microLottie(SyriusThemeTokens tokens, String asset, String label) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        SizedBox.square(
-          dimension: 18,
-          child: Lottie.asset(asset, repeat: true),
-        ),
-        const SizedBox(width: 7),
-        Text(
-          label,
-          style: TextStyle(fontSize: 12, color: tokens.textSecondary),
-        ),
-      ],
-    );
-  }
-}
-
-class _OriginalAssetSpec {
-  const _OriginalAssetSpec({
-    required this.asset,
-    required this.title,
-    required this.subtitle,
-    this.pureBlack = false,
-  });
-
-  final String asset;
-  final String title;
-  final String subtitle;
-  final bool pureBlack;
-}
-
-class _HoverLottieTile extends StatefulWidget {
-  const _HoverLottieTile({required this.spec});
-
-  final _OriginalAssetSpec spec;
-
-  @override
-  State<_HoverLottieTile> createState() => _HoverLottieTileState();
-}
-
-class _HoverLottieTileState extends State<_HoverLottieTile> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          AspectRatio(
-            aspectRatio: 1.25,
-            child: Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: widget.spec.pureBlack
-                    ? Colors.black
-                    : tokens.surfaceSubtle,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: _hovered ? tokens.znnGreen : tokens.border,
-                ),
-              ),
-              child: Lottie.asset(
-                widget.spec.asset,
-                animate: _hovered,
-                repeat: true,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            widget.spec.title,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: tokens.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            widget.spec.subtitle,
-            style: TextStyle(
-              fontSize: 11.5,
-              color: tokens.textMuted,
-              height: 1.3,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
+// =============================================================================
+// DIALOGS
+// =============================================================================
 
 class _EditAddressLabelDialog extends StatefulWidget {
   const _EditAddressLabelDialog({
     required this.address,
     required this.currentLabel,
+    required this.existingLabels,
     required this.bloc,
   });
 
   final String address;
   final String currentLabel;
+  final Map<String, String> existingLabels;
   final SettingsAddressesBloc bloc;
 
   @override
@@ -3407,8 +4753,39 @@ class _EditAddressLabelDialogState extends State<_EditAddressLabelDialog> {
     super.dispose();
   }
 
+  String? _validate(BuildContext context, String raw) {
+    final String trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return context.l10n.labelCannotBeEmpty;
+    }
+    if (trimmed.length > kAddressLabelMaxLength) {
+      return context.l10n.labelHasTooManyCharacters(kAddressLabelMaxLength);
+    }
+    final bool duplicate = widget.existingLabels.entries.any(
+      (MapEntry<String, String> e) =>
+          e.key != widget.address && e.value == trimmed,
+    );
+    if (duplicate) {
+      return context.l10n.labelAlreadyExists;
+    }
+    return null;
+  }
+
+  void _submit() {
+    final String trimmed = _controller.text.trim();
+    if (_validate(context, trimmed) != null) {
+      return;
+    }
+    widget.bloc.add(
+      SettingsAddressesLabelUpdated(address: widget.address, label: trimmed),
+    );
+    Navigator.of(context).pop();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final String? error = _validate(context, _controller.text);
+    final bool canSave = error == null;
     return SyriusModalShell(
       title: context.l10n.edit,
       actions: <Widget>[
@@ -3419,21 +4796,22 @@ class _EditAddressLabelDialogState extends State<_EditAddressLabelDialog> {
         SyriusGradientButton(
           label: context.l10n.confirm,
           height: 36,
-          onPressed: () {
-            widget.bloc.add(
-              SettingsAddressesLabelUpdated(
-                address: widget.address,
-                label: _controller.text.trim(),
-              ),
-            );
-            Navigator.of(context).pop();
-          },
+          onPressed: canSave ? _submit : null,
         ),
       ],
       child: TextField(
         controller: _controller,
         autofocus: true,
-        decoration: InputDecoration(hintText: context.l10n.addressLabel),
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (_) {
+          if (canSave) {
+            _submit();
+          }
+        },
+        decoration: InputDecoration(
+          hintText: context.l10n.addressLabel,
+          errorText: error,
+        ),
       ),
     );
   }
@@ -3495,6 +4873,7 @@ class _ContactEditorDialogState extends State<_ContactEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isEditing = widget.initialAddress != null;
     final String addr = _addrCtrl.text.trim();
     final String name = _nameCtrl.text.trim();
     final String? formatError = addr.isEmpty
@@ -3511,7 +4890,7 @@ class _ContactEditorDialogState extends State<_ContactEditorDialog> {
         !_isSaving && addr.isNotEmpty && name.isNotEmpty && addrError == null;
 
     return SyriusModalShell(
-      title: context.l10n.addContact,
+      title: isEditing ? context.l10n.editContact : context.l10n.addContact,
       actions: <Widget>[
         SyriusPillButton(
           label: context.l10n.cancel,
@@ -3539,7 +4918,7 @@ class _ContactEditorDialogState extends State<_ContactEditorDialog> {
             enabled: !_isSaving,
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
-              hintText: context.l10n.p2pSwapAddressHint,
+              hintText: context.l10n.enterNomAddress,
               errorText: addrError,
               suffixIcon: PasteContentButton(
                 controller: _addrCtrl,
@@ -3621,6 +5000,310 @@ class _AddNodeDialogState extends State<_AddNodeDialog> {
   }
 }
 
+class _EditNodeDialog extends StatefulWidget {
+  const _EditNodeDialog({required this.oldNode, required this.bloc});
+
+  final String oldNode;
+  final NodeManagementBloc bloc;
+
+  @override
+  State<_EditNodeDialog> createState() => _EditNodeDialogState();
+}
+
+class _EditNodeDialogState extends State<_EditNodeDialog> {
+  late final TextEditingController _nodeCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nodeCtrl = TextEditingController(text: widget.oldNode);
+  }
+
+  @override
+  void dispose() {
+    _nodeCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final String next = _nodeCtrl.text.trim();
+    if (next == widget.oldNode) {
+      Navigator.of(context).pop();
+      return;
+    }
+    widget.bloc.add(
+      NodeManagementEditNodeRequested(
+        oldNode: widget.oldNode,
+        newNode: next,
+        emptyErrorMessage: context.l10n.nodeAddressCannotBeEmpty,
+        tooLongErrorMessage: context.l10n.nodeHasTooManyCharacters(
+          kAddressLabelMaxLength,
+        ),
+        duplicateErrorMessage: context.l10n.nodeAlreadyExistsNamed(next),
+        errorTitle: context.l10n.invalidNode,
+      ),
+    );
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String trimmed = _nodeCtrl.text.trim();
+    final String? formatErr = InputValidators.node(trimmed, l10n: context.l10n);
+    final bool duplicate =
+        trimmed != widget.oldNode && widget.bloc.state.nodes.contains(trimmed);
+    final String? err = trimmed.isEmpty
+        ? context.l10n.nodeAddressCannotBeEmpty
+        : formatErr ??
+              (duplicate ? context.l10n.nodeAlreadyExistsNamed(trimmed) : null);
+    final bool canSave = err == null && trimmed.isNotEmpty;
+
+    return SyriusModalShell(
+      title: context.l10n.editNode,
+      actions: <Widget>[
+        SyriusPillButton(
+          label: context.l10n.cancel,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        SyriusGradientButton(
+          label: context.l10n.confirm,
+          height: 36,
+          onPressed: canSave ? _submit : null,
+        ),
+      ],
+      child: TextField(
+        controller: _nodeCtrl,
+        autofocus: true,
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (_) {
+          if (canSave) {
+            _submit();
+          }
+        },
+        decoration: InputDecoration(
+          hintText: context.l10n.nodeAddressWithPort,
+          errorText: err,
+        ),
+      ),
+    );
+  }
+}
+
+class _ActivateSporkDialog extends StatefulWidget {
+  const _ActivateSporkDialog({required this.spork});
+
+  final Spork spork;
+
+  @override
+  State<_ActivateSporkDialog> createState() => _ActivateSporkDialogState();
+}
+
+class _ActivateSporkDialogState extends State<_ActivateSporkDialog> {
+  final TextEditingController _confirmCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool matches = _confirmCtrl.text.trim() == widget.spork.name;
+    return SyriusModalShell(
+      title: context.l10n.activateSpork,
+      leadingIcon: Icons.warning_amber_rounded,
+      leadingIconColor: tokens.warning,
+      actions: <Widget>[
+        SyriusPillButton(
+          label: context.l10n.cancel,
+          onPressed: () => Navigator.of(context).pop(false),
+        ),
+        SyriusGradientButton(
+          label: context.l10n.activate,
+          height: 36,
+          onPressed: matches ? () => Navigator.of(context).pop(true) : null,
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            context.l10n.typeSporkNameToConfirm(widget.spork.name),
+            style: TextStyle(
+              fontSize: 13,
+              color: tokens.textSecondary,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _confirmCtrl,
+            autofocus: true,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(hintText: widget.spork.name),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RenameWalletDialog extends StatefulWidget {
+  const _RenameWalletDialog({required this.meta});
+
+  final WalletFileMetadata meta;
+
+  @override
+  State<_RenameWalletDialog> createState() => _RenameWalletDialogState();
+}
+
+class _RenameWalletDialogState extends State<_RenameWalletDialog> {
+  late final TextEditingController _nameCtrl;
+  String? _errorText;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: p.basename(widget.meta.walletPath));
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  bool _isSameFile(String pathA, String pathB) {
+    final bool Function(String, String)? override =
+        debugWalletRenameIdenticalCheck;
+    if (override != null) {
+      return override(pathA, pathB);
+    }
+    try {
+      return FileSystemEntity.identicalSync(pathA, pathB);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  String? _validateName(BuildContext context, String raw) {
+    final String trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return context.l10n.walletNameCannotBeEmpty;
+    }
+    if (WalletFile.validateWalletNameSyntax(trimmed) != null) {
+      return context.l10n.walletNameInvalidCharacters;
+    }
+    return null;
+  }
+
+  Future<void> _submit() async {
+    final String trimmed = _nameCtrl.text.trim();
+    final String? err = _validateName(context, trimmed);
+    if (err != null || _isSaving) {
+      setState(() => _errorText = err);
+      return;
+    }
+    final String oldPath = widget.meta.walletPath;
+    final String dir = p.dirname(oldPath);
+    final String targetName = trimmed;
+    final String targetPath = p.join(dir, targetName);
+    if (p.normalize(targetPath) == p.normalize(oldPath)) {
+      Navigator.of(context).pop(false);
+      return;
+    }
+    // Reject if a distinct file/entry already exists at targetPath (including
+    // case-only renames like `main` -> `Main` on case-sensitive filesystems).
+    final bool targetExists =
+        FileSystemEntity.typeSync(targetPath) != FileSystemEntityType.notFound;
+    if (targetExists && !_isSameFile(oldPath, targetPath)) {
+      setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+      return;
+    }
+    final Directory walletDir = Directory(dir);
+    if (walletDir.existsSync()) {
+      final String targetLower = targetName.toLowerCase();
+      try {
+        await for (final FileSystemEntity entity in walletDir.list()) {
+          if (p.basename(entity.path).toLowerCase() == targetLower &&
+              !_isSameFile(oldPath, entity.path)) {
+            if (mounted) {
+              setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+            }
+            return;
+          }
+        }
+      } on FileSystemException {
+        // Proceed to rename if directory listing fails.
+      }
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _isSaving = true;
+      _errorText = null;
+    });
+    try {
+      await File(oldPath).rename(targetPath);
+      await WalletUtils.migrateFailedUnlockAttemptsOnRename(
+        oldPath,
+        targetPath,
+      );
+      if (mounted) {
+        Navigator.of(context).pop(true);
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() {
+          _isSaving = false;
+          _errorText = e.toString();
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String? validationError = _validateName(context, _nameCtrl.text);
+    final bool canSave = !_isSaving && validationError == null;
+    return SyriusModalShell(
+      title: context.l10n.renameWallet,
+      actions: <Widget>[
+        SyriusPillButton(
+          label: context.l10n.cancel,
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
+        ),
+        SyriusGradientButton(
+          label: context.l10n.confirm,
+          height: 36,
+          isLoading: _isSaving,
+          onPressed: canSave ? () => unawaited(_submit()) : null,
+        ),
+      ],
+      child: TextField(
+        controller: _nameCtrl,
+        autofocus: true,
+        enabled: !_isSaving,
+        onChanged: (_) => setState(() => _errorText = null),
+        onSubmitted: (_) {
+          if (canSave) {
+            unawaited(_submit());
+          }
+        },
+        decoration: InputDecoration(
+          hintText: context.l10n.walletName,
+          errorText: _errorText ?? validationError,
+        ),
+      ),
+    );
+  }
+}
+
 class _ConnectWalletLinkDialog extends StatefulWidget {
   const _ConnectWalletLinkDialog({required this.pairBloc});
 
@@ -3633,64 +5316,372 @@ class _ConnectWalletLinkDialog extends StatefulWidget {
 
 class _ConnectWalletLinkDialogState extends State<_ConnectWalletLinkDialog> {
   late final TextEditingController _uriController;
+  final ScreenCapturer _screenCapturer = ScreenCapturer.instance;
+  bool _isScanning = false;
+  String? _inlineError;
+  late int _initialSuccessCount;
 
   @override
   void initState() {
     super.initState();
-    _uriController = TextEditingController(
-      text: kLastWalletConnectUriNotifier.value ?? '',
-    );
+    _initialSuccessCount = widget.pairBloc.state.successCount;
+    final String? initialUri = kLastWalletConnectUriNotifier.value;
+    _uriController = TextEditingController(text: initialUri ?? '');
+    if (initialUri != null && initialUri.isNotEmpty) {
+      kLastWalletConnectUriNotifier.value = null;
+    }
+    kLastWalletConnectUriNotifier.addListener(_onExternalUriChanged);
+  }
+
+  void _onExternalUriChanged() {
+    final String? incoming = kLastWalletConnectUriNotifier.value;
+    if (incoming == null || incoming.isEmpty || !mounted) {
+      return;
+    }
+    kLastWalletConnectUriNotifier.value = null;
+    setState(() {
+      _uriController.text = incoming;
+      _inlineError = null;
+    });
   }
 
   @override
   void dispose() {
+    kLastWalletConnectUriNotifier.removeListener(_onExternalUriChanged);
     _uriController.dispose();
     super.dispose();
   }
 
+  void _dispatchPair(String rawUri) {
+    setState(() => _inlineError = null);
+    widget.pairBloc.add(
+      WalletConnectPairRequested(rawUri: rawUri, isWindows: Platform.isWindows),
+    );
+  }
+
+  Future<void> _onScanScreenPressed() async {
+    if (_isScanning) {
+      return;
+    }
+    setState(() {
+      _isScanning = true;
+      _inlineError = null;
+    });
+    File? imageFile;
+    bool windowMinimized = false;
+    bool windowRestored = false;
+
+    Future<void> ensureWindowVisible() async {
+      if (!windowMinimized || windowRestored) {
+        return;
+      }
+      windowRestored = true;
+      try {
+        await windowManager.restore();
+      } on Object catch (_) {}
+      try {
+        await windowManager.show();
+      } on Object catch (_) {}
+    }
+
+    try {
+      if (Platform.isMacOS) {
+        final bool allowed = await _screenCapturer.isAccessAllowed();
+        if (!allowed) {
+          await _screenCapturer.requestAccess();
+          if (mounted) {
+            setState(
+              () =>
+                  _inlineError = context.l10n.screenRecordingPermissionRequired,
+            );
+          }
+          return;
+        }
+      }
+      await windowManager.minimize();
+      windowMinimized = true;
+
+      final Directory wcDir = Directory(
+        p.join(znnDefaultPaths.cache.path, walletConnectDirName),
+      );
+      if (!wcDir.existsSync()) {
+        wcDir.createSync(recursive: true);
+      }
+      final String screenshotName =
+          'screenshot-${DateTime.now().millisecondsSinceEpoch}.png';
+      imageFile = await File(
+        p.join(wcDir.absolute.path, screenshotName),
+      ).create();
+
+      final CapturedData? capturedData = await _screenCapturer.capture(
+        imagePath: imageFile.absolute.path,
+      );
+      await ensureWindowVisible();
+      if (!mounted) {
+        return;
+      }
+      if (capturedData == null) {
+        setState(() => _inlineError = context.l10n.userQrScanCanceled);
+        return;
+      }
+
+      final img.Image? image = img.decodePng(imageFile.readAsBytesSync());
+      if (image == null) {
+        setState(
+          () => _inlineError = context.l10n.pleaseScanValidWalletConnectQr,
+        );
+        return;
+      }
+
+      final Int32List pixels = Int32List(image.width * image.height);
+      int offset = 0;
+      for (final img.Pixel pixel in image) {
+        pixels[offset++] =
+            (pixel.r.toInt() << 16) | (pixel.g.toInt() << 8) | pixel.b.toInt();
+      }
+      final LuminanceSource source = RGBLuminanceSource(
+        image.width,
+        image.height,
+        pixels,
+      );
+      final BinaryBitmap bitmap = BinaryBitmap(HybridBinarizer(source));
+      final Result result = QRCodeReader().decode(bitmap);
+      final String? wcUri = extractWalletConnectUri(
+        result.text,
+        isWindows: Platform.isWindows,
+      );
+      if (wcUri == null) {
+        setState(
+          () => _inlineError = context.l10n.pleaseScanValidWalletConnectQr,
+        );
+        return;
+      }
+      _uriController.text = wcUri;
+      _dispatchPair(wcUri);
+    } on Object catch (e) {
+      await ensureWindowVisible();
+      if (mounted) {
+        setState(() => _inlineError = e.toString());
+      }
+    } finally {
+      await ensureWindowVisible();
+      if (imageFile != null && imageFile.existsSync()) {
+        try {
+          imageFile.deleteSync();
+        } on Object catch (_) {}
+      }
+      if (mounted) {
+        setState(() => _isScanning = false);
+      }
+    }
+  }
+
+  Future<void> _onCameraScanPressed() async {
+    final String? scannedUri = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(
+        builder: (_) => const _SettingsCameraScannerPage(),
+      ),
+    );
+    if (scannedUri == null || !mounted) {
+      return;
+    }
+    setState(() {
+      _uriController.text = scannedUri;
+      _inlineError = null;
+    });
+    _dispatchPair(scannedUri);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final bool valid =
-        extractWalletConnectUri(
-          _uriController.text,
-          isWindows: Platform.isWindows,
-        ) !=
-        null;
-    return SyriusModalShell(
-      title: context.l10n.connectByLink,
-      actions: <Widget>[
-        SyriusPillButton(
-          label: context.l10n.cancel,
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        SyriusGradientButton(
-          label: context.l10n.connect,
-          height: 36,
-          onPressed: valid
-              ? () {
-                  widget.pairBloc.add(
-                    WalletConnectPairRequested(
-                      rawUri: _uriController.text,
-                      isWindows: Platform.isWindows,
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return BlocProvider<WalletConnectPairBloc>.value(
+      value: widget.pairBloc,
+      child: BlocConsumer<WalletConnectPairBloc, WalletConnectPairState>(
+        listener: (BuildContext context, WalletConnectPairState state) {
+          if (state.successCount > _initialSuccessCount && mounted) {
+            Navigator.of(context).pop();
+          } else if (state.status == WalletConnectPairStatus.failure &&
+              state.error != null &&
+              mounted) {
+            setState(() => _inlineError = state.error.toString());
+          }
+        },
+        builder: (BuildContext context, WalletConnectPairState state) {
+          final bool isPairing =
+              state.status == WalletConnectPairStatus.loading;
+          final bool isBusy = isPairing || _isScanning;
+          final bool valid =
+              extractWalletConnectUri(
+                _uriController.text,
+                isWindows: Platform.isWindows,
+              ) !=
+              null;
+
+          return SyriusModalShell(
+            title: context.l10n.connectByLink,
+            actions: <Widget>[
+              SyriusPillButton(
+                label: context.l10n.cancel,
+                onPressed: isBusy ? null : () => Navigator.of(context).pop(),
+              ),
+              SyriusGradientButton(
+                label: context.l10n.connect,
+                height: 36,
+                isLoading: isPairing,
+                onPressed: valid && !isBusy
+                    ? () => _dispatchPair(_uriController.text)
+                    : null,
+              ),
+            ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                TextField(
+                  controller: _uriController,
+                  autofocus: true,
+                  enabled: !isBusy,
+                  onChanged: (_) => setState(() => _inlineError = null),
+                  onSubmitted: (_) {
+                    if (valid && !isBusy) {
+                      _dispatchPair(_uriController.text);
+                    }
+                  },
+                  decoration: InputDecoration(
+                    hintText: context.l10n.walletConnectUri,
+                    suffixIcon: PasteContentButton(
+                      controller: _uriController,
+                      onPasted: (_) => setState(() => _inlineError = null),
                     ),
-                  );
-                  Navigator.of(context).pop();
-                }
-              : null,
-        ),
-      ],
-      child: TextField(
-        controller: _uriController,
-        autofocus: true,
-        onChanged: (_) => setState(() {}),
-        decoration: InputDecoration(
-          hintText: context.l10n.walletConnectUri,
-          suffixIcon: PasteContentButton(
-            controller: _uriController,
-            onPasted: (_) => setState(() {}),
-          ),
-        ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    SyriusPillButton(
+                      label: context.l10n.scanQr,
+                      icon: Icons.qr_code_scanner_rounded,
+                      compact: true,
+                      isLoading: _isScanning,
+                      onPressed: isBusy
+                          ? null
+                          : () => unawaited(_onScanScreenPressed()),
+                    ),
+                    if (Platform.isMacOS)
+                      SyriusPillButton(
+                        label: context.l10n.cameraQrScanner,
+                        icon: Icons.camera_alt_outlined,
+                        compact: true,
+                        onPressed: isBusy
+                            ? null
+                            : () => unawaited(_onCameraScanPressed()),
+                      ),
+                  ],
+                ),
+                if (_inlineError != null) ...<Widget>[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.errorSurface,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: tokens.errorBorder),
+                    ),
+                    child: Text(
+                      _inlineError!,
+                      style: TextStyle(fontSize: 12, color: tokens.error),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
       ),
+    );
+  }
+}
+
+class _SettingsCameraScannerPage extends StatefulWidget {
+  const _SettingsCameraScannerPage();
+
+  @override
+  State<_SettingsCameraScannerPage> createState() =>
+      _SettingsCameraScannerPageState();
+}
+
+class _SettingsCameraScannerPageState
+    extends State<_SettingsCameraScannerPage> {
+  final AiBarcodeScannerController _controller = AiBarcodeScannerController(
+    facing: CameraFacing.front,
+  );
+  bool _detected = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  String? _extractFromCapture(BarcodeCapture capture) {
+    for (final Barcode barcode in capture.barcodes) {
+      final String? raw = barcode.rawValue ?? barcode.displayValue;
+      if (raw == null) {
+        continue;
+      }
+      final String? extracted = extractWalletConnectUri(
+        raw,
+        isWindows: Platform.isWindows,
+      );
+      if (extracted != null) {
+        return extracted;
+      }
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return AiBarcodeScanner(
+      controller: _controller,
+      validator: (BarcodeCapture capture) =>
+          _extractFromCapture(capture) != null,
+      onDetect: (BarcodeCapture capture) {
+        if (_detected) {
+          return;
+        }
+        final String? wcUri = _extractFromCapture(capture);
+        if (wcUri == null) {
+          return;
+        }
+        _detected = true;
+        if (mounted && Navigator.of(context).canPop()) {
+          Navigator.of(context).pop(wcUri);
+        }
+      },
+      errorBuilder: (BuildContext errorContext, MobileScannerException error) {
+        return Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(Icons.videocam_off_outlined, size: 32, color: tokens.error),
+              const SizedBox(height: 12),
+              Text(
+                '${error.errorCode}',
+                style: TextStyle(fontSize: 13, color: tokens.textPrimary),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

@@ -13,7 +13,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_bal
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/buttons/loading_button.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/error_widget.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -215,7 +214,7 @@ void main() {
         );
 
         // Step 1 -> Step 2 (Continue)
-        await tester.tap(find.text('Continue').first);
+        await tester.tap(find.byKey(const Key('donate_step1_continue_button')));
         await tester.pumpAndSettle();
 
         // Enter ZNN and QSR amounts.
@@ -225,13 +224,17 @@ void main() {
         await tester.pumpAndSettle();
 
         // Step 2 -> Step 3 (Continue)
-        final Finder step2Continue = find.text('Continue').at(1);
+        final Finder step2Continue = find.byKey(
+          const Key('donate_step2_continue_button'),
+        );
         await tester.ensureVisible(step2Continue);
         await tester.tap(step2Continue);
         await tester.pumpAndSettle();
 
         // First submit attempt dispatches both ZNN and QSR.
-        final Finder submitButton = find.byType(LoadingButton);
+        final Finder submitButton = find.byKey(
+          const Key('donate_submit_button'),
+        );
         await tester.ensureVisible(submitButton);
         await tester.tap(submitButton);
         await tester.pump();
@@ -316,7 +319,7 @@ void main() {
         );
 
         // Step 1 -> Step 2 (Continue)
-        await tester.tap(find.text('Continue').first);
+        await tester.tap(find.byKey(const Key('donate_step1_continue_button')));
         await tester.pumpAndSettle();
 
         // Enter ZNN and QSR amounts.
@@ -326,13 +329,17 @@ void main() {
         await tester.pumpAndSettle();
 
         // Step 2 -> Step 3 (Continue)
-        final Finder step2Continue = find.text('Continue').at(1);
+        final Finder step2Continue = find.byKey(
+          const Key('donate_step2_continue_button'),
+        );
         await tester.ensureVisible(step2Continue);
         await tester.tap(step2Continue);
         await tester.pumpAndSettle();
 
         // Trigger submission.
-        final Finder submitButton = find.byType(LoadingButton);
+        final Finder submitButton = find.byKey(
+          const Key('donate_submit_button'),
+        );
         await tester.ensureVisible(submitButton);
         await tester.tap(submitButton);
         await tester.pump();

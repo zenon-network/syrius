@@ -231,5 +231,90 @@ void main() {
         ),
       ],
     );
+
+    blocTest<SendTransactionBloc, SendTransactionState>(
+      'carries requestId (or inFlightTrackerId fallback) on states and clears '
+      'it on subsequent untagged sends',
+      build: () => sendTransactionBloc,
+      act: (SendTransactionBloc bloc) async {
+        bloc.add(
+          SendTransactionInitiate(
+            toAddress: testToAddress,
+            fromAddress: testFromAddress,
+            token: kZnnCoin,
+            amount: BigInt.from(testAmount),
+            requestId: 'req_explicit',
+          ),
+        );
+        await bloc.stream.firstWhere(
+          (SendTransactionState s) =>
+              s.status == SendTransactionStatus.success &&
+              s.requestId == 'req_explicit',
+        );
+        bloc.add(
+          SendTransactionInitiateFromBlock(
+            block: testAccBlockTemplate,
+            fromAddress: testFromAddress,
+            reasonForGeneratingPlasma: 'send transaction',
+            inFlightTrackerId: 'tx_fallback',
+          ),
+        );
+        await bloc.stream.firstWhere(
+          (SendTransactionState s) =>
+              s.status == SendTransactionStatus.success &&
+              s.requestId == 'tx_fallback',
+        );
+        bloc.add(
+          SendTransactionInitiate(
+            toAddress: testToAddress,
+            fromAddress: testFromAddress,
+            token: kZnnCoin,
+            amount: BigInt.from(testAmount),
+          ),
+        );
+      },
+      expect: () => <SendTransactionState>[
+        const SendTransactionState(
+          status: SendTransactionStatus.loading,
+          requestId: 'req_explicit',
+        ),
+        SendTransactionState(
+          status: SendTransactionStatus.success,
+          data: testAccBlockTemplate,
+          requestId: 'req_explicit',
+        ),
+        SendTransactionState(
+          status: SendTransactionStatus.loading,
+          data: testAccBlockTemplate,
+          requestId: 'tx_fallback',
+        ),
+        SendTransactionState(
+          status: SendTransactionStatus.success,
+          data: testAccBlockTemplate,
+          requestId: 'tx_fallback',
+        ),
+        SendTransactionState(
+          status: SendTransactionStatus.loading,
+          data: testAccBlockTemplate,
+        ),
+        SendTransactionState(
+          status: SendTransactionStatus.success,
+          data: testAccBlockTemplate,
+        ),
+      ],
+    );
+
+    test('toJson omits transient requestId', () {
+      final SendTransactionState tagged = SendTransactionState(
+        status: SendTransactionStatus.success,
+        data: testAccBlockTemplate,
+        requestId: 'req_transient',
+      );
+      final Map<String, dynamic>? json = sendTransactionBloc.toJson(tagged);
+      expect(json, isNotNull);
+      expect(json!.containsKey('requestId'), isFalse);
+      final SendTransactionState? restored = sendTransactionBloc.fromJson(json);
+      expect(restored?.requestId, isNull);
+    });
   });
 }

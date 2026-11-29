@@ -96,6 +96,26 @@ void main() {
     );
 
     blocTest<PillarsBloc, InfiniteListState<PillarInfo>>(
+      'requested records totalCount from PillarInfoList.count',
+      setUp: () {
+        when(() => mockPillarInfoList.count).thenReturn(97);
+      },
+      build: () => bloc,
+      act: (PillarsBloc bloc) =>
+          bloc.add(InfiniteListRequested(address: emptyAddress)),
+      verify: (PillarsBloc bloc) {
+        expect(bloc.totalCount, 97);
+      },
+      expect: () => <InfiniteListState<PillarInfo>>[
+        InfiniteListState<PillarInfo>(
+          status: InfiniteListStatus.success,
+          data: <PillarInfo>[pillarInfo],
+          hasReachedMax: true,
+        ),
+      ],
+    );
+
+    blocTest<PillarsBloc, InfiniteListState<PillarInfo>>(
       'requested emits failure when api throws',
       setUp: () {
         when(

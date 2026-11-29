@@ -2,14 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/accelerator_donation_stepper/accelerator_donation_stepper.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/update_phase_stepper/update_phase_stepper.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/custom_material_stepper.dart'
-    as custom_material_stepper;
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 enum _UpdatePhaseStep { phaseDetails, updatePhase }
@@ -48,8 +44,6 @@ class _UpdatePhaseStepperViewState extends State<UpdatePhaseStepperView> {
   final GlobalKey<FormState> _phaseUrlKey = GlobalKey<FormState>();
   final GlobalKey<FormState> _phaseZnnAmountKey = GlobalKey<FormState>();
   final GlobalKey<FormState> _phaseQsrAmountKey = GlobalKey<FormState>();
-  final GlobalKey<LoadingButtonState> _updateButtonKey =
-      GlobalKey<LoadingButtonState>();
 
   _UpdatePhaseStep? _lastCompletedStep;
   _UpdatePhaseStep _currentStep = _UpdatePhaseStep.values.first;
@@ -71,228 +65,291 @@ class _UpdatePhaseStepperViewState extends State<UpdatePhaseStepperView> {
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     final bool isCompleted = _lastCompletedStep == _UpdatePhaseStep.updatePhase;
+    final BigInt remZnn = widget._project.getRemainingZnnFunds();
+    final BigInt remQsr = widget._project.getRemainingQsrFunds();
 
-    return Stack(
-      children: <Widget>[
-        ListView(children: <Widget>[_buildMaterialStepper(context)]),
-        Visibility(
-          visible: isCompleted,
-          child: Positioned(
-            bottom: 20,
-            right: 0,
-            left: 0,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                StepperButton(
-                  text: context.l10n.viewPhases,
-                  onPressed: () {
-                    Navigator.pop(context);
-                  },
-                ),
-              ],
+    return BlocListener<UpdatePhaseBloc, UpdatePhaseState>(
+      listener: (BuildContext context, UpdatePhaseState state) {
+        switch (state) {
+          case UpdatePhaseInitial() || UpdatePhaseLoading():
+            break;
+          case UpdatePhaseDone():
+            widget._onPhaseUpdated?.call();
+            setState(() {
+              _lastCompletedStep = _UpdatePhaseStep.updatePhase;
+            });
+          case UpdatePhaseFailure(:final SyriusException exception):
+            unawaited(
+              NotificationUtils.sendNotificationError(
+                exception,
+                context.l10n.errorUpdatingPhase,
+              ),
+            );
+        }
+      },
+      child: SyriusSplitStepperScaffold(
+        steps: <String>[context.l10n.phaseDetails, context.l10n.updatePhase],
+        currentStep: isCompleted ? 2 : _currentStep.index,
+        summaryRows: <Widget>[
+          SyriusKeyValueRow(
+            label: context.l10n.name,
+            labelWidth: 82,
+            value: Text(
+              widget._project.name,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, color: tokens.textPrimary),
             ),
           ),
-        ),
-        Visibility(
-          visible: isCompleted,
-          child: Positioned(
-            right: 50,
-            child: SizedBox(
-              width: 400,
-              height: 400,
-              child: Center(
-                child: Lottie.asset(
-                  'assets/lottie/ic_anim_zts.json',
-                  repeat: false,
-                ),
+          SyriusKeyValueRow(
+            label: context.l10n.available,
+            labelWidth: 82,
+            value: Text(
+              '${remZnn.addDecimals(coinDecimals)} ${kZnnCoin.symbol}\n'
+              '${remQsr.addDecimals(coinDecimals)} ${kQsrCoin.symbol}',
+              style: tokens.monoStyle(
+                fontSize: 12,
+                color: tokens.textSecondary,
               ),
             ),
           ),
+        ],
+        stepContent: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 620),
+          child: isCompleted
+              ? _buildCompletedView(context, tokens)
+              : switch (_currentStep) {
+                  _UpdatePhaseStep.phaseDetails =>
+                    _buildPhaseDetailsStepContent(context, tokens),
+                  _UpdatePhaseStep.updatePhase => _buildUpdatePhaseStepContent(
+                    context,
+                    tokens,
+                  ),
+                },
         ),
-      ],
+      ),
     );
   }
 
-  Widget _buildMaterialStepper(BuildContext context) {
-    return Theme(
-      data: Theme.of(context).copyWith(
-        highlightColor: Colors.transparent,
-        splashColor: Colors.transparent,
-        hoverColor: Colors.transparent,
-      ),
-      child: custom_material_stepper.Stepper(
-        currentStep: _currentStep.index,
-        onStepTapped: (int index) {},
-        steps: <custom_material_stepper.Step>[
-          StepperUtils.getMaterialStep(
-            stepTitle: context.l10n.phaseDetails,
-            stepContent: _buildPhaseDetailsStepContent(context),
-            stepSubtitle:
-                '${_phaseNameController.text} ● '
-                '${_phaseZnnAmountController.text} ${kZnnCoin.symbol} ● '
-                '${_phaseQsrAmountController.text} ${kQsrCoin.symbol}',
-            stepState: StepperUtils.getStepState(
-              _UpdatePhaseStep.phaseDetails.index,
-              _lastCompletedStep?.index,
-            ),
-            context: context,
+  Widget _buildCompletedView(BuildContext context, SyriusThemeTokens tokens) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SyriusHoverLottie(
+            assetPath: 'assets/lottie/ic_anim_zts.json',
+            width: 160,
+            height: 160,
+            replayOnHover: false,
+            fallbackIcon: Icons.check_circle_outline_rounded,
+            fallbackColor: tokens.znnInk,
           ),
-          StepperUtils.getMaterialStep(
-            stepTitle: context.l10n.updatePhase,
-            stepContent: _buildUpdatePhaseStepContent(context),
-            stepSubtitle: context.l10n.idWithValue(
-              widget._phase.id.toShortString(),
+          const SizedBox(height: 16),
+          Text(
+            context.l10n.updatePhase,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: tokens.textPrimary,
             ),
-            stepState: StepperUtils.getStepState(
-              _UpdatePhaseStep.updatePhase.index,
-              _lastCompletedStep?.index,
-            ),
-            context: context,
+          ),
+          const SizedBox(height: 22),
+          SyriusGradientButton(
+            label: context.l10n.viewPhases,
+            height: 38,
+            onPressed: () => Navigator.pop(context),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildPhaseDetailsStepContent(BuildContext context) {
+  Widget _buildPhaseDetailsStepContent(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                context.l10n.phaseBelongsToProject(
-                  widget._project.id.toShortString(),
-                ),
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-            ),
-          ],
+        Text(
+          context.l10n.phaseBelongsToProject(
+            widget._project.id.toShortString(),
+          ),
+          style: TextStyle(fontSize: 13, color: tokens.textSecondary),
         ),
-        kVerticalSpacing,
+        const SizedBox(height: 14),
+        Text(
+          context.l10n.phaseName.toUpperCase(),
+          style: tokens.microLabelStyle(),
+        ),
+        const SizedBox(height: 6),
         Form(
           key: _phaseNameKey,
           autovalidateMode: AutovalidateMode.onUserInteraction,
-          child: InputField(
+          child: TextFormField(
             controller: _phaseNameController,
-            hintText: context.l10n.phaseName,
-            onChanged: (String value) {
-              setState(() {});
-            },
+            style: TextStyle(fontSize: 14, color: tokens.textPrimary),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: tokens.surfaceElevated,
+              hintText: context.l10n.phaseName,
+            ),
+            onChanged: (_) => setState(() {}),
             validator: Validations.projectName,
           ),
         ),
-        kVerticalSpacing,
+        const SizedBox(height: 14),
+        Text(
+          context.l10n.phaseDescription.toUpperCase(),
+          style: tokens.microLabelStyle(),
+        ),
+        const SizedBox(height: 6),
         Form(
           key: _phaseDescriptionKey,
           autovalidateMode: AutovalidateMode.onUserInteraction,
-          child: InputField(
+          child: TextFormField(
             controller: _phaseDescriptionController,
-            hintText: context.l10n.phaseDescription,
-            onChanged: (String value) {
-              setState(() {});
-            },
+            minLines: 2,
+            maxLines: 4,
+            style: TextStyle(fontSize: 13.5, color: tokens.textPrimary),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: tokens.surfaceElevated,
+              hintText: context.l10n.phaseDescription,
+            ),
+            onChanged: (_) => setState(() {}),
             validator: Validations.projectDescription,
           ),
         ),
-        kVerticalSpacing,
+        const SizedBox(height: 14),
+        Text(
+          context.l10n.phaseUrl.toUpperCase(),
+          style: tokens.microLabelStyle(),
+        ),
+        const SizedBox(height: 6),
         Form(
           key: _phaseUrlKey,
           autovalidateMode: AutovalidateMode.onUserInteraction,
-          child: InputField(
+          child: TextFormField(
             controller: _phaseUrlController,
-            hintText: context.l10n.phaseUrl,
-            onChanged: (String value) {
-              setState(() {});
-            },
+            style: tokens.monoStyle(color: tokens.textPrimary),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: tokens.surfaceElevated,
+              hintText: context.l10n.phaseUrl,
+            ),
+            onChanged: (_) => setState(() {}),
             validator: (String? value) =>
                 InputValidators.checkUrl(value, l10n: context.l10n),
           ),
         ),
-        kVerticalSpacing,
+        const SizedBox(height: 18),
         Text(
-          context.l10n.totalPhaseBudget,
-          style: Theme.of(context).textTheme.bodyLarge,
+          context.l10n.totalPhaseBudget.toUpperCase(),
+          style: tokens.microLabelStyle(),
         ),
-        kVerticalSpacing,
-        Form(
-          key: _phaseZnnAmountKey,
-          autovalidateMode: AutovalidateMode.onUserInteraction,
-          child: InputField(
-            controller: _phaseZnnAmountController,
-            hintText: context.l10n.znnAmount,
-            suffixIcon: AmountSuffixWidgets(
-              kZnnCoin,
-              onMaxPressed: () {
-                setState(() {
-                  _phaseZnnAmountController.text = widget._project
-                      .getRemainingZnnFunds()
-                      .addDecimals(coinDecimals);
-                });
-              },
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: Form(
+                key: _phaseZnnAmountKey,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                child: TextFormField(
+                  controller: _phaseZnnAmountController,
+                  inputFormatters: FormatUtils.getAmountTextInputFormatters(
+                    _phaseZnnAmountController.text,
+                  ),
+                  style: tokens.monoStyle(
+                    fontSize: 15,
+                    color: tokens.textPrimary,
+                  ),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: tokens.surfaceElevated,
+                    hintText: context.l10n.znnAmount,
+                    suffixIcon: _buildMaxSuffix(
+                      tokens,
+                      symbol: kZnnCoin.symbol,
+                      symbolColor: tokens.znnInk,
+                      onMax: () {
+                        setState(() {
+                          _phaseZnnAmountController.text = widget._project
+                              .getRemainingZnnFunds()
+                              .addDecimals(coinDecimals);
+                        });
+                      },
+                    ),
+                  ),
+                  validator: (String? value) => validateAcceleratorAmount(
+                    value: value,
+                    maxValue: widget._project.getRemainingZnnFunds(),
+                    decimals: kZnnCoin.decimals,
+                    minValue: BigInt.zero,
+                    l10n: context.l10n,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
             ),
-            inputFormatters: FormatUtils.getAmountTextInputFormatters(
-              _phaseZnnAmountController.text,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Form(
+                key: _phaseQsrAmountKey,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                child: TextFormField(
+                  controller: _phaseQsrAmountController,
+                  inputFormatters: FormatUtils.getAmountTextInputFormatters(
+                    _phaseQsrAmountController.text,
+                  ),
+                  style: tokens.monoStyle(
+                    fontSize: 15,
+                    color: tokens.textPrimary,
+                  ),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: tokens.surfaceElevated,
+                    hintText: context.l10n.qsrAmount,
+                    suffixIcon: _buildMaxSuffix(
+                      tokens,
+                      symbol: kQsrCoin.symbol,
+                      symbolColor: tokens.qsrBlue,
+                      onMax: () {
+                        setState(() {
+                          _phaseQsrAmountController.text = widget._project
+                              .getRemainingQsrFunds()
+                              .addDecimals(coinDecimals);
+                        });
+                      },
+                    ),
+                  ),
+                  validator: (String? value) => validateAcceleratorAmount(
+                    value: value,
+                    maxValue: widget._project.getRemainingQsrFunds(),
+                    decimals: kQsrCoin.decimals,
+                    minValue: BigInt.zero,
+                    l10n: context.l10n,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
             ),
-            validator: (String? value) => validateAcceleratorAmount(
-              value: value,
-              maxValue: widget._project.getRemainingZnnFunds(),
-              decimals: kZnnCoin.decimals,
-              minValue: BigInt.zero,
-              l10n: context.l10n,
-            ),
-            onChanged: (String value) {
-              setState(() {});
-            },
-          ),
+          ],
         ),
-        kVerticalSpacing,
-        Form(
-          key: _phaseQsrAmountKey,
-          autovalidateMode: AutovalidateMode.onUserInteraction,
-          child: InputField(
-            controller: _phaseQsrAmountController,
-            hintText: context.l10n.qsrAmount,
-            suffixIcon: AmountSuffixWidgets(
-              kQsrCoin,
-              onMaxPressed: () {
-                setState(() {
-                  _phaseQsrAmountController.text = widget._project
-                      .getRemainingQsrFunds()
-                      .addDecimals(coinDecimals);
-                });
-              },
-            ),
-            inputFormatters: FormatUtils.getAmountTextInputFormatters(
-              _phaseQsrAmountController.text,
-            ),
-            validator: (String? value) => validateAcceleratorAmount(
-              value: value,
-              maxValue: widget._project.getRemainingQsrFunds(),
-              decimals: kQsrCoin.decimals,
-              minValue: BigInt.zero,
-              l10n: context.l10n,
-            ),
-            onChanged: (String value) {
-              setState(() {});
-            },
-          ),
-        ),
-        kVerticalSpacing,
+        const SizedBox(height: 22),
         Row(
           children: <Widget>[
-            StepperButton(
-              text: context.l10n.cancel,
-              onPressed: () {
-                Navigator.pop(context);
-              },
+            SyriusPillButton(
+              label: context.l10n.cancel,
+              onPressed: () => Navigator.pop(context),
             ),
-            const SizedBox(width: 15),
-            StepperButton(
-              text: context.l10n.continueText,
+            const SizedBox(width: 10),
+            SyriusGradientButton(
+              label: context.l10n.continueText,
+              height: 38,
               onPressed: _areInputDetailsValid()
                   ? () {
                       setState(() {
@@ -308,67 +365,157 @@ class _UpdatePhaseStepperViewState extends State<UpdatePhaseStepperView> {
     );
   }
 
-  Widget _buildUpdatePhaseStepContent(BuildContext context) {
-    return BlocListener<UpdatePhaseBloc, UpdatePhaseState>(
-      listener: (BuildContext context, UpdatePhaseState state) {
-        switch (state) {
-          case UpdatePhaseInitial():
-            break;
-          case UpdatePhaseLoading():
-            _updateButtonKey.currentState?.animateForward();
-          case UpdatePhaseDone():
-            _updateButtonKey.currentState?.animateReverse();
-            widget._onPhaseUpdated?.call();
-            setState(() {
-              _lastCompletedStep = _UpdatePhaseStep.updatePhase;
-            });
-          case UpdatePhaseFailure(:final SyriusException exception):
-            _updateButtonKey.currentState?.animateReverse();
-            unawaited(
-              NotificationUtils.sendNotificationError(
-                exception,
-                context.l10n.errorUpdatingPhase,
+  Widget _buildUpdatePhaseStepContent(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    return BlocBuilder<UpdatePhaseBloc, UpdatePhaseState>(
+      builder: (BuildContext context, UpdatePhaseState state) {
+        final bool isLoading = state is UpdatePhaseLoading;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: tokens.warningSurface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: tokens.warning.withValues(alpha: 0.35),
+                ),
               ),
-            );
-        }
-      },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          DottedBorderInfoWidget(text: context.l10n.updatingPhaseResetsVotes),
-          kVerticalSpacing,
-          Row(
-            children: <Widget>[
-              StepperButton(
-                onPressed: () {
-                  setState(() {
-                    _currentStep = _UpdatePhaseStep.phaseDetails;
-                    _lastCompletedStep = null;
-                  });
-                },
-                text: context.l10n.goBack,
-              ),
-              const SizedBox(width: 15),
-              LoadingButton.stepper(
-                onPressed: () {
-                  context.read<UpdatePhaseBloc>().add(
-                    UpdatePhaseRequested(
-                      address: Address.parse(_addressController.text),
-                      projectId: widget._project.id,
-                      name: _phaseNameController.text,
-                      description: _phaseDescriptionController.text,
-                      url: _phaseUrlController.text,
-                      znnFundsNeeded: _phaseZnnAmountController.text
-                          .extractDecimals(coinDecimals),
-                      qsrFundsNeeded: _phaseQsrAmountController.text
-                          .extractDecimals(coinDecimals),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 16,
+                    color: tokens.warning,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      context.l10n.updatingPhaseResetsVotes,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: tokens.textPrimary,
+                        height: 1.4,
+                      ),
                     ),
-                  );
-                },
-                text: context.l10n.update,
-                key: _updateButtonKey,
+                  ),
+                ],
               ),
-            ],
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: tokens.surfaceElevated,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: tokens.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  SyriusKeyValueRow(
+                    label: context.l10n.phaseName,
+                    labelWidth: 100,
+                    value: Text(
+                      _phaseNameController.text,
+                      style: TextStyle(fontSize: 13, color: tokens.textPrimary),
+                    ),
+                  ),
+                  SyriusKeyValueRow(
+                    label: context.l10n.budget,
+                    labelWidth: 100,
+                    value: Text(
+                      '${_phaseZnnAmountController.text} ${kZnnCoin.symbol} · '
+                      '${_phaseQsrAmountController.text} ${kQsrCoin.symbol}',
+                      style: tokens.monoStyle(color: tokens.textPrimary),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 22),
+            Row(
+              children: <Widget>[
+                SyriusPillButton(
+                  label: context.l10n.goBack,
+                  onPressed: isLoading
+                      ? null
+                      : () {
+                          setState(() {
+                            _currentStep = _UpdatePhaseStep.phaseDetails;
+                            _lastCompletedStep = null;
+                          });
+                        },
+                ),
+                const SizedBox(width: 10),
+                SyriusGradientButton(
+                  label: context.l10n.update,
+                  height: 38,
+                  isLoading: isLoading,
+                  onPressed: isLoading
+                      ? null
+                      : () {
+                          context.read<UpdatePhaseBloc>().add(
+                            UpdatePhaseRequested(
+                              address: Address.parse(_addressController.text),
+                              projectId: widget._project.id,
+                              name: _phaseNameController.text,
+                              description: _phaseDescriptionController.text,
+                              url: _phaseUrlController.text,
+                              znnFundsNeeded: _phaseZnnAmountController.text
+                                  .extractDecimals(coinDecimals),
+                              qsrFundsNeeded: _phaseQsrAmountController.text
+                                  .extractDecimals(coinDecimals),
+                            ),
+                          );
+                        },
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildMaxSuffix(
+    SyriusThemeTokens tokens, {
+    required String symbol,
+    required Color symbolColor,
+    required VoidCallback onMax,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          InkWell(
+            borderRadius: BorderRadius.circular(4),
+            onTap: onMax,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              child: Text(
+                context.l10n.max,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.znnInk,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            symbol,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: symbolColor,
+            ),
           ),
         ],
       ),

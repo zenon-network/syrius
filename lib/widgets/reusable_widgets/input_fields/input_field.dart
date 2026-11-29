@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_colors.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 
 /// Styled form text field with custom desktop context menu support.
@@ -13,6 +13,7 @@ class InputField extends StatefulWidget {
     this.hintText,
     this.nextNode,
     this.enabled = true,
+    this.autofocus = false,
     this.inputFormatters,
     this.validator,
     this.suffixIcon,
@@ -22,10 +23,7 @@ class InputField extends StatefulWidget {
     this.obscureText = false,
     this.errorText,
     this.onSubmitted,
-    this.inputtedTextStyle = const TextStyle(
-      fontSize: 14,
-      color: AppColors.znnColor,
-    ),
+    this.inputtedTextStyle,
     this.disabledBorder,
     this.enabledBorder,
     this.errorBorder,
@@ -48,6 +46,9 @@ class InputField extends StatefulWidget {
 
   /// Whether the field accepts user input.
   final bool enabled;
+
+  /// Whether the field requests focus automatically when built.
+  final bool autofocus;
 
   /// Optional input formatters applied to user edits.
   final List<TextInputFormatter>? inputFormatters;
@@ -79,8 +80,8 @@ class InputField extends StatefulWidget {
   /// Optional callback invoked when the user submits the field.
   final Function(String)? onSubmitted;
 
-  /// Text style applied to user-entered text.
-  final TextStyle inputtedTextStyle;
+  /// Text style applied to user-entered text. Defaults to themed primary text.
+  final TextStyle? inputtedTextStyle;
 
   /// Border displayed when the field is enabled and unfocused.
   final InputBorder? enabledBorder;
@@ -106,30 +107,41 @@ class InputField extends StatefulWidget {
 class _InputFieldState extends State<InputField> {
   @override
   Widget build(BuildContext context) {
+    final TextStyle resolvedTextStyle =
+        widget.inputtedTextStyle ??
+        TextStyle(fontSize: 14, color: context.syriusTheme.textPrimary);
+
     return TextFormField(
-      contextMenuBuilder: (
-        BuildContext context,
-        EditableTextState editableTextState,
-      ) {
-        return AdaptiveTextSelectionToolbar(
-            anchors: editableTextState.contextMenuAnchors,
-            children: editableTextState.contextMenuButtonItems
-                .map((ContextMenuButtonItem buttonItem) {
-              return Row(children: <Widget>[
-                Expanded(
-                    child: TextButton(
-                  onPressed: buttonItem.onPressed,
-                  style: TextButton.styleFrom(
-                    shape: const RoundedRectangleBorder(),
-                  ),
-                  child: Text(
-                      AdaptiveTextSelectionToolbar.getButtonLabel(
-                          context, buttonItem,),
-                      style: Theme.of(context).textTheme.bodyMedium,),
-                ),),
-              ],);
-            }).toList(),);
-      },
+      contextMenuBuilder:
+          (BuildContext context, EditableTextState editableTextState) {
+            return AdaptiveTextSelectionToolbar(
+              anchors: editableTextState.contextMenuAnchors,
+              children: editableTextState.contextMenuButtonItems.map((
+                ContextMenuButtonItem buttonItem,
+              ) {
+                return Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextButton(
+                        onPressed: buttonItem.onPressed,
+                        style: TextButton.styleFrom(
+                          shape: const RoundedRectangleBorder(),
+                        ),
+                        child: Text(
+                          AdaptiveTextSelectionToolbar.getButtonLabel(
+                            context,
+                            buttonItem,
+                          ),
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              }).toList(),
+            );
+          },
+      autofocus: widget.autofocus,
       maxLines: widget.maxLines,
       obscureText: widget.obscureText,
       onChanged: widget.onChanged,
@@ -139,13 +151,13 @@ class _InputFieldState extends State<InputField> {
       controller: widget.controller,
       focusNode: widget.thisNode,
       onFieldSubmitted: widget.onSubmitted,
-      style: widget.inputtedTextStyle,
+      style: resolvedTextStyle,
       decoration: InputDecoration(
         enabledBorder: widget.enabledBorder,
         disabledBorder: widget.disabledBorder,
         focusedBorder: widget.focusedBorder,
         errorBorder: widget.errorBorder,
-        focusedErrorBorder: widget.focusedBorder,
+        focusedErrorBorder: widget.focusedErrorBorder ?? widget.errorBorder,
         errorText: widget.errorText,
         errorMaxLines: 2,
         contentPadding: EdgeInsets.only(

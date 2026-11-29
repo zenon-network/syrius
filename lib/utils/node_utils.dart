@@ -22,6 +22,14 @@ int _kHeight = 0;
 
 /// Utilities for managing embedded and remote Zenon node connections.
 class NodeUtils {
+  static bool _wsConnectedCallbackRegistered = false;
+  static Object? _wsCallbackClientIdentity;
+  static int _wsSessionGeneration = 0;
+  static StreamSubscription<Map<String, dynamic>?>?
+  _unreceivedBlocksSubscription;
+  static Timer? _nodeSyncingNotificationTimer;
+  static Future<void>? _pendingReconnect;
+
   /// Returns built-in default nodes permitted for the active platform.
   ///
   /// Mobile platforms exclude [kEmbeddedNode] and [kLocalhostDefaultNodeUrl]
@@ -115,6 +123,43 @@ class NodeUtils {
     return null;
   }
 
+  /// Resets internal WebSocket callback registration state for unit tests.
+  @visibleForTesting
+  static void resetWebSocketCallbackStateForTesting() {
+    _wsConnectedCallbackRegistered = false;
+    _wsCallbackClientIdentity = null;
+    _wsSessionGeneration = 0;
+    _pendingReconnect = null;
+    _nodeSyncingNotificationTimer?.cancel();
+    _nodeSyncingNotificationTimer = null;
+    unawaited(_unreceivedBlocksSubscription?.cancel());
+    _unreceivedBlocksSubscription = null;
+    _kHeight = 0;
+  }
+
+  /// Resets internal WebSocket callback registration state for unit tests.
+  @visibleForTesting
+  static void resetWebSocketCallbackRegistrationForTesting() =>
+      resetWebSocketCallbackStateForTesting();
+
+  /// Cancels active WebSocket subscriptions and timers, invalidates any
+  /// in-flight connection/retry attempt via session generation, and stops the
+  /// WebSocket client.
+  static Future<void> resetWebSocketSession() async {
+    _wsSessionGeneration += 1;
+    _pendingReconnect = null;
+    _nodeSyncingNotificationTimer?.cancel();
+    _nodeSyncingNotificationTimer = null;
+    final StreamSubscription<Map<String, dynamic>?>? sub =
+        _unreceivedBlocksSubscription;
+    _unreceivedBlocksSubscription = null;
+    if (sub != null) {
+      await sub.cancel();
+    }
+    _kHeight = 0;
+    stopWebSocketClient();
+  }
+
   /// Attempts a single non-retrying WebSocket connection to [url].
   static Future<bool> establishConnectionToNode(String url) async {
     final bool connectionStatus = await zenon!.wsClient.initialize(
@@ -188,20 +233,6 @@ class NodeUtils {
     }
   }
 
-  static WsClient? _registeredCallbackClient;
-  static StreamSubscription<Map<String, dynamic>?>?
-  _unreceivedBlocksSubscription;
-  static Future<void>? _pendingReconnect;
-
-  /// Resets internal WebSocket callback registration state for unit tests.
-  @visibleForTesting
-  static void resetWebSocketCallbackRegistrationForTesting() {
-    _registeredCallbackClient = null;
-    _pendingReconnect = null;
-    unawaited(_unreceivedBlocksSubscription?.cancel());
-    _unreceivedBlocksSubscription = null;
-  }
-
   /// Stops the active Zenon WebSocket client, ignoring errors if uninitialized.
   static void stopWebSocketClient() {
     try {
@@ -247,8 +278,9 @@ class NodeUtils {
 
   /// Registers connection callbacks and connects the WebSocket client to the
   /// selected node, falling back to background retries if initial connect
-  /// fails.
+  /// fails — unless the wallet session was torn down while connecting.
   static Future<void> initWebSocketClient() async {
+    final int sessionGeneration = _wsSessionGeneration;
     unawaited(addOnWebSocketConnectedCallback());
     final String url = kCurrentNode == kEmbeddedNode
         ? kLocalhostDefaultNodeUrl
@@ -257,38 +289,100 @@ class NodeUtils {
     try {
       connected = await establishConnectionToNode(url);
     } on Object catch (_) {}
+    if (sessionGeneration != _wsSessionGeneration) {
+      return;
+    }
     if (!connected) {
-      unawaited(zenon!.wsClient.initialize(url));
+      final WebsocketStatus status = zenon!.wsClient.status();
+      if (status != WebsocketStatus.connecting &&
+          status != WebsocketStatus.running) {
+        unawaited(zenon!.wsClient.initialize(url));
+      }
     }
   }
 
   /// Registers the callback that subscribes to ledger events and starts
   /// auto-receive whenever the WebSocket connection is established.
   ///
-  /// Idempotent per [WsClient] instance so reconnects never stack duplicate
-  /// listeners.
+  /// Deduplicated per [WsClient] instance so repeated wallet unlocks/switches
+  /// never stack duplicate momentum/account-block/auto-receive listeners.
+  ///
+  /// When the wallet is already initialized but locked (`kWalletInitCompleted`
+  /// is true while `kWalletFile` is null), reconnects still re-establish
+  /// ledger subscriptions and enqueue unreceived block hashes so re-unlock
+  /// catches up cleanly, while signing (`autoReceive()`) waits for unlock.
   static Future<void> addOnWebSocketConnectedCallback() async {
     final WsClient wsClient = zenon!.wsClient;
-    if (identical(_registeredCallbackClient, wsClient)) {
+    if (_wsConnectedCallbackRegistered &&
+        identical(_wsCallbackClientIdentity, wsClient)) {
       return;
     }
-    _registeredCallbackClient = wsClient;
+    _wsConnectedCallbackRegistered = true;
+    _wsCallbackClientIdentity = wsClient;
     wsClient.addOnConnectionEstablishedCallback((
       Stream<Map<String, dynamic>?> allResponseBroadcaster,
     ) async {
-      kNodeChainId = await getNodeChainIdentifier();
+      final int sessionGeneration = _wsSessionGeneration;
+      if (!kWalletInitCompleted && kWalletFile == null) {
+        return;
+      }
+      final int chainId = await getNodeChainIdentifier();
+      if (sessionGeneration != _wsSessionGeneration) {
+        return;
+      }
+      kNodeChainId = chainId;
       await _getSubscriptionForMomentums();
+      if (sessionGeneration != _wsSessionGeneration) {
+        return;
+      }
       await _getSubscriptionForAllAccountEvents();
+      if (sessionGeneration != _wsSessionGeneration) {
+        return;
+      }
       await getUnreceivedTransactions();
+      if (sessionGeneration != _wsSessionGeneration) {
+        return;
+      }
 
-      unawaited(sl<AutoReceiveTxWorker>().autoReceive());
-      unawaited(
-        Future<void>.delayed(
-          const Duration(seconds: 30),
-        ).then((_) => NotificationUtils.sendNodeSyncingNotification()),
-      );
       _initListenForUnreceivedAccountBlocks(allResponseBroadcaster);
+
+      if (kWalletFile != null) {
+        unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+        _nodeSyncingNotificationTimer?.cancel();
+        _nodeSyncingNotificationTimer = Timer(const Duration(seconds: 30), () {
+          if (kWalletFile != null &&
+              sessionGeneration == _wsSessionGeneration) {
+            unawaited(NotificationUtils.sendNodeSyncingNotification());
+          }
+        });
+      }
     });
+  }
+
+  /// Fetches any unreceived transactions (when the WebSocket client is
+  /// running) and triggers [AutoReceiveTxWorker.autoReceive] after
+  /// re-unlocking an already-initialized wallet session.
+  static Future<void> catchUpAutoReceiveAfterUnlock() async {
+    if (kWalletFile == null) {
+      return;
+    }
+    final int sessionGeneration = _wsSessionGeneration;
+    try {
+      if (zenon != null &&
+          zenon!.wsClient.status() == WebsocketStatus.running) {
+        await getUnreceivedTransactions();
+      }
+    } on Object catch (e, stackTrace) {
+      Logger(
+        'NodeUtils',
+      ).log(Level.WARNING, 'catchUpAutoReceiveAfterUnlock', e, stackTrace);
+    }
+    if (sessionGeneration != _wsSessionGeneration || kWalletFile == null) {
+      return;
+    }
+    if (sl.isRegistered<AutoReceiveTxWorker>()) {
+      unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+    }
   }
 
   /// Fetches and queues unreceived transactions for every wallet address.
@@ -420,6 +514,7 @@ class NodeUtils {
     // so they can't be found in the cache
     final String? currentNode = kCurrentNode;
     if (currentNode != null &&
+        currentNode.isNotEmpty &&
         (caps.supportsEmbeddedNode ||
             (currentNode != kEmbeddedNode &&
                 currentNode != kLocalhostDefaultNodeUrl)) &&
@@ -428,6 +523,50 @@ class NodeUtils {
         !kDefaultPublicCommunityNodes.contains(currentNode) &&
         !kDbNodes.contains(currentNode)) {
       kDefaultNodes.add(currentNode);
+    }
+  }
+
+  /// Ensures a node is configured (defaulting to [kEmbeddedNode] on desktop
+  /// or a shuffled `wss://` community node on mobile) and starts the embedded
+  /// node if selected on desktop and not yet running.
+  static Future<void> ensureSelectedNodeStarted({
+    PlatformCapabilities? capabilities,
+    @visibleForTesting Future<void> Function()? startNode,
+  }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    final String? persistedNode =
+        sharedPrefsService?.get(kSelectedNodeKey) as String?;
+    String? selectedNode = (kCurrentNode != null && kCurrentNode!.isNotEmpty)
+        ? kCurrentNode
+        : (persistedNode != null && persistedNode.isNotEmpty)
+        ? persistedNode
+        : null;
+    if (!caps.supportsEmbeddedNode) {
+      if (selectedNode == null || selectedNode == kEmbeddedNode) {
+        selectedNode = resolveDefaultNode(capabilities: caps);
+      }
+      kCurrentNode = selectedNode;
+      if (selectedNode != null &&
+          (persistedNode == null ||
+              persistedNode.isEmpty ||
+              persistedNode == kEmbeddedNode)) {
+        try {
+          await sharedPrefsService?.put(kSelectedNodeKey, selectedNode);
+        } on Object catch (_) {}
+      }
+      return;
+    }
+
+    selectedNode ??= kEmbeddedNode;
+    kCurrentNode = selectedNode;
+    if (persistedNode == null || persistedNode.isEmpty) {
+      try {
+        await sharedPrefsService?.put(kSelectedNodeKey, selectedNode);
+      } on Object catch (_) {}
+    }
+
+    if (selectedNode == kEmbeddedNode && !kEmbeddedNodeRunning) {
+      await (startNode ?? setNode)();
     }
   }
 
@@ -466,7 +605,7 @@ class NodeUtils {
 
     kCurrentNode = savedNode;
 
-    if (savedNode == kEmbeddedNode) {
+    if (savedNode == kEmbeddedNode && !kEmbeddedNodeRunning) {
       // First we need to check if the node is not already running
       final bool isConnectionEstablished =
           await NodeUtils.establishConnectionToNode(kLocalhostDefaultNodeUrl);

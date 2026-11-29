@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 
-/// Primary pill CTA button using the signature Zenon green-to-blue gradient.
-class SyriusGradientButton extends StatelessWidget {
+/// Primary pill CTA button using the signature Zenon 3-stop plasma gradient
+/// with a subtle diagonal sheen sweep on hover (`.btn.go`).
+class SyriusGradientButton extends StatefulWidget {
   /// Creates a [SyriusGradientButton].
   const SyriusGradientButton({
     required this.label,
@@ -42,15 +43,39 @@ class SyriusGradientButton extends StatelessWidget {
   final double fontSize;
 
   @override
+  State<SyriusGradientButton> createState() => _SyriusGradientButtonState();
+}
+
+class _SyriusGradientButtonState extends State<SyriusGradientButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _sheenController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 600),
+  );
+
+  @override
+  void dispose() {
+    _sheenController.dispose();
+    super.dispose();
+  }
+
+  void _triggerSheen() {
+    if (!mounted || MediaQuery.disableAnimationsOf(context)) {
+      return;
+    }
+    _sheenController.forward(from: 0);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final bool enabled = onPressed != null && !isLoading;
+    final bool enabled = widget.onPressed != null && !widget.isLoading;
 
     final Widget content = Row(
-      mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+      mainAxisSize: widget.expanded ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
-        if (isLoading)
+        if (widget.isLoading)
           SizedBox.square(
             dimension: 15,
             child: CircularProgressIndicator(
@@ -61,16 +86,16 @@ class SyriusGradientButton extends StatelessWidget {
             ),
           )
         else ...<Widget>[
-          if (icon != null) ...<Widget>[
-            Icon(icon, size: 16, color: tokens.gradientButtonForeground),
+          if (widget.icon != null) ...<Widget>[
+            Icon(widget.icon, size: 16, color: tokens.gradientButtonForeground),
             const SizedBox(width: 7),
           ],
           Flexible(
             child: Text(
-              label,
+              widget.label,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: fontSize,
+                fontSize: widget.fontSize,
                 fontWeight: FontWeight.w600,
                 color: tokens.gradientButtonForeground,
               ),
@@ -81,25 +106,68 @@ class SyriusGradientButton extends StatelessWidget {
     );
 
     return Opacity(
-      opacity: enabled ? 1 : 0.48,
-      child: Material(
-        color: Colors.transparent,
-        child: Ink(
-          height: height,
-          width: expanded ? double.infinity : null,
-          decoration: BoxDecoration(
-            gradient: tokens.primaryGradient,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: InkWell(
-            onTap: enabled ? onPressed : null,
-            borderRadius: BorderRadius.circular(999),
-            mouseCursor: enabled
-                ? SystemMouseCursors.click
-                : SystemMouseCursors.forbidden,
-            child: Padding(
-              padding: padding,
-              child: Center(child: content),
+      opacity: enabled ? 1.0 : 0.42,
+      child: MouseRegion(
+        onEnter: enabled ? (_) => _triggerSheen() : null,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: Material(
+            color: Colors.transparent,
+            child: Stack(
+              fit: StackFit.passthrough,
+              children: <Widget>[
+                Ink(
+                  height: widget.height,
+                  width: widget.expanded ? double.infinity : null,
+                  decoration: BoxDecoration(
+                    gradient: tokens.primaryGradient,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: InkWell(
+                    onTap: enabled ? widget.onPressed : null,
+                    borderRadius: BorderRadius.circular(999),
+                    mouseCursor: enabled
+                        ? SystemMouseCursors.click
+                        : SystemMouseCursors.forbidden,
+                    child: Padding(
+                      padding: widget.padding,
+                      child: Center(child: content),
+                    ),
+                  ),
+                ),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: AnimatedBuilder(
+                      animation: _sheenController,
+                      builder: (BuildContext context, _) {
+                        if (!_sheenController.isAnimating) {
+                          return const SizedBox.shrink();
+                        }
+                        final double progress = Curves.easeInOut.transform(
+                          _sheenController.value,
+                        );
+                        return FractionalTranslation(
+                          translation: Offset(-1.2 + (2.4 * progress), 0),
+                          child: const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment(-1, -0.2),
+                                end: Alignment(1, 0.2),
+                                colors: <Color>[
+                                  Colors.transparent,
+                                  Color(0x59FFFFFF),
+                                  Colors.transparent,
+                                ],
+                                stops: <double>[0.28, 0.50, 0.72],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -109,8 +177,8 @@ class SyriusGradientButton extends StatelessWidget {
 }
 
 /// Secondary neutral pill button used for card actions, table actions,
-/// cancel controls, and toggles.
-class SyriusPillButton extends StatelessWidget {
+/// cancel controls, and toggles (`.btn`).
+class SyriusPillButton extends StatefulWidget {
   /// Creates a [SyriusPillButton].
   const SyriusPillButton({
     required this.label,
@@ -157,85 +225,106 @@ class SyriusPillButton extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
 
   @override
+  State<SyriusPillButton> createState() => _SyriusPillButtonState();
+}
+
+class _SyriusPillButtonState extends State<SyriusPillButton> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final bool enabled = onPressed != null && !isLoading;
-    final double resolvedHeight = height ?? (compact ? 29 : 36);
+    final bool enabled = widget.onPressed != null && !widget.isLoading;
+    final double resolvedHeight = widget.height ?? (widget.compact ? 30 : 38);
     final EdgeInsetsGeometry resolvedPadding =
-        padding ?? EdgeInsets.symmetric(horizontal: compact ? 12 : 16);
+        widget.padding ??
+        EdgeInsets.symmetric(horizontal: widget.compact ? 12 : 16);
 
-    final Color fgColor = destructive
+    final Color fgColor = widget.destructive
         ? tokens.error
         : enabled
         ? tokens.textPrimary
         : tokens.textMuted;
 
-    final Color bgColor = highlighted
-        ? tokens.surfaceElevated
-        : enabled
-        ? tokens.surfaceElevated
-        : tokens.surfaceSubtle;
+    final Color bgColor = tokens.surfaceElevated;
 
-    final Color borderColor = highlighted ? tokens.borderStrong : tokens.border;
+    final Color borderColor = widget.highlighted
+        ? tokens.textMuted
+        : (_hovered && enabled)
+        ? tokens.textMuted
+        : tokens.border;
 
-    return Material(
-      color: Colors.transparent,
-      child: Ink(
-        height: resolvedHeight,
-        decoration: BoxDecoration(
-          color: bgColor,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: borderColor),
-        ),
-        child: InkWell(
-          onTap: enabled ? onPressed : null,
-          borderRadius: BorderRadius.circular(999),
-          mouseCursor: enabled
-              ? SystemMouseCursors.click
-              : SystemMouseCursors.forbidden,
-          child: Padding(
-            padding: resolvedPadding,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                if (isLoading)
-                  SizedBox.square(
-                    dimension: 13,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        tokens.znnGreen,
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.45,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          color: Colors.transparent,
+          child: Ink(
+            height: resolvedHeight,
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: borderColor),
+            ),
+            child: InkWell(
+              onTap: enabled ? widget.onPressed : null,
+              borderRadius: BorderRadius.circular(999),
+              mouseCursor: enabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.forbidden,
+              child: Padding(
+                padding: resolvedPadding,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    if (widget.isLoading)
+                      SizedBox.square(
+                        dimension: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            tokens.textPrimary,
+                          ),
+                        ),
+                      )
+                    else ...<Widget>[
+                      if (widget.icon != null) ...<Widget>[
+                        Icon(
+                          widget.icon,
+                          size: widget.compact ? 13.5 : 15,
+                          color: fgColor,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Flexible(
+                        child: Text(
+                          widget.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: widget.compact ? 12.5 : 13.5,
+                            fontWeight: widget.compact
+                                ? FontWeight.w500
+                                : FontWeight.w600,
+                            color: fgColor,
+                          ),
+                        ),
                       ),
-                    ),
-                  )
-                else ...<Widget>[
-                  if (icon != null) ...<Widget>[
-                    Icon(icon, size: compact ? 13.5 : 15, color: fgColor),
-                    const SizedBox(width: 6),
+                      if (widget.trailingIcon != null) ...<Widget>[
+                        const SizedBox(width: 5),
+                        Icon(
+                          widget.trailingIcon,
+                          size: widget.compact ? 14 : 15,
+                          color: tokens.textSecondary,
+                        ),
+                      ],
+                    ],
                   ],
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: compact ? 12 : 13,
-                        fontWeight: FontWeight.w500,
-                        color: fgColor,
-                      ),
-                    ),
-                  ),
-                  if (trailingIcon != null) ...<Widget>[
-                    const SizedBox(width: 5),
-                    Icon(
-                      trailingIcon,
-                      size: compact ? 14 : 15,
-                      color: tokens.textSecondary,
-                    ),
-                  ],
-                ],
-              ],
+                ),
+              ),
             ),
           ),
         ),
@@ -246,7 +335,7 @@ class SyriusPillButton extends StatelessWidget {
 
 /// Borderless inline ghost text/icon action button (e.g. `Rewards`,
 /// `explorer`, `Disconnect`, `What changed`, `< Back`).
-class SyriusGhostButton extends StatelessWidget {
+class SyriusGhostButton extends StatefulWidget {
   /// Creates a [SyriusGhostButton].
   const SyriusGhostButton({
     required this.label,
@@ -273,36 +362,68 @@ class SyriusGhostButton extends StatelessWidget {
   final double fontSize;
 
   @override
+  State<SyriusGhostButton> createState() => _SyriusGhostButtonState();
+}
+
+class _SyriusGhostButtonState extends State<SyriusGhostButton> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final Color fg = color ?? tokens.textSecondary;
-    return InkWell(
-      onTap: onPressed,
-      borderRadius: BorderRadius.circular(8),
-      mouseCursor: onPressed != null
-          ? SystemMouseCursors.click
-          : SystemMouseCursors.basic,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (icon != null) ...<Widget>[
-              Icon(icon, size: fontSize + 1.5, color: fg),
-              const SizedBox(width: 5),
-            ],
-            Flexible(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: fontSize,
-                  fontWeight: FontWeight.w500,
-                  color: fg,
+    final bool enabled = widget.onPressed != null;
+    final Color fg =
+        widget.color ??
+        (_hovered && enabled ? tokens.textPrimary : tokens.textSecondary);
+
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.45,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          color: Colors.transparent,
+          child: Ink(
+            decoration: BoxDecoration(
+              color: (_hovered && enabled)
+                  ? tokens.surfaceElevated
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: InkWell(
+              onTap: widget.onPressed,
+              borderRadius: BorderRadius.circular(999),
+              mouseCursor: enabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.basic,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (widget.icon != null) ...<Widget>[
+                      Icon(widget.icon, size: widget.fontSize + 1.5, color: fg),
+                      const SizedBox(width: 5),
+                    ],
+                    Flexible(
+                      child: Text(
+                        widget.label,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: widget.fontSize,
+                          fontWeight: FontWeight.w500,
+                          color: fg,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-          ],
+          ),
         ),
       ),
     );

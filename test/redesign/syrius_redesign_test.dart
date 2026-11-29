@@ -84,6 +84,18 @@ class _MockNodeSyncStatusCubit extends MockCubit<NodeSyncStatusState>
 
 class _MockNotificationsBloc extends Mock implements NotificationsBloc {}
 
+class _MockHtlcSwapRepository extends Mock implements HtlcSwapRepository {}
+
+class _MockHtlcSwapUnlockService extends Mock
+    implements HtlcSwapUnlockService {}
+
+class _MockInitialHtlcValidationBloc
+    extends MockBloc<InitialHtlcValidationEvent, InitialHtlcValidationState>
+    implements InitialHtlcValidationBloc {}
+
+class _MockJoinP2pSwapBloc extends MockBloc<JoinP2pSwapEvent, JoinP2pSwapState>
+    implements JoinP2pSwapBloc {}
+
 class _FakeAddress extends Fake implements Address {}
 
 class _FakeAccountBlockTemplate extends Fake implements AccountBlockTemplate {}
@@ -167,7 +179,7 @@ void main() {
       expect(notifier.hideBalances, isFalse);
       expect(notifier.sidebarExpanded, isFalse);
       expect(notifier.showFiatValues, isFalse);
-      expect(notifier.webAppsEnabled, isFalse);
+      expect(notifier.autoCheckUpdates, isFalse);
       expect(notifier.pillarMode, FeatureDisplayMode.auto);
       expect(notifier.sentinelMode, FeatureDisplayMode.auto);
       expect(notifier.sporksMode, FeatureDisplayMode.off);
@@ -179,8 +191,8 @@ void main() {
       expect(notifier.sidebarExpanded, isTrue);
       notifier.showFiatValues = true;
       expect(notifier.showFiatValues, isTrue);
-      notifier.webAppsEnabled = true;
-      expect(notifier.webAppsEnabled, isTrue);
+      await notifier.setAutoCheckUpdates(true);
+      expect(notifier.autoCheckUpdates, isTrue);
       notifier.setSelectedExplorer('https://zenonhub.io/explorer/');
       expect(notifier.selectedExplorer, 'https://zenonhub.io/explorer/');
       notifier.setPillarMode(FeatureDisplayMode.on);
@@ -989,15 +1001,13 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.widget<Checkbox>(utilityCheckbox).value, !initialUtility);
 
-        final Finder createButtonContainer = find.byKey(
+        final Finder createButton = find.byKey(
           const Key('token_create_button'),
         );
+        expect(createButton, findsOneWidget);
         expect(
-          find.descendant(
-            of: createButtonContainer,
-            matching: find.byType(LoadingButton),
-          ),
-          findsOneWidget,
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNotNull,
         );
         expect(tester.takeException(), isNull);
       },
@@ -1258,16 +1268,433 @@ void main() {
         }
         expect(tester.widget<Checkbox>(utilityFinder).value, isFalse);
 
-        final Finder createButtonContainer = find.byKey(
+        final Finder createButton = find.byKey(
           const Key('token_create_button'),
         );
-        await tester.ensureVisible(createButtonContainer);
+        await tester.ensureVisible(createButton);
         await tester.pumpAndSettle();
-        final Finder createButton = find.descendant(
-          of: createButtonContainer,
-          matching: find.byType(LoadingButton),
-        );
         expect(createButton, findsOneWidget);
+        expect(
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNotNull,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'CreateProjectStepperPage steps through all 3 BDD steps at 800x600 and '
+      '1280x720 with SyriusGradientButton submit and zero overflow',
+      (WidgetTester tester) async {
+        for (final Size size in const <Size>[Size(800, 600), Size(1280, 720)]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+
+          final MultipleBalanceBloc multipleBalanceBloc =
+              await createTestBalanceBloc();
+
+          await tester.pumpWidget(
+            MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: BlocProvider<MultipleBalanceBloc>.value(
+                  value: multipleBalanceBloc,
+                  child: const CreateProjectStepperPage(),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          final Finder step1Continue = find.byKey(
+            const Key('create_project_step1_continue_button'),
+          );
+          await tester.ensureVisible(step1Continue);
+          await tester.tap(step1Continue);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          await tester.enterText(
+            find.byKey(const Key('create_project_name_field')),
+            'Devnet Accel Z',
+          );
+          await tester.enterText(
+            find.byKey(const Key('create_project_description_field')),
+            'Verify Accelerator-Z create and vote',
+          );
+          await tester.enterText(
+            find.byKey(const Key('create_project_url_field')),
+            'https://zenon.network',
+          );
+          await tester.enterText(
+            find.byKey(const Key('create_project_znn_amount_field')),
+            '10',
+          );
+          await tester.enterText(
+            find.byKey(const Key('create_project_qsr_amount_field')),
+            '100',
+          );
+          await tester.pumpAndSettle();
+
+          final Finder step2Continue = find.byKey(
+            const Key('create_project_step2_continue_button'),
+          );
+          await tester.ensureVisible(step2Continue);
+          await tester.tap(step2Continue);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          final Finder submitButton = find.byKey(
+            const Key('create_project_submit_button'),
+          );
+          expect(submitButton, findsOneWidget);
+          expect(tester.widget(submitButton), isA<SyriusGradientButton>());
+          expect(
+            tester.widget<SyriusGradientButton>(submitButton).onPressed,
+            isNotNull,
+          );
+          expect(
+            tester.element(submitButton).read<CreateProjectBloc>(),
+            isA<CreateProjectBloc>(),
+          );
+          expect(tester.takeException(), isNull);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+        tester.view.reset();
+      },
+    );
+
+    testWidgets(
+      'JoinP2pSwapModal, JoinP2pSwapForm, P2pSwapModal, and SendCard BDD '
+      'widget paths render inside dialogs without overflow',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        if (!Hive.isBoxOpen(kFavoriteTokensBox)) {
+          await Hive.openBox<dynamic>(kFavoriteTokensBox, bytes: Uint8List(0));
+          addTearDown(() async {
+            if (Hive.isBoxOpen(kFavoriteTokensBox)) {
+              await Hive.box<dynamic>(kFavoriteTokensBox).close();
+            }
+          });
+        }
+
+        final _MockHtlcSwapRepository mockSwapRepo = _MockHtlcSwapRepository();
+        final _MockHtlcSwapUnlockService mockUnlockService =
+            _MockHtlcSwapUnlockService();
+        final bool hadSwapRepo = app.sl.isRegistered<HtlcSwapRepository>();
+        final HtlcSwapRepository? prevSwapRepo = hadSwapRepo
+            ? app.sl<HtlcSwapRepository>()
+            : null;
+        final bool hadUnlockService = app.sl
+            .isRegistered<HtlcSwapUnlockService>();
+        final HtlcSwapUnlockService? prevUnlockService = hadUnlockService
+            ? app.sl<HtlcSwapUnlockService>()
+            : null;
+        if (hadSwapRepo) {
+          await app.sl.unregister<HtlcSwapRepository>();
+        }
+        if (hadUnlockService) {
+          await app.sl.unregister<HtlcSwapUnlockService>();
+        }
+        app.sl.registerSingleton<HtlcSwapRepository>(mockSwapRepo);
+        app.sl.registerSingleton<HtlcSwapUnlockService>(mockUnlockService);
+        addTearDown(() async {
+          if (app.sl.isRegistered<HtlcSwapRepository>()) {
+            await app.sl.unregister<HtlcSwapRepository>();
+          }
+          if (hadSwapRepo && prevSwapRepo != null) {
+            app.sl.registerSingleton<HtlcSwapRepository>(prevSwapRepo);
+          }
+          if (app.sl.isRegistered<HtlcSwapUnlockService>()) {
+            await app.sl.unregister<HtlcSwapUnlockService>();
+          }
+          if (hadUnlockService && prevUnlockService != null) {
+            app.sl.registerSingleton<HtlcSwapUnlockService>(prevUnlockService);
+          }
+        });
+
+        final Hash initialHtlcId = Hash.digest(<int>[1, 2, 3]);
+        final Hash counterHtlcId = Hash.digest(<int>[4, 5, 6]);
+        final Hash hashLock = Hash.digest(<int>[7, 8, 9]);
+        final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final HtlcInfo initialHtlc = HtlcInfo(
+          id: initialHtlcId,
+          timeLocked: Address.parse(counterpartyAddress),
+          hashLocked: Address.parse(selfAddress),
+          tokenStandard: kZnnCoin.tokenStandard,
+          amount: BigInt.from(25000000),
+          expirationTime: nowSec + const Duration(hours: 8).inSeconds,
+          hashType: htlcHashTypeSha3,
+          keyMaxSize: htlcPreimageMaxLength,
+          hashLock: hashLock.getBytes()!,
+        );
+        final HtlcSwap activeSwap = HtlcSwap(
+          id: initialHtlcId.toString(),
+          chainId: 69,
+          type: P2pSwapType.native,
+          direction: P2pSwapDirection.outgoing,
+          selfAddress: selfAddress,
+          counterpartyAddress: counterpartyAddress,
+          fromAmount: BigInt.from(25000000),
+          fromToken: kZnnCoin,
+          toAmount: BigInt.from(15000000),
+          toToken: kZnnCoin,
+          fromChain: P2pSwapChain.nom,
+          toChain: P2pSwapChain.nom,
+          startTime: nowSec,
+          state: P2pSwapState.active,
+          hashLock: hashLock.toString(),
+          initialHtlcId: initialHtlcId.toString(),
+          initialHtlcExpirationTime:
+              nowSec + const Duration(hours: 8).inSeconds,
+          counterHtlcId: counterHtlcId.toString(),
+          counterHtlcExpirationTime:
+              nowSec + const Duration(hours: 4).inSeconds,
+          hashType: htlcHashTypeSha3,
+        );
+        final HtlcSwap completedSwap = activeSwap.copyWith(
+          state: P2pSwapState.completed,
+        );
+
+        // 1. JoinP2pSwapModal initial validation form inside showCustomDialog.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) => ElevatedButton(
+                  onPressed: () {
+                    unawaited(
+                      showCustomDialog<void>(
+                        context: context,
+                        content: const JoinP2pSwapModal(),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Join Swap'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open Join Swap'));
+        await tester.pumpAndSettle();
+        expect(find.byType(InitialHtlcValidationForm), findsOneWidget);
+        await tester.enterText(
+          find.byKey(const Key('join_p2p_swap_deposit_id_field')),
+          initialHtlcId.toString(),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<SyriusGradientButton>(
+                find.byKey(const Key('join_p2p_swap_validate_button')),
+              )
+              .onPressed,
+          isNotNull,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+
+        // 2. JoinP2pSwapForm step 2 inside 480px modal constraints.
+        final _MockJoinP2pSwapBloc joinBloc = _MockJoinP2pSwapBloc();
+        when(() => joinBloc.state).thenReturn(const JoinP2pSwapInitial());
+        final _MockInitialHtlcValidationBloc validationBloc =
+            _MockInitialHtlcValidationBloc();
+        when(
+          () => validationBloc.state,
+        ).thenReturn(const InitialHtlcValidationInitial());
+        final AccountInfo counterpartyInfo = AccountInfo(
+          address: selfAddress,
+          blockCount: 1,
+          balanceInfoList: <BalanceInfoListItem>[
+            BalanceInfoListItem(
+              token: kZnnCoin,
+              balance: BigInt.from(10) * BigInt.from(10).pow(coinDecimals),
+            ),
+          ],
+        );
+        await tester.pumpWidget(
+          MultiBlocProvider(
+            providers: <SingleChildWidget>[
+              BlocProvider<JoinP2pSwapBloc>.value(value: joinBloc),
+              BlocProvider<InitialHtlcValidationBloc>.value(
+                value: validationBloc,
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 480),
+                    child: SingleChildScrollView(
+                      child: SyriusModalShell(
+                        title: 'Join Swap',
+                        child: JoinP2pSwapForm(
+                          accountInfo: counterpartyInfo,
+                          initialHtlc: initialHtlc,
+                          token: kZnnCoin,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('join_p2p_swap_amount_field')),
+          '0.15',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<SyriusGradientButton>(
+                find.byKey(const Key('join_p2p_swap_submit_button')),
+              )
+              .onPressed,
+          isNotNull,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+
+        // 3. P2pSwapModal active & completed views inside showCustomDialog.
+        when(
+          () => mockSwapRepo.getSwapById(activeSwap.id),
+        ).thenAnswer((_) async => activeSwap);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) => ElevatedButton(
+                  onPressed: () {
+                    unawaited(
+                      showCustomDialog<void>(
+                        context: context,
+                        content: P2pSwapModal(swapId: activeSwap.id),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Active Swap'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open Active Swap'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        final Finder completeBtn = find.byKey(
+          const Key('complete_p2p_swap_button'),
+        );
+        expect(completeBtn, findsOneWidget);
+        expect(
+          tester.widget<SyriusGradientButton>(completeBtn).onPressed,
+          isNotNull,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+
+        when(
+          () => mockSwapRepo.getSwapById(completedSwap.id),
+        ).thenAnswer((_) async => completedSwap);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) => ElevatedButton(
+                  onPressed: () {
+                    unawaited(
+                      showCustomDialog<void>(
+                        context: context,
+                        content: P2pSwapModal(swapId: completedSwap.id),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Completed Swap'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open Completed Swap'));
+        await tester.pumpAndSettle();
+        expect(find.byType(CompletedSwapView), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+
+        // 4. SendCard confirmation dialog key ('dialog_yes_button').
+        final _MockSharedPrefsService mockPrefs = _MockSharedPrefsService();
+        when(
+          () => mockPrefs.get(any(), defaultValue: any(named: 'defaultValue')),
+        ).thenReturn(false);
+        final SharedPrefsService? prevPrefs = app.sharedPrefsService;
+        app.sharedPrefsService = mockPrefs;
+        addTearDown(() => app.sharedPrefsService = prevPrefs);
+
+        final MultipleBalanceBloc balanceBloc = await createTestBalanceBloc();
+        balanceBloc.add(
+          const MultipleBalanceFetch(addresses: <String>[selfAddress]),
+        );
+        final _MockSendTransactionBloc sendBloc = _MockSendTransactionBloc();
+        when(() => sendBloc.state).thenReturn(const SendTransactionState());
+        whenListen<SendTransactionState>(
+          sendBloc,
+          const Stream<SendTransactionState>.empty(),
+          initialState: const SendTransactionState(),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: BlocProvider<MultipleBalanceBloc>.value(
+                value: balanceBloc,
+                child: BlocProvider<SendTransactionBloc>.value(
+                  value: sendBloc,
+                  child: const SendCard(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.enterText(
+          find.byKey(const Key('send_recipient_field')),
+          counterpartyAddress,
+        );
+        await tester.enterText(find.byKey(const Key('send_amount_field')), '1');
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('send_submit_button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byKey(const Key('dialog_yes_button')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('dialog_yes_button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        verify(
+          () => sendBloc.add(any(that: isA<SendTransactionInitiate>())),
+        ).called(1);
         expect(tester.takeException(), isNull);
       },
     );
@@ -1410,21 +1837,26 @@ void main() {
         final Finder utilityCheckbox = find.byKey(
           const Key('token_utility_checkbox'),
         );
-        final Finder createButton = find.descendant(
-          of: find.byKey(const Key('token_create_button')),
-          matching: find.byType(LoadingButton),
+        final Finder createButton = find.byKey(
+          const Key('token_create_button'),
         );
 
         expect(find.text('Go back'), findsOneWidget);
         expect(tester.widget<Checkbox>(utilityCheckbox).onChanged, isNotNull);
-        expect(tester.widget<LoadingButton>(createButton).onPressed, isNotNull);
+        expect(
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNotNull,
+        );
 
         stateController.add(const IssueTokenLoading());
         await tester.pump();
         await tester.pump();
         expect(find.text('Go back'), findsNothing);
         expect(tester.widget<Checkbox>(utilityCheckbox).onChanged, isNull);
-        expect(tester.widget<LoadingButton>(createButton).onPressed, isNull);
+        expect(
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNull,
+        );
 
         stateController.add(
           IssueTokenDone(
@@ -1438,7 +1870,10 @@ void main() {
         // Favorites write is still pending: controls must remain locked.
         expect(find.text('Go back'), findsNothing);
         expect(tester.widget<Checkbox>(utilityCheckbox).onChanged, isNull);
-        expect(tester.widget<LoadingButton>(createButton).onPressed, isNull);
+        expect(
+          tester.widget<SyriusGradientButton>(createButton).onPressed,
+          isNull,
+        );
         expect(issueDone, isFalse);
         expect(backPressed, isFalse);
         expect(issuePressed, isFalse);
@@ -1593,9 +2028,9 @@ void main() {
         List<PillarInfo> ownedPillars = <PillarInfo>[existingPillar];
         List<PillarInfo> allPillars = <PillarInfo>[existingPillar];
 
-        when(() => mockPillarApi.getByOwner(any())).thenAnswer(
-          (_) async => List<PillarInfo>.from(ownedPillars),
-        );
+        when(
+          () => mockPillarApi.getByOwner(any()),
+        ).thenAnswer((_) async => List<PillarInfo>.from(ownedPillars));
         when(
           () => mockPillarApi.getAll(
             pageIndex: any(named: 'pageIndex'),
@@ -1607,9 +2042,9 @@ void main() {
             'list': allPillars.map((PillarInfo p) => p.toJson()).toList(),
           }),
         );
-        when(() => mockPillarApi.getDelegatedPillar(any())).thenAnswer(
-          (_) async => null,
-        );
+        when(
+          () => mockPillarApi.getDelegatedPillar(any()),
+        ).thenAnswer((_) async => null);
         when(() => mockPillarApi.getUncollectedReward(any())).thenAnswer(
           (_) async => UncollectedReward.fromJson(const <String, dynamic>{
             'address': selfAddress,
@@ -1623,14 +2058,11 @@ void main() {
             pageSize: any(named: 'pageSize'),
           ),
         ).thenAnswer(
-          (_) async => SentinelInfoList(
-            count: 0,
-            list: const <SentinelInfo>[],
-          ),
+          (_) async => SentinelInfoList(count: 0, list: const <SentinelInfo>[]),
         );
-        when(() => mockSentinelApi.getByOwner(any())).thenAnswer(
-          (_) async => null,
-        );
+        when(
+          () => mockSentinelApi.getByOwner(any()),
+        ).thenAnswer((_) async => null);
         when(() => mockSentinelApi.getUncollectedReward(any())).thenAnswer(
           (_) async => UncollectedReward.fromJson(const <String, dynamic>{
             'address': selfAddress,
@@ -1718,9 +2150,8 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        final bool hadNotificationsBloc = app.sl.isRegistered<
-          NotificationsBloc
-        >();
+        final bool hadNotificationsBloc = app.sl
+            .isRegistered<NotificationsBloc>();
         final NotificationsBloc? previousNotificationsBloc =
             hadNotificationsBloc ? app.sl<NotificationsBloc>() : null;
         if (hadNotificationsBloc) {
@@ -1830,10 +2261,7 @@ void main() {
           find.byKey(const Key('send_recipient_field')),
           counterpartyAddress,
         );
-        await tester.enterText(
-          find.byKey(const Key('send_amount_field')),
-          '5',
-        );
+        await tester.enterText(find.byKey(const Key('send_amount_field')), '5');
         await tester.pumpAndSettle();
 
         await tester.tap(find.byKey(const Key('send_submit_button')));
@@ -1945,10 +2373,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // Requesting Send with a specific token selects it in the Send form.
-        nav.requestTransfer(
-          mode: TransferMode.send,
-          token: unheldNetworkToken,
-        );
+        nav.requestTransfer(mode: TransferMode.send, token: unheldNetworkToken);
         await tester.pumpAndSettle();
         expect(find.text('ORB'), findsOneWidget);
 
@@ -2097,12 +2522,12 @@ void main() {
             Completer<List<PillarInfo>>();
         final Address addrA = Address.parse(selfAddress);
         final Address addrB = Address.parse(secondAddress);
-        when(() => mockPillarApi.getByOwner(addrA)).thenAnswer(
-          (_) => slowAddressA.future,
-        );
-        when(() => mockPillarApi.getByOwner(addrB)).thenAnswer(
-          (_) async => <PillarInfo>[],
-        );
+        when(
+          () => mockPillarApi.getByOwner(addrA),
+        ).thenAnswer((_) => slowAddressA.future);
+        when(
+          () => mockPillarApi.getByOwner(addrB),
+        ).thenAnswer((_) async => <PillarInfo>[]);
 
         final PillarsByOwnerBloc ownerBloc = PillarsByOwnerBloc(
           zenon: mockZenon,
@@ -2313,316 +2738,310 @@ void main() {
       },
     );
 
-    test(
-      'LatestTransactionsBloc does not mark addresses exhausted on failed '
-      'merged pages or advance cursor on stale load-more',
-      () async {
-        const String secondAddress = counterpartyAddress;
-        final List<String?> prevList = List<String?>.of(kDefaultAddressList);
-        kDefaultAddressList = <String?>[selfAddress, secondAddress];
-        addTearDown(() => kDefaultAddressList = prevList);
+    test('LatestTransactionsBloc does not mark addresses exhausted on failed '
+        'merged pages or advance cursor on stale load-more', () async {
+      const String secondAddress = counterpartyAddress;
+      final List<String?> prevList = List<String?>.of(kDefaultAddressList);
+      kDefaultAddressList = <String?>[selfAddress, secondAddress];
+      addTearDown(() => kDefaultAddressList = prevList);
 
-        AccountBlock block(String addr, int height) =>
-            AccountBlock.fromJson(<String, dynamic>{
-              'version': 1,
-              'chainIdentifier': 1,
-              'blockType': 2,
-              'hash': Hash.digest(
-                Uint8List.fromList(<int>[...addr.codeUnits, height]),
-              ).toString(),
-              'previousHash': emptyHash.toString(),
+      AccountBlock block(String addr, int height) =>
+          AccountBlock.fromJson(<String, dynamic>{
+            'version': 1,
+            'chainIdentifier': 1,
+            'blockType': 2,
+            'hash': Hash.digest(
+              Uint8List.fromList(<int>[...addr.codeUnits, height]),
+            ).toString(),
+            'previousHash': emptyHash.toString(),
+            'height': height,
+            'momentumAcknowledged': <String, dynamic>{
+              'hash': emptyHash.toString(),
               'height': height,
-              'momentumAcknowledged': <String, dynamic>{
-                'hash': emptyHash.toString(),
-                'height': height,
-              },
-              'address': addr,
-              'toAddress': secondAddress,
-              'amount': '100',
-              'tokenStandard': kZnnCoin.tokenStandard.toString(),
-              'fromBlockHash': emptyHash.toString(),
-              'descendantBlocks': const <dynamic>[],
-              'data': '',
-              'fusedPlasma': 0,
-              'difficulty': 0,
-              'nonce': '0000000000000000',
-              'basePlasma': 0,
-              'usedPlasma': 0,
-              'changesHash': emptyHash.toString(),
-              'publicKey': '',
-              'signature': '',
-              'confirmationDetail': <String, dynamic>{
-                'numConfirmations': 1,
-                'momentumHeight': height,
-                'momentumHash': emptyHash.toString(),
-                'momentumTimestamp': 1700000000 + height,
-              },
-            });
+            },
+            'address': addr,
+            'toAddress': secondAddress,
+            'amount': '100',
+            'tokenStandard': kZnnCoin.tokenStandard.toString(),
+            'fromBlockHash': emptyHash.toString(),
+            'descendantBlocks': const <dynamic>[],
+            'data': '',
+            'fusedPlasma': 0,
+            'difficulty': 0,
+            'nonce': '0000000000000000',
+            'basePlasma': 0,
+            'usedPlasma': 0,
+            'changesHash': emptyHash.toString(),
+            'publicKey': '',
+            'signature': '',
+            'confirmationDetail': <String, dynamic>{
+              'numConfirmations': 1,
+              'momentumHeight': height,
+              'momentumHash': emptyHash.toString(),
+              'momentumTimestamp': 1700000000 + height,
+            },
+          });
 
-        bool failSecondPageOnB = true;
-        Completer<AccountBlockList>? stalePageOneA;
+      bool failSecondPageOnB = true;
+      Completer<AccountBlockList>? stalePageOneA;
 
-        when(
-          () => mockLedgerApi.getAccountBlocksByPage(
-            any(),
-            pageIndex: any(named: 'pageIndex'),
-            pageSize: any(named: 'pageSize'),
-          ),
-        ).thenAnswer((Invocation inv) {
-          final Address addr = inv.positionalArguments.first as Address;
-          final int page = inv.namedArguments[#pageIndex] as int;
-          if (page == 0) {
-            return Future<AccountBlockList>.value(
-              AccountBlockList(
-                count: 3,
-                list: <AccountBlock>[
-                  block(addr.toString(), 30),
-                  block(addr.toString(), 20),
-                ],
-              ),
-            );
-          }
-          final Completer<AccountBlockList>? pendingA = stalePageOneA;
-          if (addr.toString() == selfAddress && pendingA != null) {
-            return pendingA.future;
-          }
-          if (addr.toString() == secondAddress && failSecondPageOnB) {
-            return Future<AccountBlockList>.error(
-              Exception('transient RPC error'),
-            );
-          }
+      when(
+        () => mockLedgerApi.getAccountBlocksByPage(
+          any(),
+          pageIndex: any(named: 'pageIndex'),
+          pageSize: any(named: 'pageSize'),
+        ),
+      ).thenAnswer((Invocation inv) {
+        final Address addr = inv.positionalArguments.first as Address;
+        final int page = inv.namedArguments[#pageIndex] as int;
+        if (page == 0) {
           return Future<AccountBlockList>.value(
             AccountBlockList(
               count: 3,
-              list: <AccountBlock>[block(addr.toString(), 10)],
+              list: <AccountBlock>[
+                block(addr.toString(), 30),
+                block(addr.toString(), 20),
+              ],
             ),
           );
-        });
-
-        final LatestTransactionsBloc bloc = LatestTransactionsBloc(
-          zenon: mockZenon,
-          pageSize: 2,
-        );
-        addTearDown(bloc.close);
-
-        bloc.add(const InfiniteListRequested());
-        await bloc.stream.firstWhere(
-          (InfiniteListState<AccountBlock> s) =>
-              s.status == InfiniteListStatus.success,
-        );
-        expect(bloc.state.data!.length, 4);
-
-        // Page 1 fails on B after A returns its final block; retrying must
-        // still include A's final block.
-        bloc.add(const InfiniteListMoreRequested());
-        await bloc.stream.firstWhere(
-          (InfiniteListState<AccountBlock> s) =>
-              s.status == InfiniteListStatus.failure,
-        );
-        failSecondPageOnB = false;
-        bloc.add(const InfiniteListMoreRequested());
-        await bloc.stream.firstWhere(
-          (InfiniteListState<AccountBlock> s) =>
-              s.status == InfiniteListStatus.success && s.data!.length == 6,
-        );
-        expect(bloc.state.data!.length, 6);
-
-        // Start a refresh, then start a slow page-1 load-more, then interrupt
-        // with another refresh so the slow load-more completes stale.
-        bloc.add(const InfiniteListRefreshRequested());
-        await bloc.stream.firstWhere(
-          (InfiniteListState<AccountBlock> s) =>
-              s.status == InfiniteListStatus.success && s.data!.length == 4,
-        );
-
-        final Completer<AccountBlockList> capturedStale =
-            Completer<AccountBlockList>();
-        stalePageOneA = capturedStale;
-        bloc.add(const InfiniteListMoreRequested());
-        await Future<void>.delayed(Duration.zero);
-
-        stalePageOneA = null;
-        bloc.add(const InfiniteListRefreshRequested());
-        await bloc.stream.firstWhere(
-          (InfiniteListState<AccountBlock> s) =>
-              s.status == InfiniteListStatus.success && s.data!.length == 4,
-        );
-
-        // Complete the stale load-more; it must NOT advance the cursor.
-        capturedStale.complete(
+        }
+        final Completer<AccountBlockList>? pendingA = stalePageOneA;
+        if (addr.toString() == selfAddress && pendingA != null) {
+          return pendingA.future;
+        }
+        if (addr.toString() == secondAddress && failSecondPageOnB) {
+          return Future<AccountBlockList>.error(
+            Exception('transient RPC error'),
+          );
+        }
+        return Future<AccountBlockList>.value(
           AccountBlockList(
             count: 3,
-            list: <AccountBlock>[block(selfAddress, 10)],
+            list: <AccountBlock>[block(addr.toString(), 10)],
           ),
         );
-        await Future<void>.delayed(Duration.zero);
+      });
 
-        // Next load-more must still fetch page 1 and receive both final blocks.
-        bloc.add(const InfiniteListMoreRequested());
-        await bloc.stream.firstWhere(
-          (InfiniteListState<AccountBlock> s) =>
-              s.status == InfiniteListStatus.success && s.data!.length == 6,
-        );
-        expect(bloc.state.data!.length, 6);
-      },
-    );
+      final LatestTransactionsBloc bloc = LatestTransactionsBloc(
+        zenon: mockZenon,
+        pageSize: 2,
+      );
+      addTearDown(bloc.close);
 
-    test(
-      'StakesBloc and FusedPlasmaBloc ignore stale load-more totals after '
-      'refresh',
-      () async {
-        final _MockStakeApi mockStakeApi = _MockStakeApi();
-        when(() => mockEmbeddedApi.stake).thenReturn(mockStakeApi);
-        final Address addr = Address.parse(selfAddress);
+      bloc.add(const InfiniteListRequested());
+      await bloc.stream.firstWhere(
+        (InfiniteListState<AccountBlock> s) =>
+            s.status == InfiniteListStatus.success,
+      );
+      expect(bloc.state.data!.length, 4);
 
-        StakeEntry stakeEntry(int idx) => StakeEntry.fromJson(<String, dynamic>{
-          'amount': '100000000',
-          'weightedAmount': '100000000',
-          'startTimestamp': 1700000000 + idx,
-          'expirationTimestamp': 1702592000 + idx,
-          'address': selfAddress,
-          'id': Hash.digest(Uint8List.fromList(<int>[idx, 1, 2])).toString(),
-        });
+      // Page 1 fails on B after A returns its final block; retrying must
+      // still include A's final block.
+      bloc.add(const InfiniteListMoreRequested());
+      await bloc.stream.firstWhere(
+        (InfiniteListState<AccountBlock> s) =>
+            s.status == InfiniteListStatus.failure,
+      );
+      failSecondPageOnB = false;
+      bloc.add(const InfiniteListMoreRequested());
+      await bloc.stream.firstWhere(
+        (InfiniteListState<AccountBlock> s) =>
+            s.status == InfiniteListStatus.success && s.data!.length == 6,
+      );
+      expect(bloc.state.data!.length, 6);
 
-        Completer<StakeList>? staleStakePage1;
-        int stakePage0Calls = 0;
-        when(
-          () => mockStakeApi.getEntriesByAddress(
-            any(),
-            pageIndex: any(named: 'pageIndex'),
-            pageSize: any(named: 'pageSize'),
-          ),
-        ).thenAnswer((Invocation inv) {
-          final int page = inv.namedArguments[#pageIndex] as int;
-          if (page == 0) {
-            stakePage0Calls += 1;
-            return Future<StakeList>.value(
-              StakeList(
-                totalAmount: BigInt.from(stakePage0Calls == 1 ? 100 : 80),
-                totalWeightedAmount: BigInt.from(100),
-                count: 2,
-                list: <StakeEntry>[stakeEntry(1)],
-              ),
-            );
-          }
-          return staleStakePage1!.future;
-        });
+      // Start a refresh, then start a slow page-1 load-more, then interrupt
+      // with another refresh so the slow load-more completes stale.
+      bloc.add(const InfiniteListRefreshRequested());
+      await bloc.stream.firstWhere(
+        (InfiniteListState<AccountBlock> s) =>
+            s.status == InfiniteListStatus.success && s.data!.length == 4,
+      );
 
-        final StakesBloc stakesBloc = StakesBloc(zenon: mockZenon, pageSize: 1);
-        addTearDown(stakesBloc.close);
+      final Completer<AccountBlockList> capturedStale =
+          Completer<AccountBlockList>();
+      stalePageOneA = capturedStale;
+      bloc.add(const InfiniteListMoreRequested());
+      await Future<void>.delayed(Duration.zero);
 
-        stakesBloc.add(InfiniteListRequested(address: addr));
-        await stakesBloc.stream.firstWhere(
-          (InfiniteListState<StakeEntry> s) =>
-              s.status == InfiniteListStatus.success,
-        );
-        expect(stakesBloc.totalStakedAmount, BigInt.from(100));
+      stalePageOneA = null;
+      bloc.add(const InfiniteListRefreshRequested());
+      await bloc.stream.firstWhere(
+        (InfiniteListState<AccountBlock> s) =>
+            s.status == InfiniteListStatus.success && s.data!.length == 4,
+      );
 
-        staleStakePage1 = Completer<StakeList>();
-        stakesBloc.add(InfiniteListMoreRequested(address: addr));
-        await Future<void>.delayed(Duration.zero);
+      // Complete the stale load-more; it must NOT advance the cursor.
+      capturedStale.complete(
+        AccountBlockList(
+          count: 3,
+          list: <AccountBlock>[block(selfAddress, 10)],
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
 
-        stakesBloc.add(InfiniteListRefreshRequested(address: addr));
-        await stakesBloc.stream.firstWhere(
-          (InfiniteListState<StakeEntry> s) =>
-              s.status == InfiniteListStatus.success &&
-              stakesBloc.totalStakedAmount == BigInt.from(80),
-        );
+      // Next load-more must still fetch page 1 and receive both final blocks.
+      bloc.add(const InfiniteListMoreRequested());
+      await bloc.stream.firstWhere(
+        (InfiniteListState<AccountBlock> s) =>
+            s.status == InfiniteListStatus.success && s.data!.length == 6,
+      );
+      expect(bloc.state.data!.length, 6);
+    });
 
-        staleStakePage1.complete(
-          StakeList(
-            totalAmount: BigInt.from(100),
-            totalWeightedAmount: BigInt.from(100),
-            count: 2,
-            list: <StakeEntry>[stakeEntry(2)],
-          ),
-        );
-        await Future<void>.delayed(Duration.zero);
-        expect(stakesBloc.totalStakedAmount, BigInt.from(80));
+    test('StakesBloc and FusedPlasmaBloc ignore stale load-more totals after '
+        'refresh', () async {
+      final _MockStakeApi mockStakeApi = _MockStakeApi();
+      when(() => mockEmbeddedApi.stake).thenReturn(mockStakeApi);
+      final Address addr = Address.parse(selfAddress);
 
-        // Same check for FusedPlasmaBloc totalFusedQsr.
-        Map<String, dynamic> fusionEntryJson(int idx) => <String, dynamic>{
-          'qsrAmount': '1000000000',
-          'beneficiary': selfAddress,
-          'expirationHeight': 100 + idx,
-          'id': Hash.digest(Uint8List.fromList(<int>[idx, 9, 8])).toString(),
-        };
-        final Momentum momentum = Momentum.fromJson(<String, dynamic>{
-          'version': 1,
-          'chainIdentifier': 1,
-          'hash': emptyHash.toString(),
-          'previousHash': emptyHash.toString(),
-          'height': 50,
-          'timestamp': 1700000000,
-          'data': '',
-          'content': const <dynamic>[],
-          'changesHash': emptyHash.toString(),
-          'publicKey': '',
-          'signature': '',
-          'producer': selfAddress,
-        });
-        when(
-          () => mockLedgerApi.getFrontierMomentum(),
-        ).thenAnswer((_) async => momentum);
+      StakeEntry stakeEntry(int idx) => StakeEntry.fromJson(<String, dynamic>{
+        'amount': '100000000',
+        'weightedAmount': '100000000',
+        'startTimestamp': 1700000000 + idx,
+        'expirationTimestamp': 1702592000 + idx,
+        'address': selfAddress,
+        'id': Hash.digest(Uint8List.fromList(<int>[idx, 1, 2])).toString(),
+      });
 
-        Completer<FusionEntryList>? stalePlasmaPage1;
-        int plasmaPage0Calls = 0;
-        when(
-          () => mockPlasmaApi.getEntriesByAddress(
-            any(),
-            pageIndex: any(named: 'pageIndex'),
-            pageSize: any(named: 'pageSize'),
-          ),
-        ).thenAnswer((Invocation inv) {
-          final int page = inv.namedArguments[#pageIndex] as int;
-          if (page == 0) {
-            plasmaPage0Calls += 1;
-            return Future<FusionEntryList>.value(
-              FusionEntryList.fromJson(<String, dynamic>{
-                'qsrAmount': plasmaPage0Calls == 1 ? '100' : '80',
-                'count': 2,
-                'list': <Map<String, dynamic>>[fusionEntryJson(1)],
-              }),
-            );
-          }
-          return stalePlasmaPage1!.future;
-        });
+      Completer<StakeList>? staleStakePage1;
+      int stakePage0Calls = 0;
+      when(
+        () => mockStakeApi.getEntriesByAddress(
+          any(),
+          pageIndex: any(named: 'pageIndex'),
+          pageSize: any(named: 'pageSize'),
+        ),
+      ).thenAnswer((Invocation inv) {
+        final int page = inv.namedArguments[#pageIndex] as int;
+        if (page == 0) {
+          stakePage0Calls += 1;
+          return Future<StakeList>.value(
+            StakeList(
+              totalAmount: BigInt.from(stakePage0Calls == 1 ? 100 : 80),
+              totalWeightedAmount: BigInt.from(100),
+              count: 2,
+              list: <StakeEntry>[stakeEntry(1)],
+            ),
+          );
+        }
+        return staleStakePage1!.future;
+      });
 
-        final FusedPlasmaBloc plasmaBloc = FusedPlasmaBloc(
-          zenon: mockZenon,
-          pageSize: 1,
-        );
-        addTearDown(plasmaBloc.close);
+      final StakesBloc stakesBloc = StakesBloc(zenon: mockZenon, pageSize: 1);
+      addTearDown(stakesBloc.close);
 
-        plasmaBloc.add(InfiniteListRequested(address: addr));
-        await plasmaBloc.stream.firstWhere(
-          (InfiniteListState<FusionEntryWrapper> s) =>
-              s.status == InfiniteListStatus.success,
-        );
-        expect(plasmaBloc.totalFusedQsr, BigInt.from(100));
+      stakesBloc.add(InfiniteListRequested(address: addr));
+      await stakesBloc.stream.firstWhere(
+        (InfiniteListState<StakeEntry> s) =>
+            s.status == InfiniteListStatus.success,
+      );
+      expect(stakesBloc.totalStakedAmount, BigInt.from(100));
 
-        stalePlasmaPage1 = Completer<FusionEntryList>();
-        plasmaBloc.add(InfiniteListMoreRequested(address: addr));
-        await Future<void>.delayed(Duration.zero);
+      staleStakePage1 = Completer<StakeList>();
+      stakesBloc.add(InfiniteListMoreRequested(address: addr));
+      await Future<void>.delayed(Duration.zero);
 
-        plasmaBloc.add(InfiniteListRefreshRequested(address: addr));
-        await plasmaBloc.stream.firstWhere(
-          (InfiniteListState<FusionEntryWrapper> s) =>
-              s.status == InfiniteListStatus.success &&
-              plasmaBloc.totalFusedQsr == BigInt.from(80),
-        );
+      stakesBloc.add(InfiniteListRefreshRequested(address: addr));
+      await stakesBloc.stream.firstWhere(
+        (InfiniteListState<StakeEntry> s) =>
+            s.status == InfiniteListStatus.success &&
+            stakesBloc.totalStakedAmount == BigInt.from(80),
+      );
 
-        stalePlasmaPage1.complete(
-          FusionEntryList.fromJson(<String, dynamic>{
-            'qsrAmount': '100',
-            'count': 2,
-            'list': <Map<String, dynamic>>[fusionEntryJson(2)],
-          }),
-        );
-        await Future<void>.delayed(Duration.zero);
-        expect(plasmaBloc.totalFusedQsr, BigInt.from(80));
-      },
-    );
+      staleStakePage1.complete(
+        StakeList(
+          totalAmount: BigInt.from(100),
+          totalWeightedAmount: BigInt.from(100),
+          count: 2,
+          list: <StakeEntry>[stakeEntry(2)],
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(stakesBloc.totalStakedAmount, BigInt.from(80));
+
+      // Same check for FusedPlasmaBloc totalFusedQsr.
+      Map<String, dynamic> fusionEntryJson(int idx) => <String, dynamic>{
+        'qsrAmount': '1000000000',
+        'beneficiary': selfAddress,
+        'expirationHeight': 100 + idx,
+        'id': Hash.digest(Uint8List.fromList(<int>[idx, 9, 8])).toString(),
+      };
+      final Momentum momentum = Momentum.fromJson(<String, dynamic>{
+        'version': 1,
+        'chainIdentifier': 1,
+        'hash': emptyHash.toString(),
+        'previousHash': emptyHash.toString(),
+        'height': 50,
+        'timestamp': 1700000000,
+        'data': '',
+        'content': const <dynamic>[],
+        'changesHash': emptyHash.toString(),
+        'publicKey': '',
+        'signature': '',
+        'producer': selfAddress,
+      });
+      when(
+        () => mockLedgerApi.getFrontierMomentum(),
+      ).thenAnswer((_) async => momentum);
+
+      Completer<FusionEntryList>? stalePlasmaPage1;
+      int plasmaPage0Calls = 0;
+      when(
+        () => mockPlasmaApi.getEntriesByAddress(
+          any(),
+          pageIndex: any(named: 'pageIndex'),
+          pageSize: any(named: 'pageSize'),
+        ),
+      ).thenAnswer((Invocation inv) {
+        final int page = inv.namedArguments[#pageIndex] as int;
+        if (page == 0) {
+          plasmaPage0Calls += 1;
+          return Future<FusionEntryList>.value(
+            FusionEntryList.fromJson(<String, dynamic>{
+              'qsrAmount': plasmaPage0Calls == 1 ? '100' : '80',
+              'count': 2,
+              'list': <Map<String, dynamic>>[fusionEntryJson(1)],
+            }),
+          );
+        }
+        return stalePlasmaPage1!.future;
+      });
+
+      final FusedPlasmaBloc plasmaBloc = FusedPlasmaBloc(
+        zenon: mockZenon,
+        pageSize: 1,
+      );
+      addTearDown(plasmaBloc.close);
+
+      plasmaBloc.add(InfiniteListRequested(address: addr));
+      await plasmaBloc.stream.firstWhere(
+        (InfiniteListState<FusionEntryWrapper> s) =>
+            s.status == InfiniteListStatus.success,
+      );
+      expect(plasmaBloc.totalFusedQsr, BigInt.from(100));
+
+      stalePlasmaPage1 = Completer<FusionEntryList>();
+      plasmaBloc.add(InfiniteListMoreRequested(address: addr));
+      await Future<void>.delayed(Duration.zero);
+
+      plasmaBloc.add(InfiniteListRefreshRequested(address: addr));
+      await plasmaBloc.stream.firstWhere(
+        (InfiniteListState<FusionEntryWrapper> s) =>
+            s.status == InfiniteListStatus.success &&
+            plasmaBloc.totalFusedQsr == BigInt.from(80),
+      );
+
+      stalePlasmaPage1.complete(
+        FusionEntryList.fromJson(<String, dynamic>{
+          'qsrAmount': '100',
+          'count': 2,
+          'list': <Map<String, dynamic>>[fusionEntryJson(2)],
+        }),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(plasmaBloc.totalFusedQsr, BigInt.from(80));
+    });
 
     testWidgets(
       'ProjectDetailsScreen keeps Projects back button and Retry on failure',
@@ -2660,12 +3079,12 @@ void main() {
         );
         final _MockNotificationsBloc notificationsBloc =
             _MockNotificationsBloc();
-        when(() => notificationsBloc.state).thenReturn(
-          const NotificationsState(),
-        );
-        when(() => notificationsBloc.stream).thenAnswer(
-          (_) => const Stream<NotificationsState>.empty(),
-        );
+        when(
+          () => notificationsBloc.state,
+        ).thenReturn(const NotificationsState());
+        when(
+          () => notificationsBloc.stream,
+        ).thenAnswer((_) => const Stream<NotificationsState>.empty());
         if (app.sl.isRegistered<NotificationsBloc>()) {
           await app.sl.unregister<NotificationsBloc>();
         }

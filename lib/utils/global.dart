@@ -76,17 +76,11 @@ final List<Tabs> kTabsWithIconTitles = <Tabs>[
 ];
 
 /// Navigation tabs that are currently non-interactive status indicators.
-final List<Tabs> kDisabledTabs = <Tabs>[
-  Tabs.generation,
-  Tabs.sync,
-];
+final List<Tabs> kDisabledTabs = <Tabs>[Tabs.generation, Tabs.sync];
 
 /// Built-in default node options available before user customization.
 List<String> kDefaultNodes = isDesktopPlatform()
-    ? <String>[
-        kEmbeddedNode,
-        kLocalhostDefaultNodeUrl,
-      ]
+    ? <String>[kEmbeddedNode]
     : <String>[];
 
 /// Community-supplied public RPC node URLs.

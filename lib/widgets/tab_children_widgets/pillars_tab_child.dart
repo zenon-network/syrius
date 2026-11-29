@@ -1,16 +1,19 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
-import 'package:lottie/lottie.dart';
+import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/screens/screens.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -62,69 +65,300 @@ class NodesWorkspaceView extends StatefulWidget {
   State<NodesWorkspaceView> createState() => _NodesWorkspaceViewState();
 }
 
-enum _PillarSortField { weight, uptime, name }
+enum _PillarSortField { weight, apr, uptime, name }
 
 class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
   static final NumberFormat _intFormat = NumberFormat.decimalPattern();
   static final NumberFormat _compactFormat = NumberFormat.compact();
   static final NumberFormat _amountFormat = NumberFormat('#,##0.###');
 
+  late final PillarsBloc _pillarsBloc;
+  late final SentinelsBloc _sentinelsBloc;
+  late final SentinelsByOwnerBloc _sentinelsByOwnerBloc;
+  late final UncollectedPillarRewardsBloc _uncollectedPillarBloc;
+  late final UncollectedSentinelRewardsBloc _uncollectedSentinelBloc;
+  late final DelegationBloc _delegationBloc;
+  late final UndelegateBloc _undelegateBloc;
+  late final SendTransactionBloc _sendTransactionBloc;
+  late final CreatePillarQsrInfoBloc _pillarQsrInfoBloc;
+  late final PillarDepositQsrBloc _pillarDepositQsrBloc;
+  late final PillarWithdrawQsrBloc _pillarWithdrawQsrBloc;
+  late final CreateSentinelQsrInfoBloc _sentinelQsrInfoBloc;
+  late final SentinelDepositQsrBloc _sentinelDepositQsrBloc;
+  late final SentinelWithdrawQsrBloc _sentinelWithdrawQsrBloc;
+  late final RevokeSentinelBloc _revokeSentinelBloc;
+
+  SelectedAddressNotifier? _addressNotifier;
+  AppUiPreferencesNotifier? _uiPrefsNotifier;
+  FiatPriceService? _fiatPriceService;
+  bool _fiatPollingAcquired = false;
+  String? _lastAddress;
+  String? _pillarQsrFetchedForAddress;
+
   late NodesSubTab _activeSubTab = widget.initialTab;
   bool _showMyPillarPanel = false;
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   _PillarSortField _sortField = _PillarSortField.weight;
   String? _expandedPillarName;
   String? _pendingRegisteredPillarName;
   String? _delegatingPillarName;
   bool _collecting = false;
+  String? _copiedKey;
+  Timer? _copiedResetTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastAddress = kSelectedAddress;
+    final Address address = Address.parse(kSelectedAddress!);
+    _pillarsBloc = PillarsBloc(zenon: zenon!)
+      ..add(const InfiniteListRequested());
+    _sentinelsBloc = SentinelsBloc(zenon: zenon!)
+      ..add(const InfiniteListRequested());
+    _sentinelsByOwnerBloc = SentinelsByOwnerBloc(zenon: zenon!)
+      ..add(FetchRequestData(address: address));
+    _uncollectedPillarBloc = UncollectedPillarRewardsBloc(zenon: zenon!)
+      ..add(FetchRequestData(address: address));
+    _uncollectedSentinelBloc = UncollectedSentinelRewardsBloc(zenon: zenon!)
+      ..add(FetchRequestData(address: address));
+    _delegationBloc = DelegationBloc(
+      accountBlockUtils: AccountBlockUtils(),
+      zenon: zenon!,
+    );
+    _undelegateBloc = UndelegateBloc(
+      accountBlockUtils: AccountBlockUtils(),
+      zenon: zenon!,
+    );
+    _sendTransactionBloc = SendTransactionBloc();
+    _pillarQsrInfoBloc = CreatePillarQsrInfoBloc(zenon: zenon!);
+    _pillarDepositQsrBloc = PillarDepositQsrBloc(
+      accountBlockUtils: AccountBlockUtils(),
+      zenon: zenon!,
+      zenonAddressUtils: ZenonAddressUtils(),
+    );
+    _pillarWithdrawQsrBloc = PillarWithdrawQsrBloc(
+      accountBlockUtils: AccountBlockUtils(),
+      zenon: zenon!,
+      zenonAddressUtils: ZenonAddressUtils(),
+    );
+    _sentinelQsrInfoBloc = CreateSentinelQsrInfoBloc(zenon: zenon!);
+    _sentinelDepositQsrBloc = SentinelDepositQsrBloc(
+      accountBlockUtils: AccountBlockUtils(),
+      zenon: zenon!,
+      zenonAddressUtils: ZenonAddressUtils(),
+    );
+    _sentinelWithdrawQsrBloc = SentinelWithdrawQsrBloc(
+      accountBlockUtils: AccountBlockUtils(),
+      zenon: zenon!,
+      zenonAddressUtils: ZenonAddressUtils(),
+    );
+    _revokeSentinelBloc = RevokeSentinelBloc(
+      accountBlockUtils: AccountBlockUtils(),
+      zenon: zenon!,
+      zenonAddressUtils: ZenonAddressUtils(),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    SelectedAddressNotifier? notifier;
+    try {
+      notifier = Provider.of<SelectedAddressNotifier>(context, listen: false);
+    } on ProviderNotFoundException {
+      notifier = null;
+    }
+    if (notifier != _addressNotifier) {
+      _addressNotifier?.removeListener(_onSelectedAddressChanged);
+      _addressNotifier = notifier;
+      _addressNotifier?.addListener(_onSelectedAddressChanged);
+    }
+
+    AppUiPreferencesNotifier? uiPrefs;
+    try {
+      uiPrefs = Provider.of<AppUiPreferencesNotifier>(context, listen: false);
+    } on ProviderNotFoundException {
+      uiPrefs = null;
+    }
+    if (uiPrefs != _uiPrefsNotifier) {
+      _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+      _uiPrefsNotifier = uiPrefs;
+      _uiPrefsNotifier?.addListener(_syncFiatPolling);
+    }
+
+    FiatPriceService? fiatService;
+    try {
+      fiatService = Provider.of<FiatPriceService>(context, listen: false);
+    } on ProviderNotFoundException {
+      fiatService = null;
+    }
+    if (fiatService != _fiatPriceService) {
+      _releaseFiatPolling();
+      _fiatPriceService = fiatService;
+    }
+    _syncFiatPolling();
+  }
+
+  void _syncFiatPolling() {
+    final bool shouldPoll =
+        _fiatPriceService != null &&
+        (_uiPrefsNotifier?.showFiatValues ?? false);
+    if (shouldPoll && !_fiatPollingAcquired) {
+      _fiatPriceService!.acquirePolling();
+      _fiatPollingAcquired = true;
+    } else if (!shouldPoll && _fiatPollingAcquired) {
+      _releaseFiatPolling();
+    }
+  }
+
+  void _releaseFiatPolling() {
+    if (_fiatPollingAcquired) {
+      _fiatPriceService?.releasePolling();
+      _fiatPollingAcquired = false;
+    }
+  }
+
+  FiatPriceService? _watchFiatService(BuildContext context) {
+    try {
+      return context.watch<FiatPriceService>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  void _onSelectedAddressChanged() {
+    final String? nextAddress = kSelectedAddress;
+    if (!mounted ||
+        nextAddress == null ||
+        nextAddress.isEmpty ||
+        nextAddress == _lastAddress) {
+      return;
+    }
+    _lastAddress = nextAddress;
+    _pillarQsrFetchedForAddress = null;
+    final Address address = Address.parse(nextAddress);
+    _sentinelsByOwnerBloc.add(FetchRequestData(address: address));
+    _uncollectedPillarBloc.add(FetchRequestData(address: address));
+    _uncollectedSentinelBloc.add(FetchRequestData(address: address));
+    _tryRefreshAncestorBlocs(address);
+    setState(() {
+      _showMyPillarPanel = false;
+      _expandedPillarName = null;
+      _pendingRegisteredPillarName = null;
+    });
+  }
+
+  void _tryRefreshAncestorBlocs(Address address) {
+    try {
+      context.read<PillarsByOwnerBloc>().add(
+        FetchRequestData(address: address),
+      );
+    } on ProviderNotFoundException {
+      // Optional ancestor in isolated widget tests.
+    }
+    try {
+      context.read<DelegationStatsBloc>().add(
+        FetchRequestData(address: address),
+      );
+    } on ProviderNotFoundException {
+      // Optional ancestor in isolated widget tests.
+    }
+    try {
+      context.read<PillarRewardsHistoryBloc>().add(
+        FetchRequestData(address: address),
+      );
+    } on ProviderNotFoundException {
+      // Optional ancestor in isolated widget tests.
+    }
+    try {
+      context.read<SentinelRewardsHistoryBloc>().add(
+        FetchRequestData(address: address),
+      );
+    } on ProviderNotFoundException {
+      // Optional ancestor in isolated widget tests.
+    }
+  }
+
+  void _ensurePillarQsrInfoLoaded() {
+    final String? selected = kSelectedAddress;
+    if (selected == null ||
+        selected.isEmpty ||
+        _pillarQsrFetchedForAddress == selected) {
+      return;
+    }
+    _pillarQsrFetchedForAddress = selected;
+    _pillarQsrInfoBloc.add(FetchRequestData(address: Address.parse(selected)));
+  }
+
+  void _copyWithFeedback(String key, String text) {
+    unawaited(Clipboard.setData(ClipboardData(text: text)));
+    _copiedResetTimer?.cancel();
+    setState(() => _copiedKey = key);
+    _copiedResetTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) {
+        setState(() => _copiedKey = null);
+      }
+    });
+  }
 
   @override
   void dispose() {
+    _copiedResetTimer?.cancel();
+    _addressNotifier?.removeListener(_onSelectedAddressChanged);
+    _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+    _releaseFiatPolling();
     _searchController.dispose();
+    _searchFocusNode.dispose();
+    unawaited(_pillarsBloc.close());
+    unawaited(_sentinelsBloc.close());
+    unawaited(_sentinelsByOwnerBloc.close());
+    unawaited(_uncollectedPillarBloc.close());
+    unawaited(_uncollectedSentinelBloc.close());
+    unawaited(_delegationBloc.close());
+    unawaited(_undelegateBloc.close());
+    unawaited(_sendTransactionBloc.close());
+    unawaited(_pillarQsrInfoBloc.close());
+    unawaited(_pillarDepositQsrBloc.close());
+    unawaited(_pillarWithdrawQsrBloc.close());
+    unawaited(_sentinelQsrInfoBloc.close());
+    unawaited(_sentinelDepositQsrBloc.close());
+    unawaited(_sentinelWithdrawQsrBloc.close());
+    unawaited(_revokeSentinelBloc.close());
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final Address address = Address.parse(kSelectedAddress!);
     return MultiBlocProvider(
       providers: <SingleChildWidget>[
-        BlocProvider<PillarsBloc>(
-          create: (_) =>
-              PillarsBloc(zenon: zenon!)..add(const InfiniteListRequested()),
+        BlocProvider<PillarsBloc>.value(value: _pillarsBloc),
+        BlocProvider<SentinelsBloc>.value(value: _sentinelsBloc),
+        BlocProvider<SentinelsByOwnerBloc>.value(value: _sentinelsByOwnerBloc),
+        BlocProvider<UncollectedPillarRewardsBloc>.value(
+          value: _uncollectedPillarBloc,
         ),
-        BlocProvider<SentinelsBloc>(
-          create: (_) =>
-              SentinelsBloc(zenon: zenon!)..add(const InfiniteListRequested()),
+        BlocProvider<UncollectedSentinelRewardsBloc>.value(
+          value: _uncollectedSentinelBloc,
         ),
-        BlocProvider<SentinelsByOwnerBloc>(
-          create: (_) =>
-              SentinelsByOwnerBloc(zenon: zenon!)
-                ..add(FetchRequestData(address: address)),
+        BlocProvider<DelegationBloc>.value(value: _delegationBloc),
+        BlocProvider<UndelegateBloc>.value(value: _undelegateBloc),
+        BlocProvider<SendTransactionBloc>.value(value: _sendTransactionBloc),
+        BlocProvider<CreatePillarQsrInfoBloc>.value(value: _pillarQsrInfoBloc),
+        BlocProvider<PillarDepositQsrBloc>.value(value: _pillarDepositQsrBloc),
+        BlocProvider<PillarWithdrawQsrBloc>.value(
+          value: _pillarWithdrawQsrBloc,
         ),
-        BlocProvider<UncollectedPillarRewardsBloc>(
-          create: (_) =>
-              UncollectedPillarRewardsBloc(zenon: zenon!)
-                ..add(FetchRequestData(address: address)),
+        BlocProvider<CreateSentinelQsrInfoBloc>.value(
+          value: _sentinelQsrInfoBloc,
         ),
-        BlocProvider<UncollectedSentinelRewardsBloc>(
-          create: (_) =>
-              UncollectedSentinelRewardsBloc(zenon: zenon!)
-                ..add(FetchRequestData(address: address)),
+        BlocProvider<SentinelDepositQsrBloc>.value(
+          value: _sentinelDepositQsrBloc,
         ),
-        BlocProvider<DelegationBloc>(
-          create: (_) => DelegationBloc(
-            accountBlockUtils: AccountBlockUtils(),
-            zenon: zenon!,
-          ),
+        BlocProvider<SentinelWithdrawQsrBloc>.value(
+          value: _sentinelWithdrawQsrBloc,
         ),
-        BlocProvider<UndelegateBloc>(
-          create: (_) => UndelegateBloc(
-            accountBlockUtils: AccountBlockUtils(),
-            zenon: zenon!,
-          ),
-        ),
-        BlocProvider<SendTransactionBloc>(create: (_) => SendTransactionBloc()),
+        BlocProvider<RevokeSentinelBloc>.value(value: _revokeSentinelBloc),
       ],
       child: Builder(builder: _buildBody),
     );
@@ -134,6 +368,10 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final AppUiPreferencesNotifier uiPrefs = context
         .watch<AppUiPreferencesNotifier>();
+    final FiatPriceService? fiatService = _watchFiatService(context);
+
+    final bool pillarModeAllowsPanel =
+        uiPrefs.pillarMode != FeatureDisplayMode.off;
 
     return MultiBlocListener(
       listeners: <SingleChildWidget>[
@@ -189,14 +427,113 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             if (state.status == SendTransactionStatus.success) {
               setState(() => _collecting = false);
               final Address addr = Address.parse(kSelectedAddress!);
-              context.read<UncollectedPillarRewardsBloc>().add(
-                FetchRequestData(address: addr),
-              );
-              context.read<UncollectedSentinelRewardsBloc>().add(
-                FetchRequestData(address: addr),
-              );
+              _uncollectedPillarBloc.add(FetchRequestData(address: addr));
+              _uncollectedSentinelBloc.add(FetchRequestData(address: addr));
             } else if (state.status == SendTransactionStatus.failure) {
               setState(() => _collecting = false);
+            }
+          },
+        ),
+        BlocListener<PillarDepositQsrBloc, PillarDepositQsrState>(
+          listener: (BuildContext context, PillarDepositQsrState state) {
+            if (state is PillarDepositQsrDone) {
+              final String? addr = kSelectedAddress;
+              if (addr != null) {
+                _pillarQsrInfoBloc.add(
+                  FetchRequestData(address: Address.parse(addr)),
+                );
+              }
+            } else if (state is PillarDepositQsrFailure) {
+              unawaited(
+                NotificationUtils.sendNotificationError(
+                  state.exception,
+                  context.l10n.errorWhileDepositing(kQsrCoin.symbol),
+                ),
+              );
+            }
+          },
+        ),
+        BlocListener<PillarWithdrawQsrBloc, PillarWithdrawQsrState>(
+          listener: (BuildContext context, PillarWithdrawQsrState state) {
+            if (state is PillarWithdrawQsrPopulated) {
+              final String? addr = kSelectedAddress;
+              if (addr != null) {
+                _pillarQsrInfoBloc.add(
+                  FetchRequestData(address: Address.parse(addr)),
+                );
+              }
+            } else if (state is PillarWithdrawQsrFailure) {
+              unawaited(
+                NotificationUtils.sendNotificationError(
+                  state.exception,
+                  context.l10n.errorWhileWithdrawing(kQsrCoin.symbol),
+                ),
+              );
+            }
+          },
+        ),
+        BlocListener<SentinelDepositQsrBloc, SentinelDepositQsrState>(
+          listener: (BuildContext context, SentinelDepositQsrState state) {
+            if (state is SentinelDepositQsrDone) {
+              final String? addr = kSelectedAddress;
+              if (addr != null) {
+                _sentinelQsrInfoBloc.add(
+                  FetchRequestData(address: Address.parse(addr)),
+                );
+              }
+            } else if (state is SentinelDepositQsrFailure) {
+              unawaited(
+                NotificationUtils.sendNotificationError(
+                  state.exception,
+                  context.l10n.errorWhileDepositing(kQsrCoin.symbol),
+                ),
+              );
+            }
+          },
+        ),
+        BlocListener<SentinelWithdrawQsrBloc, SentinelWithdrawQsrState>(
+          listener: (BuildContext context, SentinelWithdrawQsrState state) {
+            if (state is SentinelWithdrawQsrPopulated) {
+              final String? addr = kSelectedAddress;
+              if (addr != null) {
+                _sentinelQsrInfoBloc.add(
+                  FetchRequestData(address: Address.parse(addr)),
+                );
+              }
+            } else if (state is SentinelWithdrawQsrFailure) {
+              unawaited(
+                NotificationUtils.sendNotificationError(
+                  state.exception,
+                  context.l10n.errorWhileWithdrawing(kQsrCoin.symbol),
+                ),
+              );
+            }
+          },
+        ),
+        BlocListener<RevokeSentinelBloc, RevokeSentinelState>(
+          listener: (BuildContext context, RevokeSentinelState state) {
+            if (state is RevokeSentinelDone) {
+              final String? addr = kSelectedAddress;
+              if (addr != null) {
+                _sentinelsByOwnerBloc.add(
+                  FetchRequestData(address: Address.parse(addr)),
+                );
+              }
+              _sentinelsBloc.add(const InfiniteListRefreshRequested());
+              if (sl.isRegistered<MultipleBalanceBloc>()) {
+                sl<MultipleBalanceBloc>().add(
+                  MultipleBalanceFetch(
+                    addresses: kDefaultAddressList.whereType<String>().toList(),
+                  ),
+                );
+              }
+            } else if (state is RevokeSentinelFailure) {
+              unawaited(
+                NotificationUtils.sendNotificationError(
+                  state.exception,
+                  context.l10n.errorDisassemblingSentinel,
+                ),
+              );
             }
           },
         ),
@@ -205,11 +542,45 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (_activeSubTab == NodesSubTab.pillars)
-            _buildPillarTopBar(context, tokens, uiPrefs)
+            _buildPillarTopBar(context, tokens, uiPrefs, fiatService)
           else
-            _buildSentinelTopBar(context, tokens, uiPrefs),
-          if (_activeSubTab == NodesSubTab.pillars && _showMyPillarPanel)
-            _buildOwnedPillarSection(context, tokens, uiPrefs),
+            _buildSentinelTopBar(context, tokens, uiPrefs, fiatService),
+          if (_activeSubTab == NodesSubTab.pillars)
+            AnimatedSize(
+              duration: const Duration(milliseconds: 320),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 280),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (Widget child, Animation<double> animation) {
+                  return FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.05),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
+                    ),
+                  );
+                },
+                child: _showMyPillarPanel && pillarModeAllowsPanel
+                    ? KeyedSubtree(
+                        key: const ValueKey<String>('my_pillar_panel_open'),
+                        child: _buildOwnedPillarSection(
+                          context,
+                          tokens,
+                          uiPrefs,
+                          fiatService,
+                        ),
+                      )
+                    : const SizedBox.shrink(
+                        key: ValueKey<String>('my_pillar_panel_closed'),
+                      ),
+              ),
+            ),
           const SizedBox(height: 12),
           Expanded(child: _buildTableCard(context, tokens, uiPrefs)),
         ],
@@ -221,6 +592,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     BuildContext context,
     SyriusThemeTokens tokens,
     AppUiPreferencesNotifier uiPrefs,
+    FiatPriceService? fiatService,
   ) {
     final FetchState<DelegationInfo> delState = context
         .watch<DelegationStatsBloc>()
@@ -238,7 +610,11 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
         .watch<UncollectedPillarRewardsBloc>()
         .state;
 
-    if (_showMyPillarPanel &&
+    final FeatureDisplayMode pillarMode = uiPrefs.pillarMode;
+    final bool allowPillarOperator = pillarMode != FeatureDisplayMode.off;
+
+    if (allowPillarOperator &&
+        _showMyPillarPanel &&
         ownedPillar == null &&
         _pendingRegisteredPillarName != null) {
       final PillarsByOwnerBloc ownerBloc = context.read<PillarsByOwnerBloc>();
@@ -248,17 +624,16 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
           final bool isLoadingOwner =
               isFetchingOwner || ownedState is FetchInitial<List<PillarInfo>>;
           return SyriusCard(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
             child: Row(
               children: <Widget>[
-                SizedBox.square(
-                  dimension: 40,
-                  child: Lottie.asset(
-                    'assets/lottie/ic_anim_pillar.json',
-                    repeat: false,
-                  ),
+                const SyriusHoverLottie(
+                  assetPath: 'assets/lottie/ic_anim_pillar.json',
+                  width: 48,
+                  height: 48,
+                  fallbackIcon: Icons.dns_outlined,
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 12),
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -314,19 +689,19 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
       );
     }
 
-    if (_showMyPillarPanel && ownedPillar != null) {
+    if (allowPillarOperator && _showMyPillarPanel && ownedPillar != null) {
+      final bool isProducing = _isPillarProducing(ownedPillar);
       return SyriusCard(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         child: Row(
           children: <Widget>[
-            SizedBox.square(
-              dimension: 40,
-              child: Lottie.asset(
-                'assets/lottie/ic_anim_pillar.json',
-                repeat: false,
-              ),
+            const SyriusHoverLottie(
+              assetPath: 'assets/lottie/ic_anim_pillar.json',
+              width: 48,
+              height: 48,
+              fallbackIcon: Icons.dns_outlined,
             ),
-            const SizedBox(width: 14),
+            const SizedBox(width: 12),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -347,8 +722,12 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                     ),
                     const SizedBox(width: 10),
                     SyriusStatusBadge(
-                      label: context.l10n.producing,
-                      tone: SyriusBadgeTone.success,
+                      label: isProducing
+                          ? context.l10n.producing
+                          : context.l10n.idle,
+                      tone: isProducing
+                          ? SyriusBadgeTone.success
+                          : SyriusBadgeTone.warning,
                       leadingDot: true,
                     ),
                   ],
@@ -360,6 +739,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
               context,
               tokens,
               uiPrefs,
+              fiatService: fiatService,
               rewardState: uncollectedState,
               includeQsr: false,
               onCollect: () => _collectPillarRewards(context),
@@ -385,83 +765,167 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
         .state;
     final BigInt weightZnn =
         balState.data?[kSelectedAddress]?.znn() ?? BigInt.zero;
+    final String? weightUsd =
+        uiPrefs.showFiatValues && fiatService != null && weightZnn > BigInt.zero
+        ? fiatService.formatTokenUsd(
+            tokenStandard: kZnnCoin.tokenStandard,
+            rawAmount: weightZnn,
+            decimals: kZnnCoin.decimals,
+            approximate: true,
+            hidden: uiPrefs.hideBalances,
+          )
+        : null;
+
+    final String formattedWeightZnn = uiPrefs.hideBalances
+        ? '••••'
+        : _formatRaw(weightZnn, kZnnCoin.decimals);
+    final bool leadWithOwnedPillar =
+        (pillarMode == FeatureDisplayMode.auto && ownedPillar != null) ||
+        pillarMode == FeatureDisplayMode.on;
 
     return SyriusCard(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       child: Row(
         children: <Widget>[
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                context.l10n.delegatedTo.toUpperCase(),
-                style: tokens.microLabelStyle(),
-              ),
-              const SizedBox(height: 5),
-              Row(
-                children: <Widget>[
-                  Text(
-                    delInfo?.name ?? context.l10n.noneYet,
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: delInfo != null
-                          ? tokens.textPrimary
-                          : tokens.textMuted,
+          if (leadWithOwnedPillar) ...<Widget>[
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: ownedPillar != null
+                  ? () {
+                      _ensurePillarQsrInfoLoaded();
+                      setState(() {
+                        _pendingRegisteredPillarName = null;
+                        _showMyPillarPanel = true;
+                      });
+                    }
+                  : () => unawaited(_openSpawnPillar(context)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const SyriusHoverLottie(
+                      assetPath: 'assets/lottie/ic_anim_pillar.json',
+                      width: 48,
+                      height: 48,
+                      fallbackIcon: Icons.dns_outlined,
                     ),
-                  ),
-                  if (delInfo != null) ...<Widget>[
-                    const SizedBox(width: 8),
-                    Text(
-                      '· ${uiPrefs.hideBalances ? '••••' : _formatRaw(
-                            weightZnn,
-                            kZnnCoin.decimals,
-                          )} ZNN weight',
-                      style: tokens.monoStyle(
-                        fontSize: 12.5,
-                        color: tokens.textSecondary,
-                      ),
+                    const SizedBox(width: 10),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          context.l10n.yourPillar.toUpperCase(),
+                          style: tokens.microLabelStyle(),
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: <Widget>[
+                            Text(
+                              ownedPillar?.name ?? context.l10n.noneYet,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: ownedPillar != null
+                                    ? tokens.textPrimary
+                                    : tokens.textMuted,
+                              ),
+                            ),
+                            if (ownedPillar != null) ...<Widget>[
+                              const SizedBox(width: 8),
+                              SyriusStatusBadge(
+                                label: _isPillarProducing(ownedPillar)
+                                    ? context.l10n.producing
+                                    : context.l10n.idle,
+                                tone: _isPillarProducing(ownedPillar)
+                                    ? SyriusBadgeTone.success
+                                    : SyriusBadgeTone.warning,
+                                leadingDot: true,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
                     ),
                   ],
-                ],
+                ),
+              ),
+            ),
+            if (ownedPillar == null) ...<Widget>[
+              const SizedBox(width: 14),
+              SyriusPillButton(
+                label: context.l10n.spawnPillar,
+                icon: Icons.add_rounded,
+                compact: true,
+                onPressed: () => unawaited(_openSpawnPillar(context)),
               ),
             ],
-          ),
-          if (delInfo != null) ...<Widget>[
-            const SizedBox(width: 16),
-            SyriusPillButton(
-              label: context.l10n.undelegate,
-              compact: true,
-              onPressed: () {
-                context.read<UndelegateBloc>().add(
-                  UndelegateRequested(
-                    address: Address.parse(kSelectedAddress!),
-                  ),
-                );
-              },
+            const SizedBox(width: 24),
+          ] else ...<Widget>[
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  context.l10n.delegatedTo.toUpperCase(),
+                  style: tokens.microLabelStyle(),
+                ),
+                const SizedBox(height: 5),
+                Row(
+                  children: <Widget>[
+                    Text(
+                      delInfo?.name ?? context.l10n.noneYet,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: delInfo != null
+                            ? tokens.textPrimary
+                            : tokens.textMuted,
+                      ),
+                    ),
+                    if (delInfo != null) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Text(
+                        '· $formattedWeightZnn ${kZnnCoin.symbol} '
+                        '${context.l10n.weight.toLowerCase()}',
+                        style: tokens.monoStyle(
+                          fontSize: 12.5,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                      if (weightUsd != null) ...<Widget>[
+                        const SizedBox(width: 6),
+                        Text(
+                          weightUsd,
+                          style: tokens.monoStyle(
+                            fontSize: 12,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
+              ],
             ),
+            if (delInfo != null) ...<Widget>[
+              const SizedBox(width: 14),
+              _buildChangeDelegationButton(context, tokens, delInfo.name),
+            ],
+            const SizedBox(width: 28),
           ],
-          const SizedBox(width: 28),
           ..._buildUncollectedRewardsControls(
             context,
             tokens,
             uiPrefs,
+            fiatService: fiatService,
             rewardState: uncollectedState,
             includeQsr: false,
             onCollect: () => _collectPillarRewards(context),
             onRetry: () => _retryPillarRewards(context),
           ),
           const Spacer(),
-          if (ownedPillar != null) ...<Widget>[
-            SyriusPillButton(
-              label: ownedPillar.name,
-              icon: Icons.layers_rounded,
-              compact: true,
-              onPressed: () => setState(() {
-                _pendingRegisteredPillarName = null;
-                _showMyPillarPanel = true;
-              }),
-            ),
+          if (leadWithOwnedPillar && delInfo != null) ...<Widget>[
+            _buildChangeDelegationButton(context, tokens, delInfo.name),
             const SizedBox(width: 10),
           ],
           SyriusGhostButton(
@@ -469,42 +933,137 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             icon: Icons.bar_chart_rounded,
             onPressed: () => _showRewardsModal(context, isSentinel: false),
           ),
-          const SizedBox(width: 4),
-          PopupMenuButton<String>(
-            color: tokens.surface,
-            icon: Icon(Icons.more_horiz, color: tokens.textSecondary),
-            onSelected: (String value) {
-              if (value == 'spawn') {
-                unawaited(_openSpawnPillar(context));
-              } else if (value == 'mine' && ownedPillar != null) {
-                setState(() {
-                  _pendingRegisteredPillarName = null;
-                  _showMyPillarPanel = true;
-                });
-              }
-            },
-            itemBuilder: (_) => <PopupMenuEntry<String>>[
-              if (ownedPillar != null)
+          if (allowPillarOperator) ...<Widget>[
+            const SizedBox(width: 4),
+            PopupMenuButton<String>(
+              color: tokens.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+                side: BorderSide(color: tokens.border),
+              ),
+              icon: Icon(Icons.more_horiz, color: tokens.textSecondary),
+              onSelected: (String value) {
+                if (value == 'spawn') {
+                  unawaited(_openSpawnPillar(context));
+                } else if (value == 'mine' && ownedPillar != null) {
+                  _ensurePillarQsrInfoLoaded();
+                  setState(() {
+                    _pendingRegisteredPillarName = null;
+                    _showMyPillarPanel = true;
+                  });
+                }
+              },
+              itemBuilder: (_) => <PopupMenuEntry<String>>[
+                if (ownedPillar != null)
+                  PopupMenuItem<String>(
+                    value: 'mine',
+                    child: Text(
+                      context.l10n.yourPillar,
+                      style: TextStyle(color: tokens.textPrimary),
+                    ),
+                  ),
                 PopupMenuItem<String>(
-                  value: 'mine',
+                  value: 'spawn',
                   child: Text(
-                    context.l10n.yourPillar,
+                    context.l10n.spawnPillar,
                     style: TextStyle(color: tokens.textPrimary),
                   ),
                 ),
-              PopupMenuItem<String>(
-                value: 'spawn',
-                child: Text(
-                  context.l10n.spawnPillar,
-                  style: TextStyle(color: tokens.textPrimary),
-                ),
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
         ],
       ),
     );
   }
+
+  Widget _buildChangeDelegationButton(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    String delegatedPillarName,
+  ) {
+    return PopupMenuButton<String>(
+      color: tokens.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: tokens.border),
+      ),
+      tooltip: context.l10n.change,
+      onSelected: (String value) {
+        if (value == 'switch') {
+          _searchFocusNode.requestFocus();
+        } else if (value == 'undelegate') {
+          unawaited(_confirmAndUndelegate(context, delegatedPillarName));
+        }
+      },
+      itemBuilder: (_) => <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          value: 'switch',
+          child: Text(
+            context.l10n.switchPillar,
+            style: TextStyle(color: tokens.textPrimary),
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'undelegate',
+          child: Text(
+            context.l10n.undelegate,
+            style: TextStyle(color: tokens.error),
+          ),
+        ),
+      ],
+      child: IgnorePointer(
+        child: SyriusPillButton(
+          label: context.l10n.change,
+          compact: true,
+          onPressed: () {},
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmAndUndelegate(
+    BuildContext context,
+    String pillarName,
+  ) async {
+    final bool? confirmed = await showSyriusBlurredDialog<bool>(
+      context: context,
+      maxWidth: 420,
+      builder: (BuildContext dialogContext) {
+        final SyriusThemeTokens tokens = dialogContext.syriusTheme;
+        return SyriusModalShell(
+          title: dialogContext.l10n.undelegate,
+          actions: <Widget>[
+            SyriusPillButton(
+              label: dialogContext.l10n.cancel,
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+            ),
+            SyriusPillButton(
+              label: dialogContext.l10n.undelegate,
+              destructive: true,
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+            ),
+          ],
+          child: Text(
+            dialogContext.l10n.stopDelegatingToPillar(pillarName),
+            style: TextStyle(
+              fontSize: 13.5,
+              color: tokens.textSecondary,
+              height: 1.45,
+            ),
+          ),
+        );
+      },
+    );
+    if ((confirmed ?? false) && mounted) {
+      _undelegateBloc.add(
+        UndelegateRequested(address: Address.parse(kSelectedAddress!)),
+      );
+    }
+  }
+
+  bool _isPillarProducing(PillarInfo p) =>
+      p.producedMomentums > 0 || p.expectedMomentums == 0;
 
   PillarInfo? _selectedOwnedPillar(FetchState<List<PillarInfo>> ownedState) {
     if (ownedState is! FetchPopulated<List<PillarInfo>> ||
@@ -529,6 +1088,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     BuildContext context,
     SyriusThemeTokens tokens,
     AppUiPreferencesNotifier uiPrefs,
+    FiatPriceService? fiatService,
   ) {
     final FetchState<List<PillarInfo>> ownedState = context
         .watch<PillarsByOwnerBloc>()
@@ -598,22 +1158,56 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
         },
       );
     }
+
+    _ensurePillarQsrInfoLoaded();
+    final FetchState<CreatePillarQsrInfoData> qsrInfoState = context
+        .watch<CreatePillarQsrInfoBloc>()
+        .state;
+    final CreatePillarQsrInfoData? qsrInfo =
+        qsrInfoState is FetchPopulated<CreatePillarQsrInfoData>
+        ? qsrInfoState.data
+        : null;
+    final bool withdrawingQsr =
+        context.watch<PillarWithdrawQsrBloc>().state
+            is PillarWithdrawQsrLoading;
+    final bool depositingQsr =
+        context.watch<PillarDepositQsrBloc>().state is PillarDepositQsrLoading;
+
     final double uptime = p.expectedMomentums > 0
         ? (p.producedMomentums / p.expectedMomentums) * 100
         : 0;
+    final String depositedText = qsrInfo != null
+        ? '${_formatRaw(qsrInfo.deposit, coinDecimals)} ${kQsrCoin.symbol}'
+        : '—';
+    final String slotCostSuffix = qsrInfo != null
+        ? ' ${context.l10n.ofAmount(_formatRaw(qsrInfo.cost, coinDecimals))}'
+        : '';
+    final String? lockedFiat = uiPrefs.showFiatValues && fiatService != null
+        ? fiatService.formatTokenUsd(
+            tokenStandard: kZnnCoin.tokenStandard,
+            rawAmount: pillarRegisterZnnAmount,
+            decimals: kZnnCoin.decimals,
+            approximate: true,
+            hidden: uiPrefs.hideBalances,
+          )
+        : null;
+
+    final String formattedPillarWeight = _compactFormat.format(
+      double.tryParse(p.weight.addDecimals(kZnnCoin.decimals)) ?? 0,
+    );
 
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: SyriusCard(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            SizedBox.square(
-              dimension: 112,
-              child: Lottie.asset(
-                'assets/lottie/ic_anim_pillar.json',
-                repeat: false,
-              ),
+            const SyriusHoverLottie(
+              assetPath: 'assets/lottie/ic_anim_pillar.json',
+              width: 132,
+              height: 132,
+              fallbackIcon: Icons.dns_outlined,
             ),
             const SizedBox(width: 20),
             Expanded(
@@ -622,57 +1216,50 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   SyriusKeyValueRow(
-                    label: 'LOCKED',
-                    value: Text(
-                      '15,000 ZNN',
-                      style: tokens.monoStyle(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  SyriusKeyValueRow(
-                    label: 'PRODUCER',
-                    value: Row(
+                    label: context.l10n.lockedText,
+                    value: Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
                         Text(
-                          _shorten(p.producerAddress.toString()),
-                          style: tokens.monoStyle(
-                            fontSize: 12.5,
-                            color: tokens.textSecondary,
-                          ),
+                          '15,000 ${kZnnCoin.symbol}',
+                          style: tokens.monoStyle(fontWeight: FontWeight.w600),
                         ),
-                        const SizedBox(width: 6),
-                        InkWell(
-                          onTap: () => unawaited(
-                            Clipboard.setData(
-                              ClipboardData(text: p.producerAddress.toString()),
+                        if (lockedFiat != null)
+                          Text(
+                            lockedFiat,
+                            style: tokens.monoStyle(
+                              fontSize: 12,
+                              color: tokens.textMuted,
                             ),
                           ),
-                          child: Icon(
-                            Icons.copy_rounded,
-                            size: 13,
-                            color: tokens.textMuted,
-                          ),
-                        ),
                       ],
                     ),
                   ),
                   SyriusKeyValueRow(
-                    label: 'REWARD',
-                    value: Text(
-                      _shorten(p.withdrawAddress.toString()),
-                      style: tokens.monoStyle(
-                        fontSize: 12.5,
-                        color: tokens.textSecondary,
-                      ),
+                    label: context.l10n.producer,
+                    value: _buildCopyableAddress(
+                      tokens,
+                      copyKey: 'mine_producer_${p.name}',
+                      address: p.producerAddress.toString(),
                     ),
                   ),
                   SyriusKeyValueRow(
-                    label: 'MOMENTUMS',
+                    label: context.l10n.reward,
+                    value: _buildCopyableAddress(
+                      tokens,
+                      copyKey: 'mine_reward_${p.name}',
+                      address: p.withdrawAddress.toString(),
+                    ),
+                  ),
+                  SyriusKeyValueRow(
+                    label: context.l10n.momentums,
                     value: Text(
-                      '${_intFormat.format(p.producedMomentums)} of '
-                      '${_intFormat.format(p.expectedMomentums)} · '
-                      '${uptime.toStringAsFixed(1)}%',
+                      context.l10n.producedOfExpectedMomentums(
+                        _intFormat.format(p.producedMomentums),
+                        _intFormat.format(p.expectedMomentums),
+                        uptime.toStringAsFixed(1),
+                      ),
                       style: tokens.monoStyle(fontSize: 12.5),
                     ),
                   ),
@@ -686,7 +1273,31 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   SyriusKeyValueRow(
-                    label: 'REVOCABLE',
+                    label: context.l10n.depositedText,
+                    value: Text.rich(
+                      TextSpan(
+                        children: <InlineSpan>[
+                          TextSpan(
+                            text: depositedText,
+                            style: tokens.monoStyle(
+                              fontSize: 12.5,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                          if (slotCostSuffix.isNotEmpty)
+                            TextSpan(
+                              text: slotCostSuffix,
+                              style: tokens.monoStyle(
+                                fontSize: 12.5,
+                                color: tokens.textSecondary,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SyriusKeyValueRow(
+                    label: context.l10n.revocable,
                     value: Align(
                       alignment: Alignment.centerLeft,
                       child: p.isRevocable
@@ -695,29 +1306,26 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                               tone: SyriusBadgeTone.success,
                             )
                           : SyriusStatusBadge(
-                              label: _formatCooldown(p.revokeCooldown),
+                              label: _formatCooldown(context, p.revokeCooldown),
                               tone: SyriusBadgeTone.info,
                               icon: Icons.schedule_rounded,
                             ),
                     ),
                   ),
                   SyriusKeyValueRow(
-                    label: 'SHARING',
+                    label: context.l10n.sharing,
                     value: Text(
-                      '${p.giveMomentumRewardPercentage}% block · '
-                      '${p.giveDelegateRewardPercentage}% delegate',
+                      context.l10n.blockAndDelegateShare(
+                        p.giveMomentumRewardPercentage,
+                        p.giveDelegateRewardPercentage,
+                      ),
                       style: tokens.monoStyle(fontSize: 12.5),
                     ),
                   ),
                   SyriusKeyValueRow(
-                    label: 'WEIGHT',
+                    label: context.l10n.weight,
                     value: Text(
-                      '${_compactFormat.format(
-                        double.tryParse(
-                              p.weight.addDecimals(kZnnCoin.decimals),
-                            ) ??
-                            0,
-                      )} ZNN',
+                      '$formattedPillarWeight ${kZnnCoin.symbol}',
                       style: tokens.monoStyle(fontSize: 12.5),
                     ),
                   ),
@@ -726,46 +1334,59 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             ),
             const SizedBox(width: 20),
             SizedBox(
-              width: 158,
+              width: 170,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   SyriusPillButton(
                     label: context.l10n.update,
                     icon: Icons.edit_outlined,
-                    onPressed: () {
-                      
-                        Navigator.push<void>(
-                          context,
-                          MaterialPageRoute<void>(
-                            builder: (_) => StepperScreen(
-                              breadcrumbParent: context.l10n.nodes,
-                              title: context.l10n.updatePillar,
-                              stepper: UpdatePillarStepperPage(pillarInfo: p),
-                              onStepperNotificationSeeMorePressed:
-                                  widget.onStepperNotificationSeeMorePressed,
-                            ),
-                          ),
-                        );
-                    },
+                    compact: true,
+                    onPressed: () => unawaited(_openUpdatePillar(context, p)),
                   ),
                   const SizedBox(height: 8),
                   SyriusPillButton(
-                    label: context.l10n.spawn,
-                    icon: Icons.add_rounded,
-                    onPressed: () => _openSpawnPillar(context),
+                    label: context.l10n.depositQsr,
+                    icon: Icons.arrow_downward_rounded,
+                    compact: true,
+                    isLoading: depositingQsr,
+                    onPressed: depositingQsr
+                        ? null
+                        : () => unawaited(
+                            _showQsrDepositDialog(context, isSentinel: false),
+                          ),
                   ),
-                  if (p.isRevocable) ...<Widget>[
-                    const SizedBox(height: 8),
-                    RevokePillarButton(
-                      pillarName: p.name,
-                      onRevoked: () {
-                        context.read<PillarsBloc>().add(
-                          const InfiniteListRefreshRequested(),
-                        );
-                      },
-                    ),
-                  ],
+                  const SizedBox(height: 8),
+                  SyriusPillButton(
+                    label: context.l10n.withdrawQsr,
+                    icon: Icons.arrow_upward_rounded,
+                    compact: true,
+                    isLoading: withdrawingQsr,
+                    onPressed:
+                        !withdrawingQsr &&
+                            qsrInfo != null &&
+                            qsrInfo.deposit > BigInt.zero
+                        ? () => _pillarWithdrawQsrBloc.add(
+                            PillarWithdrawQsrRequested(
+                              address: Address.parse(kSelectedAddress!),
+                            ),
+                          )
+                        : null,
+                  ),
+                  const SizedBox(height: 8),
+                  RevokePillarButton(
+                    pillarName: p.name,
+                    enabled: p.isRevocable,
+                    disabledTooltip: p.isRevocable
+                        ? null
+                        : context.l10n.revocableIn(
+                            _formatCooldown(context, p.revokeCooldown),
+                          ),
+                    onRevoked: () {
+                      setState(() => _showMyPillarPanel = false);
+                      _pillarsBloc.add(const InfiniteListRefreshRequested());
+                    },
+                  ),
                 ],
               ),
             ),
@@ -779,7 +1400,13 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     BuildContext context,
     SyriusThemeTokens tokens,
     AppUiPreferencesNotifier uiPrefs,
+    FiatPriceService? fiatService,
   ) {
+    final FeatureDisplayMode sentinelMode = uiPrefs.sentinelMode;
+    if (sentinelMode == FeatureDisplayMode.off) {
+      return const SizedBox.shrink();
+    }
+
     final FetchState<List<SentinelInfo>> ownedState = context
         .watch<SentinelsByOwnerBloc>()
         .state;
@@ -788,22 +1415,29 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             ownedState.data.isNotEmpty
         ? ownedState.data.first
         : null;
+
+    if (sentinelMode == FeatureDisplayMode.auto && owned == null) {
+      return const SizedBox.shrink();
+    }
+
     final FetchState<UncollectedReward> rewardState = context
         .watch<UncollectedSentinelRewardsBloc>()
         .state;
+    final bool sentinelWithdrawing =
+        context.watch<SentinelWithdrawQsrBloc>().state
+            is SentinelWithdrawQsrLoading;
 
     return SyriusCard(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       child: Row(
         children: <Widget>[
-          SizedBox.square(
-            dimension: 38,
-            child: Lottie.asset(
-              'assets/lottie/ic_anim_sentinel.json',
-              repeat: false,
-            ),
+          const SyriusHoverLottie(
+            assetPath: 'assets/lottie/ic_anim_sentinel.json',
+            width: 48,
+            height: 48,
+            fallbackIcon: Icons.shield_outlined,
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 12),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -819,19 +1453,23 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                         ? ZenonAddressUtils.getLabel(owned.owner.toString())
                         : context.l10n.noneYet,
                     style: TextStyle(
-                      fontSize: 15.5,
+                      fontSize: 16,
                       fontWeight: FontWeight.w600,
                       color: owned != null
                           ? tokens.textPrimary
                           : tokens.textMuted,
                     ),
                   ),
-                  if (owned != null && owned.active) ...<Widget>[
+                  if (owned != null) ...<Widget>[
                     const SizedBox(width: 10),
                     SyriusStatusBadge(
-                      label: context.l10n.active,
-                      tone: SyriusBadgeTone.success,
-                      leadingDot: true,
+                      label: owned.active
+                          ? context.l10n.active
+                          : context.l10n.revoked,
+                      tone: owned.active
+                          ? SyriusBadgeTone.success
+                          : SyriusBadgeTone.neutral,
+                      leadingDot: owned.active,
                     ),
                   ],
                 ],
@@ -843,6 +1481,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             context,
             tokens,
             uiPrefs,
+            fiatService: fiatService,
             rewardState: rewardState,
             includeQsr: true,
             onCollect: () => _collectSentinelRewards(context),
@@ -853,12 +1492,15 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text('REVOCABLE', style: tokens.microLabelStyle()),
+                Text(
+                  context.l10n.revocable.toUpperCase(),
+                  style: tokens.microLabelStyle(),
+                ),
                 const SizedBox(height: 5),
                 SyriusStatusBadge(
                   label: owned.isRevocable
-                      ? 'now'
-                      : _formatCooldown(owned.revokeCooldown),
+                      ? context.l10n.now
+                      : _formatCooldown(context, owned.revokeCooldown),
                   tone: owned.isRevocable
                       ? SyriusBadgeTone.success
                       : SyriusBadgeTone.info,
@@ -873,9 +1515,100 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             icon: Icons.bar_chart_rounded,
             onPressed: () => _showRewardsModal(context, isSentinel: true),
           ),
+          const SizedBox(width: 4),
+          PopupMenuButton<String>(
+            color: tokens.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: BorderSide(color: tokens.border),
+            ),
+            icon: Icon(Icons.more_horiz, color: tokens.textSecondary),
+            onSelected: (String value) {
+              if (value == 'deposit') {
+                unawaited(_showQsrDepositDialog(context, isSentinel: true));
+              } else if (value == 'withdraw' && !sentinelWithdrawing) {
+                final String? addr = kSelectedAddress;
+                if (addr != null) {
+                  _sentinelWithdrawQsrBloc.add(
+                    SentinelWithdrawQsrRequested(address: Address.parse(addr)),
+                  );
+                }
+              } else if (value == 'disassemble') {
+                unawaited(_confirmAndRevokeSentinel(context));
+              }
+            },
+            itemBuilder: (_) => <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(
+                value: 'deposit',
+                child: Text(
+                  context.l10n.depositQsr,
+                  style: TextStyle(color: tokens.textPrimary),
+                ),
+              ),
+              PopupMenuItem<String>(
+                value: 'withdraw',
+                enabled: !sentinelWithdrawing,
+                child: Text(
+                  context.l10n.withdrawQsr,
+                  style: TextStyle(color: tokens.textPrimary),
+                ),
+              ),
+              if (owned != null && owned.active)
+                PopupMenuItem<String>(
+                  value: 'disassemble',
+                  enabled: owned.isRevocable,
+                  child: Text(
+                    context.l10n.disassemble,
+                    style: TextStyle(
+                      color: owned.isRevocable
+                          ? tokens.error
+                          : tokens.textMuted,
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
     );
+  }
+
+  Future<void> _confirmAndRevokeSentinel(BuildContext context) async {
+    final bool confirmed = await showSyriusPasswordConfirmDialog(
+      context: context,
+      title: context.l10n.disassemble,
+      description: context.l10n.disassembleSentinelPermanentlyRevokes,
+      confirmLabel: context.l10n.disassemble,
+      wrongPasswordText: context.l10n.incorrectPassword,
+      requireDoubleConfirm: true,
+      secondStepTitle: context.l10n.disassemble,
+      secondStepDescription: context.l10n.actionCannotBeUndoneConfirmOnceMore,
+      secondStepConfirmLabel: context.l10n.disassemble,
+      verifyPassword: _verifyWalletPassword,
+    );
+    if (confirmed && mounted) {
+      _revokeSentinelBloc.add(const RevokeSentinelRequested());
+    }
+  }
+
+  static Future<bool> _verifyWalletPassword(String password) async {
+    final String? walletPath = kWalletPath;
+    if (walletPath == null || walletPath.isEmpty) {
+      return false;
+    }
+    try {
+      final WalletFile walletFile = await WalletUtils.decryptWalletFile(
+        walletPath,
+        password,
+      );
+      try {
+        return true;
+      } finally {
+        await walletFile.close();
+      }
+    } on Object {
+      return false;
+    }
   }
 
   Widget _buildTableCard(
@@ -883,10 +1616,22 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     SyriusThemeTokens tokens,
     AppUiPreferencesNotifier uiPrefs,
   ) {
-    final int pillarsCount =
-        context.watch<PillarsBloc>().state.data?.length ?? 0;
+    final List<PillarInfo> loadedPillars =
+        context.watch<PillarsBloc>().state.data ?? const <PillarInfo>[];
+    final List<SentinelInfo> loadedSentinels =
+        context.watch<SentinelsBloc>().state.data ?? const <SentinelInfo>[];
+    final int pillarsCount = _pillarsBloc.totalCount ?? loadedPillars.length;
     final int sentinelsCount =
-        context.watch<SentinelsBloc>().state.data?.length ?? 0;
+        _sentinelsBloc.totalCount ?? loadedSentinels.length;
+
+    final FetchState<List<SentinelInfo>> ownedSentinelState = context
+        .watch<SentinelsByOwnerBloc>()
+        .state;
+    final bool ownsSentinel =
+        ownedSentinelState is FetchPopulated<List<SentinelInfo>> &&
+        ownedSentinelState.data.isNotEmpty;
+    final bool showSentinelSpawn =
+        uiPrefs.sentinelMode != FeatureDisplayMode.off && !ownsSentinel;
 
     return SyriusCard(
       child: Column(
@@ -913,36 +1658,79 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                 ),
                 const Spacer(),
                 if (_activeSubTab == NodesSubTab.pillars) ...<Widget>[
-                  SyriusSearchField(
-                    controller: _searchController,
-                    hintText: context.l10n.searchScreensPlaceholder,
+                  SizedBox(
                     width: 200,
-                    onChanged: (_) => setState(() {}),
+                    height: 34,
+                    child: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _searchController,
+                      builder: (_, TextEditingValue val, _) {
+                        return TextField(
+                          controller: _searchController,
+                          focusNode: _searchFocusNode,
+                          onChanged: (_) => setState(() {}),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: tokens.textPrimary,
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            filled: true,
+                            fillColor: tokens.surfaceSubtle,
+                            hintText: context.l10n.searchScreensPlaceholder,
+                            hintStyle: TextStyle(
+                              fontSize: 12.5,
+                              color: tokens.textMuted,
+                            ),
+                            prefixIcon: Icon(
+                              Icons.search,
+                              size: 16,
+                              color: tokens.textMuted,
+                            ),
+                            prefixIconConstraints: const BoxConstraints(
+                              minWidth: 34,
+                              minHeight: 34,
+                            ),
+                            suffixIcon: val.text.isNotEmpty
+                                ? IconButton(
+                                    padding: EdgeInsets.zero,
+                                    iconSize: 14,
+                                    onPressed: () {
+                                      _searchController.clear();
+                                      setState(() {});
+                                    },
+                                    icon: Icon(
+                                      Icons.close,
+                                      color: tokens.textMuted,
+                                    ),
+                                  )
+                                : null,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: BorderSide(color: tokens.border),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: BorderSide(
+                                color: tokens.borderStrong,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                   ),
                   const SizedBox(width: 8),
-                  SyriusPillButton(
-                    label: switch (_sortField) {
-                      _PillarSortField.weight => context.l10n.weight,
-                      _PillarSortField.uptime => 'Uptime',
-                      _PillarSortField.name => context.l10n.name,
-                    },
-                    icon: Icons.swap_vert_rounded,
-                    compact: true,
-                    onPressed: () {
-                      setState(() {
-                        final int next =
-                            (_sortField.index + 1) %
-                            _PillarSortField.values.length;
-                        _sortField = _PillarSortField.values[next];
-                      });
-                    },
-                  ),
-                ] else
+                  _buildPillarSortMenu(context, tokens),
+                ] else if (showSentinelSpawn)
                   SyriusPillButton(
                     label: context.l10n.spawn,
                     icon: Icons.add_rounded,
                     compact: true,
-                    onPressed: () => _openSpawnSentinel(context),
+                    onPressed: () => unawaited(_openSpawnSentinel(context)),
                   ),
               ],
             ),
@@ -954,6 +1742,63 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                 : _buildSentinelsList(context, tokens),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildPillarSortMenu(BuildContext context, SyriusThemeTokens tokens) {
+    String labelFor(_PillarSortField field) => switch (field) {
+      _PillarSortField.weight => context.l10n.weight,
+      _PillarSortField.apr => context.l10n.aprEst,
+      _PillarSortField.uptime => context.l10n.uptime,
+      _PillarSortField.name => context.l10n.name,
+    };
+
+    return PopupMenuButton<_PillarSortField>(
+      color: tokens.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: tokens.border),
+      ),
+      onSelected: (_PillarSortField selected) {
+        setState(() => _sortField = selected);
+      },
+      itemBuilder: (_) => _PillarSortField.values.map((_PillarSortField f) {
+        final bool active = f == _sortField;
+        return PopupMenuItem<_PillarSortField>(
+          value: f,
+          child: Row(
+            children: <Widget>[
+              SizedBox(
+                width: 18,
+                child: active
+                    ? Icon(
+                        Icons.check_rounded,
+                        size: 15,
+                        color: tokens.znnGreen,
+                      )
+                    : null,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                labelFor(f),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  color: active ? tokens.textPrimary : tokens.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        );
+      }).toList(),
+      child: IgnorePointer(
+        child: SyriusPillButton(
+          label: labelFor(_sortField),
+          icon: Icons.swap_vert_rounded,
+          compact: true,
+          onPressed: () {},
+        ),
       ),
     );
   }
@@ -984,17 +1829,17 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
           InfiniteListStatus.failure when loaded.isEmpty => SyriusErrorWidget(
             state.error!,
           ),
-          InfiniteListStatus.failure || InfiniteListStatus.success =>
-            _buildPillarsTable(
-              context,
-              tokens,
-              uiPrefs,
-              pillars: loaded,
-              hasReachedMax: state.hasReachedMax,
-              hasLoadMoreError: state.status == InfiniteListStatus.failure,
-              delegatedName: delegatedName,
-              canDelegate: canDelegate,
-            ),
+          InfiniteListStatus.failure ||
+          InfiniteListStatus.success => _buildPillarsTable(
+            context,
+            tokens,
+            uiPrefs,
+            pillars: loaded,
+            hasReachedMax: state.hasReachedMax,
+            hasLoadMoreError: state.status == InfiniteListStatus.failure,
+            delegatedName: delegatedName,
+            canDelegate: canDelegate,
+          ),
         };
       },
     );
@@ -1010,6 +1855,31 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     required bool canDelegate,
     bool hasLoadMoreError = false,
   }) {
+    final int? totalCount = _pillarsBloc.totalCount;
+    final bool hasCompleteNetworkTotals = totalCount != null && totalCount > 0
+        ? pillars.length >= totalCount
+        : hasReachedMax;
+
+    BigInt totalWeight = BigInt.zero;
+    int totalProducedMomentums = 0;
+    if (hasCompleteNetworkTotals) {
+      for (final PillarInfo p in pillars) {
+        totalWeight += p.weight;
+        totalProducedMomentums += p.producedMomentums;
+      }
+    }
+
+    double? aprFor(PillarInfo p) {
+      if (!hasCompleteNetworkTotals) {
+        return null;
+      }
+      return estimatePillarDelegationApr(
+        pillar: p,
+        totalWeight: totalWeight,
+        totalProducedMomentums: totalProducedMomentums,
+      );
+    }
+
     final String query = _searchController.text.trim().toLowerCase();
     final List<PillarInfo> filtered = pillars
         .where(
@@ -1025,6 +1895,13 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
         filtered.sort(
           (PillarInfo a, PillarInfo b) => b.weight.compareTo(a.weight),
         );
+      case _PillarSortField.apr:
+        if (hasCompleteNetworkTotals) {
+          filtered.sort(
+            (PillarInfo a, PillarInfo b) =>
+                (aprFor(b) ?? 0).compareTo(aprFor(a) ?? 0),
+          );
+        }
       case _PillarSortField.uptime:
         filtered.sort((PillarInfo a, PillarInfo b) {
           final double ua = a.expectedMomentums > 0
@@ -1070,7 +1947,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
               Expanded(
                 flex: 2,
                 child: Text(
-                  'SHARES',
+                  context.l10n.shares.toUpperCase(),
                   textAlign: TextAlign.right,
                   style: tokens.microLabelStyle(),
                 ),
@@ -1078,12 +1955,20 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
               Expanded(
                 flex: 2,
                 child: Text(
-                  'UPTIME',
+                  context.l10n.uptime.toUpperCase(),
                   textAlign: TextAlign.right,
                   style: tokens.microLabelStyle(),
                 ),
               ),
-              const SizedBox(width: 120),
+              Expanded(
+                flex: 2,
+                child: Text(
+                  context.l10n.aprEst.toUpperCase(),
+                  textAlign: TextAlign.right,
+                  style: tokens.microLabelStyle(),
+                ),
+              ),
+              const SizedBox(width: 112),
             ],
           ),
         ),
@@ -1093,12 +1978,11 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             itemCount: filtered.length,
             hasReachedMax: hasReachedMax,
             hasLoadMoreError: hasLoadMoreError,
-            isLoadingMore: context.read<PillarsBloc>().isLoadingMoreListenable,
+            isLoadingMore: _pillarsBloc.isLoadingMoreListenable,
             dataIdentity: pillars,
             separatorBuilder: (_, _) => const SyriusDivider(),
-            onLoadMore: () => context.read<PillarsBloc>().add(
-              const InfiniteListMoreRequested(),
-            ),
+            onLoadMore: () =>
+                _pillarsBloc.add(const InfiniteListMoreRequested()),
             itemBuilder: (BuildContext context, int index) {
               final PillarInfo p = filtered[index];
               final bool isMine = p.ownerAddress.toString() == kSelectedAddress;
@@ -1107,228 +1991,284 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
               final double uptime = p.expectedMomentums > 0
                   ? (p.producedMomentums / p.expectedMomentums) * 100
                   : 0;
+              final double? apr = aprFor(p);
+              final String aprLabel = apr == null
+                  ? '—'
+                  : apr <= 0.05
+                  ? '0%'
+                  : '${apr.toStringAsFixed(1)}%';
               final double weightVal =
                   double.tryParse(p.weight.addDecimals(kZnnCoin.decimals)) ?? 0;
 
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  InkWell(
-                    onTap: () => setState(() {
-                      _expandedPillarName = isExpanded ? null : p.name;
-                    }),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 13,
-                      ),
-                      child: Row(
-                        children: <Widget>[
-                          Expanded(
-                            flex: 3,
-                            child: Row(
-                              children: <Widget>[
-                                Icon(
-                                  isExpanded
-                                      ? Icons.keyboard_arrow_down_rounded
-                                      : Icons.chevron_right_rounded,
-                                  size: 16,
-                                  color: tokens.textMuted,
-                                ),
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  child: Text(
-                                    p.name,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: tokens.textPrimary,
+              return AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                color: isExpanded ? tokens.surfaceElevated : Colors.transparent,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    InkWell(
+                      onTap: () => setState(() {
+                        _expandedPillarName = isExpanded ? null : p.name;
+                      }),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 12,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(
+                              flex: 3,
+                              child: Row(
+                                children: <Widget>[
+                                  Icon(
+                                    isExpanded
+                                        ? Icons.keyboard_arrow_down_rounded
+                                        : Icons.chevron_right_rounded,
+                                    size: 16,
+                                    color: tokens.textMuted,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      p.name,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: tokens.textPrimary,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                if (isMine) ...<Widget>[
-                                  const SizedBox(width: 8),
-                                  SyriusStatusBadge(
-                                    label: context.l10n.yours,
-                                    tone: SyriusBadgeTone.success,
-                                  ),
+                                  if (isMine) ...<Widget>[
+                                    const SizedBox(width: 8),
+                                    SyriusStatusBadge(
+                                      label: context.l10n.yours,
+                                      tone: SyriusBadgeTone.success,
+                                    ),
+                                  ],
                                 ],
-                              ],
-                            ),
-                          ),
-                          Expanded(
-                            flex: 2,
-                            child: Text(
-                              '${_compactFormat.format(weightVal)} ZNN',
-                              textAlign: TextAlign.right,
-                              style: tokens.monoStyle(),
-                            ),
-                          ),
-                          Expanded(
-                            flex: 2,
-                            child: Text(
-                              '${p.giveMomentumRewardPercentage}% / '
-                              '${p.giveDelegateRewardPercentage}%',
-                              textAlign: TextAlign.right,
-                              style: tokens.monoStyle(
-                                color: tokens.textSecondary,
                               ),
                             ),
-                          ),
-                          Expanded(
-                            flex: 2,
-                            child: Text(
-                              '${uptime.toStringAsFixed(1)}%',
-                              textAlign: TextAlign.right,
-                              style: tokens.monoStyle(),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                '${_compactFormat.format(weightVal)} ZNN',
+                                textAlign: TextAlign.right,
+                                style: tokens.monoStyle(),
+                              ),
                             ),
-                          ),
-                          SizedBox(
-                            width: 120,
-                            child: Align(
-                              alignment: Alignment.centerRight,
-                              child: isDelegated
-                                  ? SyriusPillButton(
-                                      label: context.l10n.delegated,
-                                      compact: true,
-                                      onPressed: null,
-                                    )
-                                  : SyriusPillButton(
-                                      label: context.l10n.delegateKey
-                                          .capitalize(),
-                                      compact: true,
-                                      isLoading:
-                                          _delegatingPillarName == p.name,
-                                      onPressed: canDelegate
-                                          ? () {
-                                              setState(
-                                                () => _delegatingPillarName =
-                                                    p.name,
-                                              );
-                                              context
-                                                  .read<DelegationBloc>()
-                                                  .add(
-                                                    DelegationRequested(
-                                                      address: Address.parse(
-                                                        kSelectedAddress!,
-                                                      ),
-                                                      pillarName: p.name,
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                '${p.giveMomentumRewardPercentage}% / '
+                                '${p.giveDelegateRewardPercentage}%',
+                                textAlign: TextAlign.right,
+                                style: tokens.monoStyle(
+                                  color: tokens.textSecondary,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                '${uptime.toStringAsFixed(1)}%',
+                                textAlign: TextAlign.right,
+                                style: tokens.monoStyle(),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                aprLabel,
+                                textAlign: TextAlign.right,
+                                style: tokens.monoStyle(
+                                  color: apr == null || apr <= 0.05
+                                      ? tokens.textMuted
+                                      : tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 112,
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: isDelegated
+                                    ? SyriusPillButton(
+                                        label: context.l10n.delegated,
+                                        compact: true,
+                                        onPressed: null,
+                                      )
+                                    : SyriusPillButton(
+                                        label: context.l10n.delegateKey
+                                            .capitalize(),
+                                        compact: true,
+                                        isLoading:
+                                            _delegatingPillarName == p.name,
+                                        onPressed: canDelegate
+                                            ? () {
+                                                setState(
+                                                  () => _delegatingPillarName =
+                                                      p.name,
+                                                );
+                                                _delegationBloc.add(
+                                                  DelegationRequested(
+                                                    address: Address.parse(
+                                                      kSelectedAddress!,
                                                     ),
-                                                  );
-                                            }
-                                          : null,
-                                    ),
+                                                    pillarName: p.name,
+                                                  ),
+                                                );
+                                              }
+                                            : null,
+                                      ),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  if (isExpanded)
-                    Container(
-                      color: tokens.surfaceSubtle,
-                      padding: const EdgeInsets.fromLTRB(44, 12, 24, 14),
-                      child: Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: Column(
-                              children: <Widget>[
-                                SyriusKeyValueRow(
-                                  label: 'PRODUCER',
-                                  value: Row(
-                                    children: <Widget>[
-                                      Text(
-                                        _shorten(p.producerAddress.toString()),
-                                        style: tokens.monoStyle(
-                                          fontSize: 12.5,
-                                          color: tokens.textSecondary,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      InkWell(
-                                        onTap: () => unawaited(
-                                          Clipboard.setData(
-                                            ClipboardData(
-                                              text: p.producerAddress
-                                                  .toString(),
-                                            ),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: isExpanded
+                          ? Padding(
+                              padding: const EdgeInsets.fromLTRB(42, 2, 24, 12),
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Column(
+                                      children: <Widget>[
+                                        SyriusKeyValueRow(
+                                          label: context.l10n.producer,
+                                          value: _buildCopyableAddress(
+                                            tokens,
+                                            copyKey: 'row_producer_${p.name}',
+                                            address: p.producerAddress
+                                                .toString(),
                                           ),
                                         ),
-                                        child: Icon(
-                                          Icons.copy_rounded,
-                                          size: 13,
-                                          color: tokens.textMuted,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                SyriusKeyValueRow(
-                                  label: 'REWARD',
-                                  value: Text(
-                                    _shorten(p.withdrawAddress.toString()),
-                                    style: tokens.monoStyle(
-                                      fontSize: 12.5,
-                                      color: tokens.textSecondary,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Expanded(
-                            child: Column(
-                              children: <Widget>[
-                                SyriusKeyValueRow(
-                                  label: 'MOMENTUMS',
-                                  value: Text(
-                                    '${_intFormat.format(
-                                      p.producedMomentums,
-                                    )} of '
-                                    '${_intFormat.format(
-                                      p.expectedMomentums,
-                                    )} expected',
-                                    style: tokens.monoStyle(fontSize: 12.5),
-                                  ),
-                                ),
-                                SyriusKeyValueRow(
-                                  label: 'EXPLORER',
-                                  value: InkWell(
-                                    onTap: () => unawaited(
-                                      NavigationUtils.openUrl(
-                                        '${uiPrefs.selectedExplorer}/pillar/${p.ownerAddress}',
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: <Widget>[
-                                        Icon(
-                                          Icons.open_in_new_rounded,
-                                          size: 13,
-                                          color: tokens.textMuted,
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          context.l10n.explorer.toLowerCase(),
-                                          style: TextStyle(
-                                            fontSize: 12.5,
-                                            color: tokens.textSecondary,
+                                        SyriusKeyValueRow(
+                                          label: context.l10n.reward,
+                                          value: _buildCopyableAddress(
+                                            tokens,
+                                            copyKey: 'row_reward_${p.name}',
+                                            address: p.withdrawAddress
+                                                .toString(),
                                           ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+                                  Expanded(
+                                    child: Column(
+                                      children: <Widget>[
+                                        SyriusKeyValueRow(
+                                          label: context.l10n.momentums,
+                                          value: Text(
+                                            context.l10n
+                                                .producedOfExpectedMomentums(
+                                                  _intFormat.format(
+                                                    p.producedMomentums,
+                                                  ),
+                                                  _intFormat.format(
+                                                    p.expectedMomentums,
+                                                  ),
+                                                  uptime.toStringAsFixed(1),
+                                                ),
+                                            style: tokens.monoStyle(
+                                              fontSize: 12.5,
+                                            ),
+                                          ),
+                                        ),
+                                        SyriusKeyValueRow(
+                                          label: context.l10n.rank,
+                                          value: Row(
+                                            children: <Widget>[
+                                              Text(
+                                                '#${p.rank}',
+                                                style: tokens.monoStyle(
+                                                  fontSize: 12.5,
+                                                  color: tokens.textPrimary,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 14),
+                                              InkWell(
+                                                onTap: () => unawaited(
+                                                  NavigationUtils.openUrl(
+                                                    '${uiPrefs.selectedExplorer}/pillar/${p.ownerAddress}',
+                                                  ),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: <Widget>[
+                                                    Icon(
+                                                      Icons.open_in_new_rounded,
+                                                      size: 13,
+                                                      color: tokens.textMuted,
+                                                    ),
+                                                    const SizedBox(width: 5),
+                                                    Text(
+                                                      context.l10n.explorer
+                                                          .toLowerCase(),
+                                                      style: TextStyle(
+                                                        fontSize: 12.5,
+                                                        color: tokens
+                                                            .textSecondary,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : const SizedBox.shrink(),
                     ),
-                ],
+                  ],
+                ),
               );
             },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCopyableAddress(
+    SyriusThemeTokens tokens, {
+    required String copyKey,
+    required String address,
+  }) {
+    final bool copied = _copiedKey == copyKey;
+    return Row(
+      children: <Widget>[
+        Text(
+          _shorten(address),
+          style: tokens.monoStyle(fontSize: 12.5, color: tokens.textSecondary),
+        ),
+        const SizedBox(width: 6),
+        Tooltip(
+          message: copied ? context.l10n.copiedToClipboard : address,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(4),
+            onTap: () => _copyWithFeedback(copyKey, address),
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Icon(
+                copied ? Icons.check_rounded : Icons.copy_rounded,
+                size: 13,
+                color: copied ? tokens.znnGreen : tokens.textMuted,
+              ),
+            ),
           ),
         ),
       ],
@@ -1344,14 +2284,14 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
           InfiniteListStatus.failure when loaded.isEmpty => SyriusErrorWidget(
             state.error!,
           ),
-          InfiniteListStatus.failure || InfiniteListStatus.success =>
-            _buildSentinelsTable(
-              context,
-              tokens,
-              loaded,
-              hasReachedMax: state.hasReachedMax,
-              hasLoadMoreError: state.status == InfiniteListStatus.failure,
-            ),
+          InfiniteListStatus.failure ||
+          InfiniteListStatus.success => _buildSentinelsTable(
+            context,
+            tokens,
+            loaded,
+            hasReachedMax: state.hasReachedMax,
+            hasLoadMoreError: state.status == InfiniteListStatus.failure,
+          ),
         };
       },
     );
@@ -1376,21 +2316,33 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             children: <Widget>[
               Expanded(
                 flex: 3,
-                child: Text('OWNER', style: tokens.microLabelStyle()),
+                child: Text(
+                  context.l10n.owner.toUpperCase(),
+                  style: tokens.microLabelStyle(),
+                ),
               ),
               Expanded(
                 flex: 2,
-                child: Text('REGISTERED', style: tokens.microLabelStyle()),
+                child: Text(
+                  context.l10n.registered.toUpperCase(),
+                  style: tokens.microLabelStyle(),
+                ),
               ),
               Expanded(
                 flex: 2,
-                child: Text('REVOCABLE', style: tokens.microLabelStyle()),
+                child: Text(
+                  context.l10n.revocable.toUpperCase(),
+                  style: tokens.microLabelStyle(),
+                ),
               ),
-              const SizedBox(
+              SizedBox(
                 width: 110,
                 child: Align(
                   alignment: Alignment.centerRight,
-                  child: Text('STATUS'),
+                  child: Text(
+                    context.l10n.status.toUpperCase(),
+                    style: tokens.microLabelStyle(),
+                  ),
                 ),
               ),
             ],
@@ -1402,21 +2354,18 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
             itemCount: sentinels.length,
             hasReachedMax: hasReachedMax,
             hasLoadMoreError: hasLoadMoreError,
-            isLoadingMore: context
-                .read<SentinelsBloc>()
-                .isLoadingMoreListenable,
+            isLoadingMore: _sentinelsBloc.isLoadingMoreListenable,
             dataIdentity: sentinels,
             separatorBuilder: (_, _) => const SyriusDivider(),
-            onLoadMore: () => context.read<SentinelsBloc>().add(
-              const InfiniteListMoreRequested(),
-            ),
+            onLoadMore: () =>
+                _sentinelsBloc.add(const InfiniteListMoreRequested()),
             itemBuilder: (BuildContext context, int index) {
               final SentinelInfo s = sentinels[index];
               final bool isMine = s.owner.toString() == kSelectedAddress;
               return Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 18,
-                  vertical: 13,
+                  vertical: 12,
                 ),
                 child: Row(
                   children: <Widget>[
@@ -1448,7 +2397,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                     Expanded(
                       flex: 2,
                       child: Text(
-                        _formatAge(s.registrationTimestamp),
+                        _formatAge(context, s.registrationTimestamp),
                         style: TextStyle(
                           fontSize: 13,
                           color: tokens.textSecondary,
@@ -1459,8 +2408,8 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                       flex: 2,
                       child: Text(
                         s.isRevocable
-                            ? 'now'
-                            : _formatCooldown(s.revokeCooldown),
+                            ? context.l10n.now
+                            : _formatCooldown(context, s.revokeCooldown),
                         style: TextStyle(
                           fontSize: 13,
                           color: tokens.textSecondary,
@@ -1471,20 +2420,14 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
                       width: 110,
                       child: Align(
                         alignment: Alignment.centerRight,
-                        child: isMine && s.isRevocable
-                            ? RevokeSentinelButton(
-                                onRevoked: () => context
-                                    .read<SentinelsBloc>()
-                                    .add(const InfiniteListRefreshRequested()),
-                              )
-                            : SyriusStatusBadge(
-                                label: s.active
-                                    ? context.l10n.active
-                                    : 'Revoked',
-                                tone: s.active
-                                    ? SyriusBadgeTone.success
-                                    : SyriusBadgeTone.neutral,
-                              ),
+                        child: SyriusStatusBadge(
+                          label: s.active
+                              ? context.l10n.active
+                              : context.l10n.revoked,
+                          tone: s.active
+                              ? SyriusBadgeTone.success
+                              : SyriusBadgeTone.neutral,
+                        ),
                       ),
                     ),
                   ],
@@ -1497,9 +2440,145 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     );
   }
 
+  Future<void> _showQsrDepositDialog(
+    BuildContext context, {
+    required bool isSentinel,
+  }) async {
+    final String? address = kSelectedAddress;
+    if (address == null) {
+      return;
+    }
+    final BigInt availableQsr =
+        context.read<MultipleBalanceBloc>().state.data?[address]?.getBalance(
+          kQsrCoin.tokenStandard,
+        ) ??
+        BigInt.zero;
+    final TextEditingController controller = TextEditingController();
+
+    final BigInt? depositAmount = await showSyriusBlurredDialog<BigInt>(
+      context: context,
+      maxWidth: 440,
+      builder: (BuildContext dialogContext) {
+        final SyriusThemeTokens tokens = dialogContext.syriusTheme;
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setDialogState) {
+            final String text = controller.text.trim();
+            final String? error = text.isNotEmpty
+                ? InputValidators.correctValue(
+                    text,
+                    availableQsr,
+                    kQsrCoin.decimals,
+                    BigInt.one,
+                    canBeEqualToMin: true,
+                    l10n: ctx.l10n,
+                  )
+                : null;
+            final bool valid = text.isNotEmpty && error == null;
+            return SyriusModalShell(
+              title: ctx.l10n.depositQsr,
+              actions: <Widget>[
+                SyriusPillButton(
+                  label: ctx.l10n.cancel,
+                  onPressed: () => Navigator.of(ctx).pop(),
+                ),
+                SyriusGradientButton(
+                  label: ctx.l10n.deposit,
+                  height: 36,
+                  onPressed: valid
+                      ? () => Navigator.of(
+                          ctx,
+                        ).pop(text.extractDecimals(kQsrCoin.decimals))
+                      : null,
+                ),
+              ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    ctx.l10n.amount.toUpperCase(),
+                    style: tokens.microLabelStyle(),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: controller,
+                    onChanged: (_) => setDialogState(() {}),
+                    inputFormatters: FormatUtils.getAmountTextInputFormatters(
+                      controller.text,
+                    ),
+                    style: tokens.monoStyle(
+                      fontSize: 15,
+                      color: tokens.textPrimary,
+                    ),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: tokens.surfaceElevated,
+                      hintText: '0',
+                      errorText: error,
+                      suffixIcon: Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            InkWell(
+                              onTap: availableQsr > BigInt.zero
+                                  ? () => setDialogState(() {
+                                      controller.text = availableQsr
+                                          .addDecimals(kQsrCoin.decimals);
+                                    })
+                                  : null,
+                              child: Text(
+                                ctx.l10n.max,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.qsrBlue,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              ctx.l10n.ofAmountSymbol(
+                                _formatRaw(availableQsr, kQsrCoin.decimals),
+                                kQsrCoin.symbol,
+                              ),
+                              style: tokens.monoStyle(
+                                fontSize: 12,
+                                color: tokens.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+    controller.dispose();
+
+    if (depositAmount != null && mounted) {
+      final Address addr = Address.parse(address);
+      if (isSentinel) {
+        _sentinelDepositQsrBloc.add(
+          SentinelDepositQsrRequested(address: addr, amount: depositAmount),
+        );
+      } else {
+        _pillarDepositQsrBloc.add(
+          PillarDepositQsrRequested(address: addr, amount: depositAmount),
+        );
+      }
+    }
+  }
+
   void _collectPillarRewards(BuildContext context) {
     setState(() => _collecting = true);
-    context.read<SendTransactionBloc>().add(
+    _sendTransactionBloc.add(
       SendTransactionInitiateFromBlock(
         block: zenon!.embedded.pillar.collectReward(),
         fromAddress: kSelectedAddress!,
@@ -1510,7 +2589,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
 
   void _collectSentinelRewards(BuildContext context) {
     setState(() => _collecting = true);
-    context.read<SendTransactionBloc>().add(
+    _sendTransactionBloc.add(
       SendTransactionInitiateFromBlock(
         block: zenon!.embedded.sentinel.collectReward(),
         fromAddress: kSelectedAddress!,
@@ -1520,7 +2599,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
   }
 
   void _refreshPendingPillar(BuildContext context) {
-    context.read<PillarsBloc>().add(const InfiniteListRefreshRequested());
+    _pillarsBloc.add(const InfiniteListRefreshRequested());
     final String? selected = kSelectedAddress;
     if (selected != null) {
       context.read<PillarsByOwnerBloc>().add(
@@ -1529,8 +2608,36 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     }
   }
 
+  Future<void> _openUpdatePillar(
+    BuildContext context,
+    PillarInfo pillarInfo,
+  ) async {
+    final PillarsByOwnerBloc ownerBloc = context.read<PillarsByOwnerBloc>();
+    final bool? updated = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute<bool>(
+        builder: (_) => StepperScreen(
+          breadcrumbParent: context.l10n.nodes,
+          title: context.l10n.updatePillar,
+          stepper: UpdatePillarStepperPage(pillarInfo: pillarInfo),
+          onStepperNotificationSeeMorePressed:
+              widget.onStepperNotificationSeeMorePressed,
+        ),
+      ),
+    );
+    if (!mounted) {
+      return;
+    }
+    if (updated ?? false) {
+      _pillarsBloc.add(const InfiniteListRefreshRequested());
+      final String? selected = kSelectedAddress;
+      if (selected != null) {
+        ownerBloc.add(FetchRequestData(address: Address.parse(selected)));
+      }
+    }
+  }
+
   Future<void> _openSpawnPillar(BuildContext context) async {
-    final PillarsBloc pillarsBloc = context.read<PillarsBloc>();
     final PillarsByOwnerBloc pillarsByOwnerBloc = context
         .read<PillarsByOwnerBloc>();
     final String? registeredPillarName = await Navigator.push<String>(
@@ -1549,7 +2656,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
       return;
     }
     if (registeredPillarName != null && registeredPillarName.isNotEmpty) {
-      pillarsBloc.add(const InfiniteListRefreshRequested());
+      _pillarsBloc.add(const InfiniteListRefreshRequested());
       final String? selected = kSelectedAddress;
       if (selected != null) {
         pillarsByOwnerBloc.add(
@@ -1566,19 +2673,31 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     }
   }
 
-  void _openSpawnSentinel(BuildContext context) {
-    Navigator.push<void>(
+  Future<void> _openSpawnSentinel(BuildContext context) async {
+    final bool? spawned = await Navigator.push<bool>(
       context,
-      MaterialPageRoute<void>(
+      MaterialPageRoute<bool>(
         builder: (_) => StepperScreen(
           breadcrumbParent: context.l10n.nodes,
-          title: '${context.l10n.spawn} ${context.l10n.sentinels}',
+          title: context.l10n.spawnASentinel,
           stepper: const CreateSentinelStepperPage(),
           onStepperNotificationSeeMorePressed:
               widget.onStepperNotificationSeeMorePressed,
         ),
       ),
     );
+    if (!mounted) {
+      return;
+    }
+    if (spawned ?? false) {
+      _sentinelsBloc.add(const InfiniteListRefreshRequested());
+      final String? selected = kSelectedAddress;
+      if (selected != null) {
+        _sentinelsByOwnerBloc.add(
+          FetchRequestData(address: Address.parse(selected)),
+        );
+      }
+    }
   }
 
   Future<void> _showRewardsModal(
@@ -1595,24 +2714,96 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     await showSyriusBlurredDialog<void>(
       context: context,
       maxWidth: 620,
-      builder: (_) => SyriusModalShell(
-        title: isSentinel
-            ? context.l10n.sentinelRewardsTitle
-            : context.l10n.pillarRewardsTitle,
-        child: SizedBox(
-          height: 300,
-          child: isSentinel
-              ? BlocProvider<SentinelRewardsHistoryBloc>.value(
-                  value: sentinelRewardsBloc!,
-                  child: const SentinelRewardsCard(),
-                )
-              : BlocProvider<PillarRewardsHistoryBloc>.value(
-                  value: pillarRewardsBloc!,
-                  child: const PillarRewardsCard(),
-                ),
-        ),
-      ),
+      builder: (BuildContext dialogContext) {
+        final SyriusThemeTokens tokens = dialogContext.syriusTheme;
+        final Widget chartBody = isSentinel
+            ? BlocProvider<SentinelRewardsHistoryBloc>.value(
+                value: sentinelRewardsBloc!,
+                child:
+                    BlocBuilder<
+                      SentinelRewardsHistoryBloc,
+                      FetchState<RewardHistoryList>
+                    >(
+                      builder:
+                          (
+                            BuildContext ctx,
+                            FetchState<RewardHistoryList> state,
+                          ) => _buildRewardsStateBody(
+                            ctx,
+                            state,
+                            includeQsr: true,
+                          ),
+                    ),
+              )
+            : BlocProvider<PillarRewardsHistoryBloc>.value(
+                value: pillarRewardsBloc!,
+                child:
+                    BlocBuilder<
+                      PillarRewardsHistoryBloc,
+                      FetchState<RewardHistoryList>
+                    >(
+                      builder:
+                          (
+                            BuildContext ctx,
+                            FetchState<RewardHistoryList> state,
+                          ) => _buildRewardsStateBody(
+                            ctx,
+                            state,
+                            includeQsr: false,
+                          ),
+                    ),
+              );
+
+        return SyriusModalShell(
+          title: isSentinel
+              ? dialogContext.l10n.sentinelRewardsTitle
+              : dialogContext.l10n.pillarRewardsTitle,
+          headerTrailing: IconButton(
+            iconSize: 16,
+            splashRadius: 15,
+            color: tokens.textMuted,
+            tooltip: dialogContext.l10n.refresh,
+            onPressed: () {
+              final String? addr = kSelectedAddress;
+              if (addr == null) {
+                return;
+              }
+              if (isSentinel) {
+                sentinelRewardsBloc!.add(
+                  FetchRequestData(address: Address.parse(addr)),
+                );
+              } else {
+                pillarRewardsBloc!.add(
+                  FetchRequestData(address: Address.parse(addr)),
+                );
+              }
+            },
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+          child: SizedBox(height: 280, child: chartBody),
+        );
+      },
     );
+  }
+
+  Widget _buildRewardsStateBody(
+    BuildContext context,
+    FetchState<RewardHistoryList> state, {
+    required bool includeQsr,
+  }) {
+    return switch (state) {
+      FetchInitial<RewardHistoryList>() => const SyriusLoadingWidget(),
+      FetchFailure<RewardHistoryList>()
+          when state.exception is NoRewardsLastWeekException =>
+        SyriusEmptyState(message: context.l10n.noneYet, compact: true),
+      FetchFailure<RewardHistoryList>() => SyriusErrorWidget(state.exception),
+      FetchPopulated<RewardHistoryList>() when state.data.list.isEmpty =>
+        SyriusEmptyState(message: context.l10n.noneYet, compact: true),
+      FetchPopulated<RewardHistoryList>() => _NodeRewardsChart(
+        rewardsHistoryList: state.data,
+        includeQsr: includeQsr,
+      ),
+    };
   }
 
   static String _formatRaw(BigInt raw, int decimals) {
@@ -1621,26 +2812,26 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     return n != null ? _amountFormat.format(n) : s;
   }
 
-  static String _formatCooldown(int seconds) {
+  static String _formatCooldown(BuildContext context, int seconds) {
     final int days = seconds ~/ 86400;
     final int hours = (seconds % 86400) ~/ 3600;
     if (days > 0) {
-      return 'in $days d $hours h';
+      return context.l10n.inDaysAndHours(days, hours);
     }
-    return 'in ${hours > 0 ? hours : 1} h';
+    return context.l10n.inHours(hours > 0 ? hours : 1);
   }
 
-  static String _formatAge(int timestampSec) {
+  static String _formatAge(BuildContext context, int timestampSec) {
     final int diff =
         (DateTime.now().millisecondsSinceEpoch ~/ 1000) - timestampSec;
     final int days = diff ~/ 86400;
     if (days >= 365) {
-      return '${days ~/ 365} y ago';
+      return context.l10n.yearsAgo(days ~/ 365);
     }
     if (days >= 30) {
-      return '${days ~/ 30} mo ago';
+      return context.l10n.monthsAgo(days ~/ 30);
     }
-    return '${days > 0 ? days : 1} d ago';
+    return context.l10n.daysAgo(days > 0 ? days : 1);
   }
 
   static String _shorten(String address) {
@@ -1656,7 +2847,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     if (address == null || address.isEmpty) {
       return;
     }
-    context.read<UncollectedPillarRewardsBloc>().add(
+    _uncollectedPillarBloc.add(
       FetchRequestData(address: Address.parse(address)),
     );
   }
@@ -1666,7 +2857,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     if (address == null || address.isEmpty) {
       return;
     }
-    context.read<UncollectedSentinelRewardsBloc>().add(
+    _uncollectedSentinelBloc.add(
       FetchRequestData(address: Address.parse(address)),
     );
   }
@@ -1675,6 +2866,7 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
     BuildContext context,
     SyriusThemeTokens tokens,
     AppUiPreferencesNotifier uiPrefs, {
+    required FiatPriceService? fiatService,
     required FetchState<UncollectedReward> rewardState,
     required bool includeQsr,
     required VoidCallback onCollect,
@@ -1740,38 +2932,123 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
         isPopulated &&
         (znnAmt > BigInt.zero || (includeQsr && qsrAmt > BigInt.zero));
 
-    final String valueText;
-    final String valueSuffix;
-    final Color suffixColor;
+    final Widget metricWidget;
     if (!isPopulated) {
-      valueText = '—';
-      valueSuffix = includeQsr ? 'ZNN · QSR' : kZnnCoin.symbol;
-      suffixColor = tokens.textMuted;
+      metricWidget = SyriusMetricBlock(
+        label: context.l10n.toCollect,
+        value: '—',
+        valueSuffix: includeQsr ? 'ZNN · QSR' : kZnnCoin.symbol,
+        suffixColor: tokens.textMuted,
+      );
     } else if (includeQsr) {
-      valueText = uiPrefs.hideBalances
+      final String znnStr = uiPrefs.hideBalances
           ? '••••'
           : _formatRaw(znnAmt, kZnnCoin.decimals);
-      valueSuffix =
-          'ZNN · ${uiPrefs.hideBalances ? '••••' : _formatRaw(
-                qsrAmt,
-                kQsrCoin.decimals,
-              )} QSR';
-      suffixColor = tokens.textSecondary;
+      final String qsrStr = uiPrefs.hideBalances
+          ? '••••'
+          : _formatRaw(qsrAmt, kQsrCoin.decimals);
+      final double? dualUsd =
+          uiPrefs.showFiatValues &&
+              fiatService != null &&
+              (znnAmt > BigInt.zero || qsrAmt > BigInt.zero)
+          ? fiatService.totalDualCoinUsd(znnRaw: znnAmt, qsrRaw: qsrAmt)
+          : null;
+      final String? dualFiatText =
+          uiPrefs.showFiatValues &&
+              fiatService != null &&
+              (znnAmt > BigInt.zero || qsrAmt > BigInt.zero)
+          ? (uiPrefs.hideBalances
+                ? FiatPriceService.formatUsd(0, approximate: true, hidden: true)
+                : dualUsd != null
+                ? FiatPriceService.formatUsd(dualUsd, approximate: true)
+                : null)
+          : null;
+      metricWidget = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            context.l10n.toCollect.toUpperCase(),
+            style: tokens.microLabelStyle(),
+          ),
+          const SizedBox(height: 5),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: <Widget>[
+              Text(
+                znnStr,
+                style: tokens.monoStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                kZnnCoin.symbol,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.znnInk,
+                ),
+              ),
+              Text(
+                ' · $qsrStr ',
+                style: tokens.monoStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
+                  color: tokens.textSecondary,
+                ),
+              ),
+              Text(
+                kQsrCoin.symbol,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.qsrInk,
+                ),
+              ),
+              if (dualFiatText != null) ...<Widget>[
+                const SizedBox(width: 8),
+                Text(
+                  dualFiatText,
+                  style: tokens.monoStyle(
+                    fontSize: 12,
+                    color: tokens.textMuted,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      );
     } else {
-      valueText = uiPrefs.hideBalances
-          ? '••••'
-          : _formatRaw(znnAmt, kZnnCoin.decimals);
-      valueSuffix = kZnnCoin.symbol;
-      suffixColor = tokens.znnGreen;
+      final String? znnFiat =
+          uiPrefs.showFiatValues && fiatService != null && znnAmt > BigInt.zero
+          ? fiatService.formatTokenUsd(
+              tokenStandard: kZnnCoin.tokenStandard,
+              rawAmount: znnAmt,
+              decimals: kZnnCoin.decimals,
+              approximate: true,
+              hidden: uiPrefs.hideBalances,
+            )
+          : null;
+      metricWidget = SyriusMetricBlock(
+        label: context.l10n.toCollect,
+        value: uiPrefs.hideBalances
+            ? '••••'
+            : _formatRaw(znnAmt, kZnnCoin.decimals),
+        valueSuffix: kZnnCoin.symbol,
+        suffixColor: tokens.znnInk,
+        secondaryText: znnFiat,
+        dimValue: znnAmt == BigInt.zero && !uiPrefs.hideBalances,
+      );
     }
 
     return <Widget>[
-      SyriusMetricBlock(
-        label: context.l10n.toCollect,
-        value: valueText,
-        valueSuffix: valueSuffix,
-        suffixColor: suffixColor,
-      ),
+      metricWidget,
       const SizedBox(width: 16),
       SyriusPillButton(
         label: context.l10n.collect,
@@ -1779,6 +3056,92 @@ class _NodesWorkspaceViewState extends State<NodesWorkspaceView> {
         onPressed: canCollect ? onCollect : null,
       ),
     ];
+  }
+}
+
+class _NodeRewardsChart extends StatelessWidget {
+  const _NodeRewardsChart({
+    required this.rewardsHistoryList,
+    required this.includeQsr,
+  });
+
+  final RewardHistoryList rewardsHistoryList;
+  final bool includeQsr;
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final ThemeData baseTheme = Theme.of(context);
+    final List<RewardHistoryEntry> ordered = rewardsHistoryList.list.reversed
+        .toList();
+
+    BigInt maxZnn = ordered.first.znnAmount;
+    BigInt maxQsr = ordered.first.qsrAmount;
+    for (final RewardHistoryEntry e in ordered) {
+      if (e.znnAmount > maxZnn) {
+        maxZnn = e.znnAmount;
+      }
+      if (e.qsrAmount > maxQsr) {
+        maxQsr = e.qsrAmount;
+      }
+    }
+    final num maxZnnNum = maxZnn.addDecimals(coinDecimals).toNum();
+    final num maxQsrNum = includeQsr
+        ? maxQsr.addDecimals(coinDecimals).toNum()
+        : 0;
+    final num maxVal = math.max(maxZnnNum, maxQsrNum);
+    final TextStyle axisStyle = tokens.monoStyle(
+      fontSize: 11,
+      color: tokens.textMuted,
+    );
+
+    return Theme(
+      data: baseTheme.copyWith(
+        colorScheme: baseTheme.colorScheme.copyWith(
+          surface: tokens.surfaceElevated,
+        ),
+        textTheme: baseTheme.textTheme.copyWith(titleSmall: axisStyle),
+      ),
+      child: DefaultTextStyle(
+        style: axisStyle,
+        child: StandardChart(
+          maxY: maxVal < 1.0 ? maxVal.toDouble() : maxVal.ceilToDouble(),
+          lineBarsData: <LineChartBarData>[
+            StandardLineChartBarData(
+              color: tokens.znnInk,
+              spots: List<FlSpot>.generate(
+                ordered.length,
+                (int index) => FlSpot(
+                  index.toDouble(),
+                  ordered[index].znnAmount
+                      .addDecimals(coinDecimals)
+                      .toNum()
+                      .toDouble(),
+                ),
+              ),
+            ),
+            if (includeQsr)
+              StandardLineChartBarData(
+                color: tokens.qsrInk,
+                spots: List<FlSpot>.generate(
+                  ordered.length,
+                  (int index) => FlSpot(
+                    index.toDouble(),
+                    ordered[index].qsrAmount
+                        .addDecimals(coinDecimals)
+                        .toNum()
+                        .toDouble(),
+                  ),
+                ),
+              ),
+          ],
+          lineBarDotSymbol: includeQsr ? '' : kZnnCoin.symbol,
+          titlesReferenceDate: DateTime.fromMillisecondsSinceEpoch(
+            genesisTimestamp * 1000,
+          ).add(Duration(days: ordered.last.epoch + 1)),
+        ),
+      ),
+    );
   }
 }
 

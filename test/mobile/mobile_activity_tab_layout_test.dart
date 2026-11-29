@@ -230,7 +230,7 @@ void main() {
           // Long custom label is constrained, stays compact single-line, does
           // not collide with the title, and stays flush on the right edge.
           expect(addressRect.width, lessThanOrEqualTo(180.01));
-          expect(addressRect.height, closeTo(29.0, 0.5));
+          expect(addressRect.height, closeTo(30.0, 0.5));
           expect(titleRect.right, lessThanOrEqualTo(addressRect.left));
           expect(
             (cardRect.right - addressRect.right - expectedContentInset).abs(),

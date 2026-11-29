@@ -749,6 +749,7 @@ void main() {
         deleteHtlcDatabase: () async {},
         deleteLegacyHtlcBoxes: () async {},
         clearBiometricCredential: () async {},
+        discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
         getSelectedNode: () => null,
       );
       addTearDown(bloc.close);

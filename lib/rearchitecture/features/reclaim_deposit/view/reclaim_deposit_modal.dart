@@ -1,8 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_svg/svg.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swap_options/widgets/view_swap_tutorial_button.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/reclaim_deposit/bloc/reclaim_deposit_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/reclaim_deposit/widgets/reclaim_deposit_button.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -45,39 +46,58 @@ class _ViewState extends State<_View> {
 
   @override
   Widget build(BuildContext context) {
-    return BlocBuilder<ReclaimDepositBloc, ReclaimDepositState>(
-      builder: (_, ReclaimDepositState state) => BaseModal(
-        title: context.l10n.reclaimDeposit,
-        child: state is ReclaimDepositDone
-            ? _buildDoneView()
-            : _buildSearchView(),
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 480),
+      child: BlocBuilder<ReclaimDepositBloc, ReclaimDepositState>(
+        builder: (_, ReclaimDepositState state) => SyriusModalShell(
+          title: context.l10n.reclaimDeposit,
+          headerTrailing: SyriusGhostButton(
+            label: context.l10n.howItWorks,
+            onPressed: () {
+              unawaited(NavigationUtils.openUrl(kP2pSwapTutorialLink));
+            },
+          ),
+          child: state is ReclaimDepositDone
+              ? _buildDoneView(tokens)
+              : _buildSearchView(tokens),
+        ),
       ),
     );
   }
 
-  Widget _buildDoneView() {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      spacing: kVerticalGap16.height!,
-      children: <Widget>[
-        SvgPicture.asset(
-          'assets/svg/ic_completed_symbol.svg',
-          colorFilter: const ColorFilter.mode(
-            AppColors.znnColor,
-            BlendMode.srcIn,
+  Widget _buildDoneView(SyriusThemeTokens tokens) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SvgPicture.asset(
+            'assets/svg/ic_completed_symbol.svg',
+            colorFilter: ColorFilter.mode(tokens.znnBrand, BlendMode.srcIn),
+            height: 60,
           ),
-          height: 70,
-        ),
-        Text(
-          context.l10n.reclaimTransactionSentFundsShortly,
-          style: context.textTheme.titleMedium,
-          textAlign: TextAlign.center,
-        ),
-      ],
+          const SizedBox(height: 16),
+          Text(
+            context.l10n.reclaimTransactionSentFundsShortly,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+              color: tokens.textPrimary,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 18),
+          SyriusPillButton(
+            label: context.l10n.close,
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _buildSearchView() {
+  Widget _buildSearchView(SyriusThemeTokens tokens) {
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: _depositIdController,
       builder: (_, TextEditingValue value, _) {
@@ -87,20 +107,40 @@ class _ViewState extends State<_View> {
         );
 
         return Column(
-          spacing: kVerticalGap16.height!,
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Text(context.l10n.reclaimExpiredDepositWithId),
-            const ViewSwapTutorialButton(),
+            Text(
+              context.l10n.reclaimExpiredDepositWithId,
+              style: TextStyle(
+                fontSize: 13,
+                color: tokens.textSecondary,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              context.l10n.depositId.toUpperCase(),
+              style: tokens.microLabelStyle(),
+            ),
+            const SizedBox(height: 6),
             TextField(
+              controller: _depositIdController,
+              style: tokens.monoStyle(
+                fontSize: 12.5,
+                color: tokens.textPrimary,
+              ),
               decoration: InputDecoration(
+                filled: true,
+                fillColor: tokens.surfaceElevated,
                 errorText: value.text.isNotEmpty ? depositIdError : null,
                 hintText: context.l10n.depositId,
                 suffixIcon: FieldSuffixButtons(
                   controller: _depositIdController,
                 ),
               ),
-              controller: _depositIdController,
             ),
+            const SizedBox(height: 16),
             ReclaimDepositButton(
               depositId: value.text,
               isEnabled: depositIdError == null && value.text.isNotEmpty,

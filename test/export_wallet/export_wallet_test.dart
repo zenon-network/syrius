@@ -8,8 +8,8 @@ import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/export_wallet.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
 void main() {
   group('ExportWalletBloc', () {
@@ -173,7 +173,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: AppTheme.darkTheme,
+          theme: AppTheme.lightTheme,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: const ExportWalletInfoScreen('test seed phrase'),
@@ -181,12 +181,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final Finder continueButtonFinder = find.byWidgetPredicate(
-        (Widget widget) =>
-            widget is OnboardingButton && widget.text == 'Continue',
+      final SyriusCard card = tester.widget<SyriusCard>(
+        find.byType(SyriusCard),
+      );
+      expect(card.bordered, isTrue);
+      expect(card.borderRadius, 12);
+
+      final Finder continueButtonFinder = find.byKey(
+        const Key('export_wallet_info_continue_button'),
       );
       expect(
-        tester.widget<OnboardingButton>(continueButtonFinder).onPressed,
+        tester.widget<SyriusGradientButton>(continueButtonFinder).onPressed,
         isNull,
       );
 
@@ -194,7 +199,7 @@ void main() {
       await tester.pump();
 
       expect(
-        tester.widget<OnboardingButton>(continueButtonFinder).onPressed,
+        tester.widget<SyriusGradientButton>(continueButtonFinder).onPressed,
         isNotNull,
       );
     });
@@ -254,12 +259,11 @@ void main() {
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
 
-        final Finder exportButtonFinder = find.byWidgetPredicate(
-          (Widget widget) =>
-              widget is OnboardingButton && widget.text == 'Export',
+        final Finder exportButtonFinder = find.byKey(
+          const Key('export_wallet_password_submit_button'),
         );
         expect(
-          tester.widget<OnboardingButton>(exportButtonFinder).onPressed,
+          tester.widget<SyriusGradientButton>(exportButtonFinder).onPressed,
           isNull,
         );
 
@@ -269,7 +273,7 @@ void main() {
         await tester.pump();
 
         expect(
-          tester.widget<OnboardingButton>(exportButtonFinder).onPressed,
+          tester.widget<SyriusGradientButton>(exportButtonFinder).onPressed,
           isNotNull,
         );
 
@@ -342,9 +346,8 @@ void main() {
         await tester.enterText(textFields.at(1), 'StrongPass1!');
         await tester.pump();
 
-        final Finder exportButtonFinder = find.byWidgetPredicate(
-          (Widget widget) =>
-              widget is OnboardingButton && widget.text == 'Export',
+        final Finder exportButtonFinder = find.byKey(
+          const Key('export_wallet_password_submit_button'),
         );
         await tester.tap(exportButtonFinder);
         await tester.pumpAndSettle();

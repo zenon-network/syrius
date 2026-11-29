@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -265,11 +264,18 @@ void main() {
       expect(kAddressLabelMap[walletA1], 'Address 2');
 
       // Switch to Wallet B — box is already non-empty, yet Wallet B gets
-      // labels!
+      // labels and kAddressLabelMap isolates to only the active wallet while
+      // Wallet A's custom label remains preserved in kAddressLabelsBox!
       kDefaultAddressList = <String?>[walletB0, walletB1];
       await ZenonAddressUtils.setAddressLabels();
       expect(kAddressLabelMap[walletB0], 'Address 1');
       expect(kAddressLabelMap[walletB1], 'Address 2');
+      expect(kAddressLabelMap.containsKey(walletA0), isFalse);
+      expect(labelsBox.get(walletA0), 'Vault');
+
+      // Switching back to Wallet A restores its custom label.
+      kDefaultAddressList = <String?>[walletA0, walletA1];
+      await ZenonAddressUtils.setAddressLabels();
       expect(kAddressLabelMap[walletA0], 'Vault');
     });
 
@@ -368,10 +374,7 @@ void main() {
           walletA2,
         ]);
         expect(
-          jsonDecode(
-            fakePrefs.get(ZenonAddressUtils.walletAddressesStorageKey(walletA0))
-                as String,
-          ),
+          fakePrefs.get(ZenonAddressUtils.walletAddressesStorageKey(walletA0)),
           <String>[walletA0, walletA1, walletA2],
         );
       },

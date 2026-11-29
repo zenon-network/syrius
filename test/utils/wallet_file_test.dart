@@ -827,4 +827,94 @@ void main() {
       );
     });
   });
+
+  group('WalletFile name length and atomic creation error propagation', () {
+    test('validateWalletNameSyntax enforces maxWalletNameUtf8Bytes across '
+        'ASCII and multi-byte UTF-8 names', () {
+      // Exact boundary (200 ASCII bytes) is accepted.
+      expect(
+        WalletFile.validateWalletNameSyntax(
+          'a' * WalletFile.maxWalletNameUtf8Bytes,
+        ),
+        isNull,
+      );
+      // 201 ASCII bytes is rejected.
+      expect(
+        WalletFile.validateWalletNameSyntax(
+          'a' * (WalletFile.maxWalletNameUtf8Bytes + 1),
+        ),
+        WalletNameValidationError.invalidCharacters,
+      );
+      // 50 x 4-byte emoji = 200 UTF-8 bytes -> accepted.
+      const String fourByteEmoji = '\u{1F680}';
+      expect(utf8.encode(fourByteEmoji).length, 4);
+      expect(WalletFile.validateWalletNameSyntax(fourByteEmoji * 50), isNull);
+      // 51 x 4-byte emoji = 204 UTF-8 bytes -> rejected even though Dart UTF-16
+      // String.length is only 102.
+      expect(
+        WalletFile.validateWalletNameSyntax(fourByteEmoji * 51),
+        WalletNameValidationError.invalidCharacters,
+      );
+    });
+
+    test('KeyStoreWalletFile.create writes atomically with valid metadata and '
+        'propagates FileSystemException without hanging on unwritable '
+        'target directory', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'wallet_file_create_io_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final String mnemonic = Mnemonic.generateMnemonic(128);
+      final KeyStoreWalletFile created = await KeyStoreWalletFile.create(
+        mnemonic,
+        'StrongPass1!',
+        name: 'AtomicWallet',
+        walletDirectory: tempDir,
+      );
+      addTearDown(created.close);
+
+      final WalletFileMetadata? meta = await WalletFile.peekMetadata(
+        created.walletPath,
+      );
+      expect(meta, isNotNull);
+      expect(meta!.walletType, keyStoreWalletType);
+      expect(meta.baseAddress, isNotNull);
+      expect(
+        tempDir.listSync().where(
+          (FileSystemEntity e) => e.path.contains('.tmp.'),
+        ),
+        isEmpty,
+      );
+
+      final KeyStoreWalletFile reopened = await KeyStoreWalletFile.decrypt(
+        created.walletPath,
+        'StrongPass1!',
+      );
+      addTearDown(reopened.close);
+      final String? decryptedMnemonic = await reopened.access<String?>(
+        (Wallet w) async => (w as KeyStore).mnemonic,
+      );
+      expect(decryptedMnemonic, mnemonic);
+
+      // Non-existent nested directory causes write failure; create() must
+      // reject promptly with FileSystemException instead of hanging forever.
+      final Directory missingDir = Directory(
+        path.join(tempDir.path, 'does_not_exist', 'nested'),
+      );
+      await expectLater(
+        KeyStoreWalletFile.create(
+          Mnemonic.generateMnemonic(128),
+          'StrongPass1!',
+          name: 'FailsCleanly',
+          walletDirectory: missingDir,
+        ).timeout(const Duration(seconds: 10)),
+        throwsA(isA<FileSystemException>()),
+      );
+    });
+  });
 }

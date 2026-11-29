@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -39,6 +40,7 @@ void main() {
       VoidCallback? onDismissPressed,
       VoidCallback? onNewNotificationCallback,
       bool popBeforeSeeMoreIsPressed = false,
+      Duration autoDismissDuration = const Duration(seconds: 5),
     }) {
       return MaterialApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -50,6 +52,7 @@ void main() {
             onDismissPressed: onDismissPressed,
             onNewNotificationCallback: onNewNotificationCallback,
             popBeforeSeeMoreIsPressed: popBeforeSeeMoreIsPressed,
+            autoDismissDuration: autoDismissDuration,
           ),
         ),
       );
@@ -203,6 +206,70 @@ void main() {
         await tester.pump();
         expect(newCount, 2);
         expect(dismissCount, 1);
+      },
+    );
+
+    testWidgets(
+      'resets hover state on dismissal so subsequent toasts still auto-dismiss',
+      (WidgetTester tester) async {
+        final StreamController<NotificationsState> controller =
+            StreamController<NotificationsState>.broadcast();
+        addTearDown(controller.close);
+
+        whenListen<NotificationsState>(
+          mockBloc,
+          controller.stream,
+          initialState: NotificationsState(
+            activeNotification: sampleNotification,
+            revision: 1,
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildSubject(autoDismissDuration: const Duration(milliseconds: 200)),
+        );
+        await tester.pump();
+
+        // Hover the active toast so _hovered becomes true and drain pauses.
+        final TestGesture mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer(location: Offset.zero);
+        await tester.pump();
+        await mouse.moveTo(tester.getCenter(find.text('Transaction sent')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        verifyNever(
+          () => mockBloc.add(const NotificationDismissed(revision: 1)),
+        );
+
+        // Dismiss while hovered (unmounts MouseRegion without firing onExit).
+        controller.add(const NotificationsState(revision: 1));
+        await tester.pumpAndSettle();
+        expect(find.text('Transaction sent'), findsNothing);
+
+        // Move pointer away and publish a second toast -> MUST auto-dismiss!
+        await mouse.moveTo(const Offset(600, 500));
+        await mouse.removePointer();
+        controller.add(
+          NotificationsState(
+            activeNotification: WalletNotification(
+              title: 'Second toast',
+              details: 'Second details',
+              timestamp: 2000,
+              type: NotificationType.paymentReceived,
+            ),
+            revision: 2,
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Second toast'), findsOneWidget);
+
+        await tester.pump(const Duration(milliseconds: 250));
+        verify(
+          () => mockBloc.add(const NotificationDismissed(revision: 2)),
+        ).called(1);
       },
     );
   });

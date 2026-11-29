@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -13,14 +14,24 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// Screen prompting for the Seed Vault Key to decrypt an imported keystore.
 class ImportWalletDecryptScreen extends StatelessWidget {
   /// Creates an [ImportWalletDecryptScreen].
-  const ImportWalletDecryptScreen(this._path, {this._decryptBloc, super.key});
+  const ImportWalletDecryptScreen(
+    this._path, {
+    this._decryptBloc,
+    this._findExistingWalletByAddress,
+    super.key,
+  });
 
   final String _path;
   final DecryptWalletFileBloc? _decryptBloc;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   @override
   Widget build(BuildContext context) {
-    final Widget view = _View(path: _path);
+    final Widget view = _View(
+      path: _path,
+      findExistingWalletByAddress: _findExistingWalletByAddress,
+    );
     final DecryptWalletFileBloc? injectedBloc = _decryptBloc;
     if (injectedBloc != null) {
       return BlocProvider<DecryptWalletFileBloc>.value(
@@ -37,9 +48,11 @@ class ImportWalletDecryptScreen extends StatelessWidget {
 }
 
 class _View extends StatefulWidget {
-  const _View({required this._path});
+  const _View({required this._path, this._findExistingWalletByAddress});
 
   final String _path;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
 
   @override
   State<_View> createState() => _ViewState();
@@ -47,182 +60,179 @@ class _View extends StatefulWidget {
 
 class _ViewState extends State<_View> {
   String? _passwordErrorText;
+  bool _isExtractingMnemonic = false;
 
   final TextEditingController _passwordController = TextEditingController();
-  final GlobalKey<LoadingButtonState> _loadingButtonKey =
-      GlobalKey<LoadingButtonState>();
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     final bool isCompact = isCompactOnboardingViewport(context);
+    final String fileName = p.basename(widget._path);
 
     return Scaffold(
-      body: SafeArea(
-        child: BlocConsumer<DecryptWalletFileBloc, DecryptWalletFileState>(
-          listener: _onDecryptStateChanged,
-          builder: (BuildContext context, DecryptWalletFileState state) {
-            return LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                if (isCompact) {
-                  return SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 20,
-                    ),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: 480,
-                          minHeight: (constraints.maxHeight - 40).clamp(
-                            0.0,
-                            double.infinity,
-                          ),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            _buildHeader(context, isCompact: true),
-                            const SizedBox(height: 24),
-                            Center(
-                              child: PasswordInputField(
-                                hintText: context.l10n.password,
-                                controller: _passwordController,
-                                onChanged: (_) => setState(() {}),
-                                errorText: _passwordErrorText,
-                                onSubmitted: (_) =>
-                                    _onSubmitPressed(context, state),
+      body: SyriusAmbientBackdrop(
+        child: SafeArea(
+          child: BlocConsumer<DecryptWalletFileBloc, DecryptWalletFileState>(
+            listener: _onDecryptStateChanged,
+            builder: (BuildContext context, DecryptWalletFileState state) {
+              final bool isLoading =
+                  state is DecryptWalletFileLoading || _isExtractingMnemonic;
+              final bool canContinue =
+                  _passwordController.text.isNotEmpty && !isLoading;
+
+              return Center(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.all(isCompact ? 16 : 24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 580),
+                    child: SyriusCard(
+                      bordered: true,
+                      borderRadius: 12,
+                      padding: EdgeInsets.fromLTRB(
+                        isCompact ? 18 : 28,
+                        isCompact ? 20 : 24,
+                        isCompact ? 18 : 28,
+                        isCompact ? 20 : 26,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              SyriusGhostButton(
+                                label: context.l10n.back,
+                                icon: Icons.chevron_left,
+                                onPressed: isLoading
+                                    ? null
+                                    : () => Navigator.of(context).pop(),
                               ),
-                            ),
-                            const SizedBox(height: 24),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: <Widget>[
-                                _buildGoBackButton(context),
-                                const SizedBox(height: 12),
-                                Center(
-                                  child: _buildContinueButton(
-                                    context,
-                                    state,
-                                    isCompact: true,
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  context.l10n.unlockYourSeedVault,
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w600,
+                                    color: tokens.textPrimary,
                                   ),
                                 ),
-                              ],
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          SyriusHorizontalStepper(
+                            steps: <String>[
+                              context.l10n.seedOrFile,
+                              context.l10n.password,
+                              context.l10n.ready,
+                            ],
+                            currentStep: 0,
+                          ),
+                          const SizedBox(height: 18),
+                          Tooltip(
+                            message: widget._path,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.surfaceSubtle,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: tokens.border),
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  Icon(
+                                    Icons.description_outlined,
+                                    size: 16,
+                                    color: tokens.znnGreen,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      fileName,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: tokens.monoStyle(
+                                        fontSize: 12.5,
+                                        color: tokens.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            context.l10n.inputSeedVaultKeyToContinue,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: tokens.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            context.l10n.password.toUpperCase(),
+                            style: tokens.microLabelStyle(),
+                          ),
+                          const SizedBox(height: 6),
+                          PasswordInputField(
+                            controller: _passwordController,
+                            expand: true,
+                            autofocus: true,
+                            hasError: _passwordErrorText != null,
+                            hintText: context.l10n.password,
+                            errorText: _passwordErrorText,
+                            onChanged: (_) {
+                              setState(() {
+                                _passwordErrorText = null;
+                              });
+                            },
+                            onSubmitted: (_) =>
+                                _onSubmitPressed(context, state),
+                          ),
+                          const SizedBox(height: 22),
+                          Row(
+                            children: <Widget>[
+                              SyriusPillButton(
+                                label: context.l10n.goBack,
+                                onPressed: isLoading
+                                    ? null
+                                    : () => Navigator.of(context).pop(),
+                              ),
+                              const Spacer(),
+                              SyriusGradientButton(
+                                key: const Key(
+                                  'import_decrypt_continue_button',
+                                ),
+                                label: context.l10n.continueText,
+                                isLoading: isLoading,
+                                onPressed: canContinue
+                                    ? () => _onSubmitPressed(context, state)
+                                    : null,
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
-                  );
-                }
-
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 30,
-                    horizontal: 24,
                   ),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minHeight: (constraints.maxHeight - 60).clamp(
-                        0.0,
-                        double.infinity,
-                      ),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: <Widget>[
-                        _buildHeader(context, isCompact: false),
-                        const SizedBox(height: 24),
-                        PasswordInputField(
-                          hintText: context.l10n.password,
-                          controller: _passwordController,
-                          onChanged: (_) => setState(() {}),
-                          errorText: _passwordErrorText,
-                          onSubmitted: (_) => _onSubmitPressed(context, state),
-                        ),
-                        const SizedBox(height: 24),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: <Widget>[
-                            _buildGoBackButton(context),
-                            kSpacingBetweenActionButtons,
-                            _buildContinueButton(
-                              context,
-                              state,
-                              isCompact: false,
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            );
-          },
+                ),
+              );
+            },
+          ),
         ),
       ),
-    );
-  }
-
-  Widget _buildHeader(BuildContext context, {required bool isCompact}) {
-    return Column(
-      children: <Widget>[
-        if (isCompact)
-          const CompactStepProgressBar(currentLevel: 2)
-        else
-          const ProgressBar(currentLevel: 2),
-        SizedBox(height: isCompact ? 24 : 30),
-        Text(
-          context.l10n.unlockYourSeedVault,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.headlineLarge,
-        ),
-        kVerticalSpacing,
-        Text(
-          context.l10n.inputSeedVaultKeyToContinue,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.headlineMedium,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildGoBackButton(BuildContext context) {
-    return OnboardingButton(
-      onPressed: () => Navigator.pop(context),
-      text: context.l10n.goBack,
-    );
-  }
-
-  Widget _buildContinueButton(
-    BuildContext context,
-    DecryptWalletFileState state, {
-    required bool isCompact,
-  }) {
-    final VoidCallback? onPressed = _passwordController.text.isNotEmpty
-        ? () => _onSubmitPressed(context, state)
-        : null;
-    if (isCompact) {
-      return LoadingButton(
-        key: _loadingButtonKey,
-        minimumSize: const Size(220, 44),
-        onPressed: onPressed,
-        text: context.l10n.continueText,
-      );
-    }
-
-    return LoadingButton.onboarding(
-      key: _loadingButtonKey,
-      onPressed: onPressed,
-      text: context.l10n.continueText,
     );
   }
 
   void _onSubmitPressed(BuildContext context, DecryptWalletFileState state) {
     if (_passwordController.text.isEmpty ||
         state is DecryptWalletFileLoading ||
-        _loadingButtonKey.currentState?.btnState == ButtonState.busy) {
+        _isExtractingMnemonic) {
       return;
     }
 
@@ -240,11 +250,10 @@ class _ViewState extends State<_View> {
   ) {
     switch (state) {
       case DecryptWalletFileLoading():
-        _loadingButtonKey.currentState?.animateForward();
+        break;
       case DecryptWalletFileSuccess(:final WalletFile walletFile):
         unawaited(_handleDecryptedWallet(context, walletFile));
       case DecryptWalletFileFailure():
-        _loadingButtonKey.currentState?.animateReverse();
         setState(() {
           _passwordErrorText = _localizedDecryptError(context, state);
         });
@@ -287,28 +296,40 @@ class _ViewState extends State<_View> {
     BuildContext context,
     WalletFile walletFile,
   ) async {
+    setState(() => _isExtractingMnemonic = true);
     String? mnemonic;
     try {
       if (walletFile is! KeyStoreWalletFile) {
-        _loadingButtonKey.currentState?.animateReverse();
         if (!mounted) {
           return;
         }
         setState(() {
+          _isExtractingMnemonic = false;
           _passwordErrorText = context.l10n.unsupportedWalletFileType;
         });
         return;
       }
 
-      mnemonic = await walletFile.access<String>(
-        (Wallet wallet) => Future<String>.value((wallet as KeyStore).mnemonic!),
+      mnemonic = await walletFile.access<String?>(
+        (Wallet wallet) => Future<String?>.value((wallet as KeyStore).mnemonic),
       );
+      if (mnemonic == null || mnemonic.trim().isEmpty) {
+        if (!context.mounted) {
+          return;
+        }
+        setState(() {
+          _isExtractingMnemonic = false;
+          _passwordErrorText =
+              context.l10n.keystoreDoesNotContainRecoveryPhrase;
+        });
+        return;
+      }
     } on Object catch (error) {
-      _loadingButtonKey.currentState?.animateReverse();
       if (!mounted) {
         return;
       }
       setState(() {
+        _isExtractingMnemonic = false;
         _passwordErrorText = error.toString();
       });
       return;
@@ -320,11 +341,43 @@ class _ViewState extends State<_View> {
       }
     }
 
-    _loadingButtonKey.currentState?.animateReverse();
     if (!context.mounted) {
       return;
     }
+
+    WalletFileMetadata? existingWallet;
+    try {
+      final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic.trim());
+      final Address baseAddress = await (await keyStore.getAccount())
+          .getAddress();
+      final Future<WalletFileMetadata?> Function(String)? injected =
+          widget._findExistingWalletByAddress;
+      if (injected != null) {
+        existingWallet = await injected(baseAddress.toString());
+      } else if (WidgetsBinding.instance is WidgetsFlutterBinding) {
+        existingWallet = await WalletFile.findExistingWalletWithBaseAddress(
+          baseAddress.toString(),
+        );
+      }
+    } on Object catch (_) {
+      existingWallet = null;
+    }
+    if (!context.mounted) {
+      return;
+    }
+    if (existingWallet != null) {
+      final String existingName = existingWallet.displayName;
+      setState(() {
+        _isExtractingMnemonic = false;
+        _passwordErrorText = context.l10n.walletAlreadyOnThisComputer(
+          existingName,
+        );
+      });
+      return;
+    }
+
     setState(() {
+      _isExtractingMnemonic = false;
       _passwordErrorText = null;
     });
     NavigationUtils.push(context, ImportWalletPasswordScreen(mnemonic));

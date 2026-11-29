@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:intl/intl.dart';
-import 'package:lottie/lottie.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -26,10 +25,16 @@ class TokensTabChild extends StatelessWidget {
   /// Creates a [TokensTabChild].
   const TokensTabChild({
     required this._onStepperNotificationSeeMorePressed,
+    @visibleForTesting this.flagsBlocBuilder,
     super.key,
   });
 
   final VoidCallback _onStepperNotificationSeeMorePressed;
+
+  /// Optional test hook to override [TransferTokenBloc] creation for flag
+  /// updates.
+  @visibleForTesting
+  final TransferTokenBloc Function()? flagsBlocBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -46,6 +51,7 @@ class TokensTabChild extends StatelessWidget {
       child: _TokensWorkspaceView(
         onStepperNotificationSeeMorePressed:
             _onStepperNotificationSeeMorePressed,
+        flagsBlocBuilder: flagsBlocBuilder,
       ),
     );
   }
@@ -54,9 +60,11 @@ class TokensTabChild extends StatelessWidget {
 class _TokensWorkspaceView extends StatefulWidget {
   const _TokensWorkspaceView({
     required this.onStepperNotificationSeeMorePressed,
+    this.flagsBlocBuilder,
   });
 
   final VoidCallback onStepperNotificationSeeMorePressed;
+  final TransferTokenBloc Function()? flagsBlocBuilder;
 
   @override
   State<_TokensWorkspaceView> createState() => _TokensWorkspaceViewState();
@@ -77,6 +85,11 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
   final Map<String, StreamSubscription<TransferTokenState>>
   _transferSubscriptions = <String, StreamSubscription<TransferTokenState>>{};
   final Map<String, int> _transferSuccessNonces = <String, int>{};
+  final Map<String, TransferTokenBloc> _flagsBlocs =
+      <String, TransferTokenBloc>{};
+  final Map<String, StreamSubscription<TransferTokenState>>
+  _flagsSubscriptions = <String, StreamSubscription<TransferTokenState>>{};
+  final Map<String, int> _flagsSuccessNonces = <String, int>{};
   _TokenFilter _filter = _TokenFilter.held;
   String? _expandedZts;
 
@@ -97,6 +110,7 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
     _burnBlocs.keys.toList().forEach(_disposeBurnBloc);
     _mintBlocs.keys.toList().forEach(_disposeMintBloc);
     _transferBlocs.keys.toList().forEach(_disposeTransferBloc);
+    _flagsBlocs.keys.toList().forEach(_disposeFlagsBloc);
     _searchController.dispose();
     super.dispose();
   }
@@ -131,6 +145,18 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
     final StreamSubscription<TransferTokenState>? sub = _transferSubscriptions
         .remove(zts);
     final TransferTokenBloc? bloc = _transferBlocs.remove(zts);
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    if (bloc != null) {
+      unawaited(bloc.close());
+    }
+  }
+
+  void _disposeFlagsBloc(String zts) {
+    final StreamSubscription<TransferTokenState>? sub = _flagsSubscriptions
+        .remove(zts);
+    final TransferTokenBloc? bloc = _flagsBlocs.remove(zts);
     if (sub != null) {
       unawaited(sub.cancel());
     }
@@ -273,6 +299,53 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
     setState(() {});
   }
 
+  void _submitUpdateFlags(
+    Token token, {
+    required bool isMintable,
+    required bool isBurnable,
+  }) {
+    final String zts = token.tokenStandard.toString();
+    if (_flagsBlocs.containsKey(zts)) {
+      return;
+    }
+    final TransferTokenBloc bloc =
+        widget.flagsBlocBuilder?.call() ??
+        TransferTokenBloc(
+          accountBlockUtils: AccountBlockUtils(),
+          zenon: zenon!,
+        );
+    _flagsBlocs[zts] = bloc;
+    _flagsSubscriptions[zts] = bloc.stream.listen((TransferTokenState state) {
+      if (state is! TransferTokenDone && state is! TransferTokenFailure) {
+        return;
+      }
+      _disposeFlagsBloc(zts);
+      if (!mounted) {
+        return;
+      }
+      if (state is TransferTokenDone) {
+        _flagsSuccessNonces[zts] = (_flagsSuccessNonces[zts] ?? 0) + 1;
+        _refreshTokens();
+      } else if (state is TransferTokenFailure) {
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            state.exception,
+            context.l10n.errorUpdatingTokenFlags,
+          ),
+        );
+      }
+      setState(() {});
+    });
+    bloc.add(
+      UpdateTokenFlagsRequested(
+        token: token,
+        isMintable: isMintable,
+        isBurnable: isBurnable,
+      ),
+    );
+    setState(() {});
+  }
+
   Set<String> _favoriteStandards() {
     if (!Hive.isBoxOpen(kFavoriteTokensBox)) {
       return const <String>{};
@@ -350,8 +423,28 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
 
     return BlocBuilder<TokensBloc, InfiniteListState<Token>>(
       builder: (_, InfiniteListState<Token> tokenState) {
-        final List<Token> networkTokens = tokenState.data ?? const <Token>[];
-        final int issuedByYou = networkTokens
+        final Map<String, Token> known = <String, Token>{
+          for (final Token t in tokenState.data ?? const <Token>[])
+            t.tokenStandard.toString(): t,
+        };
+        for (final BalanceInfoListItem item
+            in accountInfo?.balanceInfoList ?? const <BalanceInfoListItem>[]) {
+          final Token? t = item.token;
+          if (t != null) {
+            known.putIfAbsent(t.tokenStandard.toString(), () => t);
+          }
+        }
+        try {
+          final AllTokensState allState = context.read<AllTokensBloc>().state;
+          if (allState is AllTokensPopulated) {
+            for (final Token t in allState.data) {
+              known.putIfAbsent(t.tokenStandard.toString(), () => t);
+            }
+          }
+        } on ProviderNotFoundException {
+          // Optional AllTokensBloc in standalone widget tests.
+        }
+        final int issuedByYou = known.values
             .where(
               (Token t) =>
                   kDefaultAddressList.contains(t.owner.toString()) &&
@@ -364,19 +457,14 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
           child: Row(
             children: <Widget>[
-              SizedBox.square(
-                dimension: 42,
-                child: Lottie.asset(
-                  'assets/lottie/ic_anim_zts.json',
-                  repeat: false,
-                  errorBuilder: (_, _, _) => Icon(
-                    Icons.toll_outlined,
-                    size: 28,
-                    color: tokens.znnGreen,
-                  ),
-                ),
+              SyriusHoverLottie(
+                assetPath: 'assets/lottie/ic_anim_zts.json',
+                width: 52,
+                height: 52,
+                fallbackIcon: Icons.toll_outlined,
+                fallbackColor: tokens.znnInk,
               ),
-              const SizedBox(width: 18),
+              const SizedBox(width: 16),
               SyriusMetricBlock(
                 label: context.l10n.youHold,
                 value: '${heldZts.length}',
@@ -398,26 +486,32 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
               SyriusGradientButton(
                 label: context.l10n.createToken,
                 icon: Icons.add,
-                height: 36,
+                height: 38,
                 padding: const EdgeInsets.symmetric(horizontal: 18),
                 onPressed: () {
                   final AllTokensBloc allTokensBloc = context
                       .read<AllTokensBloc>();
-                  Navigator.push<void>(
-                    context,
-                    MaterialPageRoute<void>(
-                      builder: (BuildContext routeContext) =>
-                          BlocProvider<AllTokensBloc>.value(
-                            value: allTokensBloc,
-                            child: StepperScreen(
-                              breadcrumbParent: routeContext.l10n.tokens,
-                              title: routeContext.l10n.createToken,
-                              stepper: const CreateTokenStepperPage(),
-                              onStepperNotificationSeeMorePressed:
-                                  widget.onStepperNotificationSeeMorePressed,
+                  unawaited(
+                    Navigator.push<void>(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (BuildContext routeContext) =>
+                            BlocProvider<AllTokensBloc>.value(
+                              value: allTokensBloc,
+                              child: StepperScreen(
+                                breadcrumbParent: routeContext.l10n.tokens,
+                                title: routeContext.l10n.createToken,
+                                stepper: const CreateTokenStepperPage(),
+                                onStepperNotificationSeeMorePressed:
+                                    widget.onStepperNotificationSeeMorePressed,
+                              ),
                             ),
-                          ),
-                    ),
+                      ),
+                    ).then((_) {
+                      if (mounted) {
+                        _refreshTokens();
+                      }
+                    }),
                   );
                 },
               ),
@@ -440,7 +534,7 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
             child: Row(
               children: <Widget>[
                 SyriusSegmentedControl<_TokenFilter>(
@@ -468,7 +562,7 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
                 ),
                 const Spacer(),
                 SizedBox(
-                  width: 250,
+                  width: 260,
                   child: SyriusSearchField(
                     controller: _searchController,
                     hintText: context.l10n.searchTokenHint,
@@ -479,15 +573,6 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
                       );
                     },
                   ),
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  tooltip: context.l10n.refresh,
-                  splashRadius: 16,
-                  iconSize: 16,
-                  color: tokens.textMuted,
-                  onPressed: _refreshTokens,
-                  icon: const Icon(Icons.refresh),
                 ),
               ],
             ),
@@ -584,7 +669,7 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
             themeTokens,
             accountInfo,
             uiPrefs,
-            _excludeNative(tokens),
+            _applySegmentFilter(_excludeNative(tokens), accountInfo),
             hasReachedMax: true,
           ),
         };
@@ -632,8 +717,32 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
         .toList();
   }
 
+  List<Token> _applySegmentFilter(List<Token> items, AccountInfo? accountInfo) {
+    final Set<String> favs = _favoriteStandards();
+    return switch (_filter) {
+      _TokenFilter.held =>
+        items
+            .where(
+              (Token t) =>
+                  (accountInfo?.getBalance(t.tokenStandard) ?? BigInt.zero) >
+                      BigInt.zero ||
+                  kDefaultAddressList.contains(t.owner.toString()),
+            )
+            .toList(),
+      _TokenFilter.favorites =>
+        items
+            .where((Token t) => favs.contains(t.tokenStandard.toString()))
+            .toList(),
+      _TokenFilter.all => items,
+    };
+  }
+
   List<Token> _filterTokens(List<Token> all, AccountInfo? accountInfo) {
     final List<Token> nonNative = _excludeNative(all);
+    if (_filter == _TokenFilter.all) {
+      return nonNative;
+    }
+
     final Map<String, Token> merged = <String, Token>{
       for (final Token t in nonNative) t.tokenStandard.toString(): t,
     };
@@ -649,24 +758,7 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
       }
     }
 
-    final Set<String> favs = _favoriteStandards();
-    final List<Token> items = merged.values.toList();
-    return switch (_filter) {
-      _TokenFilter.held =>
-        items
-            .where(
-              (Token t) =>
-                  (accountInfo?.getBalance(t.tokenStandard) ?? BigInt.zero) >
-                      BigInt.zero ||
-                  kDefaultAddressList.contains(t.owner.toString()),
-            )
-            .toList(),
-      _TokenFilter.favorites =>
-        items
-            .where((Token t) => favs.contains(t.tokenStandard.toString()))
-            .toList(),
-      _TokenFilter.all => nonNative,
-    };
+    return _applySegmentFilter(merged.values.toList(), accountInfo);
   }
 
   Widget _buildTokenRows(
@@ -705,14 +797,23 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
           isBurning: _burnBlocs.containsKey(zts),
           isMinting: _mintBlocs.containsKey(zts),
           isTransferring: _transferBlocs.containsKey(zts),
+          isUpdatingFlags: _flagsBlocs.containsKey(zts),
           burnSuccessNonce: _burnSuccessNonces[zts] ?? 0,
           mintSuccessNonce: _mintSuccessNonces[zts] ?? 0,
           transferSuccessNonce: _transferSuccessNonces[zts] ?? 0,
+          flagsSuccessNonce: _flagsSuccessNonces[zts] ?? 0,
           onBurn: (BigInt amount) => _submitBurn(token, amount),
           onMint: (BigInt amount, Address beneficiary) =>
               _submitMint(token, amount, beneficiary),
           onTransferOwnership: (Address newOwner) =>
               _submitTransferOwnership(token, newOwner),
+          onUpdateFlags:
+              ({required bool isMintable, required bool isBurnable}) =>
+                  _submitUpdateFlags(
+                    token,
+                    isMintable: isMintable,
+                    isBurnable: isBurnable,
+                  ),
           onToggleExpand: () {
             setState(() {
               _expandedZts = expanded ? null : zts;
@@ -735,12 +836,15 @@ class _TokenExpandableRow extends StatefulWidget {
     required this.isBurning,
     required this.isMinting,
     required this.isTransferring,
+    required this.isUpdatingFlags,
     required this.burnSuccessNonce,
     required this.mintSuccessNonce,
     required this.transferSuccessNonce,
+    required this.flagsSuccessNonce,
     required this.onBurn,
     required this.onMint,
     required this.onTransferOwnership,
+    required this.onUpdateFlags,
     required this.onToggleExpand,
     required this.onFavoriteChanged,
     super.key,
@@ -754,12 +858,16 @@ class _TokenExpandableRow extends StatefulWidget {
   final bool isBurning;
   final bool isMinting;
   final bool isTransferring;
+  final bool isUpdatingFlags;
   final int burnSuccessNonce;
   final int mintSuccessNonce;
   final int transferSuccessNonce;
+  final int flagsSuccessNonce;
   final ValueChanged<BigInt> onBurn;
   final void Function(BigInt amount, Address beneficiary) onMint;
   final ValueChanged<Address> onTransferOwnership;
+  final void Function({required bool isMintable, required bool isBurnable})
+  onUpdateFlags;
   final VoidCallback onToggleExpand;
   final VoidCallback onFavoriteChanged;
 
@@ -769,7 +877,7 @@ class _TokenExpandableRow extends StatefulWidget {
 
 class _TokenExpandableRowState extends State<_TokenExpandableRow> {
   static final NumberFormat _compactFormat = NumberFormat.compact();
-  _OwnerActionTab _ownerTab = _OwnerActionTab.mint;
+  late _OwnerActionTab _ownerTab;
   bool _showHolderBurn = false;
 
   bool get _isOwnerOnSelectedAddress =>
@@ -777,6 +885,28 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
 
   bool get _isOwnedByWallet =>
       kDefaultAddressList.contains(widget.token.owner.toString());
+
+  @override
+  void initState() {
+    super.initState();
+    _ownerTab = _pickDefaultOwnerTab();
+  }
+
+  _OwnerActionTab _pickDefaultOwnerTab() {
+    final bool canMintMore =
+        widget.token.isMintable &&
+        widget.token.totalSupply < widget.token.maxSupply;
+    if (canMintMore) {
+      return _OwnerActionTab.mint;
+    }
+    final BigInt held =
+        widget.accountInfo?.getBalance(widget.token.tokenStandard) ??
+        BigInt.zero;
+    if (held > BigInt.zero) {
+      return _OwnerActionTab.burn;
+    }
+    return _OwnerActionTab.transfer;
+  }
 
   String _formatBalance(BigInt amount, int decimals) {
     if (widget.hideBalances) {
@@ -808,9 +938,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 140),
-      color: widget.expanded
-          ? tokens.surfaceElevated.withValues(alpha: 0.45)
-          : Colors.transparent,
+      color: widget.expanded ? tokens.surfaceElevated : Colors.transparent,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -899,9 +1027,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                           text: widget.token.totalSupply.addDecimals(
                             widget.token.decimals,
                           ),
-                          style: tokens.monoStyle(
-                            color: tokens.textPrimary,
-                          ),
+                          style: tokens.monoStyle(color: tokens.textPrimary),
                           children: <InlineSpan>[
                             if (widget.token.isMintable &&
                                 widget.token.maxSupply >
@@ -965,6 +1091,14 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                             leadingDot: true,
                           ),
                         ],
+                        if (widget.isUpdatingFlags) ...<Widget>[
+                          const SizedBox(width: 8),
+                          SyriusStatusBadge(
+                            label: context.l10n.flags,
+                            tone: SyriusBadgeTone.warning,
+                            leadingDot: true,
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -982,7 +1116,14 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
               ),
             ),
           ),
-          if (widget.expanded) _buildExpandedDetails(context, tokens, held),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: widget.expanded
+                ? _buildExpandedDetails(context, tokens, held)
+                : const SizedBox.shrink(),
+          ),
         ],
       ),
     );
@@ -1039,11 +1180,14 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: <Widget>[
-                                  Text(
-                                    widget.token.domain,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: tokens.textPrimary,
+                                  Flexible(
+                                    child: Text(
+                                      widget.token.domain,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: tokens.textPrimary,
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 4),
@@ -1101,27 +1245,52 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
               ),
               const SizedBox(width: 16),
               if (_isOwnerOnSelectedAddress)
-                SyriusSegmentedControl<_OwnerActionTab>(
-                  selected: _ownerTab,
-                  onChanged: (_OwnerActionTab tab) {
-                    setState(() => _ownerTab = tab);
-                  },
-                  options: <SyriusSegmentOption<_OwnerActionTab>>[
-                    SyriusSegmentOption<_OwnerActionTab>(
-                      value: _OwnerActionTab.mint,
-                      label: context.l10n.mint,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: <Widget>[
+                    SyriusSegmentedControl<_OwnerActionTab>(
+                      selected: _ownerTab,
+                      onChanged: (_OwnerActionTab tab) {
+                        setState(() => _ownerTab = tab);
+                      },
+                      options: <SyriusSegmentOption<_OwnerActionTab>>[
+                        SyriusSegmentOption<_OwnerActionTab>(
+                          value: _OwnerActionTab.mint,
+                          label: context.l10n.mint,
+                        ),
+                        SyriusSegmentOption<_OwnerActionTab>(
+                          value: _OwnerActionTab.burn,
+                          label: context.l10n.burn,
+                        ),
+                        SyriusSegmentOption<_OwnerActionTab>(
+                          value: _OwnerActionTab.transfer,
+                          label: context.l10n.transferOwnership,
+                        ),
+                        SyriusSegmentOption<_OwnerActionTab>(
+                          value: _OwnerActionTab.flags,
+                          label: context.l10n.flags,
+                        ),
+                      ],
                     ),
-                    SyriusSegmentOption<_OwnerActionTab>(
-                      value: _OwnerActionTab.burn,
-                      label: context.l10n.burn,
-                    ),
-                    SyriusSegmentOption<_OwnerActionTab>(
-                      value: _OwnerActionTab.transfer,
-                      label: context.l10n.transferOwnership,
-                    ),
-                    SyriusSegmentOption<_OwnerActionTab>(
-                      value: _OwnerActionTab.flags,
-                      label: context.l10n.flags,
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (held > BigInt.zero) ...<Widget>[
+                          SyriusPillButton(
+                            label: context.l10n.send,
+                            compact: true,
+                            onPressed: () => _openSendToken(context),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        SyriusGhostButton(
+                          label: context.l10n.explorer.toLowerCase(),
+                          icon: Icons.open_in_new,
+                          onPressed: () =>
+                              unawaited(NavigationUtils.openUrl(explorerUrl)),
+                        ),
+                      ],
                     ),
                   ],
                 )
@@ -1143,17 +1312,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                     SyriusPillButton(
                       label: context.l10n.send,
                       compact: true,
-                      onPressed: () {
-                        final ShellNavigationController? nav =
-                            Provider.of<ShellNavigationController?>(
-                              context,
-                              listen: false,
-                            );
-                        nav?.requestTransfer(
-                          mode: TransferMode.send,
-                          token: widget.token,
-                        );
-                      },
+                      onPressed: () => _openSendToken(context),
                     ),
                     const SizedBox(width: 10),
                     SyriusGhostButton(
@@ -1183,6 +1342,12 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
         ],
       ),
     );
+  }
+
+  void _openSendToken(BuildContext context) {
+    final ShellNavigationController? nav =
+        Provider.of<ShellNavigationController?>(context, listen: false);
+    nav?.requestTransfer(mode: TransferMode.send, token: widget.token);
   }
 
   Widget _buildMetaItem(SyriusThemeTokens tokens, String label, Widget value) {
@@ -1227,49 +1392,11 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
         successNonce: widget.transferSuccessNonce,
         onSubmit: widget.onTransferOwnership,
       ),
-      _OwnerActionTab.flags => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: tokens.surfaceSubtle,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: tokens.border),
-        ),
-        child: Wrap(
-          spacing: 12,
-          runSpacing: 8,
-          children: <Widget>[
-            SyriusStatusBadge(
-              label:
-                  '${context.l10n.mintable}: '
-                  '${widget.token.isMintable
-                      ? context.l10n.yes
-                      : context.l10n.no}',
-              tone: widget.token.isMintable
-                  ? SyriusBadgeTone.success
-                  : SyriusBadgeTone.neutral,
-            ),
-            SyriusStatusBadge(
-              label:
-                  '${context.l10n.burnable}: '
-                  '${widget.token.isBurnable
-                      ? context.l10n.yes
-                      : context.l10n.no}',
-              tone: widget.token.isBurnable
-                  ? SyriusBadgeTone.info
-                  : SyriusBadgeTone.neutral,
-            ),
-            SyriusStatusBadge(
-              label:
-                  '${context.l10n.utility}: '
-                  '${widget.token.isUtility
-                      ? context.l10n.yes
-                      : context.l10n.no}',
-              tone: widget.token.isUtility
-                  ? SyriusBadgeTone.warning
-                  : SyriusBadgeTone.neutral,
-            ),
-          ],
-        ),
+      _OwnerActionTab.flags => _InlineFlagsForm(
+        token: widget.token,
+        isLoading: widget.isUpdatingFlags,
+        successNonce: widget.flagsSuccessNonce,
+        onSubmit: widget.onUpdateFlags,
       ),
     };
   }
@@ -1317,6 +1444,7 @@ class _InlineMintFormState extends State<_InlineMintForm> {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final BigInt remaining = widget.token.maxSupply - widget.token.totalSupply;
+    final bool mintEnabled = widget.token.isMintable && remaining > BigInt.zero;
     final String? amountErr = InputValidators.correctValue(
       _amountController.text,
       remaining,
@@ -1330,113 +1458,140 @@ class _InlineMintFormState extends State<_InlineMintForm> {
     );
     final bool canSubmit =
         !widget.isLoading &&
-        widget.token.isMintable &&
-        remaining > BigInt.zero &&
+        mintEnabled &&
         _amountController.text.isNotEmpty &&
         amountErr == null &&
         addrErr == null;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: tokens.surfaceSubtle,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: tokens.border),
-          ),
-          child: Row(
-            children: <Widget>[
-              SizedBox(
-                width: 170,
-                child: TextField(
-                  controller: _amountController,
-                  enabled: !widget.isLoading,
-                  onChanged: (_) => setState(() {}),
-                  inputFormatters: FormatUtils.getAmountTextInputFormatters(
-                    _amountController.text,
-                  ),
-                  style: tokens.monoStyle(),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    hintText: '0',
-                    suffixText: widget.token.symbol,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                  ),
-                ),
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: tokens.surfaceSubtle,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: tokens.border),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: _addressController,
-                  enabled: !widget.isLoading,
-                  onChanged: (_) => setState(() {}),
-                  inputFormatters: <TextInputFormatter>[
-                    FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
-                  ],
-                  style: tokens.monoStyle(fontSize: 12.5),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    hintText: context.l10n.beneficiaryAddress,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    suffixIcon: Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: TextButton(
-                        onPressed: widget.isLoading
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: 190,
+                    child: TextField(
+                      controller: _amountController,
+                      enabled: !widget.isLoading && mintEnabled,
+                      onChanged: (_) => setState(() {}),
+                      inputFormatters: FormatUtils.getAmountTextInputFormatters(
+                        _amountController.text,
+                      ),
+                      style: tokens.monoStyle(fontSize: 15),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: '0',
+                        errorText: _amountController.text.isEmpty
                             ? null
-                            : () {
-                                setState(() {
-                                  _addressController.text =
-                                      kSelectedAddress ?? '';
-                                });
-                              },
-                        child: Text(
-                          context.l10n.thisAddress,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: tokens.textSecondary,
+                            : amountErr,
+                        suffixIcon: Padding(
+                          padding: const EdgeInsets.only(right: 12),
+                          child: Center(
+                            widthFactor: 1,
+                            child: Text(
+                              widget.token.symbol,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.ztsMagenta,
+                              ),
+                            ),
+                          ),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 11,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _addressController,
+                      enabled: !widget.isLoading && mintEnabled,
+                      onChanged: (_) => setState(() {}),
+                      inputFormatters: <TextInputFormatter>[
+                        FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
+                      ],
+                      style: tokens.monoStyle(fontSize: 12.5),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: context.l10n.beneficiaryAddress,
+                        errorText: _addressController.text.isEmpty
+                            ? null
+                            : addrErr,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 11,
+                        ),
+                        suffixIcon: Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Center(
+                            widthFactor: 1,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: widget.isLoading || !mintEnabled
+                                  ? null
+                                  : () {
+                                      setState(() {
+                                        _addressController.text =
+                                            kSelectedAddress ?? '';
+                                      });
+                                    },
+                              child: SyriusStatusBadge(
+                                label: context.l10n.thisAddress,
+                              ),
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  SyriusGradientButton(
+                    label: context.l10n.mint,
+                    height: 42,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    isLoading: widget.isLoading,
+                    onPressed: canSubmit
+                        ? () {
+                            widget.onSubmit(
+                              _amountController.text.extractDecimals(
+                                widget.token.decimals,
+                              ),
+                              Address.parse(_addressController.text),
+                            );
+                          }
+                        : null,
+                  ),
+                ],
               ),
-              const SizedBox(width: 10),
-              SyriusGradientButton(
-                label: context.l10n.mint,
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                isLoading: widget.isLoading,
-                onPressed: canSubmit
-                    ? () {
-                        widget.onSubmit(
-                          _amountController.text.extractDecimals(
-                            widget.token.decimals,
-                          ),
-                          Address.parse(_addressController.text),
-                        );
-                      }
-                    : null,
-              ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              !widget.token.isMintable
+                  ? context.l10n.mintingDisabledForThisToken
+                  : context.l10n.leftUnderMaxSupply(
+                      remaining.addDecimals(widget.token.decimals),
+                    ),
+              style: TextStyle(fontSize: 12, color: tokens.textMuted),
+            ),
+          ],
         ),
-        const SizedBox(height: 6),
-        Text(
-          context.l10n.leftUnderMaxSupply(
-            remaining.addDecimals(widget.token.decimals),
-          ),
-          style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
-        ),
-      ],
+      ),
     );
   }
 }
@@ -1494,67 +1649,101 @@ class _InlineBurnFormState extends State<_InlineBurnForm> {
     final bool canSubmit =
         !isBurning && _amountController.text.isNotEmpty && err == null;
 
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: tokens.surfaceSubtle,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: tokens.border),
-      ),
-      child: Row(
-        children: <Widget>[
-          SizedBox(
-            width: 240,
-            child: TextField(
-              controller: _amountController,
-              enabled: !isBurning,
-              onChanged: (_) => setState(() {}),
-              inputFormatters: FormatUtils.getAmountTextInputFormatters(
-                _amountController.text,
-              ),
-              style: tokens.monoStyle(),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: context.l10n.amount,
-                errorText: _amountController.text.isEmpty ? null : err,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                suffixIcon: TextButton(
-                  onPressed: isBurning
-                      ? null
-                      : () {
-                          setState(() {
-                            _amountController.text = maxBurn.addDecimals(
-                              widget.token.decimals,
-                            );
-                          });
-                        },
-                  child: Text(
-                    context.l10n.max.toUpperCase(),
-                    style: TextStyle(fontSize: 11, color: tokens.znnGreen),
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: tokens.surfaceSubtle,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: tokens.border),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  controller: _amountController,
+                  enabled: !isBurning,
+                  onChanged: (_) => setState(() {}),
+                  inputFormatters: FormatUtils.getAmountTextInputFormatters(
+                    _amountController.text,
+                  ),
+                  style: tokens.monoStyle(fontSize: 15),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: context.l10n.amount,
+                    errorText: _amountController.text.isEmpty ? null : err,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
+                    suffixIcon: Padding(
+                      padding: const EdgeInsets.only(right: 10),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          InkWell(
+                            borderRadius: BorderRadius.circular(4),
+                            onTap: isBurning || maxBurn <= BigInt.zero
+                                ? null
+                                : () {
+                                    setState(() {
+                                      _amountController.text = maxBurn
+                                          .addDecimals(widget.token.decimals);
+                                    });
+                                  },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 2,
+                              ),
+                              child: Text(
+                                context.l10n.max,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.znnGreen,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            widget.token.symbol,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.ztsMagenta,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
+              const SizedBox(width: 10),
+              SyriusPillButton(
+                label: context.l10n.burn,
+                height: 42,
+                destructive: true,
+                isLoading: isBurning,
+                onPressed: canSubmit
+                    ? () {
+                        widget.onSubmit(
+                          _amountController.text.extractDecimals(
+                            widget.token.decimals,
+                          ),
+                        );
+                      }
+                    : null,
+              ),
+            ],
           ),
-          const SizedBox(width: 10),
-          SyriusPillButton(
-            label: context.l10n.burn,
-            destructive: true,
-            isLoading: isBurning,
-            onPressed: canSubmit
-                ? () {
-                    widget.onSubmit(
-                      _amountController.text.extractDecimals(
-                        widget.token.decimals,
-                      ),
-                    );
-                  }
-                : null,
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1604,49 +1793,269 @@ class _InlineTransferFormState extends State<_InlineTransferForm> {
     final bool canSubmit =
         !widget.isLoading && _ownerController.text.isNotEmpty && err == null;
 
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: tokens.surfaceSubtle,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: tokens.border),
-      ),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: TextField(
-              controller: _ownerController,
-              enabled: !widget.isLoading,
-              onChanged: (_) => setState(() {}),
-              inputFormatters: <TextInputFormatter>[
-                FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
-              ],
-              style: tokens.monoStyle(fontSize: 12.5),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: context.l10n.newOwnerAddress,
-                errorText: _ownerController.text.isEmpty ? null : err,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: tokens.surfaceSubtle,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: tokens.border),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  controller: _ownerController,
+                  enabled: !widget.isLoading,
+                  onChanged: (_) => setState(() {}),
+                  inputFormatters: <TextInputFormatter>[
+                    FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
+                  ],
+                  style: tokens.monoStyle(fontSize: 12.5),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: context.l10n.newOwnerAddress,
+                    errorText: _ownerController.text.isEmpty ? null : err,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
+                  ),
                 ),
               ),
-            ),
+              const SizedBox(width: 10),
+              SyriusGradientButton(
+                label: context.l10n.transfer,
+                height: 42,
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                isLoading: widget.isLoading,
+                onPressed: canSubmit
+                    ? () {
+                        widget.onSubmit(Address.parse(_ownerController.text));
+                      }
+                    : null,
+              ),
+            ],
           ),
-          const SizedBox(width: 10),
-          SyriusGradientButton(
-            label: context.l10n.transfer,
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            isLoading: widget.isLoading,
-            onPressed: canSubmit
-                ? () {
-                    widget.onSubmit(Address.parse(_ownerController.text));
-                  }
-                : null,
-          ),
-        ],
+        ),
       ),
+    );
+  }
+}
+
+class _InlineFlagsForm extends StatefulWidget {
+  const _InlineFlagsForm({
+    required this.token,
+    required this.isLoading,
+    required this.successNonce,
+    required this.onSubmit,
+  });
+
+  final Token token;
+  final bool isLoading;
+  final int successNonce;
+  final void Function({required bool isMintable, required bool isBurnable})
+  onSubmit;
+
+  @override
+  State<_InlineFlagsForm> createState() => _InlineFlagsFormState();
+}
+
+class _InlineFlagsFormState extends State<_InlineFlagsForm> {
+  late bool _isMintable;
+  late bool _isBurnable;
+
+  @override
+  void initState() {
+    super.initState();
+    _isMintable = widget.token.isMintable;
+    _isBurnable = widget.token.isBurnable;
+  }
+
+  @override
+  void didUpdateWidget(covariant _InlineFlagsForm oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.token.isMintable != widget.token.isMintable ||
+        oldWidget.token.isBurnable != widget.token.isBurnable ||
+        oldWidget.successNonce != widget.successNonce) {
+      _isMintable = widget.token.isMintable;
+      _isBurnable = widget.token.isBurnable;
+    }
+  }
+
+  Future<void> _handleUpdatePressed() async {
+    if (widget.token.isMintable && !_isMintable) {
+      final bool? confirmed = await showSyriusConfirmDialog(
+        context: context,
+        title: context.l10n.disableMintingPermanently,
+        description: context.l10n.disableMintingForSymbolPermanent(
+          widget.token.symbol,
+        ),
+        confirmLabel: context.l10n.disableMinting,
+        destructive: true,
+        barrierDismissible: false,
+        leadingIcon: Icons.warning_amber_rounded,
+        confirmKey: const Key('confirm_disable_minting_button'),
+      );
+      if (confirmed != true || !mounted) {
+        return;
+      }
+    }
+    widget.onSubmit(
+      isMintable: _isMintable,
+      isBurnable: _isBurnable,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool canToggleMintable = widget.token.isMintable;
+    final bool effectiveMintable = canToggleMintable && _isMintable;
+    final bool hasChanges =
+        effectiveMintable != widget.token.isMintable ||
+        _isBurnable != widget.token.isBurnable;
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: tokens.surfaceSubtle,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: tokens.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  _buildFlagToggle(
+                    switchKey: const Key('token_flags_mintable_switch'),
+                    tokens: tokens,
+                    label: context.l10n.mintable,
+                    value: effectiveMintable,
+                    enabled: !widget.isLoading && canToggleMintable,
+                    onChanged: (bool next) =>
+                        setState(() => _isMintable = next),
+                  ),
+                  const SizedBox(width: 24),
+                  _buildFlagToggle(
+                    switchKey: const Key('token_flags_burnable_switch'),
+                    tokens: tokens,
+                    label: context.l10n.burnable,
+                    value: _isBurnable,
+                    enabled: !widget.isLoading,
+                    onChanged: (bool next) =>
+                        setState(() => _isBurnable = next),
+                  ),
+                  const SizedBox(width: 20),
+                  SyriusStatusBadge(
+                    label:
+                        '${context.l10n.utility}: '
+                        '${widget.token.isUtility
+                            ? context.l10n.yes.capitalize()
+                            : context.l10n.no.capitalize()}',
+                    tone: widget.token.isUtility
+                        ? SyriusBadgeTone.warning
+                        : SyriusBadgeTone.neutral,
+                  ),
+                  const Spacer(),
+                  SyriusGradientButton(
+                    key: const Key('token_flags_update_button'),
+                    label: context.l10n.update,
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    isLoading: widget.isLoading,
+                    onPressed: hasChanges && !widget.isLoading
+                        ? () => unawaited(_handleUpdatePressed())
+                        : null,
+                  ),
+                ],
+              ),
+              if (!canToggleMintable) ...<Widget>[
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.lock_outline_rounded,
+                      size: 13,
+                      color: tokens.textMuted,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        context.l10n.mintingDisabledCannotBeReEnabled,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: tokens.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ] else if (!effectiveMintable) ...<Widget>[
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 13,
+                      color: tokens.warning,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        context.l10n.disablingMintingCannotBeUndone,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: tokens.warning,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFlagToggle({
+    required SyriusThemeTokens tokens,
+    required String label,
+    required bool value,
+    required bool enabled,
+    required ValueChanged<bool> onChanged,
+    Key? switchKey,
+  }) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Switch.adaptive(
+          key: switchKey,
+          value: value,
+          activeTrackColor: tokens.znnGreen,
+          onChanged: enabled ? onChanged : null,
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            color: enabled ? tokens.textPrimary : tokens.textMuted,
+          ),
+        ),
+      ],
     );
   }
 }

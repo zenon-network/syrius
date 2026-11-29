@@ -10,7 +10,12 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buil
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
-/// Animated startup screen matching mockups Screens 39–40.
+/// Shared [Hero] tag linking [SplashScreen]'s full-window black stage to the
+/// 118px black brand well at the head of [LockTabChild] (Screen 39 settle).
+const String kSplashBrandHeroTag = 'syrius_splash_brand_well';
+
+/// Animated startup screen matching mockups Screens 38–39 (`#launch` and
+/// `#launch-settle`).
 class SplashScreen extends StatelessWidget {
   /// Creates a [SplashScreen].
   const SplashScreen({
@@ -151,62 +156,88 @@ class _ViewState extends State<_View> {
           onTap: _skipIntro,
           child: ColoredBox(
             color: Colors.black,
-            child: SafeArea(
-              child: Stack(
-                children: <Widget>[
-                  const Positioned(
-                    top: 16,
-                    left: 18,
-                    child: Text(
-                      'S Y R I U S',
-                      style: TextStyle(
-                        fontSize: 11,
-                        letterSpacing: 3.5,
-                        color: Colors.white38,
-                        fontWeight: FontWeight.w500,
-                        decoration: TextDecoration.none,
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                Positioned.fill(
+                  child: Hero(
+                    tag: kSplashBrandHeroTag,
+                    child: Material(
+                      color: Colors.black,
+                      child: FutureBuilder<LottieComposition>(
+                        future: _composition,
+                        builder:
+                            (
+                              BuildContext context,
+                              AsyncSnapshot<LottieComposition> snapshot,
+                            ) {
+                              final LottieComposition? composition =
+                                  snapshot.data;
+                              if (composition != null) {
+                                return Lottie(
+                                  composition: composition,
+                                  repeat: false,
+                                  fit: BoxFit.cover,
+                                );
+                              }
+                              return const Center(
+                                child: SizedBox.square(
+                                  dimension: 24,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Color(0xFF4FD166),
+                                  ),
+                                ),
+                              );
+                            },
                       ),
                     ),
                   ),
-                  Center(
-                    child: FutureBuilder<LottieComposition>(
-                      future: _composition,
-                      builder:
-                          (
-                            BuildContext context,
-                            AsyncSnapshot<LottieComposition> snapshot,
-                          ) {
-                            final LottieComposition? composition =
-                                snapshot.data;
-                            if (composition != null) {
-                              return Lottie(
-                                composition: composition,
-                                repeat: false,
-                              );
-                            }
-                            return const CircularProgressIndicator();
-                          },
-                    ),
-                  ),
-                  Positioned(
-                    bottom: 24,
-                    left: 24,
-                    right: 24,
-                    child: Center(
-                      child: Text(
-                        context.l10n.clickOrPressAKeyToSkip,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.white38,
-                          fontWeight: FontWeight.w400,
-                          decoration: TextDecoration.none,
+                ),
+                SafeArea(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      const Positioned(
+                        top: 12,
+                        left: 16,
+                        child: IgnorePointer(
+                          child: Text(
+                            'S Y R I U S',
+                            style: TextStyle(
+                              fontSize: 11,
+                              letterSpacing: 3.2,
+                              color: Color(0xFF555555),
+                              fontWeight: FontWeight.w500,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      Positioned(
+                        bottom: 26,
+                        left: 24,
+                        right: 24,
+                        child: IgnorePointer(
+                          child: Center(
+                            child: Text(
+                              context.l10n.clickOrPressAKeyToSkip,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                letterSpacing: 0.48,
+                                color: Color(0xFF5A5F5A),
+                                fontWeight: FontWeight.w400,
+                                decoration: TextDecoration.none,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),

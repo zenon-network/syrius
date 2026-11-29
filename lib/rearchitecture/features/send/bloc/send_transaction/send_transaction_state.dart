@@ -26,11 +26,14 @@ class SendTransactionState extends Equatable {
     this.status = SendTransactionStatus.initial,
     this.data,
     this.error,
+    this.requestId,
   });
 
   /// Creates a new instance from a JSON map.
   factory SendTransactionState.fromJson(Map<String, dynamic> json) =>
       _$SendTransactionStateFromJson(json);
+
+  static const Object _unset = Object();
 
   /// The current status of the send payment operation.
   final SendTransactionStatus status;
@@ -43,16 +46,25 @@ class SendTransactionState extends Equatable {
   /// An object representing any error occurring during the payment operation.
   final SyriusException? error;
 
+  /// Transient in-memory correlation ID linking this state back to the
+  /// originating send request. Excluded from persisted JSON.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final String? requestId;
+
   /// {@macro state_copy_with}
   SendTransactionState copyWith({
     SendTransactionStatus? status,
     AccountBlockTemplate? data,
     SyriusException? error,
+    Object? requestId = _unset,
   }) {
     return SendTransactionState(
       status: status ?? this.status,
       data: data ?? this.data,
       error: error ?? this.error,
+      requestId: identical(requestId, _unset)
+          ? this.requestId
+          : requestId as String?,
     );
   }
 
@@ -60,5 +72,5 @@ class SendTransactionState extends Equatable {
   Map<String, dynamic> toJson() => _$SendTransactionStateToJson(this);
 
   @override
-  List<Object?> get props => <Object?>[status, data, error];
+  List<Object?> get props => <Object?>[status, data, error, requestId];
 }

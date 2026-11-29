@@ -200,13 +200,14 @@ void main() {
             ),
             'wrong-pass',
           );
+          await tester.pump();
           await tester.tap(find.byKey(const Key('wallet_unlock_button')));
           await tester.pumpAndSettle();
           expect(bloc.state.status, WalletUnlockStatus.failure);
           expect(bloc.state.remainingAttempts, 2);
 
           // Tap active wallet tile to open bottom sheet picker.
-          await tester.tap(find.byKey(const Key('lock_wallet_switcher_tile')));
+          await tester.tap(find.byKey(const Key('lock_wallet_picker_trigger')));
           await tester.pumpAndSettle();
 
           expect(find.text('Select wallet'), findsOneWidget);
@@ -296,17 +297,19 @@ void main() {
             find.byIcon(Icons.keyboard_arrow_down_rounded),
             findsOneWidget,
           );
-          await tester.tap(find.byKey(const Key('lock_wallet_switcher_tile')));
+          await tester.tap(find.byKey(const Key('lock_wallet_picker_trigger')));
           await tester.pumpAndSettle();
 
-          expect(find.byType(Dialog), findsOneWidget);
-          expect(find.text('Select wallet'), findsOneWidget);
+          expect(
+            find.byKey(const Key('lock_wallet_picker_menu')),
+            findsOneWidget,
+          );
           expect(
             find.byKey(const Key('lock_wallet_picker_item_Main')),
             findsOneWidget,
           );
 
-          // Tap "Add a wallet" inside dialog -> navigates to
+          // Tap "Add a wallet" inside inline dropdown -> navigates to
           // AccessWalletScreen.
           await tester.tap(
             find.byKey(const Key('lock_wallet_picker_add_wallet_button')),
@@ -324,7 +327,7 @@ void main() {
 
           // Back button on pushed AccessWalletScreen returns cleanly to Lock.
           final Finder backButton = find.byKey(
-            const Key('access_wallet_back_button'),
+            const Key('welcome_back_button'),
           );
           expect(backButton, findsOneWidget);
           await tester.tap(backButton);
@@ -332,7 +335,7 @@ void main() {
 
           expect(find.byType(AccessWalletScreen), findsNothing);
           expect(
-            find.byKey(const Key('lock_wallet_switcher_tile')),
+            find.byKey(const Key('lock_wallet_picker_trigger')),
             findsOneWidget,
           );
         } finally {

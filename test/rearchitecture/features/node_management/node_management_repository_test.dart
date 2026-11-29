@@ -284,7 +284,7 @@ void main() {
         await tester.pump();
         expect(tester.takeException(), isNull);
 
-        expect(find.text(kEmbeddedNode), findsOneWidget);
+        expect(find.text('Embedded node'), findsOneWidget);
         for (final String node in kDefaultPublicCommunityNodes) {
           expect(find.text(node), findsOneWidget);
         }

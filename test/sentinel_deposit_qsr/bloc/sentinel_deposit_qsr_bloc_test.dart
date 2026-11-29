@@ -134,7 +134,7 @@ void main() {
       ),
       expect: () => <SentinelDepositQsrState>[
         const SentinelDepositQsrLoading(),
-        const SentinelDepositQsrDone(),
+        SentinelDepositQsrDone(expectedDepositedQsr: BigInt.from(150)),
       ],
       verify: (_) {
         verify(() => sentinelApi.getDepositedQsr(emptyAddress)).called(4);
@@ -152,7 +152,7 @@ void main() {
       ),
       expect: () => <SentinelDepositQsrState>[
         const SentinelDepositQsrLoading(),
-        const SentinelDepositQsrDone(),
+        SentinelDepositQsrDone(expectedDepositedQsr: BigInt.one),
       ],
       verify: (_) {
         verify(() => zenonAddressUtils.refreshBalance()).called(1);
@@ -190,9 +190,8 @@ void main() {
           () => sentinelApi.getDepositedQsr(emptyAddress),
         ).thenAnswer((_) => stalledSnapshot.future);
       },
-      build: () => buildBloc(
-        snapshotReadTimeout: const Duration(milliseconds: 10),
-      ),
+      build: () =>
+          buildBloc(snapshotReadTimeout: const Duration(milliseconds: 10)),
       act: (SentinelDepositQsrBloc bloc) => dispatchAndWaitForCompletion(
         bloc,
         SentinelDepositQsrRequested(address: emptyAddress, amount: BigInt.one),

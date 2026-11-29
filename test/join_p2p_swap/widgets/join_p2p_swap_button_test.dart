@@ -50,7 +50,7 @@ void main() {
       ),
     );
 
-    await tester.tap(find.byType(ElevatedButton));
+    await tester.tap(find.byKey(const Key('join_p2p_swap_submit_button')));
 
     verify(
       () => bloc.add(

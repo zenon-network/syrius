@@ -18,6 +18,7 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
     required this.unlockFailedTitle,
     required this.ledgerErrorTitleBuilder,
     this.fromBiometrics = false,
+    this.walletPath,
   });
 
   /// Password entered by the user or retrieved via OS biometric unlock.
@@ -35,12 +36,18 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
   /// Whether [password] originated from a stored mobile biometric credential.
   final bool fromBiometrics;
 
+  /// Explicit wallet path the user intended to unlock; if provided and no
+  /// longer matching the BLoC's active wallet selection, the submission is
+  /// aborted before decrypting or charging failed unlock attempts.
+  final String? walletPath;
+
   @override
   List<Object?> get props => <Object?>[
     password,
     incorrectPasswordTitle,
     unlockFailedTitle,
     fromBiometrics,
+    walletPath,
   ];
 }
 
@@ -49,4 +56,16 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
 final class WalletUnlockWalletChanged extends WalletUnlockEvent {
   /// Creates a [WalletUnlockWalletChanged] event.
   const WalletUnlockWalletChanged();
+}
+
+/// Switches the active wallet file selected on the lock screen (`#lock-pick`).
+final class WalletUnlockWalletSelected extends WalletUnlockEvent {
+  /// Creates a [WalletUnlockWalletSelected] event.
+  const WalletUnlockWalletSelected({required this.walletPath});
+
+  /// Filesystem path of the newly selected wallet file.
+  final String walletPath;
+
+  @override
+  List<Object?> get props => <Object?>[walletPath];
 }

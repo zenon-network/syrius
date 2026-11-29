@@ -1108,7 +1108,7 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 200));
         expect(tester.takeException(), isNull);
-        expect(find.text("You're all set"), findsOneWidget);
+        expect(find.text('Your wallet is ready'), findsOneWidget);
       },
     );
   });

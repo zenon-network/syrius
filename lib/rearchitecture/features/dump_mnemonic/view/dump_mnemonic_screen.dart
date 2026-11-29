@@ -7,8 +7,6 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/dump_mnemonic/dump_mnemonic.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
 /// Prompts for the wallet password (or mobile biometrics when enabled) and
 /// reveals the mnemonic phrase on screen with capture blanking, screenshot
@@ -64,8 +62,7 @@ class _View extends StatefulWidget {
 
 class _ViewState extends State<_View> with WidgetsBindingObserver {
   final TextEditingController _passwordController = TextEditingController();
-  final GlobalKey<LoadingButtonState> _continueButtonKey =
-      GlobalKey<LoadingButtonState>();
+  bool _obscurePassword = true;
 
   late final PlatformCapabilities _caps =
       widget._capabilities ?? platformCapabilities;
@@ -248,237 +245,335 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
   }
 
   @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _disableSeedRevealProtection();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     final bool isCompact = isCompactOnboardingViewport(context);
 
-    return Scaffold(
-      body: BlocConsumer<DumpMnemonicBloc, DumpMnemonicState>(
-        listener: (BuildContext context, DumpMnemonicState state) {
-          if (state is DumpMnemonicLoading) {
-            _continueButtonKey.currentState?.animateForward();
-          } else {
-            _continueButtonKey.currentState?.animateReverse();
-          }
-          switch (state) {
-            case DumpMnemonicUnlocked():
-              _passwordController.clear();
-              _biometricNotice = null;
-              _enableSeedRevealProtection();
-              if (_caps.isMobile) {
-                unawaited(HapticFeedback.mediumImpact());
-              }
-            case DumpMnemonicIncorrectPassword():
-            case DumpMnemonicFailure():
-              _disableSeedRevealProtection();
-              if (_caps.isMobile) {
-                unawaited(HapticFeedback.heavyImpact());
-              }
-            case DumpMnemonicInitial():
-              _disableSeedRevealProtection();
-              if (_screenshotWarningVisible) {
-                setState(() {
-                  _screenshotWarningVisible = false;
-                });
-              }
-            case DumpMnemonicLoading():
-              break;
-          }
-        },
-        builder: (BuildContext context, DumpMnemonicState state) {
-          final bool isLoading = state is DumpMnemonicLoading;
-          final bool canSubmit =
-              !isLoading && _passwordController.text.isNotEmpty;
-          final List<String>? seedWords = state is DumpMnemonicUnlocked
-              ? state.seedWords
-              : null;
-          final String? passwordError = switch (state) {
-            DumpMnemonicIncorrectPassword() => context.l10n.incorrectPassword,
-            DumpMnemonicFailure(:final String errorMessage) => errorMessage,
-            _ => null,
-          };
+    return BlocConsumer<DumpMnemonicBloc, DumpMnemonicState>(
+      listener: (BuildContext context, DumpMnemonicState state) {
+        switch (state) {
+          case DumpMnemonicUnlocked():
+            _passwordController.clear();
+            _biometricNotice = null;
+            _enableSeedRevealProtection();
+            if (_caps.isMobile) {
+              unawaited(HapticFeedback.mediumImpact());
+            }
+          case DumpMnemonicIncorrectPassword():
+          case DumpMnemonicFailure():
+            _disableSeedRevealProtection();
+            if (_caps.isMobile) {
+              unawaited(HapticFeedback.heavyImpact());
+            }
+          case DumpMnemonicInitial():
+            _disableSeedRevealProtection();
+            if (_screenshotWarningVisible) {
+              setState(() {
+                _screenshotWarningVisible = false;
+              });
+            }
+          case DumpMnemonicLoading():
+            break;
+        }
+      },
+      builder: (BuildContext context, DumpMnemonicState state) {
+        final bool isLoading = state is DumpMnemonicLoading;
+        final bool canSubmit =
+            !isLoading && _passwordController.text.isNotEmpty;
+        final List<String>? seedWords = state is DumpMnemonicUnlocked
+            ? state.seedWords
+            : null;
+        final String? passwordError = switch (state) {
+          DumpMnemonicIncorrectPassword() => context.l10n.incorrectPassword,
+          DumpMnemonicFailure(:final String errorMessage) => errorMessage,
+          _ => null,
+        };
 
-          return SafeArea(
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                if (isCompact) {
-                  return SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 24,
-                      horizontal: 20,
-                    ),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: 480,
-                          minHeight: (constraints.maxHeight - 48).clamp(
-                            0.0,
-                            double.infinity,
-                          ),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            if (seedWords == null) ...<Widget>[
-                              Text(
-                                context.l10n.enterWalletPasswordToDumpMnemonic,
-                                textAlign: TextAlign.center,
-                                style: Theme.of(
-                                  context,
-                                ).textTheme.headlineLarge,
+        return PopScope(
+          canPop: !isLoading,
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: SyriusAmbientBackdrop(
+              child: SafeArea(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.all(isCompact ? 16 : 24),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: seedWords == null ? 460 : 640,
+                      ),
+                      child: SyriusCard(
+                        padding: EdgeInsets.all(isCompact ? 20 : 28),
+                        child: seedWords == null
+                            ? _buildLockedContent(
+                                context,
+                                tokens,
+                                isLoading: isLoading,
+                                canSubmit: canSubmit,
+                                passwordError: passwordError,
+                                isCompact: isCompact,
+                              )
+                            : _buildUnlockedContent(
+                                context,
+                                tokens,
+                                seedWords: seedWords,
+                                isCompact: isCompact,
                               ),
-                              const SizedBox(height: 24),
-                              Center(
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 420,
-                                  ),
-                                  child: PasswordInputField(
-                                    controller: _passwordController,
-                                    hintText: context.l10n.currentPassword,
-                                    onSubmitted: (String value) {
-                                      if (canSubmit) {
-                                        _submit(context);
-                                      }
-                                    },
-                                    onChanged: (String value) {
-                                      if (passwordError != null) {
-                                        context.read<DumpMnemonicBloc>().add(
-                                          const DumpMnemonicErrorCleared(),
-                                        );
-                                      }
-                                      setState(() {});
-                                    },
-                                    errorText: passwordError,
-                                  ),
-                                ),
-                              ),
-                              if (_biometricNotice != null) ...<Widget>[
-                                const SizedBox(height: 12),
-                                _buildBiometricNotice(context),
-                              ],
-                            ] else
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: <Widget>[
-                                  if (_screenshotWarningVisible) ...<Widget>[
-                                    _buildScreenshotWarningBanner(context),
-                                    const SizedBox(height: 16),
-                                  ],
-                                  CompactSeedWordsGrid(seedWords: seedWords),
-                                ],
-                              ),
-                            const SizedBox(height: 24),
-                            _buildActionButtons(
-                              context,
-                              seedWords: seedWords,
-                              canSubmit: canSubmit,
-                              isLoading: isLoading,
-                              isCompact: true,
-                            ),
-                          ],
-                        ),
                       ),
                     ),
-                  );
-                }
-
-                return Container(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 24,
-                    horizontal: 20,
                   ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: <Widget>[
-                      Visibility(
-                        visible: seedWords == null,
-                        child: Text(
-                          context.l10n.enterWalletPasswordToDumpMnemonic,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.headlineLarge,
-                        ),
-                      ),
-                      Visibility(
-                        visible: seedWords == null,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 420),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              PasswordInputField(
-                                controller: _passwordController,
-                                hintText: context.l10n.currentPassword,
-                                onSubmitted: (String value) {
-                                  if (canSubmit) {
-                                    _submit(context);
-                                  }
-                                },
-                                onChanged: (String value) {
-                                  if (passwordError != null) {
-                                    context.read<DumpMnemonicBloc>().add(
-                                      const DumpMnemonicErrorCleared(),
-                                    );
-                                  }
-                                  setState(() {});
-                                },
-                                errorText: passwordError,
-                              ),
-                              if (_biometricNotice != null) ...<Widget>[
-                                const SizedBox(height: 12),
-                                _buildBiometricNotice(context),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (seedWords != null)
-                        Expanded(
-                          child: SingleChildScrollView(
-                            child: Column(
-                              children: <Widget>[
-                                if (_screenshotWarningVisible) ...<Widget>[
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 640,
-                                    ),
-                                    child: _buildScreenshotWarningBanner(
-                                      context,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
-                                ],
-                                Container(
-                                  alignment: Alignment.center,
-                                  child: SeedGrid(
-                                    seedWords,
-                                    enableSeedInputFields: false,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      _buildActionButtons(
-                        context,
-                        seedWords: seedWords,
-                        canSubmit: canSubmit,
-                        isLoading: isLoading,
-                        isCompact: false,
-                      ),
-                    ],
-                  ),
-                );
-              },
+                ),
+              ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
-  Widget _buildScreenshotWarningBanner(BuildContext context) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
+  Widget _buildLockedContent(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required bool isLoading,
+    required bool canSubmit,
+    required String? passwordError,
+    required bool isCompact,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Align(
+          alignment: Alignment.centerLeft,
+          child: SyriusGhostButton(
+            label: context.l10n.back,
+            icon: Icons.arrow_back_rounded,
+            onPressed: isLoading ? null : () => Navigator.of(context).pop(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          context.l10n.seedPhrase,
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+            color: tokens.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          context.l10n.enterWalletPasswordToDumpMnemonic,
+          style: TextStyle(
+            fontSize: 13,
+            color: tokens.textSecondary,
+            height: 1.4,
+          ),
+        ),
+        const SizedBox(height: 20),
+        Text(
+          context.l10n.currentPassword.toUpperCase(),
+          style: tokens.microLabelStyle(),
+        ),
+        const SizedBox(height: 6),
+        TextFormField(
+          controller: _passwordController,
+          obscureText: _obscurePassword,
+          enabled: !isLoading,
+          autofocus: true,
+          style: TextStyle(fontSize: 13.5, color: tokens.textPrimary),
+          onFieldSubmitted: (_) {
+            if (canSubmit) {
+              _submit(context);
+            }
+          },
+          onChanged: (_) {
+            if (passwordError != null) {
+              context.read<DumpMnemonicBloc>().add(
+                const DumpMnemonicErrorCleared(),
+              );
+            }
+            setState(() {});
+          },
+          decoration: InputDecoration(
+            hintText: context.l10n.currentPassword,
+            errorText: passwordError,
+            suffixIcon: IconButton(
+              splashRadius: 16,
+              iconSize: 17,
+              color: tokens.textMuted,
+              onPressed: isLoading
+                  ? null
+                  : () => setState(() => _obscurePassword = !_obscurePassword),
+              icon: Icon(
+                _obscurePassword
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+              ),
+            ),
+          ),
+        ),
+        if (_biometricNotice != null) ...<Widget>[
+          const SizedBox(height: 12),
+          Text(
+            _biometricNotice!,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12.5, color: tokens.warning),
+          ),
+        ],
+        if (_biometricEnabled) ...<Widget>[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            key: const Key('dump_mnemonic_biometric_button'),
+            onPressed: isLoading || _biometricInProgress
+                ? null
+                : () => unawaited(
+                    _onBiometricUnlockPressed(context, isLoading),
+                  ),
+            icon: const Icon(Icons.fingerprint_rounded, size: 20),
+            label: Text(context.l10n.unlockWithBiometrics),
+          ),
+        ],
+        const SizedBox(height: 24),
+        if (isCompact)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              SyriusGradientButton(
+                label: context.l10n.continueText,
+                height: 44,
+                expanded: true,
+                isLoading: isLoading,
+                onPressed: canSubmit ? () => _submit(context) : null,
+              ),
+              const SizedBox(height: 10),
+              SyriusPillButton(
+                label: context.l10n.cancel,
+                height: 44,
+                onPressed: isLoading ? null : () => Navigator.of(context).pop(),
+              ),
+            ],
+          )
+        else
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: <Widget>[
+              SyriusPillButton(
+                label: context.l10n.cancel,
+                onPressed: isLoading ? null : () => Navigator.of(context).pop(),
+              ),
+              const SizedBox(width: 10),
+              SyriusGradientButton(
+                label: context.l10n.continueText,
+                height: 38,
+                isLoading: isLoading,
+                onPressed: canSubmit ? () => _submit(context) : null,
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _buildUnlockedContent(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required List<String> seedWords,
+    required bool isCompact,
+  }) {
+    final int columns = seedWords.length <= 12 ? 3 : 4;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Wrap(
+          spacing: 10,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            Text(
+              context.l10n.seedPhrase,
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                color: tokens.textPrimary,
+              ),
+            ),
+            SyriusStatusBadge(label: context.l10n.wordsCount(seedWords.length)),
+          ],
+        ),
+        const SizedBox(height: 14),
+        if (_screenshotWarningVisible) ...<Widget>[
+          _buildScreenshotWarningBanner(context, tokens),
+          const SizedBox(height: 12),
+        ],
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: tokens.warningSurface,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: tokens.warningBorder),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 16,
+                color: tokens.warning,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  context.l10n.shownInClearAnyoneCanAccessFunds,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: tokens.textPrimary,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        if (isCompact)
+          CompactSeedWordsGrid(seedWords: seedWords)
+        else
+          _buildSeedGrid(tokens, seedWords: seedWords, columns: columns),
+        const SizedBox(height: 22),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: <Widget>[
+            SyriusGradientButton(
+              label: context.l10n.lock,
+              icon: Icons.lock_outline_rounded,
+              height: 38,
+              onPressed: () {
+                context.read<DumpMnemonicBloc>().add(
+                  const DumpMnemonicCleared(),
+                );
+                _disableSeedRevealProtection();
+                Navigator.of(context).pop();
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildScreenshotWarningBanner(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
     return Container(
       key: const Key('dump_mnemonic_screenshot_warning'),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -507,93 +602,66 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildBiometricNotice(BuildContext context) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
-    return Text(
-      _biometricNotice!,
-      textAlign: TextAlign.center,
-      style: TextStyle(fontSize: 12.5, color: tokens.warning),
-    );
-  }
-
-  Widget _buildBiometricButton(
-    BuildContext context, {
-    required bool isLoading,
+  Widget _buildSeedGrid(
+    SyriusThemeTokens tokens, {
+    required List<String> seedWords,
+    required int columns,
   }) {
-    return OutlinedButton.icon(
-      key: const Key('dump_mnemonic_biometric_button'),
-      onPressed: isLoading || _biometricInProgress
-          ? null
-          : () => unawaited(_onBiometricUnlockPressed(context, isLoading)),
-      icon: const Icon(Icons.fingerprint_rounded, size: 20),
-      label: Text(context.l10n.unlockWithBiometrics),
-    );
-  }
-
-  Widget _buildActionButtons(
-    BuildContext context, {
-    required List<String>? seedWords,
-    required bool canSubmit,
-    required bool isLoading,
-    required bool isCompact,
-  }) {
-    final Widget backOrLockButton = OnboardingButton(
-      onPressed: () {
-        if (seedWords != null) {
-          context.read<DumpMnemonicBloc>().add(const DumpMnemonicCleared());
-          _disableSeedRevealProtection();
-        }
-        Navigator.of(context).pop();
-      },
-      text: seedWords != null ? context.l10n.lock : context.l10n.goBack,
-    );
-
-    if (isCompact) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          if (seedWords == null) ...<Widget>[
-            Center(
-              child: LoadingButton(
-                key: _continueButtonKey,
-                minimumSize: const Size(220, 44),
-                onPressed: canSubmit ? () => _submit(context) : null,
-                text: context.l10n.continueText,
-              ),
-            ),
-            if (_biometricEnabled) ...<Widget>[
-              const SizedBox(height: 10),
-              _buildBiometricButton(context, isLoading: isLoading),
-            ],
-            const SizedBox(height: 12),
-          ],
-          backOrLockButton,
-        ],
-      );
-    }
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        backOrLockButton,
-        Visibility(
-          visible: seedWords == null,
+    final int rowCount = (seedWords.length + columns - 1) ~/ columns;
+    return Column(
+      children: List<Widget>.generate(rowCount, (int row) {
+        return Padding(
+          padding: EdgeInsets.only(bottom: row < rowCount - 1 ? 8 : 0),
           child: Row(
-            children: <Widget>[
-              kSpacingBetweenActionButtons,
-              LoadingButton.onboarding(
-                onPressed: canSubmit ? () => _submit(context) : null,
-                text: context.l10n.continueText,
-                key: _continueButtonKey,
-              ),
-              if (_biometricEnabled) ...<Widget>[
-                const SizedBox(width: 12),
-                _buildBiometricButton(context, isLoading: isLoading),
-              ],
-            ],
+            children: List<Widget>.generate(columns, (int col) {
+              final int index = row * columns + col;
+              if (index >= seedWords.length) {
+                return const Expanded(child: SizedBox.shrink());
+              }
+              return Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(right: col < columns - 1 ? 8 : 0),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceElevated,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: tokens.border),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        SizedBox(
+                          width: 22,
+                          child: Text(
+                            '${index + 1}.',
+                            style: tokens.monoStyle(
+                              fontSize: 11.5,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            seedWords[index],
+                            overflow: TextOverflow.ellipsis,
+                            style: tokens.monoStyle(
+                              fontWeight: FontWeight.w500,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
           ),
-        ),
-      ],
+        );
+      }),
     );
   }
 
@@ -601,13 +669,5 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     context.read<DumpMnemonicBloc>().add(
       DumpMnemonicSubmitted(password: _passwordController.text),
     );
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _disableSeedRevealProtection();
-    _passwordController.dispose();
-    super.dispose();
   }
 }

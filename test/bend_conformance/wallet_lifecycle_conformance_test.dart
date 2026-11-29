@@ -244,6 +244,7 @@ String _splashDestinationKey(SplashDestination dest) {
 String _unlockStatusKey(WalletUnlockStatus status) {
   return switch (status) {
     WalletUnlockStatus.initial => 'initial',
+    WalletUnlockStatus.switching => 'switching',
     WalletUnlockStatus.success => 'success',
     WalletUnlockStatus.failure => 'failure',
     WalletUnlockStatus.autoEraseTriggered => 'auto_erase',
@@ -318,520 +319,506 @@ void main() {
   });
 
   group('Bend conformance: $_kDomain', () {
-    test(
-      'all Bend oracle vectors match Syrius wallet lifecycle, keystore, '
-      'unlock, lock, splash, and hide-widget implementations',
-      () async {
-        final List<Map<String, dynamic>> vectors = loadBendVectors(_kDomain);
-        final Set<String> seenOps = <String>{};
+    test('all Bend oracle vectors match Syrius wallet lifecycle, keystore, '
+        'unlock, lock, splash, and hide-widget implementations', () async {
+      final List<Map<String, dynamic>> vectors = loadBendVectors(_kDomain);
+      final Set<String> seenOps = <String>{};
 
-        for (final Map<String, dynamic> vector in vectors) {
-          final String caseId = requireCaseId(vector);
-          final String op = requireOp(vector);
-          final Map<String, dynamic> args = requireArgs(vector);
-          final Object? expected = vector['expected'];
-          seenOps.add(op);
+      for (final Map<String, dynamic> vector in vectors) {
+        final String caseId = requireCaseId(vector);
+        final String op = requireOp(vector);
+        final Map<String, dynamic> args = requireArgs(vector);
+        final Object? expected = vector['expected'];
+        seenOps.add(op);
 
-          switch (op) {
-            case 'wallet_file_lifecycle':
-              final List<String> events = _requireStringList(args, 'events');
-              final Map<String, Object> outcome =
-                  await _runWalletFileLifecycleEvents(events);
+        switch (op) {
+          case 'wallet_file_lifecycle':
+            final List<String> events = _requireStringList(args, 'events');
+            final Map<String, Object> outcome =
+                await _runWalletFileLifecycleEvents(events);
+            expectBendMatch(
+              domain: _kDomain,
+              caseId: caseId,
+              actual: outcome,
+              expected: expected,
+            );
+
+          case 'validate_keystore_schema':
+            final bool valid = await _validateKeystoreSchemaViaWalletFileRead(
+              tempDir: tempDir,
+              caseId: caseId,
+              saltBytes: requireInt(args, 'salt_bytes'),
+              cipherBytes: requireInt(args, 'cipher_bytes'),
+              nonceBytes: requireInt(args, 'nonce_bytes'),
+              saltHexOk: requireBool(args, 'salt_hex_ok'),
+              cipherHexOk: requireBool(args, 'cipher_hex_ok'),
+              nonceHexOk: requireBool(args, 'nonce_hex_ok'),
+              hasCipherName: requireBool(args, 'has_cipher_name'),
+              hasKdf: requireBool(args, 'has_kdf'),
+              metaTypesOk: requireBool(args, 'meta_types_ok'),
+            );
+            expectBendMatch(
+              domain: _kDomain,
+              caseId: caseId,
+              actual: valid,
+              expected: expected,
+            );
+
+          case 'dispatch_wallet_type':
+            final String rawType = requireString(args, 'raw_type');
+            final int otherCode = requireInt(args, 'other_code');
+            final Map<String, dynamic> baseTemplate = rawType == 'ledger'
+                ? templateLedgerJson
+                : templateKeyStoreJson;
+            final Map<String, dynamic> copy =
+                jsonDecode(jsonEncode(baseTemplate)) as Map<String, dynamic>;
+            switch (rawType) {
+              case 'none':
+                copy.remove(walletTypeKey);
+              case 'keystore':
+                copy[walletTypeKey] = keyStoreWalletType;
+              case 'ledger':
+                copy[walletTypeKey] = ledgerWalletType;
+              case 'other':
+                copy[walletTypeKey] = 'unsupported_type_$otherCode';
+              default:
+                fail('Unknown raw_type "$rawType"');
+            }
+            final String dispatchPath = path.join(
+              tempDir.path,
+              'dispatch_$caseId.json',
+            );
+            File(dispatchPath).writeAsStringSync(jsonEncode(copy));
+            String resolved;
+            try {
+              final WalletFile opened = await WalletFile.decrypt(
+                dispatchPath,
+                _kTestPassword,
+              );
+              resolved = opened is LedgerWalletFile ? 'ledger' : 'keystore';
+              await opened.close();
+            } on WalletFileReadException catch (err) {
+              expect(
+                err.reason,
+                WalletFileReadFailureReason.unsupportedWalletType,
+              );
+              resolved = 'unsupported';
+            }
+            expectBendMatch(
+              domain: _kDomain,
+              caseId: caseId,
+              actual: resolved,
+              expected: expected,
+            );
+
+          case 'can_backup_wallet':
+            final bool isUnlocked = requireBool(args, 'is_unlocked');
+            final bool isHardware = requireBool(args, 'is_hardware');
+            final WalletFile? priorGlobalWalletFile = kWalletFile;
+            kWalletFile = null;
+            try {
+              final WalletFile? injected = !isUnlocked
+                  ? null
+                  : isHardware
+                  ? LedgerWalletFile.forTesting(
+                      '/tmp/bend-hw',
+                      'hw',
+                      (String _) async => _FakeLedgerWallet(),
+                    )
+                  : _StubSoftwareWalletFile();
+              final SettingsBackupCubit cubit = SettingsBackupCubit(
+                walletFile: injected,
+              );
+              final bool canBackup = cubit.state.canBackup;
+              await cubit.close();
+              if (injected != null) {
+                await injected.close();
+              }
               expectBendMatch(
                 domain: _kDomain,
                 caseId: caseId,
-                actual: outcome,
+                actual: canBackup,
                 expected: expected,
               );
+            } finally {
+              kWalletFile = priorGlobalWalletFile;
+            }
 
-            case 'validate_keystore_schema':
-              final bool valid = await _validateKeystoreSchemaViaWalletFileRead(
-                tempDir: tempDir,
-                caseId: caseId,
-                saltBytes: requireInt(args, 'salt_bytes'),
-                cipherBytes: requireInt(args, 'cipher_bytes'),
-                nonceBytes: requireInt(args, 'nonce_bytes'),
-                saltHexOk: requireBool(args, 'salt_hex_ok'),
-                cipherHexOk: requireBool(args, 'cipher_hex_ok'),
-                nonceHexOk: requireBool(args, 'nonce_hex_ok'),
-                hasCipherName: requireBool(args, 'has_cipher_name'),
-                hasKdf: requireBool(args, 'has_kdf'),
-                metaTypesOk: requireBool(args, 'meta_types_ok'),
+          case 'unlock_step':
+            int failedAttempts = requireInt(args, 'failed');
+            final int limit = requireInt(args, 'limit');
+            bool initCompleted = requireBool(args, 'init_completed');
+            final String attempt = requireString(args, 'attempt');
+            bool neededInit = false;
+            final _MockWalletFile unlockedHandle = _MockWalletFile();
+
+            final WalletUnlockBloc bloc = WalletUnlockBloc(
+              afterUnlockCallback: (String _) async {},
+              afterInitCallback: () {},
+              decryptWallet: (String _, String _) async {
+                return switch (attempt) {
+                  'ok' => unlockedHandle,
+                  'incorrect_password' => throw IncorrectPasswordException(),
+                  'ledger_error' =>
+                    // LedgerError is an external freezed union caught by
+                    // WalletUnlockBloc via `on LedgerError`.
+                    // ignore: only_throw_errors
+                    throw const LedgerError.connectionError(
+                      origMessage: 'Ledger disconnected',
+                    ),
+                  'io_error' => throw const FileSystemException('IO error'),
+                  'empty' => unlockedHandle,
+                  _ => fail('Unknown unlock attempt "$attempt"'),
+                };
+              },
+              initWalletAfterDecryption: (List<int> _) async {
+                neededInit = true;
+                initCompleted = true;
+              },
+              getWalletPath: () => '/tmp/bend-unlock-wallet',
+              setWalletFile: (WalletFile _) {},
+              isWalletInitCompleted: () => initCompleted,
+              getNumFailedAttempts: () => failedAttempts,
+              saveNumFailedAttempts: (int value) async {
+                failedAttempts = value;
+              },
+              getAutoEraseWalletLimit: () => limit,
+              onFetchBalances: () {},
+              sendErrorNotification: (Object _, String _) async {},
+            );
+
+            final WalletUnlockSubmitted submitted = WalletUnlockSubmitted(
+              password: attempt == 'empty' ? '' : _kTestPassword,
+              incorrectPasswordTitle: 'Incorrect password',
+              unlockFailedTitle: 'Unlock failed',
+              ledgerErrorTitleBuilder: (String details) => 'Ledger: $details',
+            );
+
+            if (attempt == 'empty') {
+              bloc.add(submitted);
+              await Future<void>.delayed(Duration.zero);
+            } else {
+              final Future<WalletUnlockState> done = bloc.stream.firstWhere(
+                (WalletUnlockState s) =>
+                    s.status == WalletUnlockStatus.success ||
+                    s.status == WalletUnlockStatus.failure ||
+                    s.status == WalletUnlockStatus.autoEraseTriggered,
               );
-              expectBendMatch(
-                domain: _kDomain,
-                caseId: caseId,
-                actual: valid,
-                expected: expected,
+              bloc.add(submitted);
+              await done;
+            }
+
+            final WalletUnlockState finalState = bloc.state;
+            await bloc.close();
+
+            expectBendMatch(
+              domain: _kDomain,
+              caseId: caseId,
+              actual: <String, Object>{
+                'status': _unlockStatusKey(finalState.status),
+                'failed': failedAttempts,
+                'remaining': finalState.remainingAttempts,
+                'init_completed': initCompleted,
+                'last_needed_init': neededInit,
+              },
+              expected: expected,
+            );
+
+          case 'lock_step':
+            final bool isLocked = requireBool(args, 'is_locked');
+            final bool hasHandle = requireBool(args, 'has_handle');
+            final bool timerActive = requireBool(args, 'timer_active');
+            final int initialSeq = requireInt(args, 'seq');
+            final String input = requireString(args, 'input');
+            final bool hasActiveIncomingSwaps = requireBool(
+              args,
+              'has_active_incoming_swaps',
+            );
+
+            final LockBloc bloc = LockBloc(
+              currentPageProvider: () => isLocked ? Tabs.lock : Tabs.dashboard,
+            );
+            for (int i = 0; i < initialSeq; i += 1) {
+              bloc.add(const LockCountDownRequested());
+            }
+            if (initialSeq > 0) {
+              await bloc.stream.firstWhere(
+                (WalletLockState s) => s.sequence == initialSeq,
               );
+            }
 
-            case 'dispatch_wallet_type':
-              final String rawType = requireString(args, 'raw_type');
-              final int otherCode = requireInt(args, 'other_code');
-              final Map<String, dynamic> baseTemplate = rawType == 'ledger'
-                  ? templateLedgerJson
-                  : templateKeyStoreJson;
-              final Map<String, dynamic> copy =
-                  jsonDecode(jsonEncode(baseTemplate)) as Map<String, dynamic>;
-              switch (rawType) {
-                case 'none':
-                  copy.remove(walletTypeKey);
-                case 'keystore':
-                  copy[walletTypeKey] = keyStoreWalletType;
-                case 'ledger':
-                  copy[walletTypeKey] = ledgerWalletType;
-                case 'other':
-                  copy[walletTypeKey] = 'unsupported_type_$otherCode';
-                default:
-                  fail('Unknown raw_type "$rawType"');
-              }
-              final String dispatchPath = path.join(
-                tempDir.path,
-                'dispatch_$caseId.json',
-              );
-              File(dispatchPath).writeAsStringSync(jsonEncode(copy));
-              String resolved;
-              try {
-                final WalletFile opened = await WalletFile.decrypt(
-                  dispatchPath,
-                  _kTestPassword,
-                );
-                resolved = opened is LedgerWalletFile ? 'ledger' : 'keystore';
-                await opened.close();
-              } on WalletFileReadException catch (err) {
-                expect(
-                  err.reason,
-                  WalletFileReadFailureReason.unsupportedWalletType,
-                );
-                resolved = 'unsupported';
-              }
-              expectBendMatch(
-                domain: _kDomain,
-                caseId: caseId,
-                actual: resolved,
-                expected: expected,
-              );
+            bool nextLocked = isLocked;
+            bool nextHandle = hasHandle;
+            bool nextTimer = timerActive;
 
-            case 'can_backup_wallet':
-              final bool isUnlocked = requireBool(args, 'is_unlocked');
-              final bool isHardware = requireBool(args, 'is_hardware');
-              final WalletFile? priorGlobalWalletFile = kWalletFile;
-              kWalletFile = null;
-              try {
-                final WalletFile? injected = !isUnlocked
-                    ? null
-                    : isHardware
-                    ? LedgerWalletFile.forTesting(
-                        '/tmp/bend-hw',
-                        'hw',
-                        (String _) async => _FakeLedgerWallet(),
-                      )
-                    : _StubSoftwareWalletFile();
-                final SettingsBackupCubit cubit = SettingsBackupCubit(
-                  walletFile: injected,
-                );
-                final bool canBackup = cubit.state.canBackup;
-                await cubit.close();
-                if (injected != null) {
-                  await injected.close();
-                }
-                expectBendMatch(
-                  domain: _kDomain,
-                  caseId: caseId,
-                  actual: canBackup,
-                  expected: expected,
-                );
-              } finally {
-                kWalletFile = priorGlobalWalletFile;
-              }
-
-            case 'unlock_step':
-              int failedAttempts = requireInt(args, 'failed');
-              final int limit = requireInt(args, 'limit');
-              bool initCompleted = requireBool(args, 'init_completed');
-              final String attempt = requireString(args, 'attempt');
-              bool neededInit = false;
-              final _MockWalletFile unlockedHandle = _MockWalletFile();
-
-              final WalletUnlockBloc bloc = WalletUnlockBloc(
-                afterUnlockCallback: (String _) async {},
-                afterInitCallback: () {},
-                decryptWallet: (String _, String _) async {
-                  return switch (attempt) {
-                    'ok' => unlockedHandle,
-                    'incorrect_password' => throw IncorrectPasswordException(),
-                    'ledger_error' =>
-                      // LedgerError is an external freezed union caught by
-                      // WalletUnlockBloc via `on LedgerError`.
-                      // ignore: only_throw_errors
-                      throw const LedgerError.connectionError(
-                        origMessage: 'Ledger disconnected',
-                      ),
-                    'io_error' => throw const FileSystemException('IO error'),
-                    'empty' => unlockedHandle,
-                    _ => fail('Unknown unlock attempt "$attempt"'),
-                  };
-                },
-                initWalletAfterDecryption: (List<int> _) async {
-                  neededInit = true;
-                  initCompleted = true;
-                },
-                getWalletPath: () => '/tmp/bend-unlock-wallet',
-                setWalletFile: (WalletFile _) {},
-                isWalletInitCompleted: () => initCompleted,
-                getNumFailedAttempts: () => failedAttempts,
-                saveNumFailedAttempts: (int value) async {
-                  failedAttempts = value;
-                },
-                getAutoEraseWalletLimit: () => limit,
-                onFetchBalances: () {},
-                sendErrorNotification: (Object _, String _) async {},
-              );
-
-              final WalletUnlockSubmitted submitted = WalletUnlockSubmitted(
-                password: attempt == 'empty' ? '' : _kTestPassword,
-                incorrectPasswordTitle: 'Incorrect password',
-                unlockFailedTitle: 'Unlock failed',
-                ledgerErrorTitleBuilder: (String details) => 'Ledger: $details',
-              );
-
-              if (attempt == 'empty') {
-                bloc.add(submitted);
+            switch (input) {
+              case 'user_activity':
+                bloc.add(const LockTimerResetRequested());
                 await Future<void>.delayed(Duration.zero);
-              } else {
-                final Future<WalletUnlockState> done = bloc.stream.firstWhere(
-                  (WalletUnlockState s) =>
-                      s.status == WalletUnlockStatus.success ||
-                      s.status == WalletUnlockStatus.failure ||
-                      s.status == WalletUnlockStatus.autoEraseTriggered,
-                );
-                bloc.add(submitted);
-                await done;
-              }
-
-              final WalletUnlockState finalState = bloc.state;
-              await bloc.close();
-
-              expectBendMatch(
-                domain: _kDomain,
-                caseId: caseId,
-                actual: <String, Object>{
-                  'status': _unlockStatusKey(finalState.status),
-                  'failed': failedAttempts,
-                  'remaining': finalState.remainingAttempts,
-                  'init_completed': initCompleted,
-                  'last_needed_init': neededInit,
-                },
-                expected: expected,
-              );
-
-            case 'lock_step':
-              final bool isLocked = requireBool(args, 'is_locked');
-              final bool hasHandle = requireBool(args, 'has_handle');
-              final bool timerActive = requireBool(args, 'timer_active');
-              final int initialSeq = requireInt(args, 'seq');
-              final String input = requireString(args, 'input');
-              final bool hasActiveIncomingSwaps = requireBool(
-                args,
-                'has_active_incoming_swaps',
-              );
-
-              final LockBloc bloc = LockBloc(
-                currentPageProvider: () =>
-                    isLocked ? Tabs.lock : Tabs.dashboard,
-              );
-              for (int i = 0; i < initialSeq; i += 1) {
-                bloc.add(const LockCountDownRequested());
-              }
-              if (initialSeq > 0) {
-                await bloc.stream.firstWhere(
-                  (WalletLockState s) => s.sequence == initialSeq,
-                );
-              }
-
-              bool nextLocked = isLocked;
-              bool nextHandle = hasHandle;
-              bool nextTimer = timerActive;
-
-              switch (input) {
-                case 'user_activity':
-                  bloc.add(const LockTimerResetRequested());
-                  await Future<void>.delayed(Duration.zero);
-                  if (bloc.state.sequence > initialSeq) {
-                    nextTimer = true;
-                  }
-                case 'manual_lock':
+                if (bloc.state.sequence > initialSeq) {
+                  nextTimer = true;
+                }
+              case 'manual_lock':
+                final Future<WalletLockState> next = bloc.stream.first;
+                bloc.add(const LockNavigateToLockRequested());
+                await next;
+                nextLocked = true;
+                nextHandle = false;
+                nextTimer = false;
+              case 'timer_fired':
+                if (shouldAutoLockOnTimer(
+                  hasActiveIncomingSwaps: hasActiveIncomingSwaps,
+                  isLocked: isLocked,
+                  timerActive: timerActive,
+                )) {
                   final Future<WalletLockState> next = bloc.stream.first;
                   bloc.add(const LockNavigateToLockRequested());
                   await next;
                   nextLocked = true;
                   nextHandle = false;
                   nextTimer = false;
-                case 'timer_fired':
-                  if (shouldAutoLockOnTimer(
-                    hasActiveIncomingSwaps: hasActiveIncomingSwaps,
-                    isLocked: isLocked,
-                    timerActive: timerActive,
-                  )) {
-                    final Future<WalletLockState> next = bloc.stream.first;
-                    bloc.add(const LockNavigateToLockRequested());
-                    await next;
-                    nextLocked = true;
-                    nextHandle = false;
-                    nextTimer = false;
-                  }
-                case 'unlocked':
-                  final Future<WalletLockState> next = bloc.stream.first;
-                  bloc.add(const LockNavigateToDashboardRequested());
-                  await next;
-                  nextLocked = false;
-                  nextHandle = true;
-                  nextTimer = true;
-                default:
-                  fail('Unknown LockInput "$input"');
-              }
+                }
+              case 'unlocked':
+                final Future<WalletLockState> next = bloc.stream.first;
+                bloc.add(const LockNavigateToDashboardRequested());
+                await next;
+                nextLocked = false;
+                nextHandle = true;
+                nextTimer = true;
+              default:
+                fail('Unknown LockInput "$input"');
+            }
 
-              final int finalSeq = bloc.state.sequence;
-              await bloc.close();
+            final int finalSeq = bloc.state.sequence;
+            await bloc.close();
 
-              expectBendMatch(
-                domain: _kDomain,
-                caseId: caseId,
-                actual: <String, Object>{
-                  'is_locked': nextLocked,
-                  'has_handle': nextHandle,
-                  'timer_active': nextTimer,
-                  'sequence': finalSeq,
-                },
-                expected: expected,
-              );
+            expectBendMatch(
+              domain: _kDomain,
+              caseId: caseId,
+              actual: <String, Object>{
+                'is_locked': nextLocked,
+                'has_handle': nextHandle,
+                'timer_active': nextTimer,
+                'sequence': finalSeq,
+              },
+              expected: expected,
+            );
 
-            case 'splash_destination':
-              final SplashFlow flow = _parseSplashFlow(
-                requireString(args, 'flow'),
-              );
-              final bool hasWalletPath = requireBool(args, 'has_wallet_path');
-              final bool hasNode = requireBool(args, 'has_node');
-              bool exitedApp = false;
-              final SplashBloc bloc = SplashBloc(
-                setWalletInitIncomplete: () {},
-                clearLastNotification: () async {},
-                stopWebSocketClient: () {},
-                clearAutoReceivePool: () {},
-                stopHtlcSwapSync: () async {},
-                closeHtlcSwapStorage: () async {},
-                closeHive: () async {},
-                deleteCacheBox: (String _) async {},
-                deleteWeb3Cache: () async {},
-                deleteHtlcDatabase: () async {},
-                deleteLegacyHtlcBoxes: () async {},
-                deleteKeyStoreBox: () async {},
-                closeAndDeleteWalletFile: () async {},
-                getWalletPath: () => hasWalletPath ? '/tmp/wallet' : null,
-                getSelectedNode: () =>
-                    hasNode ? 'wss://node.example:35998' : null,
-                exitApp: () => exitedApp = true,
-              );
-              final Future<SplashState> settled = bloc.stream.firstWhere(
-                (SplashState s) =>
-                    s is SplashNavigateTo || s is SplashCacheDeleted,
+          case 'splash_destination':
+            final SplashFlow flow = _parseSplashFlow(
+              requireString(args, 'flow'),
+            );
+            final bool hasWalletPath = requireBool(args, 'has_wallet_path');
+            final bool hasNode = requireBool(args, 'has_node');
+            bool exitedApp = false;
+            final SplashBloc bloc = SplashBloc(
+              setWalletInitIncomplete: () {},
+              clearLastNotification: () async {},
+              stopWebSocketClient: () {},
+              clearAutoReceivePool: () {},
+              stopHtlcSwapSync: () async {},
+              closeHtlcSwapStorage: () async {},
+              closeHive: () async {},
+              deleteCacheBox: (String _) async {},
+              deleteWeb3Cache: () async {},
+              deleteHtlcDatabase: () async {},
+              deleteLegacyHtlcBoxes: () async {},
+              deleteKeyStoreBox: () async {},
+              closeAndDeleteWalletFile: () async {},
+              getWalletPath: () => hasWalletPath ? '/tmp/wallet' : null,
+              getSelectedNode: () =>
+                  hasNode ? 'wss://node.example:35998' : null,
+              exitApp: () => exitedApp = true,
+            );
+            final Future<SplashState> settled = bloc.stream.firstWhere(
+              (SplashState s) =>
+                  s is SplashNavigateTo || s is SplashCacheDeleted,
+            );
+            bloc.add(SplashStarted(flow: flow, initApp: () async {}));
+            final SplashState finalSplash = await settled;
+            await bloc.close();
+            final String destKey = switch (finalSplash) {
+              SplashNavigateTo(:final SplashDestination destination) =>
+                _splashDestinationKey(destination),
+              SplashCacheDeleted() => () {
+                expect(exitedApp, isTrue);
+                return 'exit_app';
+              }(),
+              _ => fail('Unexpected SplashState: $finalSplash'),
+            };
+            expectBendMatch(
+              domain: _kDomain,
+              caseId: caseId,
+              actual: destKey,
+              expected: expected,
+            );
+
+          case 'splash_can_retry':
+            final SplashFlow flow = _parseSplashFlow(
+              requireString(args, 'flow'),
+            );
+            final bool failDuringClear = requireBool(args, 'fail_during_clear');
+            final SplashBloc bloc = SplashBloc(
+              setWalletInitIncomplete: () {},
+              clearLastNotification: () async {},
+              stopWebSocketClient: () {},
+              clearAutoReceivePool: () {},
+              stopHtlcSwapSync: () async {},
+              closeHtlcSwapStorage: () async {},
+              closeHive: () async {
+                if (failDuringClear) {
+                  throw StateError('clear failure');
+                }
+              },
+              deleteCacheBox: (String _) async {},
+              deleteWeb3Cache: () async {},
+              deleteHtlcDatabase: () async {},
+              deleteLegacyHtlcBoxes: () async {},
+              deleteKeyStoreBox: () async {},
+              closeAndDeleteWalletFile: () async {},
+              getWalletPath: () => null,
+              getSelectedNode: () => null,
+              exitApp: () {},
+            );
+
+            bool canRetry;
+            if (flow == SplashFlow.deleteCache && !failDuringClear) {
+              final Future<SplashState> done = bloc.stream.firstWhere(
+                (SplashState s) => s is SplashCacheDeleted,
               );
               bloc.add(SplashStarted(flow: flow, initApp: () async {}));
-              final SplashState finalSplash = await settled;
-              await bloc.close();
-              final String destKey = switch (finalSplash) {
-                SplashNavigateTo(:final SplashDestination destination) =>
-                  _splashDestinationKey(destination),
-                SplashCacheDeleted() => () {
-                  expect(exitedApp, isTrue);
-                  return 'exit_app';
-                }(),
-                _ => fail('Unexpected SplashState: $finalSplash'),
-              };
-              expectBendMatch(
-                domain: _kDomain,
-                caseId: caseId,
-                actual: destKey,
-                expected: expected,
+              await done;
+              canRetry = false;
+            } else {
+              final Future<SplashState> failed = bloc.stream.firstWhere(
+                (SplashState s) => s is SplashFailure,
               );
-
-            case 'splash_can_retry':
-              final SplashFlow flow = _parseSplashFlow(
-                requireString(args, 'flow'),
+              bloc.add(
+                SplashStarted(
+                  flow: flow,
+                  initApp: () async {
+                    throw StateError('init failure');
+                  },
+                ),
               );
-              final bool failDuringClear = requireBool(
-                args,
-                'fail_during_clear',
-              );
-              final SplashBloc bloc = SplashBloc(
-                setWalletInitIncomplete: () {},
-                clearLastNotification: () async {},
-                stopWebSocketClient: () {},
-                clearAutoReceivePool: () {},
-                stopHtlcSwapSync: () async {},
-                closeHtlcSwapStorage: () async {},
-                closeHive: () async {
-                  if (failDuringClear) {
-                    throw StateError('clear failure');
-                  }
-                },
-                deleteCacheBox: (String _) async {},
-                deleteWeb3Cache: () async {},
-                deleteHtlcDatabase: () async {},
-                deleteLegacyHtlcBoxes: () async {},
-                deleteKeyStoreBox: () async {},
-                closeAndDeleteWalletFile: () async {},
-                getWalletPath: () => null,
-                getSelectedNode: () => null,
-                exitApp: () {},
-              );
+              final SplashFailure failure = (await failed) as SplashFailure;
+              canRetry = failure.failedWhileClearing;
+            }
+            await bloc.close();
 
-              bool canRetry;
-              if (flow == SplashFlow.deleteCache && !failDuringClear) {
-                final Future<SplashState> done = bloc.stream.firstWhere(
-                  (SplashState s) => s is SplashCacheDeleted,
-                );
-                bloc.add(SplashStarted(flow: flow, initApp: () async {}));
-                await done;
-                canRetry = false;
-              } else {
-                final Future<SplashState> failed = bloc.stream.firstWhere(
-                  (SplashState s) => s is SplashFailure,
-                );
-                bloc.add(
-                  SplashStarted(
-                    flow: flow,
-                    initApp: () async {
-                      throw StateError('init failure');
-                    },
-                  ),
-                );
-                final SplashFailure failure = (await failed) as SplashFailure;
-                canRetry = failure.failedWhileClearing;
-              }
-              await bloc.close();
+            expectBendMatch(
+              domain: _kDomain,
+              caseId: caseId,
+              actual: canRetry,
+              expected: expected,
+            );
 
-              expectBendMatch(
-                domain: _kDomain,
-                caseId: caseId,
-                actual: canRetry,
-                expected: expected,
-              );
+          case 'hide_widget_step':
+            final bool currentlyHidden = requireBool(args, 'currently_hidden');
+            final bool targetHidden = requireBool(args, 'target_hidden');
+            final bool passwordValid = requireBool(args, 'password_valid');
 
-            case 'hide_widget_step':
-              final bool currentlyHidden = requireBool(
-                args,
-                'currently_hidden',
-              );
-              final bool targetHidden = requireBool(args, 'target_hidden');
-              final bool passwordValid = requireBool(args, 'password_valid');
+            int decryptCalls = 0;
+            bool failDecrypt = false;
+            final _MockWalletFile tempWallet = _MockWalletFile();
+            when(tempWallet.close).thenAnswer((_) async {});
 
-              int decryptCalls = 0;
-              bool failDecrypt = false;
-              final _MockWalletFile tempWallet = _MockWalletFile();
-              when(tempWallet.close).thenAnswer((_) async {});
+            final HideWidgetCubit cubit = HideWidgetCubit(
+              walletPathProvider: () => '/tmp/bend-hide-wallet',
+              decryptWalletFile: (String _, String _) async {
+                decryptCalls += 1;
+                if (failDecrypt) {
+                  throw IncorrectPasswordException();
+                }
+                return tempWallet;
+              },
+              markWidgetAsHidden: (String _, {required bool isHidden}) async {},
+            );
 
-              final HideWidgetCubit cubit = HideWidgetCubit(
-                walletPathProvider: () => '/tmp/bend-hide-wallet',
-                decryptWalletFile: (String _, String _) async {
-                  decryptCalls += 1;
-                  if (failDecrypt) {
-                    throw IncorrectPasswordException();
-                  }
-                  return tempWallet;
-                },
-                markWidgetAsHidden:
-                    (String _, {required bool isHidden}) async {},
-              );
+            await cubit.saveValue(
+              isHidden: currentlyHidden,
+              widgetTitle: 'Balance',
+              password: _kTestPassword,
+            );
+            decryptCalls = 0;
+            failDecrypt = !passwordValid;
 
-              await cubit.saveValue(
-                isHidden: currentlyHidden,
-                widgetTitle: 'Balance',
-                password: _kTestPassword,
-              );
-              decryptCalls = 0;
-              failDecrypt = !passwordValid;
+            await cubit.saveValue(
+              isHidden: targetHidden,
+              widgetTitle: 'Balance',
+              password: passwordValid ? _kTestPassword : 'wrong',
+            );
+            final bool actualHidden = cubit.state.isHidden ?? currentlyHidden;
+            await cubit.close();
 
-              await cubit.saveValue(
-                isHidden: targetHidden,
-                widgetTitle: 'Balance',
-                password: passwordValid ? _kTestPassword : 'wrong',
-              );
-              final bool actualHidden = cubit.state.isHidden ?? currentlyHidden;
-              await cubit.close();
+            if (targetHidden) {
+              expect(decryptCalls, 0);
+            }
+            expectBendMatch(
+              domain: _kDomain,
+              caseId: caseId,
+              actual: actualHidden,
+              expected: expected,
+            );
 
-              if (targetHidden) {
-                expect(decryptCalls, 0);
-              }
-              expectBendMatch(
-                domain: _kDomain,
-                caseId: caseId,
-                actual: actualHidden,
-                expected: expected,
-              );
-
-            default:
-              fail('Unhandled Bend conformance op "$_kDomain/$op"');
-          }
+          default:
+            fail('Unhandled Bend conformance op "$_kDomain/$op"');
         }
+      }
 
-        expect(
-          seenOps,
-          equals(const <String>{
-            'can_backup_wallet',
-            'dispatch_wallet_type',
-            'hide_widget_step',
-            'lock_step',
-            'splash_can_retry',
-            'splash_destination',
-            'unlock_step',
-            'validate_keystore_schema',
-            'wallet_file_lifecycle',
-          }),
-        );
-      },
-    );
+      expect(
+        seenOps,
+        equals(const <String>{
+          'can_backup_wallet',
+          'dispatch_wallet_type',
+          'hide_widget_step',
+          'lock_step',
+          'splash_can_retry',
+          'splash_destination',
+          'unlock_step',
+          'validate_keystore_schema',
+          'wallet_file_lifecycle',
+        }),
+      );
+    });
 
-    test(
-      'WalletFile.access enforces strict mutual exclusion and permanent '
-      'closure under concurrency',
-      () async {
-        final _FakeLedgerWallet ledger = _FakeLedgerWallet();
-        final LedgerWalletFile file = LedgerWalletFile.forTesting(
-          '/tmp/bend-mutex-wallet',
-          'mutex-ledger',
-          (String _) async => ledger,
-        );
+    test('WalletFile.access enforces strict mutual exclusion and permanent '
+        'closure under concurrency', () async {
+      final _FakeLedgerWallet ledger = _FakeLedgerWallet();
+      final LedgerWalletFile file = LedgerWalletFile.forTesting(
+        '/tmp/bend-mutex-wallet',
+        'mutex-ledger',
+        (String _) async => ledger,
+      );
 
-        final Completer<void> firstEntered = Completer<void>();
-        final Completer<void> firstGate = Completer<void>();
-        bool secondEntered = false;
+      final Completer<void> firstEntered = Completer<void>();
+      final Completer<void> firstGate = Completer<void>();
+      bool secondEntered = false;
 
-        final Future<void> first = file.access<void>((Wallet _) async {
-          firstEntered.complete();
-          await firstGate.future;
-        });
-        await firstEntered.future;
+      final Future<void> first = file.access<void>((Wallet _) async {
+        firstEntered.complete();
+        await firstGate.future;
+      });
+      await firstEntered.future;
 
-        final Future<void> second = file.access<void>((Wallet _) async {
-          secondEntered = true;
-        });
-        await Future<void>.delayed(Duration.zero);
+      final Future<void> second = file.access<void>((Wallet _) async {
+        secondEntered = true;
+      });
+      await Future<void>.delayed(Duration.zero);
 
-        expect(secondEntered, isFalse);
+      expect(secondEntered, isFalse);
 
-        final Future<void> closing = file.close();
-        await Future<void>.delayed(Duration.zero);
-        expect(_observeWalletFileState(file), equals('closing'));
+      final Future<void> closing = file.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(_observeWalletFileState(file), equals('closing'));
 
-        firstGate.complete();
-        await first;
-        await expectLater(second, throwsA(isA<WalletException>()));
-        await closing;
+      firstGate.complete();
+      await first;
+      await expectLater(second, throwsA(isA<WalletException>()));
+      await closing;
 
-        expect(_observeWalletFileState(file), equals('closed'));
-        expect(secondEntered, isFalse);
-      },
-    );
+      expect(_observeWalletFileState(file), equals('closed'));
+      expect(secondEntered, isFalse);
+    });
   }, skip: bendConformanceSkipReason);
 }

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+
+export 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_controls.dart'
+    show CompactStepProgressBar;
 
 /// Breakpoint below which onboarding, lock, export, and mnemonic views switch
 /// to phone-friendly compact spacing, vertical scrolling, and stacked controls.
@@ -12,48 +14,6 @@ const double kCompactOnboardingBreakpoint = 700;
 bool isCompactOnboardingViewport(BuildContext context) {
   return MediaQuery.sizeOf(context).width < kCompactOnboardingBreakpoint ||
       platformCapabilities.isMobile;
-}
-
-/// Responsive segmented horizontal progress bar for compact viewports that
-/// matches `ProgressBar`'s visual style without overflowing narrow widths.
-class CompactStepProgressBar extends StatelessWidget {
-  /// Creates a [CompactStepProgressBar].
-  const CompactStepProgressBar({
-    required this.currentLevel,
-    this.numLevels = 5,
-    super.key,
-  });
-
-  /// Number of completed segments to highlight.
-  final int currentLevel;
-
-  /// Total number of segments rendered.
-  final int numLevels;
-
-  @override
-  Widget build(BuildContext context) {
-    final List<Widget> children = <Widget>[];
-    for (int i = 0; i < numLevels; i++) {
-      if (i > 0) {
-        children.add(const SizedBox(width: 8));
-      }
-      final bool isActive = currentLevel >= i + 1;
-      children.add(
-        Expanded(
-          child: Container(
-            height: 5,
-            decoration: BoxDecoration(
-              color: isActive
-                  ? AppColors.znnColor
-                  : AppColors.accessWalletContainersGray,
-              borderRadius: BorderRadius.circular(999),
-            ),
-          ),
-        ),
-      );
-    }
-    return Row(children: children);
-  }
 }
 
 /// Responsive 2-column numbered recovery phrase grid for phone viewports where

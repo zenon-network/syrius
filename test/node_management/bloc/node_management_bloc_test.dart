@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive_ce.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
@@ -10,6 +12,8 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_managem
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/input_validators.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class MockNodeManagementRepository extends Mock
@@ -1342,5 +1346,120 @@ void main() {
         expect(worker.state.pendingCount, 0);
       },
     );
+  });
+
+  group('Default nodes and localhost migration', () {
+    late List<String> savedDefaultNodes;
+    late List<String> savedCommunityNodes;
+    late List<String> savedDbNodes;
+    late String? savedCurrentNode;
+
+    setUp(() {
+      savedDefaultNodes = List<String>.of(kDefaultNodes);
+      savedCommunityNodes = List<String>.of(kDefaultCommunityNodes);
+      savedDbNodes = List<String>.of(kDbNodes);
+      savedCurrentNode = kCurrentNode;
+    });
+
+    tearDown(() {
+      kDefaultNodes = savedDefaultNodes;
+      kDefaultCommunityNodes = savedCommunityNodes;
+      kDbNodes = savedDbNodes;
+      kCurrentNode = savedCurrentNode;
+    });
+
+    test('kDefaultNodes contains only kEmbeddedNode by default and allows '
+        'adding external ws://127.0.0.1:35998 as a custom node', () async {
+      kDefaultCommunityNodes = <String>[];
+      kDbNodes = <String>[];
+
+      final DefaultNodeManagementRepository repository =
+          DefaultNodeManagementRepository();
+      expect(kDefaultNodes, <String>[kEmbeddedNode]);
+      expect(repository.getAvailableNodes(), <String>[
+        kEmbeddedNode,
+        ...kDefaultPublicCommunityNodes,
+      ]);
+      expect(repository.isDefaultNode(kEmbeddedNode), isTrue);
+      expect(repository.isDefaultNode(kLocalhostDefaultNodeUrl), isFalse);
+      expect(InputValidators.node(kLocalhostDefaultNodeUrl), isNull);
+
+      // Adding kLocalhostDefaultNodeUrl via NodeManagementBloc succeeds
+      // rather than colliding with kEmbeddedNode.
+      final MockNodeManagementRepository mockRepo =
+          MockNodeManagementRepository();
+      final List<String> available = <String>[kEmbeddedNode];
+      when(mockRepo.shuffleCommunityNodes).thenReturn(null);
+      when(
+        mockRepo.getAvailableNodes,
+      ).thenAnswer((_) => List<String>.of(available));
+      when(
+        () => mockRepo.getCurrentNode(fallback: any(named: 'fallback')),
+      ).thenReturn(kEmbeddedNode);
+      when(mockRepo.getClientChainId).thenReturn(1);
+      when(mockRepo.getAutoReceive).thenReturn(true);
+      when(() => mockRepo.addCustomNode(any())).thenAnswer((
+        Invocation inv,
+      ) async {
+        available.add(inv.positionalArguments.first as String);
+      });
+      when(() => mockRepo.addNotification(any())).thenAnswer((_) async {});
+      when(() => mockRepo.reportError(any(), any())).thenAnswer((_) async {});
+
+      final NodeManagementBloc bloc = NodeManagementBloc(
+        repository: mockRepo,
+        checkChainIdMismatch: true,
+        resetHtlcBlockHeightOnChange: false,
+        shuffleCommunityNodes: false,
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(
+        const NodeManagementAddNodeRequested(
+          node: kLocalhostDefaultNodeUrl,
+          duplicateTitle: 'dup',
+          duplicateDetails: 'dup',
+          successTitle: 'added',
+          successDetails: 'added',
+          errorTitle: 'err',
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(bloc.state.nodes, <String>[
+        kEmbeddedNode,
+        kLocalhostDefaultNodeUrl,
+      ]);
+      expect(bloc.state.nodeAddedNonce, 1);
+      verifyNever(() => mockRepo.reportError(any(), any()));
+    });
+
+    test('NodeUtils.loadDbNodes preserves legacy selected localhost node '
+        'without polluting kDefaultNodes with community nodes', () async {
+      final Directory tempDir = await Directory.systemTemp.createTemp(
+        'syrius_node_default_migration_',
+      );
+      Hive.init(tempDir.path);
+      addTearDown(() async {
+        if (Hive.isBoxOpen(kNodesBox)) {
+          await Hive.box<String>(kNodesBox).close();
+        }
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      kDefaultNodes = <String>[kEmbeddedNode];
+      kDefaultCommunityNodes = <String>['wss://my.hc1node.com:35998'];
+      kCurrentNode = 'wss://my.hc1node.com:35998';
+      await NodeUtils.loadDbNodes();
+      expect(kDefaultNodes, <String>[kEmbeddedNode]);
+
+      // Legacy user who previously selected ws://127.0.0.1:35998 directly
+      // keeps it available without crashing or disappearing.
+      kCurrentNode = kLocalhostDefaultNodeUrl;
+      await NodeUtils.loadDbNodes();
+      expect(kDefaultNodes, <String>[kEmbeddedNode, kLocalhostDefaultNodeUrl]);
+    });
   });
 }

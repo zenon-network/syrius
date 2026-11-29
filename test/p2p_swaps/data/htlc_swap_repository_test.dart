@@ -283,41 +283,29 @@ void main() {
       final HtlcSwap swapA = _buildSwap(id: 'swap-a', selfAddress: walletA);
       final HtlcSwap swapB = _buildSwap(id: 'swap-b', selfAddress: walletB);
 
-      await multiStorage.open(
-        encryptionKey,
-        walletBaseAddress: walletA,
-        walletAddresses: const <String>[walletA],
-      );
+      await multiStorage.open(encryptionKey, walletId: walletA);
       await multiRepo.storeSwap(swapA);
       expect(await multiRepo.getAllSwaps(), <HtlcSwap>[swapA]);
 
       // Switch directly to Wallet B using a different encryption key.
-      await multiStorage.open(
-        newEncryptionKey,
-        walletBaseAddress: walletB,
-        walletAddresses: const <String>[walletB],
-      );
+      await multiStorage.open(newEncryptionKey, walletId: walletB);
       expect(await multiRepo.getAllSwaps(), isEmpty);
       await multiRepo.storeSwap(swapB);
       expect(await multiRepo.getAllSwaps(), <HtlcSwap>[swapB]);
 
       // Switch back to Wallet A — Wallet A's swaps remain intact & isolated.
-      await multiStorage.open(
-        encryptionKey,
-        walletBaseAddress: walletA,
-        walletAddresses: const <String>[walletA],
-      );
+      await multiStorage.open(encryptionKey, walletId: walletA);
       expect(await multiRepo.getAllSwaps(), <HtlcSwap>[swapA]);
 
       expect(
-        HtlcSwapLocalStorageApi.storageFileForWallet(
+        HtlcSwapLocalStorageApi.databaseFileForWallet(
           walletA,
           cacheDirectory: multiWalletCacheDir,
         ).existsSync(),
         isTrue,
       );
       expect(
-        HtlcSwapLocalStorageApi.storageFileForWallet(
+        HtlcSwapLocalStorageApi.databaseFileForWallet(
           walletB,
           cacheDirectory: multiWalletCacheDir,
         ).existsSync(),
@@ -326,8 +314,8 @@ void main() {
     });
 
     test(
-      'migrates legacy single-file htlc_swaps.sqlite only to its owning '
-      'wallet and never blocks another wallet with a different key',
+      'migrates legacy single-file htlc_swaps.sqlite only when allowed and '
+      'never blocks another wallet with a different key',
       () async {
         // Seed a legacy single-wallet database owned by Wallet A.
         final File legacyFile = File(
@@ -351,35 +339,28 @@ void main() {
 
         // Opening Wallet B (different key) must succeed and leave legacy DB
         // intact.
-        await multiStorage.open(
-          newEncryptionKey,
-          walletBaseAddress: walletB,
-          walletAddresses: const <String>[walletB],
-        );
+        await multiStorage.open(newEncryptionKey, walletId: walletB);
         expect(await multiRepo.getAllSwaps(), isEmpty);
         expect(legacyFile.existsSync(), isTrue);
 
-        // Even if Wallet B opened with the SAME key, its addresses don't match
-        // Wallet A's legacy swaps, so it must not steal Wallet A's legacy DB.
+        // Even if Wallet B opened with the SAME key, allowLegacyMigration:
+        // false (enforced by InitUtils.shouldAllowLegacyHtlcMigration) prevents
+        // Wallet B from stealing Wallet A's legacy DB.
         await multiStorage.close();
-        await HtlcSwapLocalStorageApi.storageFileForWallet(
+        await HtlcSwapLocalStorageApi.databaseFileForWallet(
           walletB,
           cacheDirectory: multiWalletCacheDir,
         ).delete();
         await multiStorage.open(
           encryptionKey,
-          walletBaseAddress: walletB,
-          walletAddresses: const <String>[walletB],
+          walletId: walletB,
+          allowLegacyMigration: false,
         );
         expect(await multiRepo.getAllSwaps(), isEmpty);
         expect(legacyFile.existsSync(), isTrue);
 
         // Opening Wallet A migrates legacy DB seamlessly and preserves swapA!
-        await multiStorage.open(
-          encryptionKey,
-          walletBaseAddress: walletA,
-          walletAddresses: const <String>[walletA],
-        );
+        await multiStorage.open(encryptionKey, walletId: walletA);
         expect(await multiRepo.getAllSwaps(), <HtlcSwap>[swapA]);
         expect(legacyFile.existsSync(), isFalse);
       },
@@ -389,7 +370,7 @@ void main() {
       'close(clearActiveFile: true) prevents unqualified deleteDatabase from '
       'deleting the previous wallet DB, while default close() preserves reset',
       () async {
-        final File walletAFile = HtlcSwapLocalStorageApi.storageFileForWallet(
+        final File walletAFile = HtlcSwapLocalStorageApi.databaseFileForWallet(
           walletA,
           cacheDirectory: multiWalletCacheDir,
         );
@@ -398,11 +379,7 @@ void main() {
           selfAddress: walletA,
         );
 
-        await multiStorage.open(
-          encryptionKey,
-          walletBaseAddress: walletA,
-          walletAddresses: const <String>[walletA],
-        );
+        await multiStorage.open(encryptionKey, walletId: walletA);
         await multiRepo.storeSwap(swapA);
         expect(walletAFile.existsSync(), isTrue);
 
@@ -414,15 +391,11 @@ void main() {
         expect(walletAFile.existsSync(), isTrue);
 
         // Re-opening Wallet A still has its swap data intact.
-        await multiStorage.open(
-          encryptionKey,
-          walletBaseAddress: walletA,
-          walletAddresses: const <String>[walletA],
-        );
+        await multiStorage.open(encryptionKey, walletId: walletA);
         expect(await multiRepo.getAllSwaps(), <HtlcSwap>[swapA]);
 
         // Default close() (used by SplashBloc reset of currently unlocked
-        // wallet) keeps _activeStorageFile so deleteDatabase() deletes it.
+        // wallet) keeps _storageFile so deleteDatabase() deletes it.
         await multiStorage.close();
         await multiStorage.deleteDatabase();
 
@@ -481,26 +454,18 @@ void main() {
         final List<int> newKeyA = Crypto.digest(utf8.encode('new-pass-A2!'));
 
         // Wallet A and Wallet B both unlock and create isolated swap DBs.
-        await multiStorage.open(
-          oldKeyA,
-          walletBaseAddress: addrA,
-          walletAddresses: <String>[addrA],
-        );
+        await multiStorage.open(oldKeyA, walletId: addrA);
         await multiRepo.storeSwap(_buildSwap(id: 'swap-a', selfAddress: addrA));
-        await multiStorage.open(
-          newEncryptionKey,
-          walletBaseAddress: walletB,
-          walletAddresses: const <String>[walletB],
-        );
+        await multiStorage.open(newEncryptionKey, walletId: walletB);
         final HtlcSwap swapB = _buildSwap(id: 'swap-b', selfAddress: walletB);
         await multiRepo.storeSwap(swapB);
         await multiStorage.close(clearActiveFile: true);
 
-        final File dbFileA = HtlcSwapLocalStorageApi.storageFileForWallet(
+        final File dbFileA = HtlcSwapLocalStorageApi.databaseFileForWallet(
           addrA,
           cacheDirectory: multiWalletCacheDir,
         );
-        final File dbFileB = HtlcSwapLocalStorageApi.storageFileForWallet(
+        final File dbFileB = HtlcSwapLocalStorageApi.databaseFileForWallet(
           walletB,
           cacheDirectory: multiWalletCacheDir,
         );
@@ -508,7 +473,7 @@ void main() {
         expect(dbFileB.existsSync(), isTrue);
 
         // Simulate cold restart on lock screen: brand-new storage API instance
-        // with _activeStorageFile == null, kWalletFile == null,
+        // with default legacy _storageFile, kWalletFile == null,
         // kWalletInitCompleted == false, kWalletPath pointing to Wallet A.
         final HtlcSwapLocalStorageApi coldStorage = HtlcSwapLocalStorageApi(
           cacheDirectory: multiWalletCacheDir,
@@ -534,6 +499,7 @@ void main() {
           deleteKeyStoreBox: () async {},
           clearBiometricCredential: () async {},
           clearWalletBackupStatus: () async {},
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
           getSelectedNode: () => null,
         );
         addTearDown(splashBloc.close);
@@ -553,11 +519,7 @@ void main() {
         expect(dbFileB.existsSync(), isTrue);
 
         // Re-importing Wallet A with a brand-new password opens cleanly.
-        await coldStorage.open(
-          newKeyA,
-          walletBaseAddress: addrA,
-          walletAddresses: <String>[addrA],
-        );
+        await coldStorage.open(newKeyA, walletId: addrA);
         final HtlcSwapRepository reopenedRepo = HtlcSwapRepository(
           chainIdProvider: () => kNodeChainId,
           dataProvider: coldStorage,
@@ -565,19 +527,15 @@ void main() {
         expect(await reopenedRepo.getAllSwaps(), isEmpty);
 
         // Wallet B's swap history was never touched.
-        await coldStorage.open(
-          newEncryptionKey,
-          walletBaseAddress: walletB,
-          walletAddresses: const <String>[walletB],
-        );
+        await coldStorage.open(newEncryptionKey, walletId: walletB);
         expect(await reopenedRepo.getAllSwaps(), <HtlcSwap>[swapB]);
       },
     );
 
     test(
-      'createKeyStoreWalletFile clears stale unreadable per-wallet swap DB on '
-      're-import with a different password while preserving readable DBs on '
-      'same-password re-import',
+      're-importing with a different password quarantines (never deletes) the '
+      'previous encrypted swap DB and restores it when unlocked with the '
+      'original password',
       () async {
         final Directory walletDir = await Directory.systemTemp.createTemp(
           'syrius_reimport_htlc_',
@@ -633,11 +591,7 @@ void main() {
           id: 'existing-swap',
           selfAddress: addr,
         );
-        await storage.open(
-          oldKey,
-          walletBaseAddress: addr,
-          walletAddresses: <String>[addr],
-        );
+        await storage.open(oldKey, walletId: addr);
         await repo.storeSwap(existingSwap);
         await storage.close(clearActiveFile: true);
 
@@ -663,16 +617,14 @@ void main() {
           clearBiometricCredential: () async {},
           clearWalletBackupStatus: (_) async {},
         );
-        await storage.open(
-          oldKey,
-          walletBaseAddress: addr,
-          walletAddresses: <String>[addr],
-        );
+        await storage.open(oldKey, walletId: addr);
         expect(await repo.getAllSwaps(), <HtlcSwap>[existingSwap]);
         await storage.close(clearActiveFile: true);
 
-        // Different-password re-import (without prior reset) clears the stale
-        // unreadable per-wallet DB so open(newKey) succeeds cleanly.
+        // Different-password re-import (without prior reset) must NOT delete
+        // the existing encrypted DB during wallet creation; opening with
+        // newKey quarantines it and starts fresh, while unlocking again with
+        // oldKey restores the quarantined DB with existingSwap intact.
         final String newPassPath = path.join(walletDir.path, 'new_pass');
         await WalletFile.write(
           newPassPath,
@@ -696,12 +648,26 @@ void main() {
           clearBiometricCredential: () async {},
           clearWalletBackupStatus: (_) async {},
         );
+        final File dbFile = HtlcSwapLocalStorageApi.databaseFileForWallet(
+          addr,
+          cacheDirectory: multiWalletCacheDir,
+        );
+        expect(dbFile.existsSync(), isTrue);
+
+        String? quarantinedPath;
         await storage.open(
           newKey,
-          walletBaseAddress: addr,
-          walletAddresses: <String>[addr],
+          walletId: addr,
+          onDatabaseQuarantined: (String p) => quarantinedPath = p,
         );
+        expect(quarantinedPath, isNotNull);
+        expect(File(quarantinedPath!).existsSync(), isTrue);
         expect(await repo.getAllSwaps(), isEmpty);
+        await storage.close(clearActiveFile: true);
+
+        // Switching back to the original password restores the quarantined DB!
+        await storage.open(oldKey, walletId: addr);
+        expect(await repo.getAllSwaps(), <HtlcSwap>[existingSwap]);
       },
     );
   });

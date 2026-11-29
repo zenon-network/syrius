@@ -26,6 +26,8 @@ class _InitialHtlcValidationFormState extends State<InitialHtlcValidationForm> {
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: _depositIdController,
       builder: (_, TextEditingValue value, _) {
@@ -37,11 +39,24 @@ class _InitialHtlcValidationFormState extends State<InitialHtlcValidationForm> {
             value.text.isNotEmpty && depositIdError == null;
 
         return Column(
-          spacing: kVerticalGap16.height!,
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
+            Text(
+              context.l10n.depositId.toUpperCase(),
+              style: tokens.microLabelStyle(),
+            ),
+            const SizedBox(height: 6),
             TextField(
               key: const Key('join_p2p_swap_deposit_id_field'),
+              controller: _depositIdController,
+              style: tokens.monoStyle(
+                fontSize: 12.5,
+                color: tokens.textPrimary,
+              ),
               decoration: InputDecoration(
+                filled: true,
+                fillColor: tokens.surfaceElevated,
                 errorText: value.text.isNotEmpty ? depositIdError : null,
                 hintText: context.l10n.depositIdProvidedByCounterparty,
                 suffixIcon: FieldSuffixButtons(
@@ -53,12 +68,44 @@ class _InitialHtlcValidationFormState extends State<InitialHtlcValidationForm> {
                   },
                 ),
               ),
-              controller: _depositIdController,
             ),
-            _buildValidationError(),
-            InitialHtlcValidationButton(
-              depositId: value.text,
-              isEnabled: isDepositIdValid,
+            _buildValidationError(tokens),
+            const SizedBox(height: 12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 15,
+                  color: tokens.warning,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    context.l10n.experimentalSwapWarning,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: tokens.textSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: <Widget>[
+                SyriusPillButton(
+                  label: context.l10n.cancel,
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+                const SizedBox(width: 10),
+                InitialHtlcValidationButton(
+                  depositId: value.text,
+                  isEnabled: isDepositIdValid,
+                ),
+              ],
             ),
           ],
         );
@@ -66,7 +113,7 @@ class _InitialHtlcValidationFormState extends State<InitialHtlcValidationForm> {
     );
   }
 
-  Widget _buildValidationError() {
+  Widget _buildValidationError(SyriusThemeTokens tokens) {
     return BlocSelector<
       InitialHtlcValidationBloc,
       InitialHtlcValidationState,
@@ -82,11 +129,33 @@ class _InitialHtlcValidationFormState extends State<InitialHtlcValidationForm> {
           return const SizedBox.shrink();
         }
 
-        return Column(
-          children: <Widget>[
-            Warning(text: exception.localizedMessage(context.l10n)),
-            kVerticalGap16,
-          ],
+        return Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: tokens.errorSurface,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: tokens.error.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(Icons.error_outline, size: 16, color: tokens.error),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    exception.localizedMessage(context.l10n),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: tokens.textPrimary,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         );
       },
     );

@@ -9,7 +9,7 @@ sealed class PillarDepositQsrState extends Equatable {
   const PillarDepositQsrState();
 
   @override
-  List<Object> get props => <Object>[];
+  List<Object?> get props => <Object?>[];
 }
 
 /// Initial state before deposit starts.
@@ -29,22 +29,30 @@ final class PillarDepositQsrFailure extends PillarDepositQsrState {
   SyriusException get exception => _exception;
 
   @override
-  List<Object> get props => <Object>[_exception];
+  List<Object?> get props => <Object?>[_exception];
 }
 
 /// Success state emitted when deposit completes.
 final class PillarDepositQsrDone extends PillarDepositQsrState {
   /// Creates a new [PillarDepositQsrDone] state.
-  const PillarDepositQsrDone({required AccountBlockTemplate accountBlock})
-    : _accountBlock = accountBlock;
+  const PillarDepositQsrDone({
+    required AccountBlockTemplate accountBlock,
+    BigInt? expectedDepositedQsr,
+  }) : _accountBlock = accountBlock,
+       _expectedDepositedQsr = expectedDepositedQsr;
 
   final AccountBlockTemplate _accountBlock;
+  final BigInt? _expectedDepositedQsr;
 
   /// The published account block returned by the node.
   AccountBlockTemplate get accountBlock => _accountBlock;
 
+  /// The expected deposited QSR total after this deposit confirms, when the
+  /// pre-transaction deposit snapshot was available.
+  BigInt? get expectedDepositedQsr => _expectedDepositedQsr;
+
   @override
-  List<Object> get props => <Object>[_accountBlock];
+  List<Object?> get props => <Object?>[_accountBlock, _expectedDepositedQsr];
 }
 
 /// Loading state emitted while deposit is in progress.

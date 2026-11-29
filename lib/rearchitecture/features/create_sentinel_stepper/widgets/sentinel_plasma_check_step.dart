@@ -15,7 +15,7 @@ class SentinelPlasmaCheckStep extends StatelessWidget {
     super.key,
   });
 
-  /// Selected address controller displayed by the disabled address field.
+  /// Selected address controller displayed in the read-only header.
   final TextEditingController addressController;
 
   /// Called when the user can continue to the next step.
@@ -57,35 +57,114 @@ class _Populated extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool sufficient = hasSufficientSpawnPlasma(
+      currentPlasma: plasmaInfo.currentPlasma,
+      requiredPlasma: kSentinelPlasmaAmountNeeded,
+    );
+    final double ratio = kSentinelPlasmaAmountNeeded > 0
+        ? (plasmaInfo.currentPlasma / kSentinelPlasmaAmountNeeded).clamp(
+            0.0,
+            1.0,
+          )
+        : 1.0;
+    final String address = addressController.text;
+    final String label = kAddressLabelMap[address] ?? address;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text(
-          context.l10n.morePlasmaRequired,
-          style: Theme.of(context).textTheme.titleMedium,
+          context.l10n.plasmaCheck,
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            color: tokens.textPrimary,
+          ),
         ),
-        kVerticalGap25,
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: DisabledAddressField(addressController),
-            ),
-            kHorizontalGap25,
-            PlasmaIcon(plasmaInfo),
-          ],
+        const SizedBox(height: 6),
+        Text(
+          sufficient
+              ? context.l10n.sufficientPlasma
+              : context.l10n.morePlasmaRequired,
+          style: TextStyle(fontSize: 13.5, color: tokens.textSecondary),
         ),
-        kVerticalGap25,
+        const SizedBox(height: 18),
+        SyriusCard(
+          backgroundColor: tokens.surfaceElevated,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          context.l10n.owner.toUpperCase(),
+                          style: tokens.microLabelStyle(),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          label,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
+                        if (label != address) ...<Widget>[
+                          const SizedBox(height: 2),
+                          Text(
+                            address,
+                            overflow: TextOverflow.ellipsis,
+                            style: tokens.monoStyle(
+                              fontSize: 12,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  SyriusStatusBadge(
+                    label: sufficient
+                        ? context.l10n.sufficientPlasma
+                        : context.l10n.plasma,
+                    tone: sufficient
+                        ? SyriusBadgeTone.success
+                        : SyriusBadgeTone.warning,
+                    icon: sufficient
+                        ? Icons.check_rounded
+                        : Icons.bolt_rounded,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              SyriusPlasmaBar(progress: ratio),
+              const SizedBox(height: 8),
+              Text(
+                '${plasmaInfo.currentPlasma} / $kSentinelPlasmaAmountNeeded '
+                '${context.l10n.plasma.toLowerCase()}',
+                style: tokens.monoStyle(
+                  fontSize: 12,
+                  color: tokens.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
         KeyedSubtree(
           key: const Key('sentinel_plasma_next_button'),
-          child: OutlinedButton(
-            onPressed:
-                hasSufficientSpawnPlasma(
-                  currentPlasma: plasmaInfo.currentPlasma,
-                  requiredPlasma: kSentinelPlasmaAmountNeeded,
-                )
-                ? onNextPressed
-                : null,
-            child: Text(context.l10n.next),
+          child: SyriusGradientButton(
+            label: context.l10n.next,
+            height: 38,
+            onPressed: sufficient ? onNextPressed : null,
           ),
         ),
       ],

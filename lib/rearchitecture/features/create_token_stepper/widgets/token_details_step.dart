@@ -4,7 +4,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/create_token
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-/// Step that collects token name, symbol, and domain.
+/// Step that collects token name, symbol, and domain (Screen 25).
 class TokenDetailsStep extends StatefulWidget {
   /// Creates a [TokenDetailsStep].
   const TokenDetailsStep({
@@ -81,6 +81,8 @@ class _TokenDetailsStepState extends State<TokenDetailsStep> {
 
   @override
   Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
         widget.tokenNameController,
@@ -95,52 +97,114 @@ class _TokenDetailsStepState extends State<TokenDetailsStep> {
         final String? nameError = _validateTokenName(context, name);
         final String? symbolError = _validateTokenSymbol(context, symbol);
         final String? domainError = _validateTokenDomain(context, domain);
+        final bool symbolValid = symbol.isNotEmpty && symbolError == null;
         final bool areTokenDetailsCorrect =
             nameError == null && symbolError == null && domainError == null;
 
         return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            TextField(
-              key: const Key('token_name_field'),
-              controller: widget.tokenNameController,
-              decoration: InputDecoration(
-                errorText: name.isNotEmpty ? nameError : null,
-                hintText: context.l10n.tokenName,
-              ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  flex: 16,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        context.l10n.name.toUpperCase(),
+                        style: tokens.microLabelStyle(),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        key: const Key('token_name_field'),
+                        controller: widget.tokenNameController,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: tokens.textPrimary,
+                        ),
+                        decoration: InputDecoration(
+                          filled: true,
+                          fillColor: tokens.surfaceElevated,
+                          errorText: name.isNotEmpty ? nameError : null,
+                          hintText: context.l10n.tokenName,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 10,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        context.l10n.tokenSymbol.toUpperCase(),
+                        style: tokens.microLabelStyle(),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        key: const Key('token_symbol_field'),
+                        controller: widget.tokenSymbolController,
+                        style: tokens.monoStyle(
+                          fontSize: 14,
+                          color: tokens.textPrimary,
+                        ),
+                        decoration: InputDecoration(
+                          filled: true,
+                          fillColor: tokens.surfaceElevated,
+                          errorText: symbol.isNotEmpty ? symbolError : null,
+                          hintText: context.l10n.tokenSymbol,
+                          suffixIcon: symbolValid
+                              ? Icon(
+                                  Icons.check_rounded,
+                                  size: 16,
+                                  color: tokens.znnGreen,
+                                )
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            kVerticalGap16,
-            TextField(
-              key: const Key('token_symbol_field'),
-              controller: widget.tokenSymbolController,
-              decoration: InputDecoration(
-                errorText: symbol.isNotEmpty ? symbolError : null,
-                hintText: context.l10n.tokenSymbol,
-              ),
+            const SizedBox(height: 16),
+            Text(
+              context.l10n.domain.toUpperCase(),
+              style: tokens.microLabelStyle(),
             ),
-            kVerticalGap16,
+            const SizedBox(height: 6),
             TextField(
               key: const Key('token_domain_field'),
               controller: widget.tokenDomainController,
+              style: TextStyle(fontSize: 14, color: tokens.textPrimary),
               decoration: InputDecoration(
+                filled: true,
+                fillColor: tokens.surfaceElevated,
                 errorText: domain.isNotEmpty ? domainError : null,
-                hintText: context.l10n.tokenDomain,
-                suffixIcon: FieldSuffixButtons(
-                  controller: widget.tokenDomainController,
-                ),
+                hintText: 'example.com',
               ),
             ),
-            kVerticalGap25,
+            const SizedBox(height: 6),
+            Text(
+              context.l10n.whereTheTokenIsDescribed,
+              style: TextStyle(fontSize: 12, color: tokens.textMuted),
+            ),
+            const SizedBox(height: 22),
             Row(
               children: <Widget>[
-                OutlinedButton(
+                SyriusPillButton(
+                  label: context.l10n.goBack,
                   onPressed: widget.onBackPressed,
-                  child: Text(context.l10n.goBack),
                 ),
-                kHorizontalGap25,
-                OutlinedButton(
+                const SizedBox(width: 10),
+                SyriusGradientButton(
                   key: const Key('token_details_next_button'),
+                  label: context.l10n.continueText,
                   onPressed: areTokenDetailsCorrect ? _onContinuePressed : null,
-                  child: Text(context.l10n.continueText),
                 ),
               ],
             ),

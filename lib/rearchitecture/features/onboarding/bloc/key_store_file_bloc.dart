@@ -20,15 +20,35 @@ part 'key_store_file_state.dart';
 class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   /// Creates a [KeyStoreFileBloc].
   KeyStoreFileBloc({
-    Future<void> Function(String mnemonic, String password)?
-    createKeyStoreWalletFile,
+    this._createKeyStoreWalletFile,
+    Future<void> Function(String mnemonic, String password, {String? name})?
+    createNamedKeyStoreWalletFile,
+    Future<bool> Function(String name)? walletNameExists,
+    Future<WalletFileMetadata?> Function(String baseAddress)?
+    findExistingWalletByAddress,
+    Future<void> Function()? clearCachedAddresses,
     Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
     WalletFile? Function()? getWalletFile,
     String? Function()? getWalletPath,
     this._backupStore,
     this._onWalletCreated,
-  }) : _createKeyStoreWalletFile =
-           createKeyStoreWalletFile ?? WalletUtils.createKeyStoreWalletFile,
+  }) : _createNamedKeyStoreWalletFile =
+           createNamedKeyStoreWalletFile ??
+           WalletUtils.createKeyStoreWalletFile,
+       _walletNameExists =
+           walletNameExists ??
+           (_createKeyStoreWalletFile == null &&
+                   createNamedKeyStoreWalletFile == null
+               ? WalletFile.walletNameExistsCaseInsensitive
+               : null),
+       _findExistingWalletByAddress =
+           findExistingWalletByAddress ??
+           (_createKeyStoreWalletFile == null &&
+                   createNamedKeyStoreWalletFile == null
+               ? WalletFile.findExistingWalletWithBaseAddress
+               : null),
+       _clearCachedAddresses =
+           clearCachedAddresses ?? WalletUtils.clearCachedWalletAddresses,
        _initWalletAfterDecryption =
            initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
        _getWalletFile = getWalletFile ?? _defaultGetWalletFile,
@@ -40,8 +60,14 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     );
   }
 
-  final Future<void> Function(String mnemonic, String password)
+  final Future<void> Function(String mnemonic, String password)?
   _createKeyStoreWalletFile;
+  final Future<void> Function(String mnemonic, String password, {String? name})
+  _createNamedKeyStoreWalletFile;
+  final Future<bool> Function(String name)? _walletNameExists;
+  final Future<WalletFileMetadata?> Function(String baseAddress)?
+  _findExistingWalletByAddress;
+  final Future<void> Function() _clearCachedAddresses;
   final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
   final WalletFile? Function() _getWalletFile;
   final String? Function() _getWalletPath;
@@ -54,8 +80,55 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   ) async {
     emit(const KeyStoreFileLoading());
     try {
-      await _createKeyStoreWalletFile(event.mnemonic, event.password);
+      final String? trimmedName = event.walletName?.trim();
+      final String? effectiveName =
+          trimmedName != null && trimmedName.isNotEmpty ? trimmedName : null;
+      if (effectiveName != null) {
+        if (WalletFile.validateWalletNameSyntax(effectiveName) != null) {
+          throw WalletException('Wallet name contains invalid characters');
+        }
+        if (_walletNameExists != null &&
+            await _walletNameExists(effectiveName)) {
+          throw WalletException('A wallet with that name already exists');
+        }
+      }
+      final Future<WalletFileMetadata?> Function(String)? duplicateFinder =
+          _findExistingWalletByAddress;
+      if (duplicateFinder != null) {
+        final List<String> words = event.mnemonic
+            .trim()
+            .split(RegExp(r'\s+'))
+            .where((String w) => w.isNotEmpty)
+            .toList();
+        if (Mnemonic.validateMnemonic(words)) {
+          final KeyStore keyStore = KeyStore.fromMnemonic(words.join(' '));
+          final Address baseAddr = await (await keyStore.getAccount())
+              .getAddress();
+          final WalletFileMetadata? existing = await duplicateFinder(
+            baseAddr.toString(),
+          );
+          if (existing != null) {
+            throw WalletException(
+              'This wallet is already on this computer '
+              '(${existing.displayName})',
+            );
+          }
+        }
+      }
+
+      final Future<void> Function(String, String)? legacyCreator =
+          _createKeyStoreWalletFile;
+      if (legacyCreator != null) {
+        await legacyCreator(event.mnemonic, event.password);
+      } else {
+        await _createNamedKeyStoreWalletFile(
+          event.mnemonic,
+          event.password,
+          name: effectiveName,
+        );
+      }
       await _persistInitialBackupStatus(event);
+      await _clearCachedAddresses();
       await _initWalletAfterDecryption(
         Crypto.digest(utf8.encode(event.password)),
       );

@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pillars/utils/pillar_rules_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
-/// Reward distribution sliders for pillar registration.
+/// Reward distribution sliders for pillar registration and updates.
 class PillarRewardSliders extends StatelessWidget {
   /// Creates [PillarRewardSliders].
   const PillarRewardSliders({
@@ -22,76 +20,125 @@ class PillarRewardSliders extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        ValueListenableBuilder<double>(
-          valueListenable: momentumRewardPercentage,
-          builder: (BuildContext context, double value, _) {
-            return Column(
-              children: <Widget>[
-                CustomSlider(
-                  sliderKey: const Key('pillar_momentum_reward_slider'),
-                  description: context.l10n.percentageOfMomentumRewards,
-                  descriptionPosition: SliderDescriptionPosition.top,
-                  startValue: value,
-                  min: kMinPillarRewardPercentage.toDouble(),
-                  maxValue: kMaxPillarRewardPercentage.toDouble(),
-                  callback: (double newValue) {
-                    momentumRewardPercentage.value = newValue;
-                  },
-                ),
-                _RewardSplitLabels(percentage: momentumRewardPercentage.value),
-              ],
-            );
-          },
+        _ReskinnedRewardSlider(
+          sliderKey: const Key('pillar_momentum_reward_slider'),
+          label: context.l10n.percentageOfMomentumRewards,
+          notifier: momentumRewardPercentage,
         ),
-        kVerticalSpacing,
-        ValueListenableBuilder<double>(
-          valueListenable: delegateRewardPercentage,
-          builder: (BuildContext context, double value, _) {
-            return Column(
-              children: <Widget>[
-                CustomSlider(
-                  sliderKey: const Key('pillar_delegation_reward_slider'),
-                  description: context.l10n.percentageDelegationRewardsGiven,
-                  descriptionPosition: SliderDescriptionPosition.top,
-                  startValue: value,
-                  min: kMinPillarRewardPercentage.toDouble(),
-                  maxValue: kMaxPillarRewardPercentage.toDouble(),
-                  callback: (double newValue) {
-                    delegateRewardPercentage.value = newValue;
-                  },
-                ),
-                _RewardSplitLabels(percentage: delegateRewardPercentage.value),
-              ],
-            );
-          },
+        const SizedBox(height: 16),
+        _ReskinnedRewardSlider(
+          sliderKey: const Key('pillar_delegation_reward_slider'),
+          label: context.l10n.percentageDelegationRewardsGiven,
+          notifier: delegateRewardPercentage,
         ),
       ],
     );
   }
 }
 
-class _RewardSplitLabels extends StatelessWidget {
-  const _RewardSplitLabels({required this.percentage});
+class _ReskinnedRewardSlider extends StatelessWidget {
+  const _ReskinnedRewardSlider({
+    required this.label,
+    required this.notifier,
+    this.sliderKey,
+  });
 
-  final double percentage;
+  final Key? sliderKey;
+  final String label;
+  final ValueNotifier<double> notifier;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: <Widget>[
-        Text(
-          context.l10n.pillarsWithNumber(
-            computeOwnerRewardPercentage(percentage.toInt()),
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return ValueListenableBuilder<double>(
+      valueListenable: notifier,
+      builder: (BuildContext context, double value, _) {
+        final int pct = value.round().clamp(
+          kMinPillarRewardPercentage,
+          kMaxPillarRewardPercentage,
+        );
+        return SyriusCard(
+          backgroundColor: tokens.surfaceElevated,
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '$pct%',
+                    style: tokens.monoStyle(
+                      fontWeight: FontWeight.w600,
+                      color: tokens.znnGreen,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 4,
+                  activeTrackColor: tokens.znnGreen,
+                  inactiveTrackColor: tokens.border,
+                  thumbColor: tokens.znnGreen,
+                  overlayColor: tokens.znnGreen.withValues(alpha: 0.16),
+                  valueIndicatorColor: tokens.surfaceSubtle,
+                  valueIndicatorTextStyle: tokens.monoStyle(
+                    fontSize: 12,
+                    color: tokens.textPrimary,
+                  ),
+                  tickMarkShape: SliderTickMarkShape.noTickMark,
+                ),
+                child: Slider(
+                  key: sliderKey,
+                  value: pct.toDouble(),
+                  min: kMinPillarRewardPercentage.toDouble(),
+                  max: kMaxPillarRewardPercentage.toDouble(),
+                  divisions:
+                      kMaxPillarRewardPercentage - kMinPillarRewardPercentage,
+                  label: '$pct%',
+                  onChanged: (double newValue) {
+                    notifier.value = newValue.roundToDouble();
+                  },
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Text(
+                    context.l10n.pillarsWithNumber(
+                      computeOwnerRewardPercentage(pct),
+                    ),
+                    style: tokens.monoStyle(
+                      fontSize: 12,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                  Text(
+                    context.l10n.delegators(pct),
+                    style: tokens.monoStyle(
+                      fontSize: 12,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
-        Text(
-          context.l10n.delegators(percentage.toInt()),
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
-      ],
+        );
+      },
     );
   }
 }

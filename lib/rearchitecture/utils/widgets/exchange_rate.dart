@@ -35,24 +35,40 @@ class _ExchangeRateState extends State<ExchangeRate> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: <Widget>[
-          Text(
-            context.l10n.exchangeRate,
+          Flexible(
+            child: Text(
+              context.l10n.exchangeRate,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
-          Row(
-            children: <Widget>[
-              Text(
-                _getFormattedRate(),
-              ),
-              kHorizontalGap4,
-              IconButton(
-                icon: const Icon(
-                  Icons.swap_horiz,
+          kHorizontalGap8,
+          Flexible(
+            flex: 2,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    _getFormattedRate(),
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                  ),
                 ),
-                onPressed: () => setState(() {
-                  _isToggled = !_isToggled;
-                }),
-              ),
-            ],
+                kHorizontalGap4,
+                IconButton(
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 32,
+                    minHeight: 32,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.swap_horiz, size: 18),
+                  onPressed: () => setState(() {
+                    _isToggled = !_isToggled;
+                  }),
+                ),
+              ],
+            ),
           ),
         ],
       ),

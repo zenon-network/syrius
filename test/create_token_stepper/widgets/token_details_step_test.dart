@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 void main() {
@@ -270,8 +271,10 @@ AppLocalizations _l10n(WidgetTester tester) =>
 String? _fieldError(WidgetTester tester, Key fieldKey) =>
     tester.widget<TextField>(find.byKey(fieldKey)).decoration?.errorText;
 
-OutlinedButton _continueButton(WidgetTester tester) => tester
-    .widget<OutlinedButton>(find.byKey(const Key('token_details_next_button')));
+SyriusGradientButton _continueButton(WidgetTester tester) =>
+    tester.widget<SyriusGradientButton>(
+      find.byKey(const Key('token_details_next_button')),
+    );
 
 Future<void> _pumpTokenDetailsStep(
   WidgetTester tester, {

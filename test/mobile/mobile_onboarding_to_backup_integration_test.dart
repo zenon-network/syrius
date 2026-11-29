@@ -318,6 +318,7 @@ void main() {
           kWalletPath = _kWalletPath;
           kWalletFile = createdWalletFile;
         },
+        clearCachedAddresses: () async {},
         initWalletAfterDecryption: (_) async {},
         getWalletFile: () => createdWalletFile,
       );

@@ -41,6 +41,28 @@ abstract class IWeb3WalletService extends Disposable {
   /// request ID string.
   Map<String, SessionRequest> getPendingSessionRequests();
 
+  /// Returns all currently pending WalletConnect session proposals keyed by
+  /// proposal ID string.
+  Map<String, ProposalData> getPendingSessionProposals();
+
+  /// Triggers the real interactive review/approval pipeline for pending
+  /// session request [requestId]. Returns `true` only once the request is no
+  /// longer pending (answered or expired).
+  Future<bool> reviewPendingSessionRequest(String requestId);
+
+  /// Explicitly rejects pending session request [requestId] with a user
+  /// rejection JSON-RPC error. Returns `true` once answered or expired.
+  Future<bool> declinePendingSessionRequest(String requestId);
+
+  /// Triggers the real interactive session-approval dialog for pending
+  /// session proposal [proposalId]. Returns `true` only once the proposal is
+  /// approved, rejected, or expired.
+  Future<bool> reviewPendingSessionProposal(String proposalId);
+
+  /// Explicitly rejects pending session proposal [proposalId]. Returns `true`
+  /// once rejected or expired.
+  Future<bool> declinePendingSessionProposal(String proposalId);
+
   /// Disconnects all active WalletConnect sessions.
   Future<void> disconnectSessions();
 

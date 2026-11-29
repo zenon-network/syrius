@@ -440,8 +440,7 @@ def bool_and_intro_local(a, b, ea, eb):
   %Equal.sym(Bool, a, True{}, ea) : {Bool.and(_, b) == True{} : Bool}
   eb
 
-def Laws.non_pillar_visibility_exact(status, is_owner):
-  %Equal.sym(Bool, Bool.or(M.status_is_active(status), True{}), True{}, NatL.or_true_right(M.status_is_active(status))) : {Bool.and(_, True{}) == True{} : Bool}
+def Laws.non_pillar_all_statuses_visible_no_vote(status, is_owner):
   {==}
 
 def Laws.losing_pillar_strips_voting_tags(mp, oa, nv, av):

@@ -10,7 +10,6 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
 const List<String> _sample12Words = <String>[
   'alpha',
@@ -152,13 +151,11 @@ void main() {
         // Onboarding 4-step stepper is omitted when reused via onVerified.
         expect(find.byType(SyriusHorizontalStepper), findsNothing);
 
-        final Finder verifyButton = find.widgetWithText(
-          OnboardingButton,
-          'Verify',
+        final Finder verifyButton = find.byKey(
+          const Key('confirm_seed_verify_button'),
         );
-        final Finder backButton = find.widgetWithText(
-          SyriusGhostButton,
-          'Back',
+        final Finder backButton = find.byKey(
+          const Key('confirm_seed_back_button'),
         );
         await tester.ensureVisible(verifyButton);
         await tester.ensureVisible(backButton);
@@ -166,30 +163,40 @@ void main() {
           tester.getRect(verifyButton).bottom,
           lessThanOrEqualTo(tester.getRect(backButton).top),
         );
+        expect(
+          tester.widget<SyriusGradientButton>(verifyButton).onPressed,
+          isNull,
+        );
 
-        // Wrong / incomplete verify triggers error haptic & does not verify.
-        await tester.ensureVisible(verifyButton);
-        await tester.tap(verifyButton);
+        // Selecting a wrong word triggers error haptic & keeps Verify disabled.
+        final Finder wrongPill = find.byWidgetPredicate((Widget w) {
+          final Key? key = w.key;
+          if (key is! ValueKey<String>) {
+            return false;
+          }
+          return key.value.startsWith('confirm_seed_pill_0_') &&
+              key.value != 'confirm_seed_pill_0_alpha';
+        });
+        await tester.ensureVisible(wrongPill.first);
+        await tester.tap(wrongPill.first);
         await tester.pump();
         expect(verifiedCalls, 0);
-        expect(find.text('Mnemonic is not valid'), findsOneWidget);
+        expect(find.textContaining('does not match'), findsOneWidget);
         expect(haptics, contains('HapticFeedbackType.heavyImpact'));
 
         // Supply correct words for indexes 0, 3, 7.
-        final List<DragTarget<String>> targets = tester
-            .widgetList<DragTarget<String>>(find.byType(DragTarget<String>))
-            .toList();
-        expect(targets, hasLength(3));
-        targets[0].onAcceptWithDetails!(
-          DragTargetDetails<String>(data: 'alpha', offset: Offset.zero),
-        );
-        targets[1].onAcceptWithDetails!(
-          DragTargetDetails<String>(data: 'delta', offset: Offset.zero),
-        );
-        targets[2].onAcceptWithDetails!(
-          DragTargetDetails<String>(data: 'hotel', offset: Offset.zero),
-        );
-        await tester.pump();
+        for (final MapEntry<int, String> entry in const <int, String>{
+          0: 'alpha',
+          3: 'delta',
+          7: 'hotel',
+        }.entries) {
+          final Finder pill = find.byKey(
+            Key('confirm_seed_pill_${entry.key}_${entry.value}'),
+          );
+          await tester.ensureVisible(pill);
+          await tester.tap(pill);
+          await tester.pump();
+        }
 
         await tester.ensureVisible(verifyButton);
         await tester.tap(verifyButton);
@@ -246,7 +253,7 @@ void main() {
         );
         expect(continueButton, findsOneWidget);
         expect(
-          tester.widget<OnboardingButton>(continueButton).onPressed,
+          tester.widget<SyriusGradientButton>(continueButton).onPressed,
           isNull,
         );
 
@@ -273,17 +280,15 @@ void main() {
         await tester.pump();
 
         expect(tester.takeException(), isNull);
-        final Finder verifyButton = find.widgetWithText(
-          OnboardingButton,
-          'Verify',
+        final Finder primaryButton = find.byKey(
+          const Key('seed_quiz_continue_button'),
         );
-        final Finder backButton = find.widgetWithText(
-          SyriusGhostButton,
-          'Back',
+        final Finder backButton = find.byKey(
+          const Key('confirm_seed_back_button'),
         );
         await tester.ensureVisible(backButton);
         expect(
-          tester.getRect(verifyButton).bottom,
+          tester.getRect(primaryButton).bottom,
           lessThanOrEqualTo(tester.getRect(backButton).top),
         );
       },
@@ -348,8 +353,8 @@ void main() {
 
   group('NewWalletSeedChoiceScreen action button ordering', () {
     testWidgets(
-      'places Continue above Go back on compact mobile viewports (390x844 & '
-      '375x667)',
+      'places Continue above Export Seed on compact mobile viewports (390x844 '
+      '& 375x667)',
       (WidgetTester tester) async {
         for (final Size size in const <Size>[Size(390, 844), Size(375, 667)]) {
           _configureViewport(tester, size);
@@ -368,56 +373,55 @@ void main() {
           );
           await tester.pump();
 
-          final Finder continueFinder = find.widgetWithText(
-            OnboardingButton,
-            'Continue',
+          final Finder continueFinder = find.byKey(
+            const Key('new_wallet_seed_continue_button'),
           );
-          final Finder goBackFinder = find.widgetWithText(
-            OnboardingButton,
-            'Go back',
+          final Finder exportFinder = find.widgetWithText(
+            SyriusPillButton,
+            'Export Seed',
           );
-          await tester.ensureVisible(goBackFinder);
+          await tester.ensureVisible(exportFinder);
           await tester.pump();
 
           expect(
             tester.getRect(continueFinder).bottom,
-            lessThanOrEqualTo(tester.getRect(goBackFinder).top),
+            lessThanOrEqualTo(tester.getRect(exportFinder).top),
           );
           expect(tester.takeException(), isNull);
         }
       },
     );
 
-    testWidgets('preserves side-by-side Go back then Continue row on desktop', (
-      WidgetTester tester,
-    ) async {
-      _configureViewport(tester, const Size(1400, 950));
-      final ValueNotifier<List<String>> exportedSeeds =
-          ValueNotifier<List<String>>(<String>[]);
-      addTearDown(exportedSeeds.dispose);
+    testWidgets(
+      'preserves side-by-side Export Seed then Continue row on desktop',
+      (WidgetTester tester) async {
+        _configureViewport(tester, const Size(1400, 950));
+        final ValueNotifier<List<String>> exportedSeeds =
+            ValueNotifier<List<String>>(<String>[]);
+        addTearDown(exportedSeeds.dispose);
 
-      await tester.pumpWidget(
-        _buildTestApp(
-          NewWalletSeedChoiceScreen(clearAddressesBox: () async {}),
-          exportedSeeds: exportedSeeds,
-          textScale: 0.6,
-        ),
-      );
-      await tester.pump();
+        await tester.pumpWidget(
+          _buildTestApp(
+            NewWalletSeedChoiceScreen(clearAddressesBox: () async {}),
+            exportedSeeds: exportedSeeds,
+            textScale: 0.6,
+          ),
+        );
+        await tester.pump();
 
-      final Finder continueFinder = find.widgetWithText(
-        OnboardingButton,
-        'Continue',
-      );
-      final Finder goBackFinder = find.widgetWithText(
-        OnboardingButton,
-        'Go back',
-      );
-      final Rect goBackRect = tester.getRect(goBackFinder);
-      final Rect continueRect = tester.getRect(continueFinder);
+        final Finder continueFinder = find.byKey(
+          const Key('new_wallet_seed_continue_button'),
+        );
+        final Finder exportFinder = find.widgetWithText(
+          SyriusPillButton,
+          'Export Seed',
+        );
+        final Rect exportRect = tester.getRect(exportFinder);
+        final Rect continueRect = tester.getRect(continueFinder);
 
-      expect(goBackRect.right, lessThanOrEqualTo(continueRect.left));
-      expect((goBackRect.top - continueRect.top).abs(), lessThan(2.0));
-    });
+        expect(exportRect.right, lessThanOrEqualTo(continueRect.left));
+        expect((exportRect.top - continueRect.top).abs(), lessThan(2.0));
+      },
+    );
   });
 }

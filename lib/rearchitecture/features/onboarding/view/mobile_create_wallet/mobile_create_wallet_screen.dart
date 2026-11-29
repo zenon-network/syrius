@@ -8,7 +8,6 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/bloc/key_store_file_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/view/mobile_create_wallet/mobile_auto_node_connector.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/view/mobile_create_wallet/wallet_backup_status_writer.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';

@@ -88,7 +88,7 @@ const String kLastCheckedHtlcBlockBox = 'last_checked_htlc_block_box';
 /// SQLite database filename for encrypted HTLC P2P swaps.
 const String kHtlcSwapsDatabase = 'htlc_swaps.sqlite';
 
-/// Hive cache boxes deleted during the delete-cache flow and wallet reset.
+/// Hive boxes deleted during the full wallet reset flow.
 const List<String> kCacheBoxesToBeDeleted = <String>[
   kFavoriteTokensBox,
   kAddressesBox,
@@ -97,6 +97,15 @@ const List<String> kCacheBoxesToBeDeleted = <String>[
   kRecipientAddressBox,
   kSharedPrefsBox,
   kNodesBox,
+  kLastCheckedHtlcBlockBox,
+];
+
+/// Hive cache-only boxes deleted by Settings > Wallet > Delete cache.
+///
+/// Clears node scan markers and notifications while preserving user-created
+/// labels, contacts, favorite tokens, custom nodes, addresses, and preferences.
+const List<String> kCacheOnlyBoxesToBeDeleted = <String>[
+  kNotificationsBox,
   kLastCheckedHtlcBlockBox,
 ];
 
@@ -356,6 +365,11 @@ const int kMobileAutoLockWalletDefaultIntervalMinutes = 2;
 
 /// Shared preferences key for the wallet auto-lock interval in minutes.
 const String kAutoLockWalletMinutesKey = 'auto_lock_interval_minutes';
+
+/// Shared preferences key for whether the wallet inactivity auto-lock timer is
+/// enabled (`false` represents "On close" without persisting `0` to the legacy
+/// numeric interval key).
+const String kAutoLockEnabledKey = 'auto_lock_enabled';
 
 /// Shared preferences key for mobile screenshot & app-switcher privacy screen.
 const String kMobilePrivacyScreenEnabledKey = 'mobile_privacy_screen_enabled';

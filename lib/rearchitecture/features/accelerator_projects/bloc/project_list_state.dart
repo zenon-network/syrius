@@ -40,13 +40,15 @@ final class ProjectListState extends Equatable {
     this.searchQuery = '',
     this.sortAscending = true,
     this.pillarInfo,
+    this.votedProjectIds = const <Hash>{},
+    this.votedPhaseIds = const <Hash>{},
     this.exception,
   });
 
   /// Current status of the project list.
   final ProjectListStatus status;
 
-  /// Visible projects matching search, tags, Pillar visibility, and sorting.
+  /// Visible projects matching search, tags, and sorting.
   final List<Project> projects;
 
   /// Active filter tags.
@@ -61,6 +63,12 @@ final class ProjectListState extends Equatable {
   /// Pillar associated with the selected address, or `null` if none.
   final PillarInfo? pillarInfo;
 
+  /// Project IDs already voted on by [pillarInfo].
+  final Set<Hash> votedProjectIds;
+
+  /// Phase IDs already voted on by [pillarInfo].
+  final Set<Hash> votedPhaseIds;
+
   /// Error details when [status] is [ProjectListStatus.failure].
   final SyriusException? exception;
 
@@ -73,6 +81,8 @@ final class ProjectListState extends Equatable {
     bool? sortAscending,
     PillarInfo? pillarInfo,
     bool clearPillarInfo = false,
+    Set<Hash>? votedProjectIds,
+    Set<Hash>? votedPhaseIds,
     SyriusException? exception,
     bool clearException = false,
   }) {
@@ -83,6 +93,8 @@ final class ProjectListState extends Equatable {
       searchQuery: searchQuery ?? this.searchQuery,
       sortAscending: sortAscending ?? this.sortAscending,
       pillarInfo: clearPillarInfo ? null : (pillarInfo ?? this.pillarInfo),
+      votedProjectIds: votedProjectIds ?? this.votedProjectIds,
+      votedPhaseIds: votedPhaseIds ?? this.votedPhaseIds,
       exception: clearException ? null : (exception ?? this.exception),
     );
   }
@@ -95,6 +107,8 @@ final class ProjectListState extends Equatable {
     searchQuery,
     sortAscending,
     pillarInfo,
+    votedProjectIds,
+    votedPhaseIds,
     exception,
   ];
 }

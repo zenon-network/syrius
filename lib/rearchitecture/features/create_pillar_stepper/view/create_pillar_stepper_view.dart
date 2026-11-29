@@ -1,11 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/navigation_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -32,13 +35,23 @@ class _MainPillarState extends State<CreatePillarStepperView> {
   final ValueNotifier<_Step?> _currentStep = ValueNotifier<_Step?>(
     _Step.checkPlasma,
   );
+  bool _navigatingForward = true;
   String? _registeredPillarName;
+  String? _registeredBlockHash;
 
   bool _isHideBalancesEnabled(BuildContext context) {
     try {
       return context.watch<AppUiPreferencesNotifier>().hideBalances;
     } on ProviderNotFoundException {
       return false;
+    }
+  }
+
+  String _selectedExplorer(BuildContext context) {
+    try {
+      return context.read<AppUiPreferencesNotifier>().selectedExplorer;
+    } on ProviderNotFoundException {
+      return kExplorer;
     }
   }
 
@@ -104,24 +117,22 @@ class _MainPillarState extends State<CreatePillarStepperView> {
         return LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
             final bool isCompact = constraints.maxWidth < 900;
-            final double stepMaxWidth = currentStep == _Step.qsrManagement
-                ? 820
-                : 600;
-            final Widget stepPane = completed
-                ? _buildCompletionPane(context, tokens)
-                : SingleChildScrollView(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isCompact ? 20 : 28,
-                      vertical: isCompact ? 16 : 28,
-                    ),
-                    child: Align(
-                      alignment: Alignment.topLeft,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: isCompact ? double.infinity : stepMaxWidth,
-                        ),
-                        child: _buildActiveStep(currentStep, accountInfo),
+            final Widget activeContent = completed
+                ? PillarRegisteredSuccess(
+                    pillarName: _registeredPillarName,
+                    onViewPillarsPressed: () => Navigator.of(
+                      context,
+                    ).pop<String>(_registeredPillarName),
+                    onDonePressed: () => Navigator.of(context).pop<String>(),
+                    onRegisterAnotherPressed: _onRegisterAnotherPressed,
+                  )
+                : Align(
+                    alignment: Alignment.topLeft,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: isCompact ? double.infinity : 620,
                       ),
+                      child: _buildActiveStep(currentStep, accountInfo),
                     ),
                   );
 
@@ -130,69 +141,157 @@ class _MainPillarState extends State<CreatePillarStepperView> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   _buildCompactStepBar(tokens, steps, stepIndex),
-                  Expanded(child: stepPane),
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 260),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder:
+                          (Widget child, Animation<double> animation) {
+                            final double beginX = _navigatingForward
+                                ? 0.04
+                                : -0.04;
+                            return FadeTransition(
+                              opacity: animation,
+                              child: SlideTransition(
+                                position: Tween<Offset>(
+                                  begin: Offset(beginX, 0),
+                                  end: Offset.zero,
+                                ).animate(animation),
+                                child: child,
+                              ),
+                            );
+                          },
+                      child: KeyedSubtree(
+                        key: ValueKey<int>(stepIndex),
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 16,
+                          ),
+                          child: activeContent,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               );
             }
 
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Container(
-                  width: 260,
-                  decoration: BoxDecoration(
-                    border: Border(right: BorderSide(color: tokens.border)),
-                  ),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(22),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        SyriusVerticalStepRail(
-                          steps: steps,
-                          currentStep: stepIndex,
+            return SyriusSplitStepperScaffold(
+              steps: steps,
+              currentStep: stepIndex,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 28,
+                vertical: 24,
+              ),
+              summaryRows: <Widget>[
+                BlocBuilder<
+                  CreatePillarQsrInfoBloc,
+                  FetchState<CreatePillarQsrInfoData>
+                >(
+                  builder: (_, FetchState<CreatePillarQsrInfoData> qsrState) {
+                    final (String slotFeeValue, bool isDeposited) =
+                        switch (qsrState) {
+                          FetchPopulated<CreatePillarQsrInfoData>(
+                            :final CreatePillarQsrInfoData data,
+                          ) =>
+                            (
+                              '${data.cost.addDecimals(coinDecimals)} '
+                                  '${kQsrCoin.symbol}',
+                              data.deposit >= data.cost &&
+                                  data.cost > BigInt.zero,
+                            ),
+                          _ => ('— ${kQsrCoin.symbol}', false),
+                        };
+                    return _summaryRow(
+                      tokens,
+                      context.l10n.slotFee,
+                      Text.rich(
+                        TextSpan(
+                          children: <InlineSpan>[
+                            TextSpan(
+                              text: slotFeeValue,
+                              style: tokens.monoStyle(
+                                fontSize: 12.5,
+                                color: tokens.textPrimary,
+                              ),
+                            ),
+                            if (isDeposited && !completed)
+                              TextSpan(
+                                text: ' ${context.l10n.depositedLowercase}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: tokens.znnInk,
+                                ),
+                              ),
+                          ],
                         ),
-                        const SizedBox(height: 20),
-                        Divider(height: 1, color: tokens.border),
-                        const SizedBox(height: 16),
-                        BlocBuilder<
-                          CreatePillarQsrInfoBloc,
-                          FetchState<CreatePillarQsrInfoData>
-                        >(
-                          builder:
-                              (
-                                _,
-                                FetchState<CreatePillarQsrInfoData> qsrState,
-                              ) {
-                                final String slotFeeValue = switch (qsrState) {
-                                  FetchPopulated<CreatePillarQsrInfoData>(
-                                    :final CreatePillarQsrInfoData data,
-                                  ) =>
-                                    '${data.cost.addDecimals(coinDecimals)} '
-                                        '${kQsrCoin.symbol}',
-                                  _ => '— ${kQsrCoin.symbol}',
-                                };
-                                return _summaryRow(
-                                  tokens,
-                                  context.l10n.slotFee,
-                                  slotFeeValue,
-                                );
-                              },
-                        ),
-                        const SizedBox(height: 8),
-                        _summaryRow(
-                          tokens,
-                          context.l10n.locks,
-                          '$lockedZnn ${kZnnCoin.symbol}',
-                        ),
-                        const SizedBox(height: 8),
-                        _summaryRow(tokens, context.l10n.have, haveValue),
-                      ],
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
+                _summaryRow(
+                  tokens,
+                  completed ? context.l10n.lockedText : context.l10n.locks,
+                  Text(
+                    '$lockedZnn ${kZnnCoin.symbol}',
+                    style: tokens.monoStyle(
+                      fontSize: 12.5,
+                      color: tokens.textPrimary,
                     ),
                   ),
                 ),
-                Expanded(child: stepPane),
+                const SizedBox(height: 8),
+                if (completed &&
+                    _registeredBlockHash != null &&
+                    _registeredBlockHash!.isNotEmpty)
+                  _summaryRow(
+                    tokens,
+                    context.l10n.block,
+                    InkWell(
+                      onTap: () => unawaited(
+                        NavigationUtils.openUrl(
+                          '${_selectedExplorer(context)}/transaction/'
+                          '$_registeredBlockHash',
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            _shortenHash(_registeredBlockHash!),
+                            style: tokens.monoStyle(
+                              fontSize: 12.5,
+                              color: tokens.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.open_in_new_rounded,
+                            size: 12,
+                            color: tokens.textMuted,
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else
+                  _summaryRow(
+                    tokens,
+                    context.l10n.have,
+                    Text(
+                      haveValue,
+                      style: tokens.monoStyle(
+                        fontSize: 12.5,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                  ),
               ],
+              stepContent: activeContent,
             );
           },
         );
@@ -283,19 +382,14 @@ class _MainPillarState extends State<CreatePillarStepperView> {
     );
   }
 
-  Widget _summaryRow(SyriusThemeTokens tokens, String label, String value) {
+  Widget _summaryRow(SyriusThemeTokens tokens, String label, Widget value) {
     return Row(
       children: <Widget>[
         SizedBox(
-          width: 72,
+          width: 76,
           child: Text(label.toUpperCase(), style: tokens.microLabelStyle()),
         ),
-        Expanded(
-          child: Text(
-            value,
-            style: tokens.monoStyle(fontSize: 12.5, color: tokens.textPrimary),
-          ),
-        ),
+        Expanded(child: value),
       ],
     );
   }
@@ -309,80 +403,41 @@ class _MainPillarState extends State<CreatePillarStepperView> {
       _Step.qsrManagement => PillarQsrManagementStep(
         accountInfo: accountInfo,
         addressController: _addressController,
+        onBackPressed: _navigateToPreviousStep,
         onNextPressed: _navigateToNextStep,
         qsrAmountController: _qsrAmountController,
       ),
       _Step.znnManagement => PillarZnnManagementStep(
         accountInfo: accountInfo,
         addressController: _addressController,
+        onBackPressed: _navigateToPreviousStep,
         onNextPressed: _navigateToNextStep,
         znnAmountController: _znnAmountController,
       ),
       _Step.deployPillar => DeployPillarStep(
+        onBackPressed: _navigateToPreviousStep,
         onDeployDone: _onDeployDone,
         onDeployDoneWithName: (String name) {
           _registeredPillarName = name;
+        },
+        onDeployDoneWithBlock: (AccountBlockTemplate block) {
+          try {
+            final String hash = block.hash.toString();
+            if (hash.isNotEmpty && hash != emptyHash.toString()) {
+              _registeredBlockHash = hash;
+            }
+          } on Object {
+            // Mock blocks in widget tests may leave hash uninitialized.
+          }
         },
       ),
     };
   }
 
-  Widget _buildCompletionPane(BuildContext context, SyriusThemeTokens tokens) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            SizedBox.square(
-              dimension: 180,
-              child: Lottie.asset(
-                'assets/lottie/ic_anim_pillar.json',
-                repeat: false,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              context.l10n.pillarRegistered,
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
-                color: tokens.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 22),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              alignment: WrapAlignment.center,
-              children: <Widget>[
-                SyriusGradientButton(
-                  label: context.l10n.viewPillar,
-                  height: 38,
-                  padding: const EdgeInsets.symmetric(horizontal: 22),
-                  onPressed: () =>
-                      Navigator.of(context).pop<String>(_registeredPillarName),
-                ),
-                SyriusPillButton(
-                  label: context.l10n.registerAnotherPillar,
-                  height: 38,
-                  onPressed: _onRegisterAnotherPressed,
-                ),
-                SyriusPillButton(
-                  label: context.l10n.done,
-                  height: 38,
-                  onPressed: () => Navigator.of(context).pop<String>(),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   void _onRegisterAnotherPressed() {
+    _navigatingForward = false;
     _registeredPillarName = null;
+    _registeredBlockHash = null;
     _qsrAmountController.clear();
     _currentStep.value = _Step.checkPlasma;
     sl.get<MultipleBalanceBloc>().add(
@@ -396,12 +451,23 @@ class _MainPillarState extends State<CreatePillarStepperView> {
   }
 
   void _onDeployDone() {
+    _navigatingForward = true;
     _currentStep.value = null;
   }
 
   void _navigateToNextStep() {
+    _navigatingForward = true;
     final int currentStepIndex = _currentStep.value!.index;
     _currentStep.value = _Step.values[currentStepIndex + 1];
+  }
+
+  void _navigateToPreviousStep() {
+    final _Step? current = _currentStep.value;
+    if (current == null || current.index == 0) {
+      return;
+    }
+    _navigatingForward = false;
+    _currentStep.value = _Step.values[current.index - 1];
   }
 
   void _onPlasmaCheckNextPressed() {
@@ -409,6 +475,13 @@ class _MainPillarState extends State<CreatePillarStepperView> {
     context.read<CreatePillarQsrInfoBloc>().add(
       FetchRequestData(address: Address.parse(_addressController.text)),
     );
+  }
+
+  static String _shortenHash(String hash) {
+    if (hash.length <= 12) {
+      return hash;
+    }
+    return '${hash.substring(0, 4)}…${hash.substring(hash.length - 4)}';
   }
 
   @override
