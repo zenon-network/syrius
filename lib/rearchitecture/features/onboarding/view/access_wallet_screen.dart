@@ -9,19 +9,23 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 /// wallet (Screen 44).
 class AccessWalletScreen extends StatelessWidget {
   /// Creates an [AccessWalletScreen].
-  const AccessWalletScreen({super.key});
+  const AccessWalletScreen({this._mobileCreateWalletBuilder, super.key});
 
   /// Named route for [AccessWalletScreen].
   static const String route = 'access-wallet-screen';
 
+  final WidgetBuilder? _mobileCreateWalletBuilder;
+
   @override
   Widget build(BuildContext context) {
-    return const _View();
+    return _View(mobileCreateWalletBuilder: _mobileCreateWalletBuilder);
   }
 }
 
 class _View extends StatelessWidget {
-  const _View();
+  const _View({this._mobileCreateWalletBuilder});
+
+  final WidgetBuilder? _mobileCreateWalletBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -75,12 +79,17 @@ class _View extends StatelessWidget {
                       const SizedBox(height: 24),
                       _WelcomeOptionTile(
                         title: context.l10n.createWallet,
-                        subtitle: context.l10n.twelveOrTwentyFourWords,
+                        subtitle: caps.isMobile
+                            ? context.l10n.getStartedInSecondsBackUpAnytime
+                            : context.l10n.twelveOrTwentyFourWords,
                         icon: Icons.add,
                         highlight: true,
                         onTap: () => NavigationUtils.push(
                           context,
-                          const NewWalletSeedChoiceScreen(export: false),
+                          caps.isMobile
+                              ? (_mobileCreateWalletBuilder?.call(context) ??
+                                    const MobileCreateWalletScreen())
+                              : const NewWalletSeedChoiceScreen(export: false),
                         ),
                       ),
                       const SizedBox(height: 12),
