@@ -426,5 +426,210 @@ void main() {
         expect(captured.details, contains(path));
       },
     );
+
+    test('restores matching quarantined per-wallet swap DB when switching '
+        'between duplicate-base-address wallets with different passwords '
+        '(Edge PRRT_kwDOGcNZys69N7V2)', () async {
+      // 1. Wallet A unlocks with keyA and writes its swap.
+      await api.open(keyA, walletId: walletA);
+      await api.writeSwapEntry(
+        _entry('swap-a-1'),
+        maximumStoredSwaps: 100,
+        pruneChainId: null,
+        prunableStates: const <String>[],
+      );
+      await api.close();
+
+      // 2. Duplicate wallet B (same base address, password keyB) unlocks for
+      // the first time -> quarantines A's DB and notifies loudly because no
+      // prior DB for keyB exists yet.
+      final List<String> firstSwitchAlerts = <String>[];
+      await api.open(
+        keyB,
+        walletId: walletA,
+        onDatabaseQuarantined: firstSwitchAlerts.add,
+      );
+      expect(firstSwitchAlerts, hasLength(1));
+      expect(await api.readAllSwapEntries(), isEmpty);
+      await api.writeSwapEntry(
+        _entry('swap-b-1'),
+        maximumStoredSwaps: 100,
+        pruneChainId: null,
+        prunableStates: const <String>[],
+      );
+      await api.close();
+
+      // 3. Switch back to Wallet A (keyA) -> restores A's quarantined DB,
+      // suppresses onDatabaseQuarantined, and keeps `.corrupt.*` bounded at 1.
+      final List<String> switchBackToAAlerts = <String>[];
+      await api.open(
+        keyA,
+        walletId: walletA,
+        onDatabaseQuarantined: switchBackToAAlerts.add,
+      );
+      expect(switchBackToAAlerts, isEmpty);
+      expect(
+        (await api.readAllSwapEntries()).map((HtlcSwapEntry e) => e.id),
+        <String>['swap-a-1'],
+      );
+      await api.writeSwapEntry(
+        _entry('swap-a-2'),
+        maximumStoredSwaps: 100,
+        pruneChainId: null,
+        prunableStates: const <String>[],
+      );
+      await api.close();
+
+      List<FileSystemEntity> quarantinedFiles() => cacheDir
+          .listSync()
+          .where((FileSystemEntity e) => e.path.contains('.corrupt.'))
+          .toList();
+      expect(quarantinedFiles(), hasLength(1));
+
+      // 4. Switch back to Wallet B (keyB) -> restores B's DB intact,
+      // suppresses alert, and keeps `.corrupt.*` count bounded at 1.
+      final List<String> switchBackToBAlerts = <String>[];
+      await api.open(
+        keyB,
+        walletId: walletA,
+        onDatabaseQuarantined: switchBackToBAlerts.add,
+      );
+      expect(switchBackToBAlerts, isEmpty);
+      expect(
+        (await api.readAllSwapEntries()).map((HtlcSwapEntry e) => e.id),
+        <String>['swap-b-1'],
+      );
+      await api.close();
+      expect(quarantinedFiles(), hasLength(1));
+
+      // 5. One more switch back to Wallet A confirms both writes persisted.
+      final List<String> secondSwitchToAAlerts = <String>[];
+      await api.open(
+        keyA,
+        walletId: walletA,
+        onDatabaseQuarantined: secondSwitchToAAlerts.add,
+      );
+      expect(secondSwitchToAAlerts, isEmpty);
+      expect(
+        (await api.readAllSwapEntries()).map((HtlcSwapEntry e) => e.id).toSet(),
+        <String>{'swap-a-1', 'swap-a-2'},
+      );
+      expect(quarantinedFiles(), hasLength(1));
+    });
+
+    test(
+      'restores the newest matching quarantined .corrupt.<timestamp> database '
+      'when multiple valid candidates exist (Edge PRRT_kwDOGcNZys69N7V2)',
+      () async {
+        final File dbFile = HtlcSwapLocalStorageApi.databaseFileForWallet(
+          walletA,
+          cacheDirectory: cacheDir,
+        );
+
+        // Seed older quarantined DB for keyA directly so auto-restore does not
+        // consume it while seeding the newer candidate.
+        final File olderCorrupt = File('${dbFile.path}.corrupt.1700000001000');
+        final HtlcSwapLocalStorageApi olderSeedApi = HtlcSwapLocalStorageApi(
+          databaseFile: olderCorrupt,
+        );
+        await olderSeedApi.open(keyA);
+        await olderSeedApi.writeSwapEntry(
+          _entry('older-swap'),
+          maximumStoredSwaps: 100,
+          pruneChainId: null,
+          prunableStates: const <String>[],
+        );
+        await olderSeedApi.close();
+
+        // Seed newer quarantined DB for keyA.
+        final File newerCorrupt = File('${dbFile.path}.corrupt.1700000005000');
+        final HtlcSwapLocalStorageApi newerSeedApi = HtlcSwapLocalStorageApi(
+          databaseFile: newerCorrupt,
+        );
+        await newerSeedApi.open(keyA);
+        await newerSeedApi.writeSwapEntry(
+          _entry('newer-swap'),
+          maximumStoredSwaps: 100,
+          pruneChainId: null,
+          prunableStates: const <String>[],
+        );
+        await newerSeedApi.close();
+
+        // Seed an active DB encrypted under keyB so opening with keyA triggers
+        // quarantine followed by candidate selection.
+        await api.open(keyB, walletId: walletA, quarantineOnOpenFailure: false);
+        await api.writeSwapEntry(
+          _entry('other-wallet-swap'),
+          maximumStoredSwaps: 100,
+          pruneChainId: null,
+          prunableStates: const <String>[],
+        );
+        await api.close();
+
+        final List<String> alerts = <String>[];
+        await api.open(
+          keyA,
+          walletId: walletA,
+          onDatabaseQuarantined: alerts.add,
+        );
+
+        expect(alerts, isEmpty);
+        expect(
+          (await api.readAllSwapEntries()).map((HtlcSwapEntry e) => e.id),
+          <String>['newer-swap'],
+        );
+        expect(newerCorrupt.existsSync(), isFalse);
+        expect(olderCorrupt.existsSync(), isTrue);
+      },
+    );
+
+    test(
+      'still quarantines genuinely corrupt database bytes and notifies caller '
+      'when no matching .corrupt.* candidate exists '
+      '(Edge PRRT_kwDOGcNZys69N7V2)',
+      () async {
+        final File dbFile = HtlcSwapLocalStorageApi.databaseFileForWallet(
+          walletA,
+          cacheDirectory: cacheDir,
+        );
+        final List<int> corruptBytes = utf8.encode(
+          'genuinely-corrupt-non-sqlite-payload',
+        );
+        await dbFile.writeAsBytes(corruptBytes, flush: true);
+
+        // Include both a 0-byte and a garbage `.corrupt.*` file to ensure
+        // neither falsely matches as a valid SQLCipher candidate.
+        await File(
+          '${dbFile.path}.corrupt.1700000009000',
+        ).writeAsBytes(const <int>[], flush: true);
+        await File(
+          '${dbFile.path}.corrupt.1700000008000',
+        ).writeAsBytes(utf8.encode('also-corrupt-garbage'), flush: true);
+
+        final List<String> quarantinedPaths = <String>[];
+        await api.open(
+          keyA,
+          walletId: walletA,
+          onDatabaseQuarantined: quarantinedPaths.add,
+        );
+
+        expect(quarantinedPaths, hasLength(1));
+        final File quarantinedFile = File(quarantinedPaths.single);
+        expect(quarantinedFile.existsSync(), isTrue);
+        expect(quarantinedFile.readAsBytesSync(), corruptBytes);
+        expect(await api.readAllSwapEntries(), isEmpty);
+
+        await api.writeSwapEntry(
+          _entry('fresh-after-corrupt'),
+          maximumStoredSwaps: 100,
+          pruneChainId: null,
+          prunableStates: const <String>[],
+        );
+        expect(
+          (await api.readAllSwapEntries()).map((HtlcSwapEntry e) => e.id),
+          <String>['fresh-after-corrupt'],
+        );
+      },
+    );
   });
 }

@@ -21,9 +21,6 @@ const String kAutoCheckUpdatesKey = 'ui_auto_check_updates';
 /// Shared preferences key for the selected block explorer base URL.
 const String kSelectedExplorerKey = 'ui_selected_explorer';
 
-/// Shared preferences key for enabling local Web apps bridge setting.
-const String kWebAppsBridgeKey = 'ui_web_apps_bridge';
-
 /// Shared preferences key for Pillar display mode (`auto`, `on`, `off`).
 const String kPillarModeKey = 'ui_pillar_mode';
 
@@ -83,7 +80,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   bool _sidebarExpanded = false;
   bool _showFiatValues = false;
   bool _autoCheckUpdates = false;
-  bool _webAppsEnabled = false;
   String _selectedExplorer = kExplorer;
   FeatureDisplayMode _pillarMode = FeatureDisplayMode.auto;
   FeatureDisplayMode _sentinelMode = FeatureDisplayMode.auto;
@@ -112,9 +108,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   /// (opt-in; defaults to `false` so fresh installs make zero unsolicited
   /// GitHub requests).
   bool get autoCheckUpdates => _autoCheckUpdates;
-
-  /// Whether local Web apps connection requests are enabled.
-  bool get webAppsEnabled => _webAppsEnabled;
 
   /// Base URL of the selected Zenon block explorer.
   String get selectedExplorer => _selectedExplorer;
@@ -158,10 +151,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
           false;
       _autoCheckUpdates =
           sharedPrefsService!.get(kAutoCheckUpdatesKey, defaultValue: false)
-              as bool? ??
-          false;
-      _webAppsEnabled =
-          sharedPrefsService!.get(kWebAppsBridgeKey, defaultValue: false)
               as bool? ??
           false;
       _selectedExplorer =
@@ -244,7 +233,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         ..[kSidebarExpandedKey] = _sidebarExpanded
         ..[kShowFiatValuesKey] = _showFiatValues
         ..[kAutoCheckUpdatesKey] = _autoCheckUpdates
-        ..[kWebAppsBridgeKey] = _webAppsEnabled
         ..[kSelectedExplorerKey] = _selectedExplorer
         ..[kPillarModeKey] = _pillarMode
         ..[kSentinelModeKey] = _sentinelMode
@@ -254,7 +242,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         kSidebarExpandedKey,
         kShowFiatValuesKey,
         kAutoCheckUpdatesKey,
-        kWebAppsBridgeKey,
         kSelectedExplorerKey,
         kPillarModeKey,
         kSentinelModeKey,
@@ -362,26 +349,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     );
     notifyListeners();
     await persisted;
-  }
-
-  /// Sets whether local Web apps bridge is enabled.
-  set webAppsEnabled(bool value) {
-    if (_webAppsEnabled == value) {
-      return;
-    }
-    final bool previous = _webAppsEnabled;
-    _webAppsEnabled = value;
-    unawaited(
-      _persistToggleAsync<bool>(
-        key: kWebAppsBridgeKey,
-        value: value,
-        persistedValue: value,
-        initialPersistedValue: previous,
-        currentValue: () => _webAppsEnabled,
-        rollback: (bool v) => _webAppsEnabled = v,
-      ),
-    );
-    notifyListeners();
   }
 
   /// Updates the active block explorer base URL.

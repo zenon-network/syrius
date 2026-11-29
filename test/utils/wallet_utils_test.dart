@@ -1423,23 +1423,54 @@ void main() {
       // disabled via kAutoLockEnabledKey == false -> effective minutes == 0.
       await prefs.put(kAutoLockWalletMinutesKey, 15);
       await prefs.put(kAutoLockEnabledKey, false);
-      InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      await InitUtils.setAutoLockWalletTimeIntervalForTesting();
       expect(kAutoLockWalletMinutes, 0);
 
       // Re-enabled -> restores stored positive interval.
       await prefs.put(kAutoLockEnabledKey, true);
-      InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      await InitUtils.setAutoLockWalletTimeIntervalForTesting();
       expect(kAutoLockWalletMinutes, 15);
 
-      // Legacy install without kAutoLockEnabledKey -> defaults to > 0.
+      // Legacy install without kAutoLockEnabledKey and positive timeout ->
+      // preserves stored interval without mutating kAutoLockEnabledKey.
       await prefs.put(kAutoLockEnabledKey, null);
       await prefs.put(kAutoLockWalletMinutesKey, 10);
-      InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      await InitUtils.setAutoLockWalletTimeIntervalForTesting();
       expect(kAutoLockWalletMinutes, 10);
+      expect(prefs.get(kAutoLockEnabledKey), isNull);
 
+      // Legacy "On close" install (kAutoLockEnabledKey == null and
+      // kAutoLockWalletMinutesKey <= 0) -> one-time migration writes
+      // kAutoLockEnabledKey = false and restores positive default minutes
+      // while keeping effective in-memory kAutoLockWalletMinutes == 0.
       await prefs.put(kAutoLockWalletMinutesKey, 0);
-      InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      await InitUtils.setAutoLockWalletTimeIntervalForTesting();
       expect(kAutoLockWalletMinutes, 0);
+      expect(prefs.get(kAutoLockEnabledKey), isFalse);
+      expect(
+        prefs.get(kAutoLockWalletMinutesKey),
+        kAutoLockWalletDefaultIntervalMinutes,
+      );
+
+      // Idempotent on subsequent startups: once kAutoLockEnabledKey is
+      // persisted as false, a customized positive interval is preserved and
+      // effective kAutoLockWalletMinutes remains 0.
+      await prefs.put(kAutoLockWalletMinutesKey, 30);
+      await InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      expect(kAutoLockWalletMinutes, 0);
+      expect(prefs.get(kAutoLockEnabledKey), isFalse);
+      expect(prefs.get(kAutoLockWalletMinutesKey), 30);
+
+      // Negative legacy minutes with unset enabled flag also migrate cleanly.
+      await prefs.put(kAutoLockEnabledKey, null);
+      await prefs.put(kAutoLockWalletMinutesKey, -5);
+      await InitUtils.setAutoLockWalletTimeIntervalForTesting();
+      expect(kAutoLockWalletMinutes, 0);
+      expect(prefs.get(kAutoLockEnabledKey), isFalse);
+      expect(
+        prefs.get(kAutoLockWalletMinutesKey),
+        kAutoLockWalletDefaultIntervalMinutes,
+      );
     });
   });
 }

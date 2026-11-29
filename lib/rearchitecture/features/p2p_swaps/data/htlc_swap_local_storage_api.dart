@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:drift/drift.dart'
     show CouldNotRollBackException, DriftWrappedException;
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:hex/hex.dart';
 import 'package:logging/logging.dart';
 import 'package:mutex/mutex.dart';
 import 'package:path/path.dart' as path;
@@ -55,6 +56,11 @@ class HtlcSwapLocalStorageApi {
     return File(path.join(dir.path, 'htlc_swaps_$safeId.sqlite'));
   }
 
+  static const int _kMaxQuarantineRecoveryCandidates = 20;
+  static final RegExp _kQuarantinedSuffixPattern = RegExp(
+    r'^(\d+)(?:\.(\d+))?$',
+  );
+
   final File? _fixedDatabaseFile;
   final Directory? _cacheDirectory;
   final void Function(String quarantinedPath)? _onDatabaseQuarantined;
@@ -87,10 +93,16 @@ class HtlcSwapLocalStorageApi {
   /// For per-wallet databases (or when [quarantineOnOpenFailure] is true), if
   /// opening fails with a clear SQLite corruption or wrong-key error
   /// (`SQLITE_NOTADB` / `SQLITE_CORRUPT`), the unreadable database is renamed
-  /// to `<path>.corrupt.<timestamp>` without deleting any `.rekey-backup`,
-  /// [onDatabaseQuarantined] is invoked with the quarantined path, and a fresh
-  /// encrypted database is created. Transient errors (such as locked/busy or
-  /// I/O failures) and failed renames always re-throw without destroying files.
+  /// to `<path>.corrupt.<timestamp>` without deleting any `.rekey-backup`.
+  /// Before creating a fresh database, up to 20 newest `<path>.corrupt.*`
+  /// files for this wallet are probed with [encryptionKey] and the newest
+  /// matching one is restored in place (supporting pre-existing duplicate
+  /// keystores sharing a base address under different passwords without
+  /// unbounded `.corrupt.*` growth). When no matching quarantined database is
+  /// found, a fresh encrypted database is created and [onDatabaseQuarantined]
+  /// is invoked with the quarantined path. Transient errors (such as
+  /// locked/busy or I/O failures) and failed renames always re-throw without
+  /// destroying files.
   Future<void> open(
     List<int> encryptionKey, {
     String? walletId,
@@ -123,7 +135,14 @@ class HtlcSwapLocalStorageApi {
             walletId != null &&
             walletId.trim().isNotEmpty);
     bool quarantined = false;
+    bool restoredFromQuarantine = false;
     String? quarantinedPath;
+
+    if (shouldQuarantine && !_storageFile.existsSync()) {
+      restoredFromQuarantine = await _restoreMatchingQuarantinedDatabase(
+        encryptionKey,
+      );
+    }
 
     try {
       _connection = await _openConnection(_storageFile, encryptionKey);
@@ -158,13 +177,17 @@ class HtlcSwapLocalStorageApi {
           rethrow;
         }
         quarantinedPath = await _quarantineUnreadableDatabase(openError);
+        restoredFromQuarantine = await _restoreMatchingQuarantinedDatabase(
+          encryptionKey,
+          excludePath: quarantinedPath,
+        );
         _connection = await _openConnection(_storageFile, encryptionKey);
         quarantined = true;
       }
     }
 
-    if (quarantined) {
-      if (quarantinedPath != null) {
+    if (quarantined || restoredFromQuarantine) {
+      if (quarantined && quarantinedPath != null && !restoredFromQuarantine) {
         (onDatabaseQuarantined ?? _onDatabaseQuarantined)?.call(
           quarantinedPath,
         );
@@ -273,6 +296,201 @@ class HtlcSwapLocalStorageApi {
       '${quarantinedPath ?? _storageFile.path}; creating fresh database.',
     );
     return quarantinedPath;
+  }
+
+  Future<bool> _restoreMatchingQuarantinedDatabase(
+    List<int> encryptionKey, {
+    String? excludePath,
+  }) async {
+    final Directory parent = _storageFile.parent;
+    if (!parent.existsSync()) {
+      return false;
+    }
+
+    final String corruptPrefix =
+        '${path.basename(_storageFile.path).toLowerCase()}.corrupt.';
+    final String? normalizedExcluded = excludePath != null
+        ? path.normalize(excludePath)
+        : null;
+    final List<_QuarantinedCandidate> candidates = <_QuarantinedCandidate>[];
+
+    for (final FileSystemEntity entity in parent.listSync()) {
+      if (entity is! File) {
+        continue;
+      }
+      if (normalizedExcluded != null &&
+          path.normalize(entity.path) == normalizedExcluded) {
+        continue;
+      }
+      final String baseName = path.basename(entity.path);
+      if (!baseName.toLowerCase().startsWith(corruptPrefix)) {
+        continue;
+      }
+      final String suffixPart = baseName.substring(corruptPrefix.length);
+      final RegExpMatch? match = _kQuarantinedSuffixPattern.firstMatch(
+        suffixPart,
+      );
+      if (match == null) {
+        continue;
+      }
+      final int? timestamp = int.tryParse(match.group(1)!);
+      if (timestamp == null) {
+        continue;
+      }
+      final int collisionSuffix = match.group(2) != null
+          ? int.tryParse(match.group(2)!) ?? 0
+          : 0;
+      DateTime lastModified;
+      try {
+        lastModified = entity.lastModifiedSync();
+      } on FileSystemException {
+        lastModified = DateTime.fromMillisecondsSinceEpoch(0);
+      }
+      candidates.add(
+        _QuarantinedCandidate(
+          file: entity,
+          timestamp: timestamp,
+          collisionSuffix: collisionSuffix,
+          lastModified: lastModified,
+        ),
+      );
+    }
+
+    if (candidates.isEmpty) {
+      return false;
+    }
+
+    candidates.sort((_QuarantinedCandidate a, _QuarantinedCandidate b) {
+      final int byTimestamp = b.timestamp.compareTo(a.timestamp);
+      if (byTimestamp != 0) {
+        return byTimestamp;
+      }
+      final int bySuffix = b.collisionSuffix.compareTo(a.collisionSuffix);
+      if (bySuffix != 0) {
+        return bySuffix;
+      }
+      return b.lastModified.compareTo(a.lastModified);
+    });
+
+    for (final _QuarantinedCandidate candidate in candidates.take(
+      _kMaxQuarantineRecoveryCandidates,
+    )) {
+      if (!await _canOpenQuarantinedCandidate(candidate.file, encryptionKey)) {
+        continue;
+      }
+      try {
+        // Never delete a quarantined database if restoring it fails.
+        await _renameFile(candidate.file, _storageFile.path);
+      } on FileSystemException {
+        continue;
+      }
+
+      final File candidateWal = File('${candidate.file.path}-wal');
+      final File targetWal = File('${_storageFile.path}-wal');
+      if (candidateWal.existsSync()) {
+        if (targetWal.existsSync()) {
+          try {
+            await targetWal.delete();
+          } on FileSystemException {
+            // Best-effort cleanup before moving quarantined WAL sidecar.
+          }
+        }
+        try {
+          await _renameFile(candidateWal, targetWal.path);
+        } on FileSystemException {
+          // Best-effort preservation of quarantined WAL sidecar.
+        }
+      } else if (targetWal.existsSync()) {
+        try {
+          await targetWal.delete();
+        } on FileSystemException {
+          // Best-effort cleanup of orphaned WAL sidecar.
+        }
+      }
+
+      for (final File shmFile in <File>[
+        File('${candidate.file.path}-shm'),
+        File('${_storageFile.path}-shm'),
+      ]) {
+        if (shmFile.existsSync()) {
+          try {
+            await shmFile.delete();
+          } on FileSystemException {
+            // Best-effort cleanup of stale SQLite SHM sidecar.
+          }
+        }
+      }
+
+      Logger('HtlcSwapLocalStorageApi').info(
+        'Restored matching per-wallet HTLC swaps database from '
+        '${candidate.file.path}.',
+      );
+      return true;
+    }
+
+    return false;
+  }
+
+  Future<bool> _canOpenQuarantinedCandidate(
+    File candidate,
+    List<int> encryptionKey,
+  ) async {
+    if (!candidate.existsSync()) {
+      return false;
+    }
+    try {
+      if (candidate.lengthSync() <= 0) {
+        return false;
+      }
+    } on FileSystemException {
+      return false;
+    }
+
+    final Future<HtlcSwapsDatabase> Function(File, List<int>)? override =
+        _openConnectionOverride;
+    if (override != null) {
+      HtlcSwapsDatabase? connection;
+      try {
+        connection = await override(candidate, encryptionKey);
+        return true;
+      } on Object catch (_) {
+        return false;
+      } finally {
+        try {
+          await connection?.close();
+        } on Object catch (_) {
+          // Best-effort cleanup of test probe connection.
+        }
+      }
+    }
+
+    if (encryptionKey.length != 32 ||
+        encryptionKey.any((int byte) => byte < 0 || byte > 255)) {
+      return false;
+    }
+
+    final String keyHex = HEX.encode(encryptionKey);
+    Database? database;
+    try {
+      database = sqlite3.open(candidate.path, mode: OpenMode.readWrite);
+      if (database.select('PRAGMA cipher;').isEmpty) {
+        return false;
+      }
+      database
+        ..execute("PRAGMA cipher = 'sqlcipher';")
+        ..execute('PRAGMA legacy = 4;')
+        ..execute("PRAGMA hexkey = '$keyHex';")
+        ..select('SELECT count(*) FROM sqlite_master;');
+      return true;
+    } on Object catch (_) {
+      return false;
+    } finally {
+      try {
+        database?.close();
+      } on Object catch (_) {
+        // Best-effort cleanup of native SQLite probe handle.
+      }
+    }
   }
 
   /// Closes the database connection.
@@ -605,4 +823,18 @@ class HtlcSwapLocalStorageApi {
       }
     }
   }
+}
+
+class _QuarantinedCandidate {
+  const _QuarantinedCandidate({
+    required this.file,
+    required this.timestamp,
+    required this.collisionSuffix,
+    required this.lastModified,
+  });
+
+  final File file;
+  final int timestamp;
+  final int collisionSuffix;
+  final DateTime lastModified;
 }

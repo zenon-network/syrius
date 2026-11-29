@@ -36,7 +36,7 @@ class InitUtils {
     WidgetUtils.setThemeMode(context);
     WidgetUtils.setTextScale(context);
     _setAutoEraseWalletNumAttempts();
-    _setAutoLockWalletTimeInterval();
+    await _setAutoLockWalletTimeInterval();
     await WalletUtils.setWalletPath();
     await _setNumUnlockFailedAttempts();
     await recordLegacyHtlcSwapOwnerIfNeeded();
@@ -146,7 +146,7 @@ class InitUtils {
     );
   }
 
-  static void _setAutoLockWalletTimeInterval() {
+  static Future<void> _setAutoLockWalletTimeInterval() async {
     final Object? rawMinutes = sharedPrefsService!.get(
       kAutoLockWalletMinutesKey,
       defaultValue: kAutoLockWalletDefaultIntervalMinutes,
@@ -154,17 +154,26 @@ class InitUtils {
     final int storedMinutes = rawMinutes is num
         ? rawMinutes.toInt()
         : kAutoLockWalletDefaultIntervalMinutes;
-    final Object? rawEnabled = sharedPrefsService!.get(
-      kAutoLockEnabledKey,
-      defaultValue: storedMinutes > 0,
-    );
+    final Object? rawEnabled = sharedPrefsService!.get(kAutoLockEnabledKey);
+    if (rawEnabled == null && storedMinutes <= 0) {
+      // One-time downgrade-safety migration for legacy "On close" (`0`)
+      // installs: persist explicit disabled flag + positive fallback interval
+      // so downgrading to v0.2.5 never reads `0` minutes.
+      await sharedPrefsService!.put(kAutoLockEnabledKey, false);
+      await sharedPrefsService!.put(
+        kAutoLockWalletMinutesKey,
+        kAutoLockWalletDefaultIntervalMinutes,
+      );
+      kAutoLockWalletMinutes = 0;
+      return;
+    }
     final bool enabled = rawEnabled is bool ? rawEnabled : storedMinutes > 0;
     kAutoLockWalletMinutes = enabled ? storedMinutes : 0;
   }
 
   /// Exposes auto-lock interval hydration for unit tests.
   @visibleForTesting
-  static void setAutoLockWalletTimeIntervalForTesting() =>
+  static Future<void> setAutoLockWalletTimeIntervalForTesting() =>
       _setAutoLockWalletTimeInterval();
 
   /// Idempotently tears down the active unlocked wallet session: snapshots the
