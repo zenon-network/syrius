@@ -453,6 +453,158 @@ void main() {
     );
 
     testWidgets(
+      'records sent recipient on MobileSendScreen success without saveContact '
+      'and flags subsequent look-alike address',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        expect(uiPrefs.contacts, isEmpty);
+        expect(uiPrefs.recentRecipientAddresses(), isEmpty);
+
+        await tester.pumpWidget(
+          wrapSend(
+            Scaffold(
+              body: Builder(
+                builder: (BuildContext context) {
+                  return ElevatedButton(
+                    key: const Key('open_mobile_send_for_recent_test'),
+                    onPressed: () {
+                      Navigator.of(context).push<bool>(
+                        MaterialPageRoute<bool>(
+                          builder: (_) => MobileSendScreen(
+                            network: WalletNetwork.zenon(
+                              rpcUrl: 'wss://node.example',
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Open Send'),
+                  );
+                },
+              ),
+            ),
+            balanceState: fundedBalanceState(),
+            uiPrefs: uiPrefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Open MobileSendScreen and send to trustedAddress without saving
+        // any contact.
+        await tester.tap(
+          find.byKey(const Key('open_mobile_send_for_recent_test')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('mobile_send_recipient_field')),
+          trustedAddress,
+        );
+        await tester.enterText(
+          find.byKey(const Key('mobile_send_amount_field')),
+          '1',
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('mobile_send_lookalike_warning')),
+          findsNothing,
+        );
+
+        final Finder submitFinder = find.byKey(
+          const Key('mobile_send_submit_button'),
+        );
+        await tester.ensureVisible(submitFinder);
+        await tester.tap(submitFinder);
+        await tester.pumpAndSettle();
+
+        // Confirm transfer dialog.
+        await tester.tap(find.byKey(const Key('dialog_yes_button')));
+        await tester.pumpAndSettle();
+
+        verify(
+          () => mockSendBloc.add(
+            SendTransactionInitiate(
+              fromAddress: ownPrimary,
+              toAddress: trustedAddress,
+              amount: BigInt.from(100000000),
+              token: kZnnCoin,
+            ),
+          ),
+        ).called(1);
+
+        // Failed send must NOT record the recipient and must clear pending
+        // submitted state while keeping the Send screen open.
+        sendController.add(
+          const SendTransactionState(status: SendTransactionStatus.loading),
+        );
+        await tester.pump();
+        sendController.add(
+          const SendTransactionState(status: SendTransactionStatus.failure),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MobileSendScreen), findsOneWidget);
+        expect(uiPrefs.recentRecipientAddresses(), isEmpty);
+
+        // Retry send and emit loading -> success; MobileSendScreen records
+        // recipient before clearing inputs and popping.
+        await tester.ensureVisible(submitFinder);
+        await tester.tap(submitFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('dialog_yes_button')));
+        await tester.pumpAndSettle();
+
+        sendController.add(
+          const SendTransactionState(status: SendTransactionStatus.loading),
+        );
+        await tester.pump();
+        sendController.add(
+          const SendTransactionState(status: SendTransactionStatus.success),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MobileSendScreen), findsNothing);
+        expect(uiPrefs.contacts, isEmpty);
+        expect(uiPrefs.recentRecipientAddresses(), contains(trustedAddress));
+
+        // 2. Re-open MobileSendScreen and enter a look-alike address; warning
+        // card must render and disable Send purely from recent recipients.
+        sendController.add(const SendTransactionState());
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const Key('open_mobile_send_for_recent_test')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('mobile_send_recipient_field')),
+          lookalikeAddress,
+        );
+        await tester.enterText(
+          find.byKey(const Key('mobile_send_amount_field')),
+          '1',
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('mobile_send_lookalike_warning')),
+          findsOneWidget,
+        );
+        final SyriusGradientButton submitButton = tester
+            .widget<SyriusGradientButton>(
+              find.byKey(const Key('mobile_send_submit_button')),
+            );
+        expect(submitButton.onPressed, isNull);
+      },
+    );
+
+    testWidgets(
       'clears previous amount field when replacement QR scan has no amount',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(390, 844);

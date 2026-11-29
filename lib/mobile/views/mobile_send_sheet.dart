@@ -58,6 +58,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
   BigInt? _pendingQrAmount;
   String? _qrTokenError;
   String? _dismissedLookalikeAddress;
+  String? _lastSubmittedRecipient;
   bool _hasPoppedOnSuccess = false;
   bool _hasResolvedInitialQr = false;
   bool _hasShownInitialQrSnackBar = false;
@@ -339,6 +340,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
       return;
     }
 
+    _lastSubmittedRecipient = recipient;
     context.read<SendTransactionBloc>().add(
       SendTransactionInitiate(
         fromAddress: _selectedSender,
@@ -385,6 +387,17 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
           listener: (BuildContext context, SendTransactionState state) {
             if (state.status == SendTransactionStatus.success) {
               unawaited(HapticFeedback.mediumImpact());
+              final String? lastSubmitted = _lastSubmittedRecipient?.trim();
+              final String submittedRecipient =
+                  (lastSubmitted != null && lastSubmitted.isNotEmpty)
+                  ? lastSubmitted
+                  : _recipientController.text.trim();
+              _lastSubmittedRecipient = null;
+              if (submittedRecipient.isNotEmpty) {
+                final AppUiPreferencesNotifier? uiPrefs =
+                    _tryReadProvider<AppUiPreferencesNotifier>(context);
+                unawaited(uiPrefs?.recordRecipientUsed(submittedRecipient));
+              }
               if (sl.isRegistered<NotificationsBloc>() && state.data != null) {
                 unawaited(
                   sl<NotificationsBloc>().addNotification(
@@ -410,15 +423,17 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                 _hasPoppedOnSuccess = true;
                 Navigator.of(context).pop(true);
               }
-            } else if (state.status == SendTransactionStatus.failure &&
-                state.error != null) {
-              unawaited(HapticFeedback.heavyImpact());
-              unawaited(
-                NotificationUtils.sendNotificationError(
-                  state.error!,
-                  context.l10n.sendTransaction,
-                ),
-              );
+            } else if (state.status == SendTransactionStatus.failure) {
+              _lastSubmittedRecipient = null;
+              if (state.error != null) {
+                unawaited(HapticFeedback.heavyImpact());
+                unawaited(
+                  NotificationUtils.sendNotificationError(
+                    state.error!,
+                    context.l10n.sendTransaction,
+                  ),
+                );
+              }
             }
           },
           builder: (BuildContext context, SendTransactionState sendState) {

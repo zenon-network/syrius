@@ -729,7 +729,7 @@ void main() {
     });
 
     test('mobile manifests register only wc URL scheme and disable Flutter '
-        'auto deep-linking on Android', () {
+        'auto deep-linking on Android and iOS', () {
       final String androidManifest = File(
         'android/app/src/main/AndroidManifest.xml',
       ).readAsStringSync();
@@ -749,6 +749,10 @@ void main() {
       final String schemesBlock = urlSchemesMatch!.group(1)!;
       expect(schemesBlock, contains('<string>wc</string>'));
       expect(schemesBlock, isNot(contains('<string>syrius</string>')));
+      expect(
+        infoPlist,
+        matches(RegExp(r'<key>FlutterDeepLinkingEnabled</key>\s*<false\s*/>')),
+      );
     });
 
     test('shouldShowPrivacyCurtainForLifecycle obscures only on mobile '
