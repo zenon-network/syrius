@@ -317,5 +317,67 @@ void main() {
         );
       },
     );
+
+    test(
+      're-entrant synchronous listener flipping setAutoCheckUpdates(true) '
+      'back to false persists false in order (matching in-memory state)',
+      () async {
+        final List<bool> writeOrder = <bool>[];
+        when(
+          () => mockPrefs.put(kAutoCheckUpdatesKey, any<dynamic>()),
+        ).thenAnswer((Invocation inv) async {
+          final bool val = inv.positionalArguments[1] as bool;
+          writeOrder.add(val);
+          disk[kAutoCheckUpdatesKey] = val;
+        });
+
+        final AppUiPreferencesNotifier notifier = AppUiPreferencesNotifier();
+        addTearDown(notifier.dispose);
+        Future<void>? listenerFlip;
+        notifier.addListener(() {
+          if (notifier.autoCheckUpdates) {
+            listenerFlip = notifier.setAutoCheckUpdates(false);
+          }
+        });
+
+        await notifier.setAutoCheckUpdates(true);
+        await listenerFlip;
+
+        expect(notifier.autoCheckUpdates, isFalse);
+        expect(disk[kAutoCheckUpdatesKey], isFalse);
+        expect(writeOrder, <bool>[true, false]);
+      },
+    );
+
+    test(
+      're-entrant synchronous listener flipping showFiatValues = true back to '
+      'false persists false in order (matching in-memory state)',
+      () async {
+        final List<bool> writeOrder = <bool>[];
+        when(
+          () => mockPrefs.put(kShowFiatValuesKey, any<dynamic>()),
+        ).thenAnswer((Invocation inv) async {
+          final bool val = inv.positionalArguments[1] as bool;
+          writeOrder.add(val);
+          disk[kShowFiatValuesKey] = val;
+        });
+
+        final AppUiPreferencesNotifier notifier = AppUiPreferencesNotifier();
+        addTearDown(notifier.dispose);
+        notifier.addListener(() {
+          if (notifier.showFiatValues) {
+            notifier.showFiatValues = false;
+          }
+        });
+
+        notifier.showFiatValues = true;
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(notifier.showFiatValues, isFalse);
+        expect(disk[kShowFiatValuesKey], isFalse);
+        expect(writeOrder, <bool>[true, false]);
+      },
+    );
   });
 }

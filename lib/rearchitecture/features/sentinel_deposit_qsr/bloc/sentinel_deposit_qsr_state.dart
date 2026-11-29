@@ -6,7 +6,7 @@ sealed class SentinelDepositQsrState extends Equatable {
   const SentinelDepositQsrState();
 
   @override
-  List<Object> get props => <Object>[];
+  List<Object?> get props => <Object?>[];
 }
 
 /// Initial state before deposit starts.
@@ -24,13 +24,20 @@ final class SentinelDepositQsrFailure extends SentinelDepositQsrState {
   final SyriusException exception;
 
   @override
-  List<Object> get props => <Object>[exception];
+  List<Object?> get props => <Object?>[exception];
 }
 
 /// Success state emitted when deposit completes.
 final class SentinelDepositQsrDone extends SentinelDepositQsrState {
   /// Creates a new [SentinelDepositQsrDone] state.
-  const SentinelDepositQsrDone();
+  const SentinelDepositQsrDone({this.expectedDepositedQsr});
+
+  /// The expected deposited QSR total after this deposit confirms, when the
+  /// pre-transaction deposit snapshot was available.
+  final BigInt? expectedDepositedQsr;
+
+  @override
+  List<Object?> get props => <Object?>[expectedDepositedQsr];
 }
 
 /// Loading state emitted while deposit is in progress.

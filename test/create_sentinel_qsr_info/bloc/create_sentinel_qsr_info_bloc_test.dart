@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -74,9 +76,44 @@ void main() {
       build: () => bloc,
       act: (CreateSentinelQsrInfoBloc bloc) =>
           bloc.add(FetchRequestData(address: emptyAddress)),
-      expect: () => <Matcher>[
-        isA<FetchFailure<CreateSentinelQsrInfoData>>(),
-      ],
+      expect: () => <Matcher>[isA<FetchFailure<CreateSentinelQsrInfoData>>()],
     );
+
+    test('times out stalled RPC, resets isLoadingListenable, and recovers '
+        'on retry', () async {
+      final Completer<BigInt> stalledDeposit = Completer<BigInt>();
+      int depositCalls = 0;
+      when(() => mockSentinel.getDepositedQsr(any())).thenAnswer((_) {
+        depositCalls += 1;
+        if (depositCalls == 1) {
+          return stalledDeposit.future;
+        }
+        return Future<BigInt>.value(data.deposit);
+      });
+
+      final CreateSentinelQsrInfoBloc timedBloc = CreateSentinelQsrInfoBloc(
+        zenon: mockZenon,
+        requestTimeout: const Duration(milliseconds: 20),
+      );
+      addTearDown(timedBloc.close);
+
+      final Future<FetchState<CreateSentinelQsrInfoData>> firstState =
+          timedBloc.stream.first;
+      timedBloc.add(FetchRequestData(address: emptyAddress));
+
+      expect(await firstState, isA<FetchFailure<CreateSentinelQsrInfoData>>());
+      expect(timedBloc.isLoadingListenable.value, isFalse);
+
+      final Future<FetchState<CreateSentinelQsrInfoData>> retryState =
+          timedBloc.stream.first;
+      timedBloc.add(FetchRequestData(address: emptyAddress));
+
+      expect(
+        await retryState,
+        FetchPopulated<CreateSentinelQsrInfoData>(data: data),
+      );
+      expect(timedBloc.isLoadingListenable.value, isFalse);
+      expect(timedBloc.loadedAddress, emptyAddress);
+    });
   });
 }

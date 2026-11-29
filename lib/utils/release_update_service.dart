@@ -62,6 +62,7 @@ class ReleaseFetchResult {
   const ReleaseFetchResult({
     required this.candidates,
     required this.incomplete,
+    this.hasNextPage = false,
   });
 
   /// All valid non-draft releases parsed across the fetched pages (including
@@ -72,6 +73,11 @@ class ReleaseFetchResult {
   /// no eligible release for the requested channel was found (or when an HTTP
   /// or payload error prevented completing the check).
   final bool incomplete;
+
+  /// True when the last fetched page advertised an unvisited `rel="next"` page
+  /// that was not fetched (either because an eligible release for the initial
+  /// channel was found early or because the page limit was reached).
+  final bool hasNextPage;
 }
 
 /// Injectable release fetcher callback for unit tests.
@@ -145,6 +151,14 @@ class ReleaseUpdateService extends ChangeNotifier {
 
   /// Latest fetched `go-zenon` embedded node release metadata, if available.
   ReleaseInfo? get embeddedNodeRelease => _embeddedNodeRelease;
+
+  /// Retained non-draft Syrius candidates from the last complete fetch.
+  @visibleForTesting
+  List<ReleaseInfo> get syriusCandidates => _syriusCandidates;
+
+  /// Retained non-draft `go-zenon` candidates from the last complete fetch.
+  @visibleForTesting
+  List<ReleaseInfo> get embeddedNodeCandidates => _embeddedNodeCandidates;
 
   /// Timestamp of the last completed update check.
   DateTime? get lastCheckedAt => _lastCheckedAt;
@@ -234,45 +248,52 @@ class ReleaseUpdateService extends ChangeNotifier {
       if (_disposed) {
         return;
       }
-      _lastCheckIncomplete = syrius.incomplete || node.incomplete;
 
-      if (syrius.completed) {
+      final ReleaseInfo? syriusBest = syrius.completed
+          ? selectBestRelease(
+              syrius.candidates,
+              localVersion: _currentSyriusVersion,
+            )
+          : null;
+      final bool syriusComplete =
+          syrius.completed && !(syriusBest == null && syrius.hasNextPage);
+      final bool syriusIncomplete = syrius.incomplete || !syriusComplete;
+
+      final ReleaseInfo? nodeBest = node.completed
+          ? selectBestRelease(
+              node.candidates,
+              localVersion: _currentEmbeddedNodeVersion,
+            )
+          : null;
+      final bool nodeComplete =
+          node.completed && !(nodeBest == null && node.hasNextPage);
+      final bool nodeIncomplete = node.incomplete || !nodeComplete;
+
+      _lastCheckIncomplete = syriusIncomplete || nodeIncomplete;
+
+      if (syriusComplete) {
         _syriusCandidates = List<ReleaseInfo>.unmodifiable(syrius.candidates);
-        final ReleaseInfo? best = selectBestRelease(
-          _syriusCandidates,
-          localVersion: _currentSyriusVersion,
-        );
-        _syriusRelease = best?.copyWith(
+        _syriusRelease = syriusBest?.copyWith(
           isNewer: isRemoteVersionNewer(
-            remoteVersion: best.version,
+            remoteVersion: syriusBest.version,
             localVersion: _currentSyriusVersion,
           ),
         );
-      } else if (syrius.candidates.isNotEmpty) {
-        _syriusCandidates = List<ReleaseInfo>.unmodifiable(syrius.candidates);
       }
 
-      if (node.completed) {
+      if (nodeComplete) {
         _embeddedNodeCandidates = List<ReleaseInfo>.unmodifiable(
           node.candidates,
         );
-        final ReleaseInfo? best = selectBestRelease(
-          _embeddedNodeCandidates,
-          localVersion: _currentEmbeddedNodeVersion,
-        );
-        _embeddedNodeRelease = best?.copyWith(
+        _embeddedNodeRelease = nodeBest?.copyWith(
           isNewer: isRemoteVersionNewer(
-            remoteVersion: best.version,
+            remoteVersion: nodeBest.version,
             localVersion: _currentEmbeddedNodeVersion,
           ),
         );
-      } else if (node.candidates.isNotEmpty) {
-        _embeddedNodeCandidates = List<ReleaseInfo>.unmodifiable(
-          node.candidates,
-        );
       }
 
-      if (!_lastCheckIncomplete && (syrius.completed || node.completed)) {
+      if (!_lastCheckIncomplete && syriusComplete && nodeComplete) {
         _lastCheckedAt = _now();
       }
     } finally {
@@ -291,13 +312,15 @@ class ReleaseUpdateService extends ChangeNotifier {
           return const _RepoFetchOutcome(
             candidates: <ReleaseInfo>[],
             completed: false,
-            incomplete: false,
+            incomplete: true,
+            hasNextPage: false,
           );
         }
         return _RepoFetchOutcome(
           candidates: <ReleaseInfo>[info],
           completed: true,
           incomplete: false,
+          hasNextPage: false,
         );
       }
       final String? localVersion = repo == kSyriusRepo
@@ -314,6 +337,7 @@ class ReleaseUpdateService extends ChangeNotifier {
         candidates: result.candidates,
         completed: !result.incomplete,
         incomplete: result.incomplete,
+        hasNextPage: result.hasNextPage,
       );
     } on Object catch (error, stackTrace) {
       Logger(
@@ -322,7 +346,8 @@ class ReleaseUpdateService extends ChangeNotifier {
       return const _RepoFetchOutcome(
         candidates: <ReleaseInfo>[],
         completed: false,
-        incomplete: false,
+        incomplete: true,
+        hasNextPage: false,
       );
     }
   }
@@ -385,12 +410,14 @@ class ReleaseUpdateService extends ChangeNotifier {
     final List<ReleaseInfo> candidates = <ReleaseInfo>[];
     final Set<Uri> visited = <Uri>{};
     Uri? nextUri = uri;
+    Uri? unvisitedNextLink;
     int pagesFetched = 0;
     bool foundEligible = false;
 
     try {
       while (nextUri != null && pagesFetched < pageLimit) {
         if (!visited.add(nextUri)) {
+          unvisitedNextLink = null;
           break;
         }
         final Uri currentUri = nextUri;
@@ -407,6 +434,7 @@ class ReleaseUpdateService extends ChangeNotifier {
           return ReleaseFetchResult(
             candidates: List<ReleaseInfo>.unmodifiable(candidates),
             incomplete: true,
+            hasNextPage: true,
           );
         }
         final String body = await response
@@ -422,23 +450,34 @@ class ReleaseUpdateService extends ChangeNotifier {
           return ReleaseFetchResult(
             candidates: List<ReleaseInfo>.unmodifiable(candidates),
             incomplete: true,
+            hasNextPage: true,
           );
         }
         candidates.addAll(pageCandidates);
         pagesFetched += 1;
+
+        final Uri? parsedNext = _parseNextLink(
+          currentUri,
+          response.headers['link'],
+        );
+        unvisitedNextLink = parsedNext != null && !visited.contains(parsedNext)
+            ? parsedNext
+            : null;
 
         if (selectBestRelease(candidates, localVersion: localVersion) != null) {
           foundEligible = true;
           nextUri = null;
           break;
         }
-        nextUri = _parseNextLink(currentUri, response.headers['link']);
+        nextUri = unvisitedNextLink;
       }
 
-      final bool incomplete = !foundEligible && nextUri != null;
+      final bool hasNextPage = unvisitedNextLink != null;
+      final bool incomplete = !foundEligible && hasNextPage;
       return ReleaseFetchResult(
         candidates: List<ReleaseInfo>.unmodifiable(candidates),
         incomplete: incomplete,
+        hasNextPage: hasNextPage,
       );
     } finally {
       client.close(force: true);
@@ -604,11 +643,13 @@ class _RepoFetchOutcome {
     required this.candidates,
     required this.completed,
     required this.incomplete,
+    required this.hasNextPage,
   });
 
   final List<ReleaseInfo> candidates;
   final bool completed;
   final bool incomplete;
+  final bool hasNextPage;
 }
 
 class _ParsedSemVer implements Comparable<_ParsedSemVer> {

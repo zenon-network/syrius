@@ -280,7 +280,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     }
     final bool previous = _hideBalances;
     _hideBalances = value;
-    notifyListeners();
     unawaited(
       _persistToggleAsync<bool>(
         key: kHideBalancesKey,
@@ -291,6 +290,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         rollback: (bool v) => _hideBalances = v,
       ),
     );
+    notifyListeners();
   }
 
   /// Toggles global balance masking.
@@ -305,7 +305,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     }
     final bool previous = _sidebarExpanded;
     _sidebarExpanded = value;
-    notifyListeners();
     unawaited(
       _persistToggleAsync<bool>(
         key: kSidebarExpandedKey,
@@ -316,6 +315,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         rollback: (bool v) => _sidebarExpanded = v,
       ),
     );
+    notifyListeners();
   }
 
   /// Toggles navigation rail expansion.
@@ -330,7 +330,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     }
     final bool previous = _showFiatValues;
     _showFiatValues = value;
-    notifyListeners();
     unawaited(
       _persistToggleAsync<bool>(
         key: kShowFiatValuesKey,
@@ -341,6 +340,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         rollback: (bool v) => _showFiatValues = v,
       ),
     );
+    notifyListeners();
   }
 
   /// Enables or disables opt-in automatic background update checks and
@@ -352,8 +352,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     }
     final bool previous = _autoCheckUpdates;
     _autoCheckUpdates = value;
-    notifyListeners();
-    await _persistToggleAsync<bool>(
+    final Future<void> persisted = _persistToggleAsync<bool>(
       key: kAutoCheckUpdatesKey,
       value: value,
       persistedValue: value,
@@ -361,6 +360,8 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
       currentValue: () => _autoCheckUpdates,
       rollback: (bool v) => _autoCheckUpdates = v,
     );
+    notifyListeners();
+    await persisted;
   }
 
   /// Sets whether local Web apps bridge is enabled.
@@ -370,7 +371,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     }
     final bool previous = _webAppsEnabled;
     _webAppsEnabled = value;
-    notifyListeners();
     unawaited(
       _persistToggleAsync<bool>(
         key: kWebAppsBridgeKey,
@@ -381,6 +381,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         rollback: (bool v) => _webAppsEnabled = v,
       ),
     );
+    notifyListeners();
   }
 
   /// Updates the active block explorer base URL.
@@ -390,7 +391,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     }
     final String previous = _selectedExplorer;
     _selectedExplorer = url;
-    notifyListeners();
     unawaited(
       _persistToggleAsync<String>(
         key: kSelectedExplorerKey,
@@ -401,6 +401,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         rollback: (String v) => _selectedExplorer = v,
       ),
     );
+    notifyListeners();
   }
 
   /// Updates the Pillar display mode.
@@ -410,7 +411,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     }
     final FeatureDisplayMode previous = _pillarMode;
     _pillarMode = mode;
-    notifyListeners();
     unawaited(
       _persistToggleAsync<FeatureDisplayMode>(
         key: kPillarModeKey,
@@ -421,6 +421,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         rollback: (FeatureDisplayMode v) => _pillarMode = v,
       ),
     );
+    notifyListeners();
   }
 
   /// Updates the Sentinel display mode.
@@ -430,7 +431,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     }
     final FeatureDisplayMode previous = _sentinelMode;
     _sentinelMode = mode;
-    notifyListeners();
     unawaited(
       _persistToggleAsync<FeatureDisplayMode>(
         key: kSentinelModeKey,
@@ -441,6 +441,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         rollback: (FeatureDisplayMode v) => _sentinelMode = v,
       ),
     );
+    notifyListeners();
   }
 
   /// Updates the Sporks display mode.
@@ -450,7 +451,6 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     }
     final FeatureDisplayMode previous = _sporksMode;
     _sporksMode = mode;
-    notifyListeners();
     unawaited(
       _persistToggleAsync<FeatureDisplayMode>(
         key: kSporksModeKey,
@@ -461,6 +461,7 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         rollback: (FeatureDisplayMode v) => _sporksMode = v,
       ),
     );
+    notifyListeners();
   }
 
   /// Returns whether a zap block [hash] has already been celebrated for

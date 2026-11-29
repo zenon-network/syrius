@@ -52,6 +52,7 @@ class PillarQsrManagementStep extends StatefulWidget {
 class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
   BigInt? _lastSyncedMaxDeposit;
   BigInt? _pendingDepositTarget;
+  String? _pendingDepositAddress;
   Timer? _postTxPollTimer;
   int _postTxPollAttempts = 0;
   String? _pollingAddress;
@@ -69,24 +70,26 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
       CreatePillarQsrInfoBloc,
       FetchState<CreatePillarQsrInfoData>
     >(
-      listener: (_, FetchState<CreatePillarQsrInfoData> state) {
-        final String? address = _pollingAddress;
-        if (address != null && widget.addressController.text != address) {
-          _cancelPostTxPolling();
-          return;
-        }
-        final bool Function(CreatePillarQsrInfoData)? isReached =
-            _isPollTargetReached;
-        if (isReached != null &&
-            state is FetchPopulated<CreatePillarQsrInfoData> &&
-            isReached(state.data)) {
-          final bool hadFollowUpPoll = _postTxPollAttempts > 0;
-          _cancelPostTxPolling();
-          if (hadFollowUpPoll) {
-            _refreshBalance();
-          }
-        }
-      },
+      listener:
+          (BuildContext context, FetchState<CreatePillarQsrInfoData> state) {
+            final String? address = _pollingAddress;
+            if (address != null && widget.addressController.text != address) {
+              _cancelPostTxPolling();
+              return;
+            }
+            final bool Function(CreatePillarQsrInfoData)? isReached =
+                _isPollTargetReached;
+            final CreatePillarQsrInfoBloc bloc = context
+                .read<CreatePillarQsrInfoBloc>();
+            if (address != null &&
+                isReached != null &&
+                state is FetchPopulated<CreatePillarQsrInfoData> &&
+                bloc.loadedAddress?.toString() == address &&
+                isReached(state.data)) {
+              _cancelPostTxPolling();
+              _refreshBalance();
+            }
+          },
       builder: (_, FetchState<CreatePillarQsrInfoData> state) =>
           switch (state) {
             FetchFailure<CreatePillarQsrInfoData>() => SyriusErrorWidget(
@@ -427,7 +430,6 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
   }
 
   void _refreshPillarQsrInfo() {
-    _refreshBalance();
     context.read<CreatePillarQsrInfoBloc>().add(
       FetchRequestData(address: Address.parse(widget.addressController.text)),
     );
@@ -444,6 +446,7 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
     _pollingAddress = null;
     _isPollTargetReached = null;
     _pendingDepositTarget = null;
+    _pendingDepositAddress = null;
   }
 
   void _startPostTxPolling({
@@ -454,9 +457,11 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
     final CreatePillarQsrInfoBloc bloc = context
         .read<CreatePillarQsrInfoBloc>();
     final FetchState<CreatePillarQsrInfoData> currentState = bloc.state;
-    if (currentState is FetchPopulated<CreatePillarQsrInfoData> &&
+    if (bloc.loadedAddress?.toString() == address &&
+        currentState is FetchPopulated<CreatePillarQsrInfoData> &&
         isTargetReached(currentState.data)) {
       _cancelPostTxPolling();
+      _refreshBalance();
       return;
     }
     _pollingAddress = address;
@@ -486,12 +491,10 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
         .read<CreatePillarQsrInfoBloc>();
     final FetchState<CreatePillarQsrInfoData> currentState = bloc.state;
     if (currentState is FetchPopulated<CreatePillarQsrInfoData> &&
+        bloc.loadedAddress?.toString() == address &&
         isReached(currentState.data)) {
-      final bool hadFollowUpPoll = _postTxPollAttempts > 0;
       _cancelPostTxPolling();
-      if (hadFollowUpPoll) {
-        _refreshBalance();
-      }
+      _refreshBalance();
       return;
     }
     if (bloc.isLoadingListenable.value) {
@@ -508,8 +511,14 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
     }
   }
 
-  void _onDepositDone() {
-    final BigInt? target = _pendingDepositTarget;
+  void _onDepositDone(BigInt? expectedDepositedQsr) {
+    final String address = widget.addressController.text;
+    final BigInt? pendingTarget = _pendingDepositAddress == address
+        ? _pendingDepositTarget
+        : null;
+    final BigInt? target = expectedDepositedQsr ?? pendingTarget;
+    _pendingDepositTarget = null;
+    _pendingDepositAddress = null;
     _startPostTxPolling(
       isTargetReached: (CreatePillarQsrInfoData data) =>
           target != null ? data.deposit >= target : data.deposit >= data.cost,
@@ -519,6 +528,7 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
 
   void _onWithdrawDone() {
     _pendingDepositTarget = null;
+    _pendingDepositAddress = null;
     _startPostTxPolling(
       isTargetReached: (CreatePillarQsrInfoData data) =>
           data.deposit == BigInt.zero,
@@ -543,12 +553,18 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
     required CreatePillarQsrInfoData qsrInfo,
   }) {
     final BigInt qsrAmount = qsrAmountText.extractDecimals(coinDecimals);
+    final String address = widget.addressController.text;
+    final CreatePillarQsrInfoBloc qsrInfoBloc = context
+        .read<CreatePillarQsrInfoBloc>();
     _cancelPostTxPolling();
-    _pendingDepositTarget = qsrInfo.deposit + qsrAmount;
+    if (qsrInfoBloc.loadedAddress?.toString() == address) {
+      _pendingDepositTarget = qsrInfo.deposit + qsrAmount;
+      _pendingDepositAddress = address;
+    }
 
     context.read<PillarDepositQsrBloc>().add(
       PillarDepositQsrRequested(
-        address: Address.parse(widget.addressController.text),
+        address: Address.parse(address),
         amount: qsrAmount,
       ),
     );
@@ -562,7 +578,7 @@ class _DepositButton extends StatelessWidget {
     required this.onPressed,
   });
 
-  final VoidCallback onDone;
+  final ValueChanged<BigInt?> onDone;
   final VoidCallback onFailure;
   final VoidCallback? onPressed;
 
@@ -571,7 +587,7 @@ class _DepositButton extends StatelessWidget {
     return BlocConsumer<PillarDepositQsrBloc, PillarDepositQsrState>(
       listener: (_, PillarDepositQsrState state) {
         if (state is PillarDepositQsrDone) {
-          onDone();
+          onDone(state.expectedDepositedQsr);
         } else if (state is PillarDepositQsrFailure) {
           onFailure();
           unawaited(

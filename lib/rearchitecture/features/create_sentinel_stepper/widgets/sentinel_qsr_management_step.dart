@@ -52,6 +52,7 @@ class SentinelQsrManagementStep extends StatefulWidget {
 class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
   BigInt? _lastSyncedMaxDeposit;
   BigInt? _pendingDepositTarget;
+  String? _pendingDepositAddress;
   Timer? _postTxPollTimer;
   int _postTxPollAttempts = 0;
   String? _pollingAddress;
@@ -69,24 +70,26 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
       CreateSentinelQsrInfoBloc,
       FetchState<CreateSentinelQsrInfoData>
     >(
-      listener: (_, FetchState<CreateSentinelQsrInfoData> state) {
-        final String? address = _pollingAddress;
-        if (address != null && widget.addressController.text != address) {
-          _cancelPostTxPolling();
-          return;
-        }
-        final bool Function(CreateSentinelQsrInfoData)? isReached =
-            _isPollTargetReached;
-        if (isReached != null &&
-            state is FetchPopulated<CreateSentinelQsrInfoData> &&
-            isReached(state.data)) {
-          final bool hadFollowUpPoll = _postTxPollAttempts > 0;
-          _cancelPostTxPolling();
-          if (hadFollowUpPoll) {
-            _refreshBalance();
-          }
-        }
-      },
+      listener:
+          (BuildContext context, FetchState<CreateSentinelQsrInfoData> state) {
+            final String? address = _pollingAddress;
+            if (address != null && widget.addressController.text != address) {
+              _cancelPostTxPolling();
+              return;
+            }
+            final bool Function(CreateSentinelQsrInfoData)? isReached =
+                _isPollTargetReached;
+            final CreateSentinelQsrInfoBloc bloc = context
+                .read<CreateSentinelQsrInfoBloc>();
+            if (address != null &&
+                isReached != null &&
+                state is FetchPopulated<CreateSentinelQsrInfoData> &&
+                bloc.loadedAddress?.toString() == address &&
+                isReached(state.data)) {
+              _cancelPostTxPolling();
+              _refreshBalance();
+            }
+          },
       builder: (_, FetchState<CreateSentinelQsrInfoData> state) =>
           switch (state) {
             FetchFailure<CreateSentinelQsrInfoData>() => SyriusErrorWidget(
@@ -408,7 +411,6 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
   }
 
   void _refreshSentinelQsrInfo() {
-    _refreshBalance();
     context.read<CreateSentinelQsrInfoBloc>().add(
       FetchRequestData(address: Address.parse(widget.addressController.text)),
     );
@@ -425,6 +427,7 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
     _pollingAddress = null;
     _isPollTargetReached = null;
     _pendingDepositTarget = null;
+    _pendingDepositAddress = null;
   }
 
   void _startPostTxPolling({
@@ -435,9 +438,11 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
     final CreateSentinelQsrInfoBloc bloc = context
         .read<CreateSentinelQsrInfoBloc>();
     final FetchState<CreateSentinelQsrInfoData> currentState = bloc.state;
-    if (currentState is FetchPopulated<CreateSentinelQsrInfoData> &&
+    if (bloc.loadedAddress?.toString() == address &&
+        currentState is FetchPopulated<CreateSentinelQsrInfoData> &&
         isTargetReached(currentState.data)) {
       _cancelPostTxPolling();
+      _refreshBalance();
       return;
     }
     _pollingAddress = address;
@@ -467,12 +472,10 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
         .read<CreateSentinelQsrInfoBloc>();
     final FetchState<CreateSentinelQsrInfoData> currentState = bloc.state;
     if (currentState is FetchPopulated<CreateSentinelQsrInfoData> &&
+        bloc.loadedAddress?.toString() == address &&
         isReached(currentState.data)) {
-      final bool hadFollowUpPoll = _postTxPollAttempts > 0;
       _cancelPostTxPolling();
-      if (hadFollowUpPoll) {
-        _refreshBalance();
-      }
+      _refreshBalance();
       return;
     }
     if (bloc.isLoadingListenable.value) {
@@ -489,8 +492,14 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
     }
   }
 
-  void _onDepositDone() {
-    final BigInt? target = _pendingDepositTarget;
+  void _onDepositDone(BigInt? expectedDepositedQsr) {
+    final String address = widget.addressController.text;
+    final BigInt? pendingTarget = _pendingDepositAddress == address
+        ? _pendingDepositTarget
+        : null;
+    final BigInt? target = expectedDepositedQsr ?? pendingTarget;
+    _pendingDepositTarget = null;
+    _pendingDepositAddress = null;
     _startPostTxPolling(
       isTargetReached: (CreateSentinelQsrInfoData data) =>
           target != null ? data.deposit >= target : data.deposit >= data.cost,
@@ -500,6 +509,7 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
 
   void _onWithdrawDone() {
     _pendingDepositTarget = null;
+    _pendingDepositAddress = null;
     _startPostTxPolling(
       isTargetReached: (CreateSentinelQsrInfoData data) =>
           data.deposit == BigInt.zero,
@@ -524,12 +534,18 @@ class _SentinelQsrManagementStepState extends State<SentinelQsrManagementStep> {
     required CreateSentinelQsrInfoData qsrInfo,
   }) {
     final BigInt qsrAmount = qsrAmountText.extractDecimals(coinDecimals);
+    final String address = widget.addressController.text;
+    final CreateSentinelQsrInfoBloc qsrInfoBloc = context
+        .read<CreateSentinelQsrInfoBloc>();
     _cancelPostTxPolling();
-    _pendingDepositTarget = qsrInfo.deposit + qsrAmount;
+    if (qsrInfoBloc.loadedAddress?.toString() == address) {
+      _pendingDepositTarget = qsrInfo.deposit + qsrAmount;
+      _pendingDepositAddress = address;
+    }
 
     context.read<SentinelDepositQsrBloc>().add(
       SentinelDepositQsrRequested(
-        address: Address.parse(widget.addressController.text),
+        address: Address.parse(address),
         amount: qsrAmount,
       ),
     );
@@ -594,7 +610,7 @@ class _DepositButton extends StatelessWidget {
     required this.onPressed,
   });
 
-  final VoidCallback onDone;
+  final ValueChanged<BigInt?> onDone;
   final VoidCallback onFailure;
   final VoidCallback? onPressed;
 
@@ -603,7 +619,7 @@ class _DepositButton extends StatelessWidget {
     return BlocConsumer<SentinelDepositQsrBloc, SentinelDepositQsrState>(
       listener: (_, SentinelDepositQsrState state) {
         if (state is SentinelDepositQsrDone) {
-          onDone();
+          onDone(state.expectedDepositedQsr);
         } else if (state is SentinelDepositQsrFailure) {
           onFailure();
           unawaited(

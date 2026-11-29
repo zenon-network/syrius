@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -78,9 +80,44 @@ void main() {
       build: () => bloc,
       act: (CreatePillarQsrInfoBloc bloc) =>
           bloc.add(FetchRequestData(address: emptyAddress)),
-      expect: () => <Matcher>[
-        isA<FetchFailure<CreatePillarQsrInfoData>>(),
-      ],
+      expect: () => <Matcher>[isA<FetchFailure<CreatePillarQsrInfoData>>()],
     );
+
+    test('times out stalled RPC, resets isLoadingListenable, and recovers '
+        'on retry', () async {
+      final Completer<BigInt> stalledDeposit = Completer<BigInt>();
+      int depositCalls = 0;
+      when(() => mockPillar.getDepositedQsr(any())).thenAnswer((_) {
+        depositCalls += 1;
+        if (depositCalls == 1) {
+          return stalledDeposit.future;
+        }
+        return Future<BigInt>.value(data.deposit);
+      });
+
+      final CreatePillarQsrInfoBloc timedBloc = CreatePillarQsrInfoBloc(
+        zenon: mockZenon,
+        requestTimeout: const Duration(milliseconds: 20),
+      );
+      addTearDown(timedBloc.close);
+
+      final Future<FetchState<CreatePillarQsrInfoData>> firstState =
+          timedBloc.stream.first;
+      timedBloc.add(FetchRequestData(address: emptyAddress));
+
+      expect(await firstState, isA<FetchFailure<CreatePillarQsrInfoData>>());
+      expect(timedBloc.isLoadingListenable.value, isFalse);
+
+      final Future<FetchState<CreatePillarQsrInfoData>> retryState =
+          timedBloc.stream.first;
+      timedBloc.add(FetchRequestData(address: emptyAddress));
+
+      expect(
+        await retryState,
+        FetchPopulated<CreatePillarQsrInfoData>(data: data),
+      );
+      expect(timedBloc.isLoadingListenable.value, isFalse);
+      expect(timedBloc.loadedAddress, emptyAddress);
+    });
   });
 }

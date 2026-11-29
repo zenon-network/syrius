@@ -1007,13 +1007,13 @@ void main() {
       await t3.pollNow();
       expect(c3Events, <String>['cb:Tx 1', 'any:Tx 1']);
 
-      // Case 4: dispose() inside notifyListeners() suppresses all callbacks.
-      int c4Confirmed = 0;
-      int c4Any = 0;
+      // Case 4: dispose() inside tx1's onConfirmed (after notifyListeners()
+      // returns) suppresses onAnyConfirmed for tx1 AND suppresses tx2.
+      final List<String> c4Events = <String>[];
       late final InFlightTxTracker t4;
       t4 = InFlightTxTracker(
         pollInterval: const Duration(hours: 1),
-        onAnyConfirmed: (_) => c4Any += 1,
+        onAnyConfirmed: (InFlightTx tx) => c4Events.add('any:${tx.label}'),
         blockFetcher: (Hash h) async => _buildConfirmedBlock(hash: h),
       );
       t4
@@ -1021,12 +1021,19 @@ void main() {
           hash: h1,
           fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
           label: 'Tx 1',
-          onConfirmed: (_) => c4Confirmed += 1,
+          onConfirmed: (InFlightTx tx) {
+            c4Events.add('cb:${tx.label}');
+            t4.dispose();
+          },
         )
-        ..addListener(t4.dispose);
+        ..trackPublishedBlock(
+          hash: h2,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Tx 2',
+          onConfirmed: (InFlightTx tx) => c4Events.add('cb:${tx.label}'),
+        );
       await t4.pollNow();
-      expect(c4Confirmed, 0);
-      expect(c4Any, 0);
+      expect(c4Events, <String>['cb:Tx 1']);
     });
   });
 
@@ -1524,6 +1531,185 @@ void main() {
         expect(service.hasEmbeddedNodeUpdate, isTrue);
       }, _AllowLocalHttpOverrides()),
     );
+
+    test(
+      'keeps successful repo update on partial throw without advancing '
+      'lastCheckedAt, preserves complete candidates across incomplete checks, '
+      'and marks mid-flight channel switch incomplete when next page exists',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final HttpServer server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => server.close(force: true));
+
+        String nodeMode = 'throw';
+        Completer<void>? midFlightGate;
+        Completer<void>? midFlightEntered;
+        final String base = 'http://${server.address.address}:${server.port}';
+
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/syrius') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode(const <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'tag_name': 'v0.2.6-alphanet',
+                    'draft': false,
+                    'prerelease': true,
+                    'html_url': 'https://example.invalid/syrius-026',
+                  },
+                ]),
+              );
+            await req.response.close();
+            return;
+          }
+
+          if (nodeMode == 'throw') {
+            // Stall response past requestTimeout to trigger TimeoutException.
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write('[{"tag_name":');
+            await req.response.flush();
+            return;
+          }
+          if (nodeMode == 'complete') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode(const <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'tag_name': 'v1.5.0-rc.2',
+                    'draft': false,
+                    'prerelease': true,
+                    'html_url': 'https://example.invalid/node-rc2',
+                  },
+                  <String, dynamic>{
+                    'tag_name': 'v1.4.0-alphanet',
+                    'draft': false,
+                    'prerelease': true,
+                    'html_url': 'https://example.invalid/node-140',
+                  },
+                ]),
+              );
+            await req.response.close();
+            return;
+          }
+          if (nodeMode == 'rc-only-next') {
+            final Completer<void>? entered = midFlightEntered;
+            if (entered != null && !entered.isCompleted) {
+              entered.complete();
+            }
+            final Completer<void>? gate = midFlightGate;
+            if (gate != null) {
+              await gate.future;
+            }
+            final int page =
+                int.tryParse(req.uri.queryParameters['page'] ?? '1') ?? 1;
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..headers.set(
+                'link',
+                '<$base/go-zenon?page=${page + 1}>; rel="next"',
+              )
+              ..write(
+                jsonEncode(<Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'tag_name': 'v1.5.0-rc.${page + 1}',
+                    'draft': false,
+                    'prerelease': true,
+                  },
+                ]),
+              );
+            await req.response.close();
+            return;
+          }
+          await req.response.close();
+        });
+
+        final ReleaseUpdateService service = ReleaseUpdateService(
+          currentSyriusVersion: '0.2.5-alphanet',
+          currentEmbeddedNodeVersion: '1.3.0-alphanet',
+          maxPages: 1,
+          requestTimeout: const Duration(milliseconds: 120),
+          releasesUriBuilder: (String repo) => Uri.parse(
+            repo == ReleaseUpdateService.kGoZenonRepo
+                ? '$base/go-zenon?page=1'
+                : '$base/syrius',
+          ),
+        );
+        addTearDown(service.dispose);
+
+        // 1. Thread Nlwl: node throws timeout while Syrius succeeds -> Syrius
+        //    update is kept, lastCheckIncomplete is true, lastCheckedAt stays
+        //    null (not advanced for 6 hours).
+        await service.checkNow(force: true);
+        expect(service.hasSyriusUpdate, isTrue);
+        expect(service.syriusRelease?.version, '0.2.6-alphanet');
+        expect(service.lastCheckIncomplete, isTrue);
+        expect(service.lastCheckedAt, isNull);
+
+        // 2. Complete check succeeds for both repos -> caches full candidates.
+        nodeMode = 'complete';
+        await service.checkNow(force: true);
+        expect(service.lastCheckIncomplete, isFalse);
+        final DateTime? firstCompleteAt = service.lastCheckedAt;
+        expect(firstCompleteAt, isNotNull);
+        expect(service.embeddedNodeRelease?.version, '1.4.0-alphanet');
+        expect(service.hasEmbeddedNodeUpdate, isTrue);
+
+        // 3. Thread Nlwc: subsequent capped RC-only fetch with rel="next"
+        //    is incomplete and MUST preserve previously complete candidates so
+        //    later local-version updates still see v1.4.0-alphanet!
+        nodeMode = 'rc-only-next';
+        await service.checkNow(force: true);
+        expect(service.lastCheckIncomplete, isTrue);
+        expect(service.lastCheckedAt, firstCompleteAt);
+        expect(service.embeddedNodeRelease?.version, '1.4.0-alphanet');
+        service.setCurrentEmbeddedNodeVersion('1.4.0-alphanet');
+        expect(service.hasEmbeddedNodeUpdate, isFalse);
+        service.setCurrentEmbeddedNodeVersion('1.3.0-alphanet');
+        expect(service.embeddedNodeRelease?.version, '1.4.0-alphanet');
+        expect(service.hasEmbeddedNodeUpdate, isTrue);
+
+        // 4. Thread Nlwf: check starts on RC channel ('1.5.0-rc.1'), page 1
+        //    returns RC-only with rel="next" (hasNextPage == true), and BEFORE
+        //    the fetch settles the local node channel switches to stable
+        //    ('1.3.0-alphanet'). Must be treated as incomplete, preserve prior
+        //    complete candidates/release, and NOT advance lastCheckedAt!
+        service.setCurrentEmbeddedNodeVersion('1.5.0-rc.1');
+        expect(service.embeddedNodeRelease?.version, '1.5.0-rc.2');
+        final Completer<void> entered = Completer<void>();
+        final Completer<void> gate = Completer<void>();
+        midFlightEntered = entered;
+        midFlightGate = gate;
+        final Future<void> raceCheck = service.checkNow(force: true);
+        await entered.future;
+        service.setCurrentEmbeddedNodeVersion('1.3.0-alphanet');
+        gate.complete();
+        await raceCheck;
+        expect(service.lastCheckIncomplete, isTrue);
+        expect(service.lastCheckedAt, firstCompleteAt);
+        expect(service.syriusCandidates, isNotEmpty);
+        expect(service.embeddedNodeCandidates, hasLength(2));
+        expect(service.embeddedNodeRelease?.version, '1.4.0-alphanet');
+        expect(service.hasEmbeddedNodeUpdate, isTrue);
+
+        // Unchanged RC channel still completes normally on page 1 RC hit.
+        midFlightEntered = null;
+        midFlightGate = null;
+        service.setCurrentEmbeddedNodeVersion('1.5.0-rc.1');
+        await service.checkNow(force: true);
+        expect(service.lastCheckIncomplete, isFalse);
+        expect(service.embeddedNodeRelease?.version, '1.5.0-rc.2');
+        expect(service.hasEmbeddedNodeUpdate, isTrue);
+      }, _AllowLocalHttpOverrides()),
+    );
   });
 
   group('AppUiPreferencesNotifier extensions', () {
@@ -1875,15 +2061,118 @@ void main() {
         expect(find.text('Zap from Alice'), findsOneWidget);
         expect(find.text('Deferred second zap from Alice'), findsNothing);
 
-        // Dismiss Modal #1 -> Modal #2 opens automatically with no extra emit!
+        // Thread PRRT_kwDOGcNZys69Nlwn: a subsequent snapshot arriving while
+        // Modal #1 is still open that omits Zap #2 (e.g. contains only Zap #3)
+        // MUST merge with deferred Zap #2 rather than overwriting & losing it!
+        final AccountBlock thirdLiveZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000b5',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Deferred third zap from Alice',
+          height: 14,
+          momentumHeight: 3281918,
+          // >2 minutes after secondLiveZap so the two are distinct zaps rather
+          // than a paired ZNN+QSR zap burst.
+          momentumTimestampSec: nowSec + 180,
+        );
+        final InfiniteListState<AccountBlock> thirdLiveState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[
+                thirdLiveZap,
+                contactLiveZap,
+                liveZap,
+                historicalZap,
+                page2HistoricalZap,
+              ],
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(thirdLiveState);
+        txStream.add(thirdLiveState);
+        await tester.pumpAndSettle();
+
+        // Dismiss Modal #1 -> opens Zap #3, then dismissing Zap #3 MUST still
+        // open merged Zap #2 with zero extra emissions!
         await tester.tap(find.text('Nice'));
         await tester.pumpAndSettle();
         expect(find.text('Zap from Alice'), findsNothing);
+        expect(find.text('Deferred third zap from Alice'), findsOneWidget);
+
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+        expect(find.text('Deferred third zap from Alice'), findsNothing);
         expect(find.text('Deferred second zap from Alice'), findsOneWidget);
 
         await tester.tap(find.text('Nice'));
         await tester.pumpAndSettle();
         expect(find.text('Deferred second zap from Alice'), findsNothing);
+
+        // Thread PRRT_kwDOGcNZys69Nlwr: if selected address changes from A -> B
+        // BEFORE the queued post-frame callback runs, A's zap dialog MUST NOT
+        // open over B and A's zap MUST remain unseen until returning to A!
+        const String otherAddress = 'z1qqjn9cc6qqqqqqqqqqqqqqqqqqqqqqqqjvsww7';
+        kDefaultAddressList = <String?>[selfAddress, otherAddress];
+        final AccountBlock switchRaceZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000b7',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Pre-frame switch zap for A',
+          height: 15,
+          momentumHeight: 3281922,
+          momentumTimestampSec: nowSec + 360,
+        );
+        final InfiniteListState<AccountBlock> switchRaceState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[
+                switchRaceZap,
+                thirdLiveZap,
+                secondLiveZap,
+                contactLiveZap,
+                liveZap,
+                historicalZap,
+                page2HistoricalZap,
+              ],
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(switchRaceState);
+        txStream.add(switchRaceState);
+        // Flush microtasks so BlocListener queues addPostFrameCallback while
+        // kSelectedAddress is still selfAddress, then switch selected address
+        // BEFORE the frame + post-frame callback executes!
+        await Future<void>.microtask(() {});
+        kSelectedAddress = otherAddress;
+        await tester.pumpAndSettle();
+
+        // Modal for A did NOT open over B, and switchRaceZap is STILL unseen!
+        expect(find.text('Pre-frame switch zap for A'), findsNothing);
+        expect(
+          uiPrefs.hasSeenZapHash(selfAddress, switchRaceZap.hash.toString()),
+          isFalse,
+        );
+
+        // Returning to A and re-emitting A's Activity opens switchRaceZap!
+        kSelectedAddress = selfAddress;
+        final InfiniteListState<AccountBlock> returnToAState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: List<AccountBlock>.of(switchRaceState.data!),
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(returnToAState);
+        txStream.add(returnToAState);
+        await tester.pumpAndSettle();
+        expect(find.text('Pre-frame switch zap for A'), findsOneWidget);
+        expect(
+          uiPrefs.hasSeenZapHash(selfAddress, switchRaceZap.hash.toString()),
+          isTrue,
+        );
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
 
         await tester.pumpWidget(const SizedBox.shrink());
         fiatService.dispose();

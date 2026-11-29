@@ -274,6 +274,24 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     return null;
   }
 
+  void _deferZapBlocks(String selected, List<AccountBlock> blocks) {
+    if (_deferredZapSelectedAddress != selected || _deferredZapBlocks == null) {
+      _deferredZapSelectedAddress = selected;
+      _deferredZapBlocks = List<AccountBlock>.of(blocks);
+      return;
+    }
+    final List<AccountBlock> merged = List<AccountBlock>.of(blocks);
+    final Set<String> seenHashes = <String>{
+      for (final AccountBlock b in merged) b.hash.toString(),
+    };
+    for (final AccountBlock existing in _deferredZapBlocks!) {
+      if (seenHashes.add(existing.hash.toString())) {
+        merged.add(existing);
+      }
+    }
+    _deferredZapBlocks = merged;
+  }
+
   void _checkForUnseenZapArrival(
     BuildContext context,
     AppUiPreferencesNotifier uiPrefs,
@@ -284,8 +302,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       return;
     }
     if (_zapModalOpen || _zapModalPending) {
-      _deferredZapSelectedAddress = selected;
-      _deferredZapBlocks = List<AccountBlock>.of(blocks);
+      _deferZapBlocks(selected, blocks);
       return;
     }
 
@@ -467,11 +484,11 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       }
     }
 
-    _sessionCelebratedZapHashes.addAll(groupHashes);
-    unawaited(uiPrefs.markZapHashesSeen(selected, groupHashes));
-
-    // If this same snapshot contains another unseen zap from a known sender,
-    // keep it deferred so it opens immediately once the current modal closes.
+    // Check whether this same snapshot contains another unseen zap from a
+    // known sender (beyond `groupHashes`) so it can be queued once this modal
+    // closes.
+    final Set<String> groupHashSet = groupHashes.toSet();
+    bool hasAdditionalUnseenZaps = false;
     for (final AccountBlock block in blocks) {
       if (!BlockUtils.isReceiveBlock(block.blockType)) {
         continue;
@@ -482,7 +499,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       }
       final String hashStr = block.hash.toString();
       final int blockTsMs = _effectiveBlockTimestampMs(block, info);
-      if (_sessionCelebratedZapHashes.contains(hashStr) ||
+      if (groupHashSet.contains(hashStr) ||
+          _sessionCelebratedZapHashes.contains(hashStr) ||
           uiPrefs.hasSeenZapHash(selected, hashStr) ||
           _isAtOrBelowZapWatermark(
             uiPrefs,
@@ -499,8 +517,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       if (decoded != null &&
           decoded.hasMagicPrefix &&
           _knownZapSenderLabel(uiPrefs, info.address.toString()) != null) {
-        _deferredZapSelectedAddress = selected;
-        _deferredZapBlocks = List<AccountBlock>.of(blocks);
+        hasAdditionalUnseenZaps = true;
         break;
       }
     }
@@ -517,10 +534,33 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         _deferredZapBlocks = null;
         return;
       }
-      if (_zapModalOpen) {
-        _deferredZapSelectedAddress = selected;
-        _deferredZapBlocks = List<AccountBlock>.of(blocks);
+      if (kSelectedAddress != selected) {
+        if (_deferredZapSelectedAddress == selected) {
+          _deferredZapSelectedAddress = null;
+          _deferredZapBlocks = null;
+        } else if (!_zapModalOpen &&
+            _deferredZapSelectedAddress != null &&
+            _deferredZapSelectedAddress == kSelectedAddress &&
+            _deferredZapBlocks != null) {
+          final List<AccountBlock> pendingForCurrent = _deferredZapBlocks!;
+          _deferredZapSelectedAddress = null;
+          _deferredZapBlocks = null;
+          final AppUiPreferencesNotifier? currentPrefs =
+              _tryReadProvider<AppUiPreferencesNotifier>(context);
+          if (currentPrefs != null) {
+            _checkForUnseenZapArrival(context, currentPrefs, pendingForCurrent);
+          }
+        }
         return;
+      }
+      if (_zapModalOpen) {
+        _deferZapBlocks(selected, blocks);
+        return;
+      }
+      _sessionCelebratedZapHashes.addAll(groupHashes);
+      unawaited(uiPrefs.markZapHashesSeen(selected, groupHashes));
+      if (hasAdditionalUnseenZaps) {
+        _deferZapBlocks(selected, blocks);
       }
       _triggerZapBurstOverlay(context);
       unawaited(

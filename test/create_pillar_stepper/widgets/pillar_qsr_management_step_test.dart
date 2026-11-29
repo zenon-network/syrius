@@ -110,6 +110,7 @@ class _Harness {
 Future<_Harness> _createHarness({
   required String selfAddress,
   required BigInt cost,
+  Duration requestTimeout = const Duration(seconds: 15),
 }) async {
   final _MockZenon mockZenon = _MockZenon();
   final _MockEmbeddedApi mockEmbedded = _MockEmbeddedApi();
@@ -159,6 +160,7 @@ Future<_Harness> _createHarness({
 
   final CreatePillarQsrInfoBloc qsrInfoBloc = CreatePillarQsrInfoBloc(
     zenon: mockZenon,
+    requestTimeout: requestTimeout,
   );
 
   addTearDown(() async {
@@ -250,11 +252,17 @@ void main() {
         await tester.pump();
         expect(fetchCalls, 2);
         expect(find.byKey(const Key('pillar_qsr_next_button')), findsNothing);
+        verifyNever(
+          () => h.mockBalanceBloc.add(any(that: isA<MultipleBalanceFetch>())),
+        );
 
         await tester.pump(pollInterval);
         await tester.pump();
         expect(fetchCalls, 3);
         expect(find.byKey(const Key('pillar_qsr_next_button')), findsNothing);
+        verifyNever(
+          () => h.mockBalanceBloc.add(any(that: isA<MultipleBalanceFetch>())),
+        );
 
         depositedQsr = cost;
         await tester.pump(pollInterval);
@@ -263,7 +271,7 @@ void main() {
         expect(find.byKey(const Key('pillar_qsr_next_button')), findsOneWidget);
         verify(
           () => h.mockBalanceBloc.add(any(that: isA<MultipleBalanceFetch>())),
-        ).called(greaterThanOrEqualTo(2));
+        ).called(1);
 
         await tester.pump(pollInterval * 5);
         await tester.pump();
@@ -454,6 +462,190 @@ void main() {
           find.byKey(const Key('pillar_qsr_deposit_button')),
           findsOneWidget,
         );
+
+        await tester.pump(pollInterval * 5);
+        await tester.pump();
+        expect(fetchCalls, 3);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'refreshes MultipleBalanceBloc when confirmation arrives on the first '
+      'refresh without waiting for a follow-up poll',
+      (WidgetTester tester) async {
+        final _Harness h = await _createHarness(
+          selfAddress: selfAddress,
+          cost: cost,
+        );
+        BigInt depositedQsr = BigInt.zero;
+        int fetchCalls = 0;
+        when(() => h.mockPillarApi.getDepositedQsr(any())).thenAnswer((_) {
+          fetchCalls += 1;
+          return Future<BigInt>.value(depositedQsr);
+        });
+
+        h.qsrInfoBloc.add(FetchRequestData(address: emptyAddress));
+        await tester.pumpWidget(h.buildApp());
+        await tester.pump();
+        await tester.pump();
+        expect(fetchCalls, 1);
+
+        await tester.tap(find.byKey(const Key('pillar_qsr_deposit_button')));
+        await tester.pump();
+
+        depositedQsr = cost;
+        h.depositController.add(
+          PillarDepositQsrDone(
+            accountBlock: AccountBlockTemplate(blockType: 2),
+            expectedDepositedQsr: cost,
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(fetchCalls, 2);
+        expect(find.byKey(const Key('pillar_qsr_next_button')), findsOneWidget);
+        verify(
+          () => h.mockBalanceBloc.add(any(that: isA<MultipleBalanceFetch>())),
+        ).called(1);
+
+        await tester.pump(pollInterval * 5);
+        await tester.pump();
+        expect(fetchCalls, 2);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'uses expectedDepositedQsr from Done state and ignores stale QSR info '
+      'loaded for another address',
+      (WidgetTester tester) async {
+        final Address otherAddress = Address.parse(
+          'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+        );
+        final _Harness h = await _createHarness(
+          selfAddress: selfAddress,
+          cost: cost,
+        );
+        final BigInt staleOtherDeposit = BigInt.from(50000) * qsrUnit;
+        final BigInt partialAmount = BigInt.from(10000) * qsrUnit;
+        BigInt selfDeposit = BigInt.zero;
+        int selfFetchCalls = 0;
+
+        when(() => h.mockPillarApi.getDepositedQsr(any())).thenAnswer((
+          Invocation invocation,
+        ) {
+          final Address requested =
+              invocation.positionalArguments.first as Address;
+          if (requested == otherAddress) {
+            return Future<BigInt>.value(staleOtherDeposit);
+          }
+          selfFetchCalls += 1;
+          return Future<BigInt>.value(selfDeposit);
+        });
+
+        // Pre-populate bloc with another address's non-zero deposit.
+        h.qsrInfoBloc.add(FetchRequestData(address: otherAddress));
+        await tester.pumpWidget(h.buildApp());
+        await tester.pump();
+        await tester.pump();
+        expect(h.qsrInfoBloc.loadedAddress, otherAddress);
+        expect(selfFetchCalls, 0);
+
+        await tester.enterText(
+          find.byKey(const Key('pillar_qsr_amount_field')),
+          '10000',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('pillar_qsr_deposit_button')));
+        await tester.pump();
+
+        // Deposit completes with authoritative expectedDepositedQsr = 10000
+        // (lower than otherAddress's stale 50000, so polling must NOT stop on
+        // the stale state, nor compute 50000 + 10000 = 60000).
+        h.depositController.add(
+          PillarDepositQsrDone(
+            accountBlock: AccountBlockTemplate(blockType: 2),
+            expectedDepositedQsr: partialAmount,
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(selfFetchCalls, 1);
+        expect(h.qsrInfoBloc.loadedAddress, emptyAddress);
+        verifyNever(
+          () => h.mockBalanceBloc.add(any(that: isA<MultipleBalanceFetch>())),
+        );
+
+        selfDeposit = partialAmount;
+        await tester.pump(pollInterval);
+        await tester.pump();
+        expect(selfFetchCalls, 2);
+        verify(
+          () => h.mockBalanceBloc.add(any(that: isA<MultipleBalanceFetch>())),
+        ).called(1);
+
+        await tester.pump(pollInterval * 5);
+        await tester.pump();
+        expect(selfFetchCalls, 2);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'retries and recovers after a stalled QSR info poll times out',
+      (WidgetTester tester) async {
+        const Duration requestTimeout = Duration(milliseconds: 40);
+        final _Harness h = await _createHarness(
+          selfAddress: selfAddress,
+          cost: cost,
+          requestTimeout: requestTimeout,
+        );
+        final Completer<BigInt> stalledRefresh = Completer<BigInt>();
+        BigInt depositedQsr = BigInt.zero;
+        int fetchCalls = 0;
+        when(() => h.mockPillarApi.getDepositedQsr(any())).thenAnswer((_) {
+          fetchCalls += 1;
+          if (fetchCalls == 2) {
+            return stalledRefresh.future;
+          }
+          return Future<BigInt>.value(depositedQsr);
+        });
+
+        h.qsrInfoBloc.add(FetchRequestData(address: emptyAddress));
+        await tester.pumpWidget(h.buildApp());
+        await tester.pump();
+        await tester.pump();
+        expect(fetchCalls, 1);
+
+        await tester.tap(find.byKey(const Key('pillar_qsr_deposit_button')));
+        await tester.pump();
+        h.depositController.add(
+          PillarDepositQsrDone(
+            accountBlock: AccountBlockTemplate(blockType: 2),
+            expectedDepositedQsr: cost,
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(fetchCalls, 2);
+        expect(h.qsrInfoBloc.isLoadingListenable.value, isTrue);
+
+        // Let the stalled RPC time out so isLoadingListenable resets to false,
+        // then let the next poll tick retry and observe the confirmed deposit.
+        depositedQsr = cost;
+        await tester.pump(requestTimeout);
+        await tester.pump();
+        expect(h.qsrInfoBloc.isLoadingListenable.value, isFalse);
+
+        await tester.pump(pollInterval);
+        await tester.pump();
+        expect(fetchCalls, 3);
+        expect(find.byKey(const Key('pillar_qsr_next_button')), findsOneWidget);
+        verify(
+          () => h.mockBalanceBloc.add(any(that: isA<MultipleBalanceFetch>())),
+        ).called(1);
 
         await tester.pump(pollInterval * 5);
         await tester.pump();
