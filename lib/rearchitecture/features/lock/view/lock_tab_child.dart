@@ -269,58 +269,31 @@ class _ViewState extends State<_View> {
     }
   }
 
-  String _formatShortAddress(String? address) {
-    if (address == null || address.length < 14) {
-      return '';
-    }
-    final String prefix = address.substring(0, 6);
-    final String suffix = address.substring(address.length - 4);
-    return '$prefix…$suffix';
-  }
-
-  String _formatWalletTitle(BuildContext context, WalletFileEntry entry) {
-    if (entry.displayName.isEmpty) {
-      return context.l10n.mainWallet;
-    }
-    if (entry.baseAddress != null &&
-        entry.displayName == entry.baseAddress &&
-        entry.displayName.length >= 14) {
-      return _formatShortAddress(entry.displayName);
-    }
-    return entry.displayName;
-  }
-
   String _currentWalletLabel(BuildContext context) {
     final WalletFileEntry? active = _activeWalletEntry();
     if (active != null) {
-      return _formatWalletTitle(context, active);
+      return _lockWalletDisplayName(context, active);
     }
-    final String? path = _effectiveActiveWalletPath();
-    if (path != null && path.isNotEmpty) {
-      final String base = p.basenameWithoutExtension(path);
-      if (base.startsWith('z1') && base.length >= 30) {
-        return _formatShortAddress(base);
-      }
-      final String fileName = p.basename(path);
-      return base.isNotEmpty
-          ? base
-          : (fileName.isNotEmpty ? fileName : context.l10n.mainWallet);
-    }
-    return context.l10n.mainWallet;
+    return WalletUtils.walletDisplayName(
+      _effectiveActiveWalletPath(),
+      fallbackLabel: context.l10n.mainWallet,
+    );
   }
 
   String _currentWalletShortAddress() {
     final WalletFileEntry? active = _activeWalletEntry();
     if (active != null) {
-      if (active.baseAddress != null &&
-          active.baseAddress!.isNotEmpty &&
-          active.displayName != active.baseAddress) {
-        return _formatShortAddress(active.baseAddress);
+      final String? baseAddress = active.baseAddress;
+      if (baseAddress != null &&
+          baseAddress.length >= 14 &&
+          active.displayName != baseAddress) {
+        return WalletUtils.shortenAddress(baseAddress);
       }
       return '';
     }
-    if (kWalletInitCompleted) {
-      return _formatShortAddress(kSelectedAddress);
+    final String? selected = kSelectedAddress;
+    if (kWalletInitCompleted && selected != null && selected.length >= 14) {
+      return WalletUtils.shortenAddress(selected);
     }
     return '';
   }
@@ -943,6 +916,23 @@ class _ViewState extends State<_View> {
   }
 }
 
+String _lockWalletDisplayName(BuildContext context, WalletFileEntry entry) {
+  if (entry.displayName.isEmpty) {
+    return WalletUtils.walletDisplayName(
+      entry.path,
+      fallbackLabel: context.l10n.mainWallet,
+      baseAddress: entry.baseAddress,
+    );
+  }
+  if ((entry.baseAddress != null &&
+          entry.displayName == entry.baseAddress &&
+          entry.displayName.length >= 14) ||
+      (entry.displayName.startsWith('z1') && entry.displayName.length >= 30)) {
+    return WalletUtils.shortenAddress(entry.displayName);
+  }
+  return entry.displayName;
+}
+
 class _LockWalletPickerContent extends StatelessWidget {
   const _LockWalletPickerContent(
     this._wallets,
@@ -958,32 +948,11 @@ class _LockWalletPickerContent extends StatelessWidget {
   final bool _showBackupBadge;
   final bool _isBottomSheet;
 
-  String _shortenAddress(String address) {
-    if (address.length < 14) {
-      return address;
-    }
-    final String prefix = address.substring(0, 6);
-    final String suffix = address.substring(address.length - 4);
-    return '$prefix…$suffix';
-  }
-
-  String _displayTitle(BuildContext context, WalletFileEntry entry) {
-    if (entry.displayName.isEmpty) {
-      return context.l10n.mainWallet;
-    }
-    if (entry.baseAddress != null &&
-        entry.displayName == entry.baseAddress &&
-        entry.displayName.length >= 14) {
-      return _shortenAddress(entry.displayName);
-    }
-    return entry.displayName;
-  }
-
   String? _displaySubtitle(BuildContext context, WalletFileEntry entry) {
     if (entry.baseAddress != null &&
         entry.baseAddress!.isNotEmpty &&
         entry.displayName != entry.baseAddress) {
-      return _shortenAddress(entry.baseAddress!);
+      return WalletUtils.shortenAddress(entry.baseAddress!);
     }
     if (entry.isHardwareWallet) {
       return context.l10n.hardwareWallet;
@@ -1110,7 +1079,7 @@ class _LockWalletPickerContent extends StatelessWidget {
         size: 20,
       ),
       title: Text(
-        _displayTitle(context, entry),
+        _lockWalletDisplayName(context, entry),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(

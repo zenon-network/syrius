@@ -52,6 +52,7 @@ class ImportWalletPasswordScreen extends StatelessWidget {
             keyStoreFileBlocFactory: _keyStoreFileBlocFactory,
             nodeManagementBuilder: _nodeManagementBuilder,
             onWalletCreated: _markImportedWalletBackedUp,
+            markBackedUp: true,
             autoNodeConnector: _autoNodeConnector,
             homeBuilder: _homeBuilder,
             capabilities: _capabilities,

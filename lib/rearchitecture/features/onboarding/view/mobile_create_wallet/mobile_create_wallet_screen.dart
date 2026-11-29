@@ -191,6 +191,7 @@ class _ViewState extends State<_View> {
         KeyStoreFileCreateRequested(
           mnemonic: generatedMnemonic,
           password: password,
+          markCreatedUnbacked: true,
         ),
       );
     } on Object catch (error, stackTrace) {

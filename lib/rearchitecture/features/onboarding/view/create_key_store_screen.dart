@@ -24,6 +24,7 @@ class CreateKeyStoreScreen extends StatelessWidget {
     this._keyStoreFileBlocFactory,
     this._nodeManagementBuilder,
     this._onWalletCreated,
+    this._markBackedUp = false,
     this._autoNodeConnector,
     this._homeBuilder,
     this._capabilities,
@@ -45,6 +46,7 @@ class CreateKeyStoreScreen extends StatelessWidget {
   _keyStoreFileBlocFactory;
   final Widget Function(VoidCallback onConfirmed)? _nodeManagementBuilder;
   final Future<void> Function(KeyStoreWalletFile walletFile)? _onWalletCreated;
+  final bool _markBackedUp;
   final MobileAutoNodeConnector? _autoNodeConnector;
   final WidgetBuilder? _homeBuilder;
   final PlatformCapabilities? _capabilities;
@@ -64,6 +66,7 @@ class CreateKeyStoreScreen extends StatelessWidget {
       progressBarNumLevels: _progressBarNumLevels,
       nodeManagementBuilder: _nodeManagementBuilder,
       onWalletCreated: injectedBloc != null ? _onWalletCreated : null,
+      markBackedUp: _markBackedUp,
       isMobile: isMobile,
       shouldDispatchCreate: injectedBloc == null && isMobile,
       autoNodeConnector: autoNodeConnector,
@@ -83,7 +86,11 @@ class CreateKeyStoreScreen extends StatelessWidget {
             KeyStoreFileBloc(onWalletCreated: _onWalletCreated);
         if (!isMobile) {
           bloc.add(
-            KeyStoreFileCreateRequested(mnemonic: _seed, password: _password),
+            KeyStoreFileCreateRequested(
+              mnemonic: _seed,
+              password: _password,
+              markBackedUp: _markBackedUp,
+            ),
           );
         }
         return bloc;
@@ -98,6 +105,7 @@ class _View extends StatefulWidget {
     required this._seed,
     required this._password,
     required this._progressBarNumLevels,
+    required this._markBackedUp,
     required this._isMobile,
     required this._shouldDispatchCreate,
     required this._homeBuilder,
@@ -109,6 +117,7 @@ class _View extends StatefulWidget {
   final String _seed;
   final String _password;
   final int _progressBarNumLevels;
+  final bool _markBackedUp;
   final bool _isMobile;
   final bool _shouldDispatchCreate;
   final WidgetBuilder _homeBuilder;
@@ -176,6 +185,7 @@ class _ViewState extends State<_View> {
       KeyStoreFileCreateRequested(
         mnemonic: widget._seed,
         password: widget._password,
+        markBackedUp: widget._markBackedUp,
       ),
     );
   }

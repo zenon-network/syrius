@@ -31,6 +31,25 @@ class _MockKeyStoreWalletFile extends Mock implements KeyStoreWalletFile {}
 
 class _MockMobileAuthService extends Mock implements MobileAuthService {}
 
+class _RecordingKeyStoreFileBloc extends KeyStoreFileBloc {
+  _RecordingKeyStoreFileBloc({
+    super.createKeyStoreWalletFile,
+    super.initWalletAfterDecryption,
+    super.getWalletFile,
+    super.getWalletPath,
+    super.backupStore,
+    super.onWalletCreated,
+  });
+
+  final List<KeyStoreFileEvent> recordedEvents = <KeyStoreFileEvent>[];
+
+  @override
+  void onEvent(KeyStoreFileEvent event) {
+    recordedEvents.add(event);
+    super.onEvent(event);
+  }
+}
+
 class _FakeAutoNodeConnector implements MobileAutoNodeConnector {
   _FakeAutoNodeConnector({this.ensureGate});
 
@@ -1578,6 +1597,104 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'passes markCreatedUnbacked: true on KeyStoreFileCreateRequested so '
+      'isBackedUp: false is persisted immediately even if '
+      'initWalletAfterDecryption throws',
+      (WidgetTester tester) async {
+        await _registerCapabilities(const RuntimePlatformCapabilities.ios());
+        _configureViewport(tester, _mobileViewports.first);
+
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+
+        const String createdPath = '/app/znn/wallet/init_failed_mobile_wallet';
+        const String backupKey =
+            'wallet_backup_status_v1_init_failed_mobile_wallet';
+        final _MockKeyStoreWalletFile walletFile = _MockKeyStoreWalletFile();
+        when(() => walletFile.walletPath).thenReturn(createdPath);
+
+        final _MockMobileAuthService authService = _MockMobileAuthService();
+        when(authService.isBiometricAvailable).thenAnswer((_) async => false);
+
+        bool persistedBeforeInit = false;
+        final _RecordingKeyStoreFileBloc recordingBloc =
+            _RecordingKeyStoreFileBloc(
+              createKeyStoreWalletFile: (_, _) async {
+                kWalletPath = createdPath;
+              },
+              initWalletAfterDecryption: (_) async {
+                final Object? raw = prefs.store[backupKey];
+                persistedBeforeInit =
+                    raw is String &&
+                    (jsonDecode(raw) as Map<String, dynamic>)['isBackedUp'] ==
+                        false;
+                throw StateError('init failure after file write');
+              },
+              getWalletFile: () => walletFile,
+              getWalletPath: () => createdPath,
+              backupStore: WalletBackupStore(prefsService: prefs),
+            );
+
+        try {
+          await _expectNoFlutterErrors(tester, () async {
+            await tester.pumpWidget(
+              _buildTestApp(
+                MobileCreateWalletScreen(
+                  keyStoreFileBloc: recordingBloc,
+                  mobileAuthService: authService,
+                  autoNodeConnector: _FakeAutoNodeConnector(),
+                  mnemonicGenerator: (_) => _sample12WordMnemonic,
+                  capabilities: const RuntimePlatformCapabilities.ios(),
+                ),
+              ),
+            );
+            await _pumpTransition(tester);
+
+            await tester.enterText(
+              find.descendant(
+                of: find.byKey(const Key('mobile_create_password_field')),
+                matching: find.byType(TextFormField),
+              ),
+              'StrongPass1!',
+            );
+            await tester.enterText(
+              find.descendant(
+                of: find.byKey(
+                  const Key('mobile_create_confirm_password_field'),
+                ),
+                matching: find.byType(TextFormField),
+              ),
+              'StrongPass1!',
+            );
+            await tester.pump();
+
+            final Finder submitButton = find.byKey(
+              const Key('mobile_create_wallet_submit_button'),
+            );
+            await tester.ensureVisible(submitButton);
+            await tester.tap(submitButton);
+            await _pumpTransition(tester);
+
+            expect(recordingBloc.recordedEvents, <KeyStoreFileEvent>[
+              const KeyStoreFileCreateRequested(
+                mnemonic: _sample12WordMnemonic,
+                password: 'StrongPass1!',
+                markCreatedUnbacked: true,
+              ),
+            ]);
+            expect(persistedBeforeInit, isTrue);
+            final Map<String, dynamic> decoded =
+                jsonDecode(prefs.store[backupKey] as String)
+                    as Map<String, dynamic>;
+            expect(decoded['isBackedUp'], isFalse);
+          });
+        } finally {
+          await _closeBloc(tester, recordingBloc);
+        }
+      },
+    );
   });
 
   group('Import wallet marks isBackedUp: true', () {
@@ -2022,5 +2139,96 @@ void main() {
         }
       },
     );
+
+    testWidgets('ImportWalletPasswordScreen -> CreateKeyStoreScreen passes '
+        'markBackedUp: true on KeyStoreFileCreateRequested so isBackedUp: true '
+        'is persisted before initWalletAfterDecryption runs', (
+      WidgetTester tester,
+    ) async {
+      await _registerCapabilities(const RuntimePlatformCapabilities.ios());
+      _configureViewport(tester, _mobileViewports.first);
+
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      sharedPrefsService = prefs;
+
+      const String importedPath = '/app/znn/wallet/early_import_wallet';
+      const String backupKey = 'wallet_backup_status_v1_early_import_wallet';
+      final _MockKeyStoreWalletFile walletFile = _MockKeyStoreWalletFile();
+      when(() => walletFile.walletPath).thenReturn(importedPath);
+
+      bool persistedBeforeInit = false;
+      _RecordingKeyStoreFileBloc? createdBloc;
+
+      try {
+        await _expectNoFlutterErrors(tester, () async {
+          await tester.pumpWidget(
+            _buildTestApp(
+              ImportWalletPasswordScreen(
+                _sample12WordMnemonic,
+                progressBarNumLevels: 4,
+                autoNodeConnector: _FakeAutoNodeConnector(),
+                keyStoreFileBlocFactory:
+                    (
+                      Future<void> Function(KeyStoreWalletFile walletFile)?
+                      onWalletCreated,
+                    ) {
+                      createdBloc = _RecordingKeyStoreFileBloc(
+                        createKeyStoreWalletFile: (_, _) async {
+                          kWalletPath = importedPath;
+                        },
+                        initWalletAfterDecryption: (_) async {
+                          final Object? raw = prefs.store[backupKey];
+                          persistedBeforeInit =
+                              raw is String &&
+                              (jsonDecode(raw)
+                                      as Map<String, dynamic>)['isBackedUp'] ==
+                                  true;
+                          throw StateError('init failure after import write');
+                        },
+                        getWalletFile: () => walletFile,
+                        getWalletPath: () => importedPath,
+                        backupStore: WalletBackupStore(prefsService: prefs),
+                        onWalletCreated: onWalletCreated,
+                      );
+                      return createdBloc!;
+                    },
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final Finder fields = find.byType(TextFormField);
+          await tester.enterText(fields.at(0), 'StrongPass1!');
+          await tester.enterText(fields.at(1), 'StrongPass1!');
+          await tester.pump();
+
+          final Finder confirmButton = find.byWidgetPredicate(
+            (Widget w) => w is OnboardingButton && w.text == 'Confirm password',
+          );
+          await tester.ensureVisible(confirmButton);
+          await tester.pump();
+          await tester.tap(confirmButton);
+          await _pumpTransition(tester);
+
+          expect(createdBloc, isNotNull);
+          expect(createdBloc!.recordedEvents, <KeyStoreFileEvent>[
+            const KeyStoreFileCreateRequested(
+              mnemonic: _sample12WordMnemonic,
+              password: 'StrongPass1!',
+              markBackedUp: true,
+            ),
+          ]);
+          expect(persistedBeforeInit, isTrue);
+          final Map<String, dynamic> decoded =
+              jsonDecode(prefs.store[backupKey] as String)
+                  as Map<String, dynamic>;
+          expect(decoded['isBackedUp'], isTrue);
+        });
+      } finally {
+        if (createdBloc != null) {
+          await _closeBloc(tester, createdBloc!);
+        }
+      }
+    });
   });
 }

@@ -113,26 +113,19 @@ String formatMobileWalletDisplayName(
   String fallbackDisplayName = '',
 }) {
   if (entry.displayName.isEmpty) {
-    return fallbackDisplayName;
+    return WalletUtils.walletDisplayName(
+      entry.path,
+      fallbackLabel: fallbackDisplayName,
+      baseAddress: entry.baseAddress,
+    );
   }
-  if (entry.baseAddress != null &&
-      entry.displayName == entry.baseAddress &&
-      entry.displayName.length >= 14) {
-    return _shortenMobileAddress(entry.displayName);
-  }
-  if (entry.displayName.startsWith('z1') && entry.displayName.length >= 30) {
-    return _shortenMobileAddress(entry.displayName);
+  if ((entry.baseAddress != null &&
+          entry.displayName == entry.baseAddress &&
+          entry.displayName.length >= 14) ||
+      (entry.displayName.startsWith('z1') && entry.displayName.length >= 30)) {
+    return WalletUtils.shortenAddress(entry.displayName);
   }
   return entry.displayName;
-}
-
-String _shortenMobileAddress(String address) {
-  if (address.length <= 14) {
-    return address;
-  }
-  final String prefix = address.substring(0, 7);
-  final String suffix = address.substring(address.length - 5);
-  return '$prefix…$suffix';
 }
 
 sealed class _MobileSwitcherAction {
@@ -296,8 +289,6 @@ class MobileWalletTab extends StatelessWidget {
   final WalletBackupStore? backupStore;
 
   static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
-
-  String _shorten(String address) => _shortenMobileAddress(address);
 
   String _formatBalance(BigInt raw, int decimals, {required bool hidden}) {
     if (hidden) {
@@ -626,7 +617,7 @@ class MobileWalletTab extends StatelessWidget {
     final String addressLabel = (customLabel != null && customLabel.isNotEmpty)
         ? customLabel
         : context.l10n.addressNumber(1);
-    final String shortAddr = _shorten(selected);
+    final String shortAddr = WalletUtils.shortenAddress(selected);
 
     return SyriusHeroBanner(
       padding: const EdgeInsets.all(16),
@@ -1188,7 +1179,7 @@ class MobileWalletTab extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  _shorten(block.address.toString()),
+                  WalletUtils.shortenAddress(block.address.toString()),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: tokens.monoStyle(
@@ -1358,7 +1349,7 @@ class _MobileWalletSwitcherSheet extends StatelessWidget {
         ),
       ),
       subtitle: Text(
-        _shortenMobileAddress(addr),
+        WalletUtils.shortenAddress(addr),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
@@ -1381,7 +1372,7 @@ class _MobileWalletSwitcherSheet extends StatelessWidget {
         entry.baseAddress != null &&
             entry.baseAddress!.isNotEmpty &&
             entry.displayName != entry.baseAddress
-        ? _shortenMobileAddress(entry.baseAddress!)
+        ? WalletUtils.shortenAddress(entry.baseAddress!)
         : null;
     final WalletBackupRecord? backupRecord = !entry.isHardwareWallet
         ? _backupStore.read(walletPath: entry.path)

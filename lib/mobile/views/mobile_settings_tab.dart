@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_node_management_screen.dart';
@@ -159,21 +158,15 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       }
     }
     active ??= _wallets.isNotEmpty ? _wallets.first : null;
-    final String activeName;
-    if (active != null) {
-      activeName = formatMobileWalletDisplayName(
-        active,
-        fallbackDisplayName: context.l10n.mainWallet,
-      );
-    } else if (kWalletPath != null && kWalletPath!.isNotEmpty) {
-      final String base = p.basenameWithoutExtension(kWalletPath!);
-      final String fileName = p.basename(kWalletPath!);
-      activeName = base.isNotEmpty
-          ? base
-          : (fileName.isNotEmpty ? fileName : context.l10n.mainWallet);
-    } else {
-      activeName = context.l10n.mainWallet;
-    }
+    final String activeName = active != null
+        ? formatMobileWalletDisplayName(
+            active,
+            fallbackDisplayName: context.l10n.mainWallet,
+          )
+        : WalletUtils.walletDisplayName(
+            kWalletPath,
+            fallbackLabel: context.l10n.mainWallet,
+          );
     final int count = _wallets.isNotEmpty
         ? _wallets.length
         : (kWalletPath != null && kWalletPath!.isNotEmpty ? 1 : 0);
