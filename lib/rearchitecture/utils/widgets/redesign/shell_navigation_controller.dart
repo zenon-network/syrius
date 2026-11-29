@@ -74,6 +74,7 @@ class PendingSendRecord {
     required this.sender,
     required this.symbol,
     this.trackerId,
+    this.requestId,
   });
 
   /// Formatted transfer amount string.
@@ -90,6 +91,13 @@ class PendingSendRecord {
 
   /// Associated `InFlightTxTracker` entry ID, if tracked.
   final String? trackerId;
+
+  /// Correlation ID matching the originating `SendTransactionEvent`.
+  final String? requestId;
+
+  /// Effective correlation ID, falling back to [trackerId] when [requestId] is
+  /// omitted.
+  String? get effectiveRequestId => requestId ?? trackerId;
 }
 
 /// Shared navigation intent controller linking Home, Shell, Transfer, and
@@ -123,6 +131,22 @@ class ShellNavigationController {
   /// Returns and clears the currently recorded pending Send metadata, if any.
   PendingSendRecord? takePendingSend() {
     final PendingSendRecord? current = pendingSend;
+    pendingSend = null;
+    return current;
+  }
+
+  /// Returns and clears [pendingSend] only when its correlation ID matches
+  /// [requestId]. Leaves [pendingSend] untouched and returns `null` when a
+  /// stale or mismatched result arrives.
+  PendingSendRecord? takePendingSendForRequest(String? requestId) {
+    final PendingSendRecord? current = pendingSend;
+    if (current == null) {
+      return null;
+    }
+    final String? expectedId = current.effectiveRequestId;
+    if (expectedId != null && expectedId != requestId) {
+      return null;
+    }
     pendingSend = null;
     return current;
   }

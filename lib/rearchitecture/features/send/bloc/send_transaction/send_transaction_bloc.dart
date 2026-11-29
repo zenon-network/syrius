@@ -50,8 +50,14 @@ class SendTransactionBloc
     SendTransactionInitiate event,
     Emitter<SendTransactionState> emit,
   ) async {
+    final String? requestId = event.effectiveRequestId;
     try {
-      emit(state.copyWith(status: SendTransactionStatus.loading));
+      emit(
+        state.copyWith(
+          status: SendTransactionStatus.loading,
+          requestId: requestId,
+        ),
+      );
 
       final AccountBlockTemplate accountBlock = AccountBlockTemplate.send(
         Address.parse(event.toAddress),
@@ -80,6 +86,7 @@ class SendTransactionBloc
         state.copyWith(
           status: SendTransactionStatus.success,
           data: response,
+          requestId: requestId,
         ),
       );
     } on SyriusException catch (error, stackTrace) {
@@ -91,6 +98,7 @@ class SendTransactionBloc
         state.copyWith(
           status: SendTransactionStatus.failure,
           error: error,
+          requestId: requestId,
         ),
       );
     } on Exception catch (error, stackTrace) {
@@ -102,6 +110,7 @@ class SendTransactionBloc
         state.copyWith(
           status: SendTransactionStatus.failure,
           error: FailureException(),
+          requestId: requestId,
         ),
       );
     }
@@ -111,8 +120,14 @@ class SendTransactionBloc
     SendTransactionInitiateFromBlock event,
     Emitter<SendTransactionState> emit,
   ) async {
+    final String? requestId = event.effectiveRequestId;
     try {
-      emit(state.copyWith(status: SendTransactionStatus.loading));
+      emit(
+        state.copyWith(
+          status: SendTransactionStatus.loading,
+          requestId: requestId,
+        ),
+      );
       final AccountBlockTemplate response = await accountBlockUtilsHelper
           .createAccountBlock(
             event.block,
@@ -133,6 +148,7 @@ class SendTransactionBloc
         state.copyWith(
           status: SendTransactionStatus.success,
           data: response,
+          requestId: requestId,
         ),
       );
     } on SyriusException catch (error, stackTrace) {
@@ -143,6 +159,7 @@ class SendTransactionBloc
         state.copyWith(
           status: SendTransactionStatus.failure,
           error: error,
+          requestId: requestId,
         ),
       );
       addError(error, stackTrace);
@@ -154,6 +171,7 @@ class SendTransactionBloc
         state.copyWith(
           status: SendTransactionStatus.failure,
           error: FailureException(),
+          requestId: requestId,
         ),
       );
       addError(error, stackTrace);
@@ -169,11 +187,9 @@ class SendTransactionBloc
 
   @override
   void onError(Object error, StackTrace stackTrace) {
-    Logger('SendTransactionBloc').warning(
-      'onError triggered',
-      error,
-      stackTrace,
-    );
+    Logger(
+      'SendTransactionBloc',
+    ).warning('onError triggered', error, stackTrace);
     super.onError(error, stackTrace);
   }
 }

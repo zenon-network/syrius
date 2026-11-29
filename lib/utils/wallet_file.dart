@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -125,6 +126,11 @@ abstract class WalletFile {
   /// discovery so unrelated large files never stall the UI isolate.
   static const int maxMetadataPeekBytes = 64 * 1024;
 
+  /// Maximum allowed UTF-8 byte length for a wallet filename, leaving safe
+  /// headroom under the 255-byte filesystem component limit for atomic `.tmp.`
+  /// suffixes.
+  static const int maxWalletNameUtf8Bytes = 200;
+
   static final RegExp _invalidWalletNameChars = RegExp(
     r'[/\\:*?"<>|\x00-\x1F]',
   );
@@ -140,9 +146,10 @@ abstract class WalletFile {
   /// Returns `null` when [name] is empty (caller handles optional vs required)
   /// or syntactically safe; returns
   /// [WalletNameValidationError.invalidCharacters] for `.`, `..`, leading-dot
-  /// hidden names, names containing `.tmp.`, trailing dots, Windows reserved
-  /// device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `COM¹`–`COM³`,
-  /// `LPT1`–`LPT9`, `LPT¹`–`LPT³`), or OS-disallowed filename characters.
+  /// hidden names, names containing `.tmp.`, trailing dots, names exceeding
+  /// [maxWalletNameUtf8Bytes] UTF-8 bytes, Windows reserved device names
+  /// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `COM¹`–`COM³`, `LPT1`–`LPT9`,
+  /// `LPT¹`–`LPT³`), or OS-disallowed filename characters.
   static WalletNameValidationError? validateWalletNameSyntax(String name) {
     final String trimmed = name.trim();
     if (trimmed.isEmpty) {
@@ -154,6 +161,7 @@ abstract class WalletFile {
         trimmed.startsWith('.') ||
         trimmed.endsWith('.') ||
         trimmed.toLowerCase().contains('.tmp.') ||
+        utf8.encode(trimmed).length > maxWalletNameUtf8Bytes ||
         _invalidWalletNameChars.hasMatch(trimmed) ||
         _windowsReservedDeviceName.hasMatch(stem) ||
         path.basename(trimmed) != trimmed) {
@@ -462,17 +470,20 @@ abstract class WalletFile {
     }
   }
 
-  /// Encrypts [data] with [password] and atomically writes it to [walletPath].
+  /// Encrypts [data] with [password] in a background isolate and atomically
+  /// writes it to [walletPath].
   static Future<void> write(
     String walletPath,
     String password,
     List<int> data, {
     Map<String, dynamic>? metadata,
   }) async {
-    final EncryptedFile encrypted = await EncryptedFile.encrypt(
-      data,
-      password,
-      metadata: metadata,
+    final List<int> payload = List<int>.of(data);
+    final Map<String, dynamic>? copiedMetadata = metadata != null
+        ? Map<String, dynamic>.of(metadata)
+        : null;
+    final EncryptedFile encrypted = await Isolate.run<EncryptedFile>(
+      () => EncryptedFile.encrypt(payload, password, metadata: copiedMetadata),
     );
     final int timestamp = DateTime.now().microsecondsSinceEpoch;
     final File tmpFile = File(
@@ -632,18 +643,21 @@ class KeyStoreWalletFile extends WalletFile {
       );
     }
 
-    final KeyStoreManager manager = walletDirectory != null
-        ? KeyStoreManager(walletPath: targetDir)
-        : keyStoreWalletManager;
-    final KeyStoreDefinition walletDefinition = await manager.saveKeyStore(
-      wallet,
+    if (walletDirectory == null && !targetDir.existsSync()) {
+      await targetDir.create(recursive: true);
+    }
+    final String resolvedName = effectiveName ?? baseAddr.toString();
+    final String walletPath = path.join(targetDir.path, resolvedName);
+    await WalletFile.write(
+      walletPath,
       password,
-      name: effectiveName,
+      HEX.decode(wallet.entropy),
+      metadata: <String, dynamic>{
+        baseAddressKey: baseAddr.toString(),
+        walletTypeKey: keyStoreWalletType,
+      },
     );
-    return KeyStoreWalletFile._internal(
-      walletDefinition.walletId,
-      wallet.entropy,
-    );
+    return KeyStoreWalletFile._internal(walletPath, wallet.entropy);
   }
 
   /// Decrypts an existing keystore wallet at [walletPath] using [password].

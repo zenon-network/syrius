@@ -51,9 +51,21 @@ class InitUtils {
     await _openRecipientBox();
   }
 
+  static bool _hasLegacyHtlcSwapFiles({Directory? cacheDirectory}) {
+    final File legacyFile = File(
+      p.join(
+        (cacheDirectory ?? znnDefaultPaths.cache).path,
+        kHtlcSwapsDatabase,
+      ),
+    );
+    final File legacyBackup = File('${legacyFile.path}.rekey-backup');
+    return legacyFile.existsSync() || legacyBackup.existsSync();
+  }
+
   /// Records the active pre-upgrade wallet path as the sole owner of a legacy
-  /// single-wallet `htlc_swaps.sqlite` file so newly added wallets that happen
-  /// to reuse the same password cannot hijack its swaps before it unlocks.
+  /// single-wallet `htlc_swaps.sqlite` file (and its `.rekey-backup` if a
+  /// previous migration crashed partway) so newly added wallets that happen to
+  /// reuse the same password cannot hijack its swaps before it unlocks.
   static Future<void> recordLegacyHtlcSwapOwnerIfNeeded({
     String? walletPath,
     Directory? cacheDirectory,
@@ -61,13 +73,7 @@ class InitUtils {
     if (sharedPrefsService == null) {
       return;
     }
-    final File legacyFile = File(
-      p.join(
-        (cacheDirectory ?? znnDefaultPaths.cache).path,
-        kHtlcSwapsDatabase,
-      ),
-    );
-    if (!legacyFile.existsSync()) {
+    if (!_hasLegacyHtlcSwapFiles(cacheDirectory: cacheDirectory)) {
       if (sharedPrefsService!.get(legacyHtlcSwapOwnerWalletPathKey) != null) {
         await sharedPrefsService!.put(legacyHtlcSwapOwnerWalletPathKey, null);
       }
@@ -86,18 +92,13 @@ class InitUtils {
   }
 
   /// Returns whether [walletPath] (defaulting to [kWalletPath]) is permitted to
-  /// adopt a pre-upgrade `htlc_swaps.sqlite` database during unlock.
+  /// adopt a pre-upgrade `htlc_swaps.sqlite` database (or leftover
+  /// `.rekey-backup`) during unlock.
   static bool shouldAllowLegacyHtlcMigration({
     String? walletPath,
     Directory? cacheDirectory,
   }) {
-    final File legacyFile = File(
-      p.join(
-        (cacheDirectory ?? znnDefaultPaths.cache).path,
-        kHtlcSwapsDatabase,
-      ),
-    );
-    if (!legacyFile.existsSync()) {
+    if (!_hasLegacyHtlcSwapFiles(cacheDirectory: cacheDirectory)) {
       return false;
     }
     final Object? recordedOwner = sharedPrefsService?.get(

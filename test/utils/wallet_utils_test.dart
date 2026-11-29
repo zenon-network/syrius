@@ -1209,12 +1209,48 @@ void main() {
           isFalse,
         );
 
-        // Once migrated/removed, owner sentinel is cleared.
+        // If the primary legacy file was moved/deleted but a legacy
+        // .rekey-backup still remains (crash mid-migration), owner tracking
+        // MUST stay intact and admit ONLY the recorded owner until BOTH files
+        // are gone.
+        final File legacyBackup = File('${legacyFile.path}.rekey-backup')
+          ..writeAsStringSync('legacy-backup-placeholder');
         legacyFile.deleteSync();
         await InitUtils.recordLegacyHtlcSwapOwnerIfNeeded(
           cacheDirectory: cacheDir,
         );
+        expect(
+          prefs.get(InitUtils.legacyHtlcSwapOwnerWalletPathKey),
+          p.normalize('/wallets/RenamedOriginal'),
+        );
+        expect(
+          InitUtils.shouldAllowLegacyHtlcMigration(
+            walletPath: '/wallets/RenamedOriginal',
+            cacheDirectory: cacheDir,
+          ),
+          isTrue,
+        );
+        expect(
+          InitUtils.shouldAllowLegacyHtlcMigration(
+            walletPath: '/wallets/NewWalletB',
+            cacheDirectory: cacheDir,
+          ),
+          isFalse,
+        );
+
+        // Once BOTH primary and .rekey-backup are gone, owner sentinel clears.
+        legacyBackup.deleteSync();
+        await InitUtils.recordLegacyHtlcSwapOwnerIfNeeded(
+          cacheDirectory: cacheDir,
+        );
         expect(prefs.get(InitUtils.legacyHtlcSwapOwnerWalletPathKey), isNull);
+        expect(
+          InitUtils.shouldAllowLegacyHtlcMigration(
+            walletPath: '/wallets/RenamedOriginal',
+            cacheDirectory: cacheDir,
+          ),
+          isFalse,
+        );
       },
     );
 

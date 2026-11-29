@@ -13,6 +13,7 @@ class SendTransactionInitiate extends SendTransactionEvent {
     required this.token,
     this.data,
     this.inFlightTrackerId,
+    this.requestId,
   });
 
   /// The address from which the payment is sent.
@@ -35,6 +36,16 @@ class SendTransactionInitiate extends SendTransactionEvent {
   /// never strands the tracker.
   final String? inFlightTrackerId;
 
+  /// Optional correlation ID echoed onto emitted [SendTransactionState]s so
+  /// root and tab listeners match terminal outcomes strictly to the send that
+  /// originated them (preventing stale pre-lock sends from corrupting newer
+  /// sends after unlock).
+  final String? requestId;
+
+  /// Correlation ID carried onto emitted states, defaulting to
+  /// [inFlightTrackerId] when [requestId] is omitted.
+  String? get effectiveRequestId => requestId ?? inFlightTrackerId;
+
   @override
   List<Object?> get props => <Object?>[
     fromAddress,
@@ -43,6 +54,7 @@ class SendTransactionInitiate extends SendTransactionEvent {
     token,
     data,
     inFlightTrackerId,
+    requestId,
   ];
 }
 
@@ -54,6 +66,7 @@ class SendTransactionInitiateFromBlock extends SendTransactionEvent {
     required this.fromAddress,
     required this.reasonForGeneratingPlasma,
     this.inFlightTrackerId,
+    this.requestId,
   });
 
   /// The account block template representing the transfer.
@@ -70,6 +83,18 @@ class SendTransactionInitiateFromBlock extends SendTransactionEvent {
   /// [SendTransactionBloc] upon broadcast or failure.
   final String? inFlightTrackerId;
 
+  /// Optional correlation ID echoed onto emitted [SendTransactionState]s.
+  final String? requestId;
+
+  /// Correlation ID carried onto emitted states, defaulting to
+  /// [inFlightTrackerId] when [requestId] is omitted.
+  String? get effectiveRequestId => requestId ?? inFlightTrackerId;
+
   @override
-  List<Object?> get props => <Object?>[block, fromAddress, inFlightTrackerId];
+  List<Object?> get props => <Object?>[
+    block,
+    fromAddress,
+    inFlightTrackerId,
+    requestId,
+  ];
 }

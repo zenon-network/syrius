@@ -18,6 +18,8 @@ class PillarQsrManagementStep extends StatefulWidget {
     required this.onNextPressed,
     required this.qsrAmountController,
     this.onBackPressed,
+    this.postTxPollInterval = const Duration(seconds: 3),
+    this.maxPostTxPollAttempts = 40,
     super.key,
   });
 
@@ -36,6 +38,12 @@ class PillarQsrManagementStep extends StatefulWidget {
   /// Optional callback to return to the previous step.
   final VoidCallback? onBackPressed;
 
+  /// Interval between follow-up QSR info polls after a deposit or withdrawal.
+  final Duration postTxPollInterval;
+
+  /// Maximum number of follow-up QSR info poll attempts after a transaction.
+  final int maxPostTxPollAttempts;
+
   @override
   State<PillarQsrManagementStep> createState() =>
       _PillarQsrManagementStepState();
@@ -43,13 +51,42 @@ class PillarQsrManagementStep extends StatefulWidget {
 
 class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
   BigInt? _lastSyncedMaxDeposit;
+  BigInt? _pendingDepositTarget;
+  Timer? _postTxPollTimer;
+  int _postTxPollAttempts = 0;
+  String? _pollingAddress;
+  bool Function(CreatePillarQsrInfoData data)? _isPollTargetReached;
+
+  @override
+  void dispose() {
+    _cancelPostTxPolling();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return BlocBuilder<
+    return BlocConsumer<
       CreatePillarQsrInfoBloc,
       FetchState<CreatePillarQsrInfoData>
     >(
+      listener: (_, FetchState<CreatePillarQsrInfoData> state) {
+        final String? address = _pollingAddress;
+        if (address != null && widget.addressController.text != address) {
+          _cancelPostTxPolling();
+          return;
+        }
+        final bool Function(CreatePillarQsrInfoData)? isReached =
+            _isPollTargetReached;
+        if (isReached != null &&
+            state is FetchPopulated<CreatePillarQsrInfoData> &&
+            isReached(state.data)) {
+          final bool hadFollowUpPoll = _postTxPollAttempts > 0;
+          _cancelPostTxPolling();
+          if (hadFollowUpPoll) {
+            _refreshBalance();
+          }
+        }
+      },
       builder: (_, FetchState<CreatePillarQsrInfoData> state) =>
           switch (state) {
             FetchFailure<CreatePillarQsrInfoData>() => SyriusErrorWidget(
@@ -169,7 +206,9 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
                   else if (summary.canWithdraw)
                     _WithdrawButton(
                       address: widget.addressController.text,
-                      onDone: _refreshPillarQsrInfo,
+                      onStarted: _cancelPostTxPolling,
+                      onDone: _onWithdrawDone,
+                      onFailure: _cancelPostTxPolling,
                     ),
                 ],
               ),
@@ -181,7 +220,9 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
                   alignment: Alignment.centerRight,
                   child: _WithdrawButton(
                     address: widget.addressController.text,
-                    onDone: _refreshPillarQsrInfo,
+                    onStarted: _cancelPostTxPolling,
+                    onDone: _onWithdrawDone,
+                    onFailure: _cancelPostTxPolling,
                   ),
                 ),
               ],
@@ -203,9 +244,7 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
           decoration: BoxDecoration(
             color: tokens.infoSurface,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: tokens.qsrBlue.withValues(alpha: 0.28),
-            ),
+            border: Border.all(color: tokens.qsrBlue.withValues(alpha: 0.28)),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -245,7 +284,8 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
                 valueListenable: widget.qsrAmountController,
                 builder: (_, TextEditingValue value, _) {
                   return _DepositButton(
-                    onDone: _refreshPillarQsrInfo,
+                    onDone: _onDepositDone,
+                    onFailure: _cancelPostTxPolling,
                     onPressed:
                         _canDeposit(
                           accountInfo: accountInfo,
@@ -375,15 +415,115 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
     l10n: context.l10n,
   );
 
-  void _refreshPillarQsrInfo() {
+  void _refreshBalance() {
+    if (!sl.isRegistered<MultipleBalanceBloc>()) {
+      return;
+    }
     sl.get<MultipleBalanceBloc>().add(
       MultipleBalanceFetch(
-        addresses: kDefaultAddressList.map((String? e) => e!).toList(),
+        addresses: kDefaultAddressList.whereType<String>().toList(),
       ),
     );
+  }
+
+  void _refreshPillarQsrInfo() {
+    _refreshBalance();
     context.read<CreatePillarQsrInfoBloc>().add(
       FetchRequestData(address: Address.parse(widget.addressController.text)),
     );
+  }
+
+  void _stopPostTxTimer() {
+    _postTxPollTimer?.cancel();
+    _postTxPollTimer = null;
+  }
+
+  void _cancelPostTxPolling() {
+    _stopPostTxTimer();
+    _postTxPollAttempts = 0;
+    _pollingAddress = null;
+    _isPollTargetReached = null;
+    _pendingDepositTarget = null;
+  }
+
+  void _startPostTxPolling({
+    required bool Function(CreatePillarQsrInfoData data) isTargetReached,
+  }) {
+    _stopPostTxTimer();
+    final String address = widget.addressController.text;
+    final CreatePillarQsrInfoBloc bloc = context
+        .read<CreatePillarQsrInfoBloc>();
+    final FetchState<CreatePillarQsrInfoData> currentState = bloc.state;
+    if (currentState is FetchPopulated<CreatePillarQsrInfoData> &&
+        isTargetReached(currentState.data)) {
+      _cancelPostTxPolling();
+      return;
+    }
+    _pollingAddress = address;
+    _isPollTargetReached = isTargetReached;
+    _postTxPollAttempts = 0;
+    if (widget.maxPostTxPollAttempts <= 0) {
+      return;
+    }
+    _postTxPollTimer = Timer.periodic(
+      widget.postTxPollInterval,
+      (_) => _onPostTxPollTick(),
+    );
+  }
+
+  void _onPostTxPollTick() {
+    final String? address = _pollingAddress;
+    final bool Function(CreatePillarQsrInfoData data)? isReached =
+        _isPollTargetReached;
+    if (!mounted ||
+        address == null ||
+        isReached == null ||
+        widget.addressController.text != address) {
+      _cancelPostTxPolling();
+      return;
+    }
+    final CreatePillarQsrInfoBloc bloc = context
+        .read<CreatePillarQsrInfoBloc>();
+    final FetchState<CreatePillarQsrInfoData> currentState = bloc.state;
+    if (currentState is FetchPopulated<CreatePillarQsrInfoData> &&
+        isReached(currentState.data)) {
+      final bool hadFollowUpPoll = _postTxPollAttempts > 0;
+      _cancelPostTxPolling();
+      if (hadFollowUpPoll) {
+        _refreshBalance();
+      }
+      return;
+    }
+    if (bloc.isLoadingListenable.value) {
+      return;
+    }
+    if (_postTxPollAttempts >= widget.maxPostTxPollAttempts) {
+      _cancelPostTxPolling();
+      return;
+    }
+    _postTxPollAttempts += 1;
+    bloc.add(FetchRequestData(address: Address.parse(address)));
+    if (_postTxPollAttempts >= widget.maxPostTxPollAttempts) {
+      _stopPostTxTimer();
+    }
+  }
+
+  void _onDepositDone() {
+    final BigInt? target = _pendingDepositTarget;
+    _startPostTxPolling(
+      isTargetReached: (CreatePillarQsrInfoData data) =>
+          target != null ? data.deposit >= target : data.deposit >= data.cost,
+    );
+    _refreshPillarQsrInfo();
+  }
+
+  void _onWithdrawDone() {
+    _pendingDepositTarget = null;
+    _startPostTxPolling(
+      isTargetReached: (CreatePillarQsrInfoData data) =>
+          data.deposit == BigInt.zero,
+    );
+    _refreshPillarQsrInfo();
   }
 
   bool _canDeposit({
@@ -403,6 +543,8 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
     required CreatePillarQsrInfoData qsrInfo,
   }) {
     final BigInt qsrAmount = qsrAmountText.extractDecimals(coinDecimals);
+    _cancelPostTxPolling();
+    _pendingDepositTarget = qsrInfo.deposit + qsrAmount;
 
     context.read<PillarDepositQsrBloc>().add(
       PillarDepositQsrRequested(
@@ -416,10 +558,12 @@ class _PillarQsrManagementStepState extends State<PillarQsrManagementStep> {
 class _DepositButton extends StatelessWidget {
   const _DepositButton({
     required this.onDone,
+    required this.onFailure,
     required this.onPressed,
   });
 
   final VoidCallback onDone;
+  final VoidCallback onFailure;
   final VoidCallback? onPressed;
 
   @override
@@ -429,6 +573,7 @@ class _DepositButton extends StatelessWidget {
         if (state is PillarDepositQsrDone) {
           onDone();
         } else if (state is PillarDepositQsrFailure) {
+          onFailure();
           unawaited(
             NotificationUtils.sendNotificationError(
               state.exception,
@@ -456,10 +601,14 @@ class _DepositButton extends StatelessWidget {
 class _WithdrawButton extends StatelessWidget {
   const _WithdrawButton({
     required this.address,
+    required this.onStarted,
     required this.onDone,
+    required this.onFailure,
   });
 
+  final VoidCallback onStarted;
   final VoidCallback onDone;
+  final VoidCallback onFailure;
   final String address;
 
   @override
@@ -467,6 +616,7 @@ class _WithdrawButton extends StatelessWidget {
     return BlocConsumer<PillarWithdrawQsrBloc, PillarWithdrawQsrState>(
       listener: (_, PillarWithdrawQsrState state) {
         if (state is PillarWithdrawQsrFailure) {
+          onFailure();
           unawaited(
             NotificationUtils.sendNotificationError(
               state.exception,
@@ -485,9 +635,12 @@ class _WithdrawButton extends StatelessWidget {
           isLoading: loading,
           onPressed: loading
               ? null
-              : () => context.read<PillarWithdrawQsrBloc>().add(
-                  PillarWithdrawQsrRequested(address: Address.parse(address)),
-                ),
+              : () {
+                  onStarted();
+                  context.read<PillarWithdrawQsrBloc>().add(
+                    PillarWithdrawQsrRequested(address: Address.parse(address)),
+                  );
+                },
         );
       },
     );

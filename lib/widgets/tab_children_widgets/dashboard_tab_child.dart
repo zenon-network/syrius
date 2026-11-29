@@ -64,6 +64,9 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   final Map<String, int> _sessionZapBaselineHeight = <String, int>{};
   final Map<String, int> _sessionZapBaselineTimestampMs = <String, int>{};
   bool _zapModalOpen = false;
+  bool _zapModalPending = false;
+  String? _deferredZapSelectedAddress;
+  List<AccountBlock>? _deferredZapBlocks;
 
   @override
   void initState() {
@@ -119,6 +122,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   void dispose() {
     _copiedResetTimer?.cancel();
     _risingResetTimer?.cancel();
+    _deferredZapSelectedAddress = null;
+    _deferredZapBlocks = null;
     _uiPrefsNotifier?.removeListener(_syncFiatPolling);
     _releaseFiatPolling();
     _znnFlashController.dispose();
@@ -275,7 +280,12 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     List<AccountBlock> blocks,
   ) {
     final String? selected = kSelectedAddress;
-    if (selected == null || selected.isEmpty || _zapModalOpen) {
+    if (selected == null || selected.isEmpty) {
+      return;
+    }
+    if (_zapModalOpen || _zapModalPending) {
+      _deferredZapSelectedAddress = selected;
+      _deferredZapBlocks = List<AccountBlock>.of(blocks);
       return;
     }
 
@@ -460,12 +470,56 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     _sessionCelebratedZapHashes.addAll(groupHashes);
     unawaited(uiPrefs.markZapHashesSeen(selected, groupHashes));
 
+    // If this same snapshot contains another unseen zap from a known sender,
+    // keep it deferred so it opens immediately once the current modal closes.
+    for (final AccountBlock block in blocks) {
+      if (!BlockUtils.isReceiveBlock(block.blockType)) {
+        continue;
+      }
+      final AccountBlock info = block.pairedAccountBlock ?? block;
+      if (info.toAddress.toString() != selected) {
+        continue;
+      }
+      final String hashStr = block.hash.toString();
+      final int blockTsMs = _effectiveBlockTimestampMs(block, info);
+      if (_sessionCelebratedZapHashes.contains(hashStr) ||
+          uiPrefs.hasSeenZapHash(selected, hashStr) ||
+          _isAtOrBelowZapWatermark(
+            uiPrefs,
+            selected,
+            blockHeight: block.height,
+            timestampMs: blockTsMs,
+          )) {
+        continue;
+      }
+      final ZapDecodeResult? decoded = ZapMessageCodec.decode(
+        info.data,
+        allowLegacyUtf8: false,
+      );
+      if (decoded != null &&
+          decoded.hasMagicPrefix &&
+          _knownZapSenderLabel(uiPrefs, info.address.toString()) != null) {
+        _deferredZapSelectedAddress = selected;
+        _deferredZapBlocks = List<AccountBlock>.of(blocks);
+        break;
+      }
+    }
+
     final String amountDisplay = amountParts.isNotEmpty
         ? amountParts.join(' + ')
         : '0 ZNN';
 
+    _zapModalPending = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !context.mounted || _zapModalOpen) {
+      _zapModalPending = false;
+      if (!mounted || !context.mounted) {
+        _deferredZapSelectedAddress = null;
+        _deferredZapBlocks = null;
+        return;
+      }
+      if (_zapModalOpen) {
+        _deferredZapSelectedAddress = selected;
+        _deferredZapBlocks = List<AccountBlock>.of(blocks);
         return;
       }
       _triggerZapBurstOverlay(context);
@@ -1861,6 +1915,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     final AppUiPreferencesNotifier? uiPrefs =
         _tryReadProvider<AppUiPreferencesNotifier>(context);
     final String? senderLabel = _knownZapSenderLabel(uiPrefs, fromAddress);
+    bool navigatingToTransfer = false;
     try {
       await showSyriusBlurredDialog<void>(
         context: context,
@@ -1874,6 +1929,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
               SyriusPillButton(
                 label: context.l10n.zapBack,
                 onPressed: () {
+                  navigatingToTransfer = true;
                   Navigator.of(dialogContext).pop();
                   _openTransfer(
                     context,
@@ -1975,6 +2031,22 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       );
     } finally {
       _zapModalOpen = false;
+      final String? deferredAddress = _deferredZapSelectedAddress;
+      final List<AccountBlock>? deferredBlocks = _deferredZapBlocks;
+      _deferredZapSelectedAddress = null;
+      _deferredZapBlocks = null;
+      if (!navigatingToTransfer &&
+          mounted &&
+          context.mounted &&
+          deferredAddress != null &&
+          deferredBlocks != null &&
+          kSelectedAddress == deferredAddress) {
+        final AppUiPreferencesNotifier? currentPrefs =
+            _tryReadProvider<AppUiPreferencesNotifier>(context);
+        if (currentPrefs != null) {
+          _checkForUnseenZapArrival(context, currentPrefs, deferredBlocks);
+        }
+      }
     }
   }
 

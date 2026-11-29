@@ -126,6 +126,109 @@ SingleActivator hideBalancesShortcutActivator() {
   return const SingleActivator(LogicalKeyboardKey.keyH, control: true);
 }
 
+/// Handles terminal [SendTransactionBloc] states at the root shell level,
+/// matching each outcome strictly to the originating [PendingSendRecord] so
+/// stale pre-lock sends finishing after unlock cannot hijack or corrupt a
+/// newer send.
+@visibleForTesting
+void handleRootSendStateChanged({
+  required BuildContext context,
+  required ShellNavigationController shellNavigation,
+  required AppUiPreferencesNotifier uiPrefs,
+  required SendTransactionState state,
+  InFlightTxTracker? tracker,
+  NotificationsBloc? notificationsBloc,
+  Future<void> Function(Object error, String title)? onErrorNotification,
+  bool isWalletLocked = false,
+}) {
+  if (isWalletLocked) {
+    return;
+  }
+  if (state.status == SendTransactionStatus.success) {
+    final PendingSendRecord? summary = shellNavigation
+        .takePendingSendForRequest(state.requestId);
+    final AccountBlockTemplate? block = state.data;
+    if (summary == null) {
+      return;
+    }
+    if (summary.recipient.isNotEmpty) {
+      unawaited(uiPrefs.recordRecipientUsed(summary.recipient));
+    }
+    if (block != null && tracker != null) {
+      final String? trackerId = summary.trackerId;
+      if (trackerId != null) {
+        tracker.markBroadcast(trackerId, hash: block.hash);
+      }
+    }
+    if (block != null && notificationsBloc != null) {
+      unawaited(
+        notificationsBloc.addNotification(
+          WalletNotification(
+            title: context.l10n.sentDetails(
+              summary.amount,
+              ZenonAddressUtils.getLabel(summary.recipient),
+              ZenonAddressUtils.getLabel(summary.sender),
+              summary.symbol,
+            ),
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: context.l10n.hashValue(block.hash.toString()),
+            type: NotificationType.paymentSent,
+          ),
+        ),
+      );
+    }
+  } else if (state.status == SendTransactionStatus.failure) {
+    final PendingSendRecord? summary = shellNavigation
+        .takePendingSendForRequest(state.requestId);
+    if (summary == null) {
+      return;
+    }
+    if (tracker != null) {
+      final String? trackerId = summary.trackerId;
+      if (trackerId != null) {
+        tracker.markFailed(trackerId, error: state.error);
+      }
+    }
+    if (state.error != null) {
+      final String title = context.l10n.couldNotSend(
+        summary.amount,
+        ZenonAddressUtils.getLabel(summary.recipient),
+        summary.symbol,
+      );
+      unawaited(
+        (onErrorNotification ?? NotificationUtils.sendNotificationError)(
+          state.error!,
+          title,
+        ),
+      );
+    }
+  }
+}
+
+/// Records a detected WalletConnect URI and navigates to Settings -> Apps only
+/// if the shell stays mounted and unlocked across [addNotification].
+@visibleForTesting
+Future<bool> handleWalletConnectUriNavigation({
+  required String uri,
+  required bool Function() isMounted,
+  required bool Function() isWalletLocked,
+  required Future<void> Function() addNotification,
+  required ShellNavigationController shellNavigation,
+  required void Function(Tabs tab) navigateTo,
+}) async {
+  kLastWalletConnectUriNotifier.value = uri;
+  if (isWalletLocked() || !isMounted()) {
+    return false;
+  }
+  await addNotification();
+  if (!isMounted() || isWalletLocked()) {
+    return false;
+  }
+  shellNavigation.requestSettingsSection(SettingsSection.apps);
+  navigateTo(Tabs.settings);
+  return true;
+}
+
 /// Builds the [MultiBlocProvider] list for [MainAppContainer].
 @visibleForTesting
 List<SingleChildWidget> buildMainAppContainerBlocProviders() =>
@@ -306,82 +409,19 @@ class _MainAppContainerState extends State<MainAppContainer>
     AppUiPreferencesNotifier uiPrefs,
     SendTransactionState state,
   ) {
-    if (state.status == SendTransactionStatus.success) {
-      final PendingSendRecord? summary = _shellNavigation.takePendingSend();
-      final AccountBlockTemplate? block = state.data;
-      if (summary == null && block == null) {
-        return;
-      }
-      final String recipient =
-          summary?.recipient ?? block?.toAddress.toString() ?? '';
-      if (recipient.isNotEmpty) {
-        unawaited(uiPrefs.recordRecipientUsed(recipient));
-      }
-      if (block != null && sl.isRegistered<InFlightTxTracker>()) {
-        final InFlightTxTracker tracker = sl<InFlightTxTracker>();
-        final String? trackerId =
-            summary?.trackerId ??
-            tracker
-                .findActiveSending(
-                  fromAddress: summary?.sender ?? (kSelectedAddress ?? ''),
-                  recipientAddress: recipient.isNotEmpty ? recipient : null,
-                )
-                ?.id;
-        if (trackerId != null) {
-          tracker.markBroadcast(trackerId, hash: block.hash);
-        }
-      }
-      if (block != null &&
-          sl.isRegistered<NotificationsBloc>() &&
-          summary != null) {
-        unawaited(
-          sl<NotificationsBloc>().addNotification(
-            WalletNotification(
-              title: context.l10n.sentDetails(
-                summary.amount,
-                ZenonAddressUtils.getLabel(summary.recipient),
-                ZenonAddressUtils.getLabel(summary.sender),
-                summary.symbol,
-              ),
-              timestamp: DateTime.now().millisecondsSinceEpoch,
-              details: context.l10n.hashValue(block.hash.toString()),
-              type: NotificationType.paymentSent,
-            ),
-          ),
-        );
-      }
-    } else if (state.status == SendTransactionStatus.failure) {
-      final PendingSendRecord? summary = _shellNavigation.takePendingSend();
-      if (summary == null) {
-        return;
-      }
-      if (sl.isRegistered<InFlightTxTracker>()) {
-        final InFlightTxTracker tracker = sl<InFlightTxTracker>();
-        final String? trackerId =
-            summary.trackerId ??
-            tracker
-                .findActiveSending(
-                  fromAddress: summary.sender,
-                  recipientAddress: summary.recipient,
-                )
-                ?.id;
-        if (trackerId != null) {
-          tracker.markFailed(trackerId, error: state.error);
-        }
-      }
-      if (state.error != null) {
-        unawaited(
-          NotificationUtils.sendNotificationError(
-            state.error!,
-            context.l10n.couldNotSend(
-              summary.amount,
-              ZenonAddressUtils.getLabel(summary.recipient),
-              summary.symbol,
-            ),
-          ),
-        );
-      }
-    }
+    handleRootSendStateChanged(
+      context: context,
+      shellNavigation: _shellNavigation,
+      uiPrefs: uiPrefs,
+      state: state,
+      tracker: sl.isRegistered<InFlightTxTracker>()
+          ? sl<InFlightTxTracker>()
+          : null,
+      notificationsBloc: sl.isRegistered<NotificationsBloc>()
+          ? sl<NotificationsBloc>()
+          : null,
+      isWalletLocked: _isWalletLocked(),
+    );
   }
 
   bool _hasPendingApprovals() {
@@ -443,6 +483,7 @@ class _MainAppContainerState extends State<MainAppContainer>
                 listenWhen:
                     (SendTransactionState prev, SendTransactionState curr) =>
                         prev.status != curr.status ||
+                        prev.requestId != curr.requestId ||
                         prev.data?.hash != curr.data?.hash,
                 listener: (BuildContext ctx, SendTransactionState sendState) =>
                     _onRootSendStateChanged(ctx, uiPrefs, sendState),
@@ -1345,23 +1386,24 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _updateWalletConnectUri(String text) async {
-    kLastWalletConnectUriNotifier.value = text;
-    if (!_isWalletLocked() && mounted) {
-      final String title = context.l10n.walletConnectLinkDetected;
-      final String details = context.l10n.openSettingsAppsToConnect(text);
-      await sl<NotificationsBloc>().addNotification(
-        WalletNotification(
-          title: title,
-          timestamp: DateTime.now().millisecondsSinceEpoch,
-          details: details,
-          type: NotificationType.copiedToClipboard,
-        ),
-      );
-      if (!mounted) {
-        return;
-      }
-      _shellNavigation.requestSettingsSection(SettingsSection.apps);
-      _navigateTo(Tabs.settings);
-    }
+    await handleWalletConnectUriNavigation(
+      uri: text,
+      isMounted: () => mounted,
+      isWalletLocked: _isWalletLocked,
+      addNotification: () {
+        final String title = context.l10n.walletConnectLinkDetected;
+        final String details = context.l10n.openSettingsAppsToConnect(text);
+        return sl<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title: title,
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: details,
+            type: NotificationType.copiedToClipboard,
+          ),
+        );
+      },
+      shellNavigation: _shellNavigation,
+      navigateTo: _navigateTo,
+    );
   }
 }

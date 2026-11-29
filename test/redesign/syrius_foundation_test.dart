@@ -93,6 +93,55 @@ class _EmptyNotificationsRepository implements NotificationsRepository {
   Stream<void> watchChanges() => const Stream<void>.empty();
 }
 
+class _RecordingNotificationsRepository extends _EmptyNotificationsRepository {
+  final List<WalletNotification> added = <WalletNotification>[];
+
+  @override
+  Future<void> addNotification(
+    WalletNotification notification, {
+    int maxEntries = kNotificationsEntriesLimit,
+  }) async {
+    added.add(notification);
+  }
+}
+
+AccountBlock _buildConfirmedBlock({
+  required Hash hash,
+  int momentumHeight = 3281999,
+}) => AccountBlock.fromJson(<String, dynamic>{
+  'version': 1,
+  'chainIdentifier': 1,
+  'blockType': 2,
+  'hash': hash.toString(),
+  'previousHash': emptyHash.toString(),
+  'height': 1,
+  'momentumAcknowledged': <String, dynamic>{
+    'hash': emptyHash.toString(),
+    'height': 100,
+  },
+  'address': 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+  'toAddress': 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+  'amount': '100000000',
+  'tokenStandard': znnTokenStandard,
+  'fromBlockHash': emptyHash.toString(),
+  'descendantBlocks': const <dynamic>[],
+  'data': '',
+  'fusedPlasma': 21000,
+  'difficulty': 0,
+  'nonce': '0000000000000000',
+  'basePlasma': 21000,
+  'usedPlasma': 21000,
+  'changesHash': emptyHash.toString(),
+  'publicKey': '',
+  'signature': '',
+  'confirmationDetail': <String, dynamic>{
+    'numConfirmations': 1,
+    'momentumHeight': momentumHeight,
+    'momentumHash': emptyHash.toString(),
+    'momentumTimestamp': 1700000000,
+  },
+});
+
 Widget _wrapApp(Widget child, {ThemeData? theme}) {
   return Layout(
     child: MaterialApp(
@@ -735,6 +784,250 @@ void main() {
       );
       expect(tracker.findById(failId), isNull);
     });
+
+    test(
+      'generation-owned polling lets post-clear() session poll, confirm, and '
+      'expire while pre-clear() RPC hangs, and bounds RPCs with timeout',
+      () async {
+        DateTime clock = DateTime(2026, 11, 29, 12);
+        final Hash hashGen0 = Hash.parse(
+          '0000000000000000000000000000000000000000000000000000000000000011',
+        );
+        final Hash hashGen1A = Hash.parse(
+          '0000000000000000000000000000000000000000000000000000000000000012',
+        );
+        final Hash hashGen1B = Hash.parse(
+          '0000000000000000000000000000000000000000000000000000000000000013',
+        );
+
+        final Completer<AccountBlock?> gen0Hang = Completer<AccountBlock?>();
+        final Completer<AccountBlock?> gen1BHang = Completer<AccountBlock?>();
+        int gen1BFetchCount = 0;
+        final List<String> confirmedIds = <String>[];
+        final List<String> anyConfirmedIds = <String>[];
+
+        final InFlightTxTracker tracker = InFlightTxTracker(
+          pollInterval: const Duration(hours: 1),
+          blockFetchTimeout: const Duration(seconds: 10),
+          now: () => clock,
+          onAnyConfirmed: (InFlightTx tx) => anyConfirmedIds.add(tx.id),
+          blockFetcher: (Hash hash) {
+            if (hash == hashGen0) {
+              return gen0Hang.future;
+            }
+            if (hash == hashGen1A) {
+              return Future<AccountBlock?>.value(
+                _buildConfirmedBlock(hash: hashGen1A, momentumHeight: 4000001),
+              );
+            }
+            if (hash == hashGen1B) {
+              gen1BFetchCount += 1;
+              return gen1BHang.future;
+            }
+            return Future<AccountBlock?>.value();
+          },
+        );
+        addTearDown(tracker.dispose);
+
+        // Gen 0: start a poll whose RPC hangs indefinitely on an open socket.
+        tracker.trackPublishedBlock(
+          hash: hashGen0,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Gen 0 tx',
+          onConfirmed: (InFlightTx tx) => confirmedIds.add(tx.id),
+        );
+        final Future<void> gen0Poll = tracker.pollNow();
+
+        // Lock clears gen 0 -> gen 1 starts with a fresh transaction + an
+        // expired stalled sending entry.
+        tracker.clear();
+        final String stalledSendingId = tracker.trackSending(
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Stalled sending',
+        );
+        clock = clock.add(const Duration(minutes: 6));
+        final String gen1AId = tracker.trackPublishedBlock(
+          hash: hashGen1A,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Gen 1 tx A',
+          onConfirmed: (InFlightTx tx) => confirmedIds.add(tx.id),
+        );
+
+        // Even while gen0Poll is still suspended, gen 1 polls, confirms
+        // gen1AId, and expires stalledSendingId!
+        await tracker.pollNow();
+        expect(tracker.findById(stalledSendingId), isNull);
+        expect(tracker.findById(gen1AId), isNull);
+        expect(confirmedIds, <String>[gen1AId]);
+        expect(anyConfirmedIds, <String>[gen1AId]);
+
+        // Start a hung poll in gen 1, then release gen0Hang so gen 0's finally
+        // executes while gen 1 is actively polling. Gen 0's finally MUST NOT
+        // clear gen 1's lock!
+        tracker.trackPublishedBlock(
+          hash: hashGen1B,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Gen 1 tx B',
+        );
+        final Future<void> gen1BPoll = tracker.pollNow();
+        expect(gen1BFetchCount, 1);
+
+        gen0Hang.complete(_buildConfirmedBlock(hash: hashGen0));
+        await gen0Poll;
+
+        // Because gen 1's lock stayed intact, a concurrent pollNow() is skipped
+        // instead of double-fetching hashGen1B.
+        await tracker.pollNow();
+        expect(gen1BFetchCount, 1);
+
+        gen1BHang.complete(_buildConfirmedBlock(hash: hashGen1B));
+        await gen1BPoll;
+        expect(tracker.hasActive, isFalse);
+
+        // Silent RPC exceeding blockFetchTimeout fails cleanly without wedging
+        // subsequent polls.
+        int timeoutCalls = 0;
+        final Hash hashTimeout = Hash.parse(
+          '0000000000000000000000000000000000000000000000000000000000000014',
+        );
+        final InFlightTxTracker timeoutTracker = InFlightTxTracker(
+          pollInterval: const Duration(hours: 1),
+          blockFetchTimeout: const Duration(milliseconds: 50),
+          blockFetcher: (Hash hash) {
+            timeoutCalls += 1;
+            if (timeoutCalls == 1) {
+              return Completer<AccountBlock?>().future;
+            }
+            return Future<AccountBlock?>.value(
+              _buildConfirmedBlock(hash: hash, momentumHeight: 4000002),
+            );
+          },
+        );
+        addTearDown(timeoutTracker.dispose);
+
+        timeoutTracker.trackPublishedBlock(
+          hash: hashTimeout,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Timeout recovery tx',
+        );
+        await timeoutTracker.pollNow();
+        expect(timeoutCalls, 1);
+        expect(timeoutTracker.hasActive, isTrue);
+
+        await timeoutTracker.pollNow();
+        expect(timeoutCalls, 2);
+        expect(timeoutTracker.hasActive, isFalse);
+      },
+    );
+
+    test('stops confirmation delivery immediately if clear() or dispose() runs '
+        'during notifyListeners(), onConfirmed, or onAnyConfirmed', () async {
+      final Hash h1 = Hash.parse(
+        '0000000000000000000000000000000000000000000000000000000000000021',
+      );
+      final Hash h2 = Hash.parse(
+        '0000000000000000000000000000000000000000000000000000000000000022',
+      );
+
+      // Case 1: clear() inside notifyListeners() suppresses all callbacks.
+      int c1Confirmed = 0;
+      int c1Any = 0;
+      late final InFlightTxTracker t1;
+      t1 = InFlightTxTracker(
+        pollInterval: const Duration(hours: 1),
+        onAnyConfirmed: (_) => c1Any += 1,
+        blockFetcher: (Hash h) async => _buildConfirmedBlock(hash: h),
+      );
+      addTearDown(t1.dispose);
+      t1.trackPublishedBlock(
+        hash: h1,
+        fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+        label: 'Tx 1',
+        onConfirmed: (_) => c1Confirmed += 1,
+      );
+      t1.addListener(t1.clear);
+      await t1.pollNow();
+      expect(c1Confirmed, 0);
+      expect(c1Any, 0);
+
+      // Case 2: clear() inside tx1's onConfirmed suppresses onAnyConfirmed
+      // for tx1 AND suppresses tx2 entirely.
+      final List<String> c2Events = <String>[];
+      late final InFlightTxTracker t2;
+      t2 = InFlightTxTracker(
+        pollInterval: const Duration(hours: 1),
+        onAnyConfirmed: (InFlightTx tx) => c2Events.add('any:${tx.label}'),
+        blockFetcher: (Hash h) async => _buildConfirmedBlock(hash: h),
+      );
+      addTearDown(t2.dispose);
+      t2
+        ..trackPublishedBlock(
+          hash: h1,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Tx 1',
+          onConfirmed: (InFlightTx tx) {
+            c2Events.add('cb:${tx.label}');
+            t2.clear();
+          },
+        )
+        ..trackPublishedBlock(
+          hash: h2,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Tx 2',
+          onConfirmed: (InFlightTx tx) => c2Events.add('cb:${tx.label}'),
+        );
+      await t2.pollNow();
+      expect(c2Events, <String>['cb:Tx 1']);
+
+      // Case 3: clear() inside tx1's onAnyConfirmed suppresses tx2.
+      final List<String> c3Events = <String>[];
+      late final InFlightTxTracker t3;
+      t3 = InFlightTxTracker(
+        pollInterval: const Duration(hours: 1),
+        onAnyConfirmed: (InFlightTx tx) {
+          c3Events.add('any:${tx.label}');
+          t3.clear();
+        },
+        blockFetcher: (Hash h) async => _buildConfirmedBlock(hash: h),
+      );
+      addTearDown(t3.dispose);
+      t3
+        ..trackPublishedBlock(
+          hash: h1,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Tx 1',
+          onConfirmed: (InFlightTx tx) => c3Events.add('cb:${tx.label}'),
+        )
+        ..trackPublishedBlock(
+          hash: h2,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Tx 2',
+          onConfirmed: (InFlightTx tx) => c3Events.add('cb:${tx.label}'),
+        );
+      await t3.pollNow();
+      expect(c3Events, <String>['cb:Tx 1', 'any:Tx 1']);
+
+      // Case 4: dispose() inside notifyListeners() suppresses all callbacks.
+      int c4Confirmed = 0;
+      int c4Any = 0;
+      late final InFlightTxTracker t4;
+      t4 = InFlightTxTracker(
+        pollInterval: const Duration(hours: 1),
+        onAnyConfirmed: (_) => c4Any += 1,
+        blockFetcher: (Hash h) async => _buildConfirmedBlock(hash: h),
+      );
+      t4
+        ..trackPublishedBlock(
+          hash: h1,
+          fromAddress: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+          label: 'Tx 1',
+          onConfirmed: (_) => c4Confirmed += 1,
+        )
+        ..addListener(t4.dispose);
+      await t4.pollNow();
+      expect(c4Confirmed, 0);
+      expect(c4Any, 0);
+    });
   });
 
   group('ReleaseUpdateService', () {
@@ -1000,6 +1293,235 @@ void main() {
         await service.checkNow(force: true);
         expect(service.isChecking, isFalse);
         expect(service.hasSyriusUpdate, isFalse);
+      }, _AllowLocalHttpOverrides()),
+    );
+
+    test(
+      'follows Link rel="next" pagination to find eligible releases and '
+      'reports incomplete when page cap is exhausted',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final HttpServer server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => server.close(force: true));
+
+        final List<String> fetchedPaths = <String>[];
+        server.listen((HttpRequest req) async {
+          fetchedPaths.add(req.uri.toString());
+          final String page = req.uri.queryParameters['page'] ?? '1';
+          final String path = req.uri.path;
+          final String base = 'http://${server.address.address}:${server.port}';
+
+          if (path == '/paged-ok') {
+            if (page == '1') {
+              req.response
+                ..statusCode = HttpStatus.ok
+                ..headers.contentType = ContentType.json
+                ..headers.set(
+                  'link',
+                  '<$base/paged-ok?page=2>; rel="next", '
+                      '<$base/paged-ok?page=3>; rel="last"',
+                )
+                ..write(
+                  jsonEncode(<Map<String, dynamic>>[
+                    for (int i = 1; i <= 5; i++)
+                      <String, dynamic>{
+                        'tag_name': 'v0.3.0-rc.$i',
+                        'draft': false,
+                        'prerelease': true,
+                      },
+                    const <String, dynamic>{
+                      'tag_name': 'v9.9.9-alphanet',
+                      'draft': true,
+                      'prerelease': false,
+                    },
+                  ]),
+                );
+            } else if (page == '2') {
+              req.response
+                ..statusCode = HttpStatus.ok
+                ..headers.contentType = ContentType.json
+                ..headers.set('link', '<$base/paged-ok?page=3>; rel="next"')
+                ..write(
+                  jsonEncode(const <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'tag_name': 'v0.2.5-alphanet',
+                      'draft': false,
+                      'prerelease': true,
+                      'html_url': 'https://example.invalid/025',
+                    },
+                  ]),
+                );
+            } else {
+              req.response
+                ..statusCode = HttpStatus.internalServerError
+                ..write('should not fetch page 3 once eligible found');
+            }
+          } else {
+            // /paged-incomplete: endless RC-only pages with rel="next".
+            final int nextPage = (int.tryParse(page) ?? 1) + 1;
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..headers.set(
+                'link',
+                '<$base/paged-incomplete?page=$nextPage>; rel="next"',
+              )
+              ..write(
+                jsonEncode(<Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'tag_name': 'v0.3.0-rc.$page',
+                    'draft': false,
+                    'prerelease': true,
+                  },
+                ]),
+              );
+          }
+          await req.response.close();
+        });
+
+        final String base = 'http://${server.address.address}:${server.port}';
+
+        // 1. Multi-page discovery skips RC-only page 1, discovers
+        //    v0.2.5-alphanet on page 2, and stops before page 3.
+        final ReleaseInfo? discovered = await ReleaseUpdateService.fetchFromUri(
+          Uri.parse('$base/paged-ok?page=1'),
+          repo: ReleaseUpdateService.kSyriusRepo,
+          localVersion: '0.2.4-alphanet',
+        );
+        expect(discovered?.version, '0.2.5-alphanet');
+        expect(fetchedPaths, <String>['/paged-ok?page=1', '/paged-ok?page=2']);
+
+        // 2. Exhausting maxPages while rel="next" remains reports incomplete
+        //    instead of falsely claiming up to date.
+        fetchedPaths.clear();
+        final ReleaseFetchResult capped =
+            await ReleaseUpdateService.fetchCandidatesFromUri(
+              Uri.parse('$base/paged-incomplete?page=1'),
+              repo: ReleaseUpdateService.kSyriusRepo,
+              localVersion: '0.2.4-alphanet',
+              maxPages: 2,
+            );
+        expect(capped.incomplete, isTrue);
+        expect(fetchedPaths, <String>[
+          '/paged-incomplete?page=1',
+          '/paged-incomplete?page=2',
+        ]);
+
+        final ReleaseInfo? cappedFetch =
+            await ReleaseUpdateService.fetchFromUri(
+              Uri.parse('$base/paged-incomplete?page=1'),
+              repo: ReleaseUpdateService.kSyriusRepo,
+              localVersion: '0.2.4-alphanet',
+              maxPages: 2,
+            );
+        expect(cappedFetch, isNull);
+
+        final ReleaseUpdateService service = ReleaseUpdateService(
+          currentSyriusVersion: '0.2.4-alphanet',
+          currentEmbeddedNodeVersion: '1.4.0-alphanet',
+          maxPages: 2,
+          releasesUriBuilder: (String repo) =>
+              repo == ReleaseUpdateService.kSyriusRepo
+              ? Uri.parse('$base/paged-incomplete?page=1')
+              : Uri.parse('$base/paged-ok?page=1'),
+        );
+        addTearDown(service.dispose);
+
+        await service.checkNow(force: true);
+        expect(service.lastCheckIncomplete, isTrue);
+        expect(service.lastCheckedAt, isNull);
+      }, _AllowLocalHttpOverrides()),
+    );
+
+    test(
+      'retains parsed release candidates so updating local embedded node '
+      'version re-selects eligible channel without another HTTP fetch',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final HttpServer server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => server.close(force: true));
+
+        int nodeFetchCount = 0;
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/go-zenon') {
+            nodeFetchCount += 1;
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode(const <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'tag_name': 'v1.5.0-rc.2',
+                    'draft': false,
+                    'prerelease': true,
+                    'html_url': 'https://example.invalid/node-rc2',
+                  },
+                  <String, dynamic>{
+                    'tag_name': 'v1.4.0-alphanet',
+                    'draft': false,
+                    'prerelease': true,
+                    'html_url': 'https://example.invalid/node-140',
+                  },
+                ]),
+              );
+          } else {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode(const <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'tag_name': 'v0.2.5-alphanet',
+                    'draft': false,
+                    'prerelease': true,
+                  },
+                ]),
+              );
+          }
+          await req.response.close();
+        });
+
+        final String base = 'http://${server.address.address}:${server.port}';
+        final ReleaseUpdateService service = ReleaseUpdateService(
+          currentSyriusVersion: '0.2.5-alphanet',
+          releasesUriBuilder: (String repo) => Uri.parse(
+            repo == ReleaseUpdateService.kGoZenonRepo
+                ? '$base/go-zenon'
+                : '$base/syrius',
+          ),
+        );
+        addTearDown(service.dispose);
+
+        // Initially local embedded node version is unknown (null): RC is
+        // excluded and 1.4.0-alphanet is selected without flagging an update.
+        await service.checkNow(force: true);
+        expect(nodeFetchCount, 1);
+        expect(service.lastCheckIncomplete, isFalse);
+        expect(service.lastCheckedAt, isNotNull);
+        expect(service.embeddedNodeRelease?.version, '1.4.0-alphanet');
+        expect(service.hasEmbeddedNodeUpdate, isFalse);
+
+        // Local node version detected later as 1.5.0-rc.1 -> immediately
+        // re-selects retained 1.5.0-rc.2 with ZERO additional HTTP requests!
+        service.setCurrentEmbeddedNodeVersion('1.5.0-rc.1');
+        expect(nodeFetchCount, 1);
+        expect(service.embeddedNodeRelease?.version, '1.5.0-rc.2');
+        expect(service.hasEmbeddedNodeUpdate, isTrue);
+
+        // Switching to a stable/-alphanet local version excludes RC again.
+        service.setCurrentEmbeddedNodeVersion('1.4.0-alphanet');
+        expect(nodeFetchCount, 1);
+        expect(service.embeddedNodeRelease?.version, '1.4.0-alphanet');
+        expect(service.hasEmbeddedNodeUpdate, isFalse);
+
+        service.setCurrentEmbeddedNodeVersion('1.3.0-alphanet');
+        expect(nodeFetchCount, 1);
+        expect(service.embeddedNodeRelease?.version, '1.4.0-alphanet');
+        expect(service.hasEmbeddedNodeUpdate, isTrue);
       }, _AllowLocalHttpOverrides()),
     );
   });
@@ -1318,6 +1840,50 @@ void main() {
         expect(find.text('Zap from Alice'), findsOneWidget);
         expect(find.text('Unknown address'), findsNothing);
         expect(find.text('Alice'), findsWidgets);
+
+        // Thread PRRT_kwDOGcNZys69NKMy: while Zap #1's modal is open, Zap #2
+        // from Alice arrives in Activity -> must be retained and open
+        // immediately when Zap #1 is dismissed, with ZERO extra emissions!
+        final AccountBlock secondLiveZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000b4',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Deferred second zap from Alice',
+          height: 13,
+          momentumHeight: 3281915,
+          momentumTimestampSec: nowSec - 2,
+        );
+        final InfiniteListState<AccountBlock> secondLiveState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[
+                secondLiveZap,
+                contactLiveZap,
+                liveZap,
+                historicalZap,
+                page2HistoricalZap,
+              ],
+              hasReachedMax: true,
+            );
+        when(() => latestBloc.state).thenReturn(secondLiveState);
+        txStream.add(secondLiveState);
+        await tester.pumpAndSettle();
+
+        // Modal #1 is still open; Modal #2 has not stacked on top.
+        expect(find.text('Zap from Alice'), findsOneWidget);
+        expect(find.text('Deferred second zap from Alice'), findsNothing);
+
+        // Dismiss Modal #1 -> Modal #2 opens automatically with no extra emit!
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+        expect(find.text('Zap from Alice'), findsNothing);
+        expect(find.text('Deferred second zap from Alice'), findsOneWidget);
+
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+        expect(find.text('Deferred second zap from Alice'), findsNothing);
 
         await tester.pumpWidget(const SizedBox.shrink());
         fiatService.dispose();
@@ -2149,6 +2715,209 @@ void main() {
 
           await gesture.removePointer();
         }
+      },
+    );
+
+    testWidgets(
+      'handleRootSendStateChanged ignores stale pre-lock send results and '
+      'never corrupts a newer post-unlock send',
+      (WidgetTester tester) async {
+        const String sender = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
+        const String recipientA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String recipientB = 'z1qqjn9cc6qqqqqqqqqqqqqqqqqqqqqqqqjvsww7';
+        final Hash hashA = Hash.parse(
+          '00000000000000000000000000000000000000000000000000000000000000aa',
+        );
+        final Hash hashB = Hash.parse(
+          '00000000000000000000000000000000000000000000000000000000000000bb',
+        );
+        final AccountBlockTemplate blockA = AccountBlockTemplate.send(
+          Address.parse(recipientA),
+          kZnnCoin.tokenStandard,
+          BigInt.from(100000000),
+        )..hash = hashA;
+        final AccountBlockTemplate blockB = AccountBlockTemplate.send(
+          Address.parse(recipientB),
+          kZnnCoin.tokenStandard,
+          BigInt.from(200000000),
+        )..hash = hashB;
+
+        late BuildContext capturedContext;
+        await tester.pumpWidget(
+          _wrapApp(
+            Builder(
+              builder: (BuildContext context) {
+                capturedContext = context;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+
+        final ShellNavigationController nav = ShellNavigationController();
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        final InFlightTxTracker tracker = InFlightTxTracker(
+          pollInterval: const Duration(hours: 1),
+          blockFetcher: (_) async => null,
+        );
+        final _RecordingNotificationsRepository notifRepo =
+            _RecordingNotificationsRepository();
+        final NotificationsBloc notificationsBloc = NotificationsBloc(
+          repository: notifRepo,
+          isDesktopPlatformCheck: () => false,
+          isDesktopNotificationsEnabled: () => false,
+        );
+        addTearDown(notificationsBloc.close);
+
+        try {
+          final List<String> errorTitles = <String>[];
+
+          // 1. Pre-lock Send A starts, then wallet locks (clearing tracker &
+          //    pendingSend), unlocks, and user starts Send B.
+          final String idA = tracker.trackSending(
+            fromAddress: sender,
+            label: 'Sending 1 ZNN',
+            recipientAddress: recipientA,
+          );
+          tracker.clear();
+          nav.clearPendingSend();
+
+          final String idB = tracker.trackSending(
+            fromAddress: sender,
+            label: 'Sending 2 ZNN',
+            recipientAddress: recipientB,
+          );
+          nav.pendingSend = PendingSendRecord(
+            amount: '2',
+            recipient: recipientB,
+            sender: sender,
+            symbol: 'ZNN',
+            trackerId: idB,
+            requestId: idB,
+          );
+
+          // 2. Stale Send A finishes with success -> MUST NOT consume Send B's
+          //    pendingSend, attach hashA to idB, record recipientA, or notify!
+          handleRootSendStateChanged(
+            context: capturedContext,
+            shellNavigation: nav,
+            uiPrefs: uiPrefs,
+            state: SendTransactionState(
+              status: SendTransactionStatus.success,
+              data: blockA,
+              requestId: idA,
+            ),
+            tracker: tracker,
+            notificationsBloc: notificationsBloc,
+            onErrorNotification: (Object _, String title) async =>
+                errorTitles.add(title),
+          );
+          await tester.pump();
+          expect(nav.pendingSend?.requestId, idB);
+          expect(tracker.findById(idB)?.status, InFlightTxStatus.sending);
+          expect(tracker.findById(idB)?.hash, isNull);
+          expect(uiPrefs.recentRecipientAddresses(), isEmpty);
+          expect(notifRepo.added, isEmpty);
+
+          // 3. Stale Send A finishes with failure -> MUST NOT fail idB or
+          //    notify!
+          handleRootSendStateChanged(
+            context: capturedContext,
+            shellNavigation: nav,
+            uiPrefs: uiPrefs,
+            state: SendTransactionState(
+              status: SendTransactionStatus.failure,
+              error: SyriusException('Stale failure'),
+              requestId: idA,
+            ),
+            tracker: tracker,
+            notificationsBloc: notificationsBloc,
+            onErrorNotification: (Object _, String title) async =>
+                errorTitles.add(title),
+          );
+          await tester.pump();
+          expect(nav.pendingSend?.requestId, idB);
+          expect(tracker.findById(idB)?.status, InFlightTxStatus.sending);
+          expect(errorTitles, isEmpty);
+
+          // 4. Send B finishes with its own matching requestId -> consumes
+          //    pendingSend, marks idB broadcast with hashB, records recipientB,
+          //    and posts Send B's notification!
+          handleRootSendStateChanged(
+            context: capturedContext,
+            shellNavigation: nav,
+            uiPrefs: uiPrefs,
+            state: SendTransactionState(
+              status: SendTransactionStatus.success,
+              data: blockB,
+              requestId: idB,
+            ),
+            tracker: tracker,
+            notificationsBloc: notificationsBloc,
+            onErrorNotification: (Object _, String title) async =>
+                errorTitles.add(title),
+          );
+          await tester.pumpAndSettle();
+          expect(nav.pendingSend, isNull);
+          expect(
+            tracker.findById(idB)?.status,
+            InFlightTxStatus.waitingMomentum,
+          );
+          expect(tracker.findById(idB)?.hash, hashB);
+          expect(uiPrefs.recentRecipientAddresses(), <String>[recipientB]);
+          expect(notifRepo.added, hasLength(1));
+          expect(notifRepo.added.single.details, contains(hashB.toString()));
+        } finally {
+          nav.dispose();
+          uiPrefs.dispose();
+          tracker.dispose();
+        }
+      },
+    );
+
+    test(
+      'handleWalletConnectUriNavigation aborts navigation if wallet auto-locks '
+      'during async notification delivery',
+      () async {
+        final String? prevWcUri = kLastWalletConnectUriNotifier.value;
+        addTearDown(() => kLastWalletConnectUriNotifier.value = prevWcUri);
+
+        final ShellNavigationController nav = ShellNavigationController();
+        addTearDown(nav.dispose);
+
+        bool locked = false;
+        final List<Tabs> navigatedTabs = <Tabs>[];
+
+        final bool navigatedWhenAutoLocked =
+            await handleWalletConnectUriNavigation(
+              uri: 'wc:locked-mid-await@2?relay-protocol=irn&symKey=abc',
+              isMounted: () => true,
+              isWalletLocked: () => locked,
+              addNotification: () async {
+                // Auto-lock fires while notification persistence is awaiting.
+                locked = true;
+              },
+              shellNavigation: nav,
+              navigateTo: navigatedTabs.add,
+            );
+        expect(navigatedWhenAutoLocked, isFalse);
+        expect(navigatedTabs, isEmpty);
+        expect(nav.settingsSection.value, SettingsSection.addresses);
+
+        // When wallet stays unlocked, navigation proceeds to Settings -> Apps.
+        locked = false;
+        final bool navigatedWhenUnlocked =
+            await handleWalletConnectUriNavigation(
+              uri: 'wc:unlocked@2?relay-protocol=irn&symKey=def',
+              isMounted: () => true,
+              isWalletLocked: () => locked,
+              addNotification: () async {},
+              shellNavigation: nav,
+              navigateTo: navigatedTabs.add,
+            );
+        expect(navigatedWhenUnlocked, isTrue);
+        expect(navigatedTabs, <Tabs>[Tabs.settings]);
+        expect(nav.settingsSection.value, SettingsSection.apps);
       },
     );
   });

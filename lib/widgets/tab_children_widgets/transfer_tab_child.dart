@@ -44,6 +44,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
   bool _lookalikeDismissed = false;
   bool _isSending = false;
   bool _sendDialogOpen = false;
+  int _sendRequestSeq = 0;
   _PendingSendSummary? _pendingSendSummary;
 
   // Receive state
@@ -213,7 +214,9 @@ class _TransferTabChildState extends State<TransferTabChild> {
 
     return BlocListener<SendTransactionBloc, SendTransactionState>(
       listenWhen: (SendTransactionState prev, SendTransactionState curr) =>
-          prev.status != curr.status,
+          prev.status != curr.status ||
+          prev.requestId != curr.requestId ||
+          prev.data?.hash != curr.data?.hash,
       listener: _onSendStateChanged,
       child: Align(
         alignment: Alignment.topCenter,
@@ -1217,6 +1220,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
       recipientAddress: toAddress,
       recipientLabel: knownLabel,
     );
+    final String requestId = trackerId ?? 'send_${++_sendRequestSeq}';
 
     _navController?.pendingSend = PendingSendRecord(
       amount: amountText,
@@ -1224,6 +1228,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
       sender: fromAddress,
       symbol: token.symbol,
       trackerId: trackerId,
+      requestId: requestId,
     );
     setState(() {
       _isSending = true;
@@ -1233,6 +1238,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
         sender: fromAddress,
         symbol: token.symbol,
         trackerId: trackerId,
+        requestId: requestId,
       );
     });
     context.read<SendTransactionBloc>().add(
@@ -1242,6 +1248,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
         toAddress: toAddress,
         token: token,
         inFlightTrackerId: trackerId,
+        requestId: requestId,
       ),
     );
   }
@@ -2870,6 +2877,10 @@ class _TransferTabChildState extends State<TransferTabChild> {
     if (summary == null) {
       return;
     }
+    final String? expectedRequestId = summary.effectiveRequestId;
+    if (expectedRequestId != null && state.requestId != expectedRequestId) {
+      return;
+    }
     final bool rootHandles = _navController?.rootHandlesSendCompletion ?? false;
     final InFlightTxTracker? tracker = _tryReadProvider<InFlightTxTracker>(
       context,
@@ -3181,6 +3192,7 @@ class _PendingSendSummary {
     required this.sender,
     required this.symbol,
     this.trackerId,
+    this.requestId,
   });
 
   final String amount;
@@ -3188,4 +3200,7 @@ class _PendingSendSummary {
   final String sender;
   final String symbol;
   final String? trackerId;
+  final String? requestId;
+
+  String? get effectiveRequestId => requestId ?? trackerId;
 }

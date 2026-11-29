@@ -55,6 +55,25 @@ class ReleaseInfo {
   }
 }
 
+/// Result of fetching paginated GitHub release metadata for a repository.
+@immutable
+class ReleaseFetchResult {
+  /// Creates a [ReleaseFetchResult].
+  const ReleaseFetchResult({
+    required this.candidates,
+    required this.incomplete,
+  });
+
+  /// All valid non-draft releases parsed across the fetched pages (including
+  /// unstable pre-releases so later channel updates can re-select locally).
+  final List<ReleaseInfo> candidates;
+
+  /// True when pagination hit its page limit while `rel="next"` remained and
+  /// no eligible release for the requested channel was found (or when an HTTP
+  /// or payload error prevented completing the check).
+  final bool incomplete;
+}
+
 /// Injectable release fetcher callback for unit tests.
 typedef ReleaseFetcher = Future<ReleaseInfo?> Function(String repo);
 
@@ -68,8 +87,13 @@ class ReleaseUpdateService extends ChangeNotifier {
     this._currentEmbeddedNodeVersion,
     this._cacheTtl = const Duration(hours: 6),
     DateTime Function()? now,
+    @visibleForTesting Uri Function(String repo)? releasesUriBuilder,
+    @visibleForTesting int maxPages = _kDefaultMaxPages,
+    @visibleForTesting this._requestTimeout = _kDefaultRequestTimeout,
   }) : _customFetcher = fetcher,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _releasesUriBuilder = releasesUriBuilder ?? releasesUriForRepo,
+       _maxPages = maxPages < 1 ? 1 : maxPages;
 
   /// Upstream GitHub repository for the Syrius desktop wallet.
   static const String kSyriusRepo = 'zenon-network/syrius';
@@ -89,17 +113,24 @@ class ReleaseUpdateService extends ChangeNotifier {
       Uri.parse('https://api.github.com/repos/$repo/releases?per_page=20');
 
   static const Duration _kDefaultRequestTimeout = Duration(seconds: 10);
+  static const int _kDefaultMaxPages = 5;
 
   final ReleaseFetcher? _customFetcher;
   final String _currentSyriusVersion;
   String? _currentEmbeddedNodeVersion;
   final Duration _cacheTtl;
   final DateTime Function() _now;
+  final Uri Function(String repo) _releasesUriBuilder;
+  final int _maxPages;
+  final Duration _requestTimeout;
 
   Timer? _periodicTimer;
+  List<ReleaseInfo> _syriusCandidates = const <ReleaseInfo>[];
+  List<ReleaseInfo> _embeddedNodeCandidates = const <ReleaseInfo>[];
   ReleaseInfo? _syriusRelease;
   ReleaseInfo? _embeddedNodeRelease;
   DateTime? _lastCheckedAt;
+  bool _lastCheckIncomplete = false;
   bool _isChecking = false;
   bool _disposed = false;
 
@@ -118,6 +149,10 @@ class ReleaseUpdateService extends ChangeNotifier {
   /// Timestamp of the last completed update check.
   DateTime? get lastCheckedAt => _lastCheckedAt;
 
+  /// Whether the most recent update check stopped before finding an eligible
+  /// release within the pagination limit (or encountered an incomplete fetch).
+  bool get lastCheckIncomplete => _lastCheckIncomplete;
+
   /// Whether a release check request is currently in progress.
   bool get isChecking => _isChecking;
 
@@ -128,13 +163,27 @@ class ReleaseUpdateService extends ChangeNotifier {
   bool get hasEmbeddedNodeUpdate => _embeddedNodeRelease?.isNewer ?? false;
 
   /// Updates the locally detected embedded node version (e.g. from
-  /// `processInfo` or manifest) and recomputes [hasEmbeddedNodeUpdate].
+  /// `processInfo` or manifest), re-selecting the best eligible release from
+  /// retained candidates without another HTTP fetch and recomputing
+  /// [hasEmbeddedNodeUpdate].
   void setCurrentEmbeddedNodeVersion(String? version) {
     if (_currentEmbeddedNodeVersion == version) {
       return;
     }
     _currentEmbeddedNodeVersion = version;
-    if (_embeddedNodeRelease != null) {
+    if (_embeddedNodeCandidates.isNotEmpty) {
+      final ReleaseInfo? best = selectBestRelease(
+        _embeddedNodeCandidates,
+        localVersion: _currentEmbeddedNodeVersion,
+      );
+      _embeddedNodeRelease = best?.copyWith(
+        isNewer: isRemoteVersionNewer(
+          remoteVersion: best.version,
+          localVersion: _currentEmbeddedNodeVersion,
+        ),
+      );
+      notifyListeners();
+    } else if (_embeddedNodeRelease != null) {
       _embeddedNodeRelease = _embeddedNodeRelease!.copyWith(
         isNewer: isRemoteVersionNewer(
           remoteVersion: _embeddedNodeRelease!.version,
@@ -177,31 +226,53 @@ class ReleaseUpdateService extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final (ReleaseInfo? syrius, ReleaseInfo? node) = await (
-        _safeFetch(kSyriusRepo),
-        _safeFetch(kGoZenonRepo),
+      final (_RepoFetchOutcome syrius, _RepoFetchOutcome node) = await (
+        _safeFetchCandidates(kSyriusRepo),
+        _safeFetchCandidates(kGoZenonRepo),
       ).wait;
 
       if (_disposed) {
         return;
       }
-      if (syrius != null) {
-        _syriusRelease = syrius.copyWith(
+      _lastCheckIncomplete = syrius.incomplete || node.incomplete;
+
+      if (syrius.completed) {
+        _syriusCandidates = List<ReleaseInfo>.unmodifiable(syrius.candidates);
+        final ReleaseInfo? best = selectBestRelease(
+          _syriusCandidates,
+          localVersion: _currentSyriusVersion,
+        );
+        _syriusRelease = best?.copyWith(
           isNewer: isRemoteVersionNewer(
-            remoteVersion: syrius.version,
+            remoteVersion: best.version,
             localVersion: _currentSyriusVersion,
           ),
         );
+      } else if (syrius.candidates.isNotEmpty) {
+        _syriusCandidates = List<ReleaseInfo>.unmodifiable(syrius.candidates);
       }
-      if (node != null) {
-        _embeddedNodeRelease = node.copyWith(
+
+      if (node.completed) {
+        _embeddedNodeCandidates = List<ReleaseInfo>.unmodifiable(
+          node.candidates,
+        );
+        final ReleaseInfo? best = selectBestRelease(
+          _embeddedNodeCandidates,
+          localVersion: _currentEmbeddedNodeVersion,
+        );
+        _embeddedNodeRelease = best?.copyWith(
           isNewer: isRemoteVersionNewer(
-            remoteVersion: node.version,
+            remoteVersion: best.version,
             localVersion: _currentEmbeddedNodeVersion,
           ),
         );
+      } else if (node.candidates.isNotEmpty) {
+        _embeddedNodeCandidates = List<ReleaseInfo>.unmodifiable(
+          node.candidates,
+        );
       }
-      if (syrius != null || node != null) {
+
+      if (!_lastCheckIncomplete && (syrius.completed || node.completed)) {
         _lastCheckedAt = _now();
       }
     } finally {
@@ -212,24 +283,47 @@ class ReleaseUpdateService extends ChangeNotifier {
     }
   }
 
-  Future<ReleaseInfo?> _safeFetch(String repo) async {
+  Future<_RepoFetchOutcome> _safeFetchCandidates(String repo) async {
     try {
       if (_customFetcher != null) {
-        return await _customFetcher(repo);
+        final ReleaseInfo? info = await _customFetcher(repo);
+        if (info == null) {
+          return const _RepoFetchOutcome(
+            candidates: <ReleaseInfo>[],
+            completed: false,
+            incomplete: false,
+          );
+        }
+        return _RepoFetchOutcome(
+          candidates: <ReleaseInfo>[info],
+          completed: true,
+          incomplete: false,
+        );
       }
       final String? localVersion = repo == kSyriusRepo
           ? _currentSyriusVersion
           : _currentEmbeddedNodeVersion;
-      return await fetchFromUri(
-        releasesUriForRepo(repo),
+      final ReleaseFetchResult result = await fetchCandidatesFromUri(
+        _releasesUriBuilder(repo),
         repo: repo,
         localVersion: localVersion,
+        timeout: _requestTimeout,
+        maxPages: _maxPages,
+      );
+      return _RepoFetchOutcome(
+        candidates: result.candidates,
+        completed: !result.incomplete,
+        incomplete: result.incomplete,
       );
     } on Object catch (error, stackTrace) {
       Logger(
         'ReleaseUpdateService',
       ).log(Level.FINE, 'Release check failed for $repo', error, stackTrace);
-      return null;
+      return const _RepoFetchOutcome(
+        candidates: <ReleaseInfo>[],
+        completed: false,
+        incomplete: false,
+      );
     }
   }
 
@@ -271,60 +365,124 @@ class ReleaseUpdateService extends ChangeNotifier {
     super.dispose();
   }
 
-  /// Fetches and parses a GitHub `/releases?per_page=20` JSON array (or a
-  /// single release JSON object) from [uri] with bounded connect, header, and
-  /// body-read timeouts, skipping drafts and selecting the highest eligible
-  /// release for [localVersion]'s channel.
+  /// Fetches paginated GitHub `/releases?per_page=20` JSON arrays (or a single
+  /// release JSON object) starting at [uri], following
+  /// `Link: <...>; rel="next"` up to [maxPages] until an eligible release for
+  /// [localVersion]'s channel is found. Retains all non-draft parsed candidates
+  /// across fetched pages and reports [ReleaseFetchResult.incomplete] when
+  /// [maxPages] is exhausted while `rel="next"` remains and no eligible release
+  /// was found (or on HTTP/payload error).
   @visibleForTesting
-  static Future<ReleaseInfo?> fetchFromUri(
+  static Future<ReleaseFetchResult> fetchCandidatesFromUri(
     Uri uri, {
     required String repo,
     String? localVersion,
     Duration timeout = _kDefaultRequestTimeout,
+    int maxPages = _kDefaultMaxPages,
   }) async {
+    final int pageLimit = maxPages < 1 ? 1 : maxPages;
     final HttpClient client = HttpClient()..connectionTimeout = timeout;
+    final List<ReleaseInfo> candidates = <ReleaseInfo>[];
+    final Set<Uri> visited = <Uri>{};
+    Uri? nextUri = uri;
+    int pagesFetched = 0;
+    bool foundEligible = false;
+
     try {
-      final HttpClientRequest request = await client
-          .getUrl(uri)
-          .timeout(timeout);
-      request.headers
-        ..set(HttpHeaders.acceptHeader, 'application/vnd.github+json')
-        ..set(HttpHeaders.userAgentHeader, 'syrius-wallet/$kWalletVersion');
-      final HttpClientResponse response = await request.close().timeout(
-        timeout,
-      );
-      if (response.statusCode != HttpStatus.ok) {
-        return null;
+      while (nextUri != null && pagesFetched < pageLimit) {
+        if (!visited.add(nextUri)) {
+          break;
+        }
+        final Uri currentUri = nextUri;
+        final HttpClientRequest request = await client
+            .getUrl(currentUri)
+            .timeout(timeout);
+        request.headers
+          ..set(HttpHeaders.acceptHeader, 'application/vnd.github+json')
+          ..set(HttpHeaders.userAgentHeader, 'syrius-wallet/$kWalletVersion');
+        final HttpClientResponse response = await request.close().timeout(
+          timeout,
+        );
+        if (response.statusCode != HttpStatus.ok) {
+          return ReleaseFetchResult(
+            candidates: List<ReleaseInfo>.unmodifiable(candidates),
+            incomplete: true,
+          );
+        }
+        final String body = await response
+            .transform(utf8.decoder)
+            .join()
+            .timeout(timeout);
+        final dynamic decoded = jsonDecode(body);
+        final List<ReleaseInfo>? pageCandidates = _tryParseReleasesFromJson(
+          decoded,
+          repo: repo,
+        );
+        if (pageCandidates == null) {
+          return ReleaseFetchResult(
+            candidates: List<ReleaseInfo>.unmodifiable(candidates),
+            incomplete: true,
+          );
+        }
+        candidates.addAll(pageCandidates);
+        pagesFetched += 1;
+
+        if (selectBestRelease(candidates, localVersion: localVersion) != null) {
+          foundEligible = true;
+          nextUri = null;
+          break;
+        }
+        nextUri = _parseNextLink(currentUri, response.headers['link']);
       }
-      final String body = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(timeout);
-      final dynamic decoded = jsonDecode(body);
-      return selectBestReleaseFromJson(
-        decoded,
-        repo: repo,
-        localVersion: localVersion,
+
+      final bool incomplete = !foundEligible && nextUri != null;
+      return ReleaseFetchResult(
+        candidates: List<ReleaseInfo>.unmodifiable(candidates),
+        incomplete: incomplete,
       );
     } finally {
       client.close(force: true);
     }
   }
 
-  /// Parses a GitHub releases JSON array or single release map and selects the
-  /// highest eligible non-draft release for [localVersion]'s channel.
+  /// Fetches and parses a GitHub `/releases?per_page=20` JSON array (or a
+  /// single release JSON object) from [uri] with bounded pagination and
+  /// connect/header/body-read timeouts, skipping drafts and selecting the
+  /// highest eligible release for [localVersion]'s channel. Returns `null` when
+  /// no eligible release exists or pagination is incomplete.
   @visibleForTesting
-  static ReleaseInfo? selectBestReleaseFromJson(
-    dynamic decoded, {
+  static Future<ReleaseInfo?> fetchFromUri(
+    Uri uri, {
     required String repo,
     String? localVersion,
-  }) {
-    final _ParsedSemVer? localParsed = localVersion != null
-        ? _ParsedSemVer.tryParse(localVersion)
-        : null;
-    final bool allowUnstablePreReleases =
-        localParsed != null && localParsed.isUnstablePreRelease;
+    Duration timeout = _kDefaultRequestTimeout,
+    int maxPages = _kDefaultMaxPages,
+  }) async {
+    final ReleaseFetchResult result = await fetchCandidatesFromUri(
+      uri,
+      repo: repo,
+      localVersion: localVersion,
+      timeout: timeout,
+      maxPages: maxPages,
+    );
+    if (result.incomplete) {
+      return null;
+    }
+    return selectBestRelease(result.candidates, localVersion: localVersion);
+  }
 
+  /// Parses all valid non-draft [ReleaseInfo] entries (including unstable
+  /// pre-releases) from a GitHub releases JSON array or single release map.
+  @visibleForTesting
+  static List<ReleaseInfo> parseReleasesFromJson(
+    dynamic decoded, {
+    required String repo,
+  }) => _tryParseReleasesFromJson(decoded, repo: repo) ?? const <ReleaseInfo>[];
+
+  static List<ReleaseInfo>? _tryParseReleasesFromJson(
+    dynamic decoded, {
+    required String repo,
+  }) {
     final List<Map<String, dynamic>> items = <Map<String, dynamic>>[];
     if (decoded is Map<String, dynamic>) {
       items.add(decoded);
@@ -338,8 +496,7 @@ class ReleaseUpdateService extends ChangeNotifier {
       return null;
     }
 
-    ReleaseInfo? bestInfo;
-    _ParsedSemVer? bestSemVer;
+    final List<ReleaseInfo> parsedReleases = <ReleaseInfo>[];
     for (final Map<String, dynamic> item in items) {
       if (item['draft'] == true) {
         continue;
@@ -347,12 +504,6 @@ class ReleaseUpdateService extends ChangeNotifier {
       final String tagName = (item['tag_name'] as String? ?? '').trim();
       final _ParsedSemVer? parsed = _ParsedSemVer.tryParse(tagName);
       if (parsed == null) {
-        continue;
-      }
-      if (parsed.isUnstablePreRelease && !allowUnstablePreReleases) {
-        continue;
-      }
-      if (bestSemVer != null && parsed.compareTo(bestSemVer) <= 0) {
         continue;
       }
       final String htmlUrl =
@@ -363,19 +514,101 @@ class ReleaseUpdateService extends ChangeNotifier {
       final DateTime? publishedAt = publishedRaw != null
           ? DateTime.tryParse(publishedRaw)
           : null;
-      bestSemVer = parsed;
-      bestInfo = ReleaseInfo(
-        repo: repo,
-        tagName: tagName,
-        version: parsed.normalized,
-        htmlUrl: htmlUrl,
-        releaseNotes: notes,
-        publishedAt: publishedAt,
-        isNewer: false,
+      parsedReleases.add(
+        ReleaseInfo(
+          repo: repo,
+          tagName: tagName,
+          version: parsed.normalized,
+          htmlUrl: htmlUrl,
+          releaseNotes: notes,
+          publishedAt: publishedAt,
+          isNewer: false,
+        ),
       );
+    }
+    return parsedReleases;
+  }
+
+  /// Selects the highest eligible release from [candidates] for
+  /// [localVersion]'s channel (excluding `-rc`/`-beta`/`-alpha` pre-releases
+  /// when [localVersion] is stable, `-alphanet`, or unknown).
+  @visibleForTesting
+  static ReleaseInfo? selectBestRelease(
+    Iterable<ReleaseInfo> candidates, {
+    String? localVersion,
+  }) {
+    final _ParsedSemVer? localParsed = localVersion != null
+        ? _ParsedSemVer.tryParse(localVersion)
+        : null;
+    final bool allowUnstablePreReleases =
+        localParsed != null && localParsed.isUnstablePreRelease;
+
+    ReleaseInfo? bestInfo;
+    _ParsedSemVer? bestSemVer;
+    for (final ReleaseInfo candidate in candidates) {
+      final _ParsedSemVer? parsed =
+          _ParsedSemVer.tryParse(candidate.version) ??
+          _ParsedSemVer.tryParse(candidate.tagName);
+      if (parsed == null) {
+        continue;
+      }
+      if (parsed.isUnstablePreRelease && !allowUnstablePreReleases) {
+        continue;
+      }
+      if (bestSemVer != null && parsed.compareTo(bestSemVer) <= 0) {
+        continue;
+      }
+      bestSemVer = parsed;
+      bestInfo = candidate;
     }
     return bestInfo;
   }
+
+  /// Parses a GitHub releases JSON array or single release map and selects the
+  /// highest eligible non-draft release for [localVersion]'s channel.
+  @visibleForTesting
+  static ReleaseInfo? selectBestReleaseFromJson(
+    dynamic decoded, {
+    required String repo,
+    String? localVersion,
+  }) => selectBestRelease(
+    parseReleasesFromJson(decoded, repo: repo),
+    localVersion: localVersion,
+  );
+
+  static Uri? _parseNextLink(Uri baseUri, List<String>? linkHeaders) {
+    if (linkHeaders == null || linkHeaders.isEmpty) {
+      return null;
+    }
+    final RegExp linkEntry = RegExp(r'<([^>]+)>\s*;\s*([^,]*)');
+    final RegExp nextRel = RegExp(
+      r'''(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s|$|;))''',
+      caseSensitive: false,
+    );
+    for (final String header in linkHeaders) {
+      for (final RegExpMatch match in linkEntry.allMatches(header)) {
+        final String rawUrl = match.group(1)!.trim();
+        final String params = match.group(2) ?? '';
+        if (rawUrl.isNotEmpty && nextRel.hasMatch(params)) {
+          return baseUri.resolve(rawUrl);
+        }
+      }
+    }
+    return null;
+  }
+}
+
+@immutable
+class _RepoFetchOutcome {
+  const _RepoFetchOutcome({
+    required this.candidates,
+    required this.completed,
+    required this.incomplete,
+  });
+
+  final List<ReleaseInfo> candidates;
+  final bool completed;
+  final bool incomplete;
 }
 
 class _ParsedSemVer implements Comparable<_ParsedSemVer> {

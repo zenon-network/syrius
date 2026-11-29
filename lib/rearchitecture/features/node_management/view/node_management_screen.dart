@@ -500,7 +500,7 @@ class _EditNodeDialogState extends State<_EditNodeDialog> {
             }
           },
           validator: (String? value) =>
-              InputValidators.node(value, l10n: context.l10n),
+              InputValidators.node(value?.trim(), l10n: context.l10n),
         ),
       ),
     );

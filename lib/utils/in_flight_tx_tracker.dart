@@ -131,6 +131,7 @@ class InFlightTxTracker extends ChangeNotifier {
     this._pollInterval = const Duration(seconds: 3),
     this._maxWatchDuration = const Duration(minutes: 5),
     this._sendingTimeout = const Duration(minutes: 5),
+    this._blockFetchTimeout = const Duration(seconds: 15),
     DateTime Function()? now,
     this.onAnyConfirmed,
   }) : _blockFetcher = blockFetcher ?? _defaultBlockFetcher,
@@ -140,6 +141,7 @@ class InFlightTxTracker extends ChangeNotifier {
   final Duration _pollInterval;
   final Duration _maxWatchDuration;
   final Duration _sendingTimeout;
+  final Duration _blockFetchTimeout;
   final DateTime Function() _now;
 
   /// Optional global callback fired whenever any tracked block confirms in a
@@ -152,7 +154,7 @@ class InFlightTxTracker extends ChangeNotifier {
   Timer? _pollTimer;
   int _nextId = 1;
   int _generation = 0;
-  bool _polling = false;
+  int? _pollingGeneration;
   bool _disposed = false;
 
   /// All currently active (sending or awaiting momentum) transactions.
@@ -351,7 +353,7 @@ class InFlightTxTracker extends ChangeNotifier {
   /// Polls all active transactions once: expires stalled `sending` entries past
   /// [_sendingTimeout] and polls `waitingMomentum` entries for confirmation.
   Future<void> pollNow() async {
-    if (_disposed || _polling) {
+    if (_disposed || _pollingGeneration == _generation) {
       return;
     }
     if (!hasActive) {
@@ -359,8 +361,8 @@ class InFlightTxTracker extends ChangeNotifier {
       return;
     }
 
-    _polling = true;
     final int pollGeneration = _generation;
+    _pollingGeneration = pollGeneration;
     bool changed = false;
     final List<InFlightTx> confirmedBatch = <InFlightTx>[];
     try {
@@ -401,7 +403,9 @@ class InFlightTxTracker extends ChangeNotifier {
           continue;
         }
         try {
-          final AccountBlock? block = await _blockFetcher(tx.hash!);
+          final AccountBlock? block = await _blockFetcher(
+            tx.hash!,
+          ).timeout(_blockFetchTimeout);
           if (_disposed || _generation != pollGeneration) {
             break;
           }
@@ -433,7 +437,9 @@ class InFlightTxTracker extends ChangeNotifier {
         }
       }
     } finally {
-      _polling = false;
+      if (_pollingGeneration == pollGeneration) {
+        _pollingGeneration = null;
+      }
     }
 
     if (_disposed || _generation != pollGeneration) {
@@ -442,12 +448,21 @@ class InFlightTxTracker extends ChangeNotifier {
     _stopPollingIfIdle();
     if (changed) {
       notifyListeners();
+      if (_disposed || _generation != pollGeneration) {
+        return;
+      }
     }
     for (final InFlightTx confirmed in confirmedBatch) {
+      if (_disposed || _generation != pollGeneration) {
+        return;
+      }
       final void Function(InFlightTx)? cb = _confirmCallbacks.remove(
         confirmed.id,
       );
       cb?.call(confirmed);
+      if (_disposed || _generation != pollGeneration) {
+        return;
+      }
       onAnyConfirmed?.call(confirmed);
     }
   }
@@ -455,6 +470,7 @@ class InFlightTxTracker extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _generation += 1;
     _pollTimer?.cancel();
     _pollTimer = null;
     _confirmCallbacks.clear();

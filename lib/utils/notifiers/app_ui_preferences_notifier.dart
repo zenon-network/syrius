@@ -94,6 +94,8 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   Map<String, int> _zapBaselineTimestampMs = <String, int>{};
   Map<String, int> _recipientLastUsedMs = <String, int>{};
   final Map<String, int> _persistVersions = <String, int>{};
+  final Map<String, Object?> _persistedValues = <String, Object?>{};
+  final Map<String, Future<void>> _keyQueues = <String, Future<void>>{};
 
   /// Whether balances and amounts across the wallet should be masked.
   bool get hideBalances => _hideBalances;
@@ -237,6 +239,34 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
         });
         _recipientLastUsedMs = parsedLastUsed;
       }
+      _persistedValues
+        ..[kHideBalancesKey] = _hideBalances
+        ..[kSidebarExpandedKey] = _sidebarExpanded
+        ..[kShowFiatValuesKey] = _showFiatValues
+        ..[kAutoCheckUpdatesKey] = _autoCheckUpdates
+        ..[kWebAppsBridgeKey] = _webAppsEnabled
+        ..[kSelectedExplorerKey] = _selectedExplorer
+        ..[kPillarModeKey] = _pillarMode
+        ..[kSentinelModeKey] = _sentinelMode
+        ..[kSporksModeKey] = _sporksMode;
+      for (final String key in const <String>[
+        kHideBalancesKey,
+        kSidebarExpandedKey,
+        kShowFiatValuesKey,
+        kAutoCheckUpdatesKey,
+        kWebAppsBridgeKey,
+        kSelectedExplorerKey,
+        kPillarModeKey,
+        kSentinelModeKey,
+        kSporksModeKey,
+        kContactsMapKey,
+        kSeenZapHashesKey,
+        kZapBaselineHeightKey,
+        kZapBaselineTimestampKey,
+        kRecipientLastUsedKey,
+      ]) {
+        _persistVersions[key] = (_persistVersions[key] ?? 0) + 1;
+      }
       notifyListeners();
     } on Object catch (_) {
       // Fall back safely to defaults in tests or before Hive init.
@@ -251,11 +281,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final bool previous = _hideBalances;
     _hideBalances = value;
     notifyListeners();
-    _persistToggle<bool>(
-      key: kHideBalancesKey,
-      persistedValue: value,
-      previousValue: previous,
-      rollback: (bool v) => _hideBalances = v,
+    unawaited(
+      _persistToggleAsync<bool>(
+        key: kHideBalancesKey,
+        value: value,
+        persistedValue: value,
+        initialPersistedValue: previous,
+        currentValue: () => _hideBalances,
+        rollback: (bool v) => _hideBalances = v,
+      ),
     );
   }
 
@@ -272,11 +306,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final bool previous = _sidebarExpanded;
     _sidebarExpanded = value;
     notifyListeners();
-    _persistToggle<bool>(
-      key: kSidebarExpandedKey,
-      persistedValue: value,
-      previousValue: previous,
-      rollback: (bool v) => _sidebarExpanded = v,
+    unawaited(
+      _persistToggleAsync<bool>(
+        key: kSidebarExpandedKey,
+        value: value,
+        persistedValue: value,
+        initialPersistedValue: previous,
+        currentValue: () => _sidebarExpanded,
+        rollback: (bool v) => _sidebarExpanded = v,
+      ),
     );
   }
 
@@ -293,11 +331,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final bool previous = _showFiatValues;
     _showFiatValues = value;
     notifyListeners();
-    _persistToggle<bool>(
-      key: kShowFiatValuesKey,
-      persistedValue: value,
-      previousValue: previous,
-      rollback: (bool v) => _showFiatValues = v,
+    unawaited(
+      _persistToggleAsync<bool>(
+        key: kShowFiatValuesKey,
+        value: value,
+        persistedValue: value,
+        initialPersistedValue: previous,
+        currentValue: () => _showFiatValues,
+        rollback: (bool v) => _showFiatValues = v,
+      ),
     );
   }
 
@@ -311,20 +353,14 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final bool previous = _autoCheckUpdates;
     _autoCheckUpdates = value;
     notifyListeners();
-    if (sharedPrefsService == null) {
-      return;
-    }
-    final int version = (_persistVersions[kAutoCheckUpdatesKey] ?? 0) + 1;
-    _persistVersions[kAutoCheckUpdatesKey] = version;
-    try {
-      await sharedPrefsService!.put(kAutoCheckUpdatesKey, value);
-    } on Object catch (error) {
-      if (_persistVersions[kAutoCheckUpdatesKey] == version) {
-        _autoCheckUpdates = previous;
-        notifyListeners();
-      }
-      _reportPersistError(error, 'Failed to save preference');
-    }
+    await _persistToggleAsync<bool>(
+      key: kAutoCheckUpdatesKey,
+      value: value,
+      persistedValue: value,
+      initialPersistedValue: previous,
+      currentValue: () => _autoCheckUpdates,
+      rollback: (bool v) => _autoCheckUpdates = v,
+    );
   }
 
   /// Sets whether local Web apps bridge is enabled.
@@ -335,11 +371,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final bool previous = _webAppsEnabled;
     _webAppsEnabled = value;
     notifyListeners();
-    _persistToggle<bool>(
-      key: kWebAppsBridgeKey,
-      persistedValue: value,
-      previousValue: previous,
-      rollback: (bool v) => _webAppsEnabled = v,
+    unawaited(
+      _persistToggleAsync<bool>(
+        key: kWebAppsBridgeKey,
+        value: value,
+        persistedValue: value,
+        initialPersistedValue: previous,
+        currentValue: () => _webAppsEnabled,
+        rollback: (bool v) => _webAppsEnabled = v,
+      ),
     );
   }
 
@@ -351,11 +391,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final String previous = _selectedExplorer;
     _selectedExplorer = url;
     notifyListeners();
-    _persistToggle<String>(
-      key: kSelectedExplorerKey,
-      persistedValue: url,
-      previousValue: previous,
-      rollback: (String v) => _selectedExplorer = v,
+    unawaited(
+      _persistToggleAsync<String>(
+        key: kSelectedExplorerKey,
+        value: url,
+        persistedValue: url,
+        initialPersistedValue: previous,
+        currentValue: () => _selectedExplorer,
+        rollback: (String v) => _selectedExplorer = v,
+      ),
     );
   }
 
@@ -367,11 +411,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final FeatureDisplayMode previous = _pillarMode;
     _pillarMode = mode;
     notifyListeners();
-    _persistToggle<FeatureDisplayMode>(
-      key: kPillarModeKey,
-      persistedValue: mode.name,
-      previousValue: previous,
-      rollback: (FeatureDisplayMode v) => _pillarMode = v,
+    unawaited(
+      _persistToggleAsync<FeatureDisplayMode>(
+        key: kPillarModeKey,
+        value: mode,
+        persistedValue: mode.name,
+        initialPersistedValue: previous,
+        currentValue: () => _pillarMode,
+        rollback: (FeatureDisplayMode v) => _pillarMode = v,
+      ),
     );
   }
 
@@ -383,11 +431,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final FeatureDisplayMode previous = _sentinelMode;
     _sentinelMode = mode;
     notifyListeners();
-    _persistToggle<FeatureDisplayMode>(
-      key: kSentinelModeKey,
-      persistedValue: mode.name,
-      previousValue: previous,
-      rollback: (FeatureDisplayMode v) => _sentinelMode = v,
+    unawaited(
+      _persistToggleAsync<FeatureDisplayMode>(
+        key: kSentinelModeKey,
+        value: mode,
+        persistedValue: mode.name,
+        initialPersistedValue: previous,
+        currentValue: () => _sentinelMode,
+        rollback: (FeatureDisplayMode v) => _sentinelMode = v,
+      ),
     );
   }
 
@@ -399,11 +451,15 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     final FeatureDisplayMode previous = _sporksMode;
     _sporksMode = mode;
     notifyListeners();
-    _persistToggle<FeatureDisplayMode>(
-      key: kSporksModeKey,
-      persistedValue: mode.name,
-      previousValue: previous,
-      rollback: (FeatureDisplayMode v) => _sporksMode = v,
+    unawaited(
+      _persistToggleAsync<FeatureDisplayMode>(
+        key: kSporksModeKey,
+        value: mode,
+        persistedValue: mode.name,
+        initialPersistedValue: previous,
+        currentValue: () => _sporksMode,
+        rollback: (FeatureDisplayMode v) => _sporksMode = v,
+      ),
     );
   }
 
@@ -472,13 +528,31 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     Iterable<String> hashes, {
     int baselineHeight = 0,
     int baselineTimestampMs = 0,
+  }) {
+    final List<String> snapshotHashes = List<String>.of(hashes);
+    return _enqueueKey<bool>(
+      kSeenZapHashesKey,
+      () => _seedSeenZapHashesSerialized(
+        address,
+        snapshotHashes,
+        baselineHeight: baselineHeight,
+        baselineTimestampMs: baselineTimestampMs,
+      ),
+    );
+  }
+
+  Future<bool> _seedSeenZapHashesSerialized(
+    String address,
+    List<String> hashes, {
+    required int baselineHeight,
+    required int baselineTimestampMs,
   }) async {
     final String addr = address.trim();
     if (addr.isEmpty) {
       return false;
     }
     if (hasInitializedSeenZapsFor(addr)) {
-      return await markZapHashesSeen(addr, hashes);
+      return await _markZapHashesSeenSerialized(addr, hashes);
     }
     final Set<String> existing = _seenZapHashes[addr] ?? const <String>{};
     final List<String> clean = <String>[
@@ -540,10 +614,19 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
   Future<bool> markZapHashSeen(String address, String hash) =>
       markZapHashesSeen(address, <String>[hash]);
 
-  /// Marks all [hashes] as seen for [address] in a single persisted write.
-  Future<bool> markZapHashesSeen(
+  /// Marks all [hashes] as seen for [address] in a single serialized persisted
+  /// write.
+  Future<bool> markZapHashesSeen(String address, Iterable<String> hashes) {
+    final List<String> snapshotHashes = List<String>.of(hashes);
+    return _enqueueKey<bool>(
+      kSeenZapHashesKey,
+      () => _markZapHashesSeenSerialized(address, snapshotHashes),
+    );
+  }
+
+  Future<bool> _markZapHashesSeenSerialized(
     String address,
-    Iterable<String> hashes,
+    List<String> hashes,
   ) async {
     final String addr = address.trim();
     if (addr.isEmpty) {
@@ -608,52 +691,57 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
 
   /// Records that funds were sent to [address] at [timestampMs] (defaults to
   /// now), keeping the recent-recipient index bounded and persisted.
-  Future<bool> recordRecipientUsed(String address, {int? timestampMs}) async {
-    final String trimmed = address.trim();
-    if (trimmed.isEmpty) {
-      return false;
-    }
+  Future<bool> recordRecipientUsed(String address, {int? timestampMs}) {
     final int ts = timestampMs ?? DateTime.now().millisecondsSinceEpoch;
-    final Map<String, int> updated = Map<String, int>.from(_recipientLastUsedMs)
-      ..[trimmed] = ts;
-    if (updated.length > _kMaxRecentRecipients) {
-      final List<MapEntry<String, int>> sorted = updated.entries.toList()
-        ..sort(
-          (MapEntry<String, int> a, MapEntry<String, int> b) =>
-              b.value.compareTo(a.value),
-        );
-      updated
-        ..clear()
-        ..addEntries(sorted.take(_kMaxRecentRecipients));
-    }
-    if (!await _persistMap(
-      key: kRecipientLastUsedKey,
-      value: updated,
-      errorTitle: 'Failed to save recent recipients',
-    )) {
-      return false;
-    }
-    _recipientLastUsedMs = updated;
-    notifyListeners();
-    return true;
+    return _enqueueKey<bool>(kRecipientLastUsedKey, () async {
+      final String trimmed = address.trim();
+      if (trimmed.isEmpty) {
+        return false;
+      }
+      final Map<String, int> updated = Map<String, int>.from(
+        _recipientLastUsedMs,
+      )..[trimmed] = ts;
+      if (updated.length > _kMaxRecentRecipients) {
+        final List<MapEntry<String, int>> sorted = updated.entries.toList()
+          ..sort(
+            (MapEntry<String, int> a, MapEntry<String, int> b) =>
+                b.value.compareTo(a.value),
+          );
+        updated
+          ..clear()
+          ..addEntries(sorted.take(_kMaxRecentRecipients));
+      }
+      if (!await _persistMap(
+        key: kRecipientLastUsedKey,
+        value: updated,
+        errorTitle: 'Failed to save recent recipients',
+      )) {
+        return false;
+      }
+      _recipientLastUsedMs = updated;
+      notifyListeners();
+      return true;
+    });
   }
 
   /// Adds or updates a named contact address and returns whether persistence
   /// succeeded.
-  Future<bool> saveContact(String address, String name) async {
-    final String trimmedAddress = address.trim();
-    final String trimmedName = name.trim();
-    if (trimmedAddress.isEmpty || trimmedName.isEmpty) {
-      return false;
-    }
-    final Map<String, String> updated = Map<String, String>.from(_contacts)
-      ..[trimmedAddress] = trimmedName;
-    if (!await _persistContacts(updated)) {
-      return false;
-    }
-    _contacts = updated;
-    notifyListeners();
-    return true;
+  Future<bool> saveContact(String address, String name) {
+    return _enqueueKey<bool>(kContactsMapKey, () async {
+      final String trimmedAddress = address.trim();
+      final String trimmedName = name.trim();
+      if (trimmedAddress.isEmpty || trimmedName.isEmpty) {
+        return false;
+      }
+      final Map<String, String> updated = Map<String, String>.from(_contacts)
+        ..[trimmedAddress] = trimmedName;
+      if (!await _persistContacts(updated)) {
+        return false;
+      }
+      _contacts = updated;
+      notifyListeners();
+      return true;
+    });
   }
 
   /// Atomically replaces [originalAddress] with [newAddress] and [name].
@@ -664,42 +752,46 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     required String originalAddress,
     required String newAddress,
     required String name,
-  }) async {
-    final String trimmedOriginal = originalAddress.trim();
-    final String trimmedNew = newAddress.trim();
-    final String trimmedName = name.trim();
-    if (trimmedNew.isEmpty || trimmedName.isEmpty) {
-      return false;
-    }
-    if (trimmedNew != trimmedOriginal && _contacts.containsKey(trimmedNew)) {
-      return false;
-    }
-    final Map<String, String> updated = Map<String, String>.from(_contacts);
-    if (trimmedOriginal.isNotEmpty && trimmedOriginal != trimmedNew) {
-      updated.remove(trimmedOriginal);
-    }
-    updated[trimmedNew] = trimmedName;
-    if (!await _persistContacts(updated)) {
-      return false;
-    }
-    _contacts = updated;
-    notifyListeners();
-    return true;
+  }) {
+    return _enqueueKey<bool>(kContactsMapKey, () async {
+      final String trimmedOriginal = originalAddress.trim();
+      final String trimmedNew = newAddress.trim();
+      final String trimmedName = name.trim();
+      if (trimmedNew.isEmpty || trimmedName.isEmpty) {
+        return false;
+      }
+      if (trimmedNew != trimmedOriginal && _contacts.containsKey(trimmedNew)) {
+        return false;
+      }
+      final Map<String, String> updated = Map<String, String>.from(_contacts);
+      if (trimmedOriginal.isNotEmpty && trimmedOriginal != trimmedNew) {
+        updated.remove(trimmedOriginal);
+      }
+      updated[trimmedNew] = trimmedName;
+      if (!await _persistContacts(updated)) {
+        return false;
+      }
+      _contacts = updated;
+      notifyListeners();
+      return true;
+    });
   }
 
   /// Removes a saved contact address and returns whether persistence succeeded.
-  Future<bool> removeContact(String address) async {
-    if (!_contacts.containsKey(address)) {
-      return false;
-    }
-    final Map<String, String> updated = Map<String, String>.from(_contacts)
-      ..remove(address);
-    if (!await _persistContacts(updated)) {
-      return false;
-    }
-    _contacts = updated;
-    notifyListeners();
-    return true;
+  Future<bool> removeContact(String address) {
+    return _enqueueKey<bool>(kContactsMapKey, () async {
+      if (!_contacts.containsKey(address)) {
+        return false;
+      }
+      final Map<String, String> updated = Map<String, String>.from(_contacts)
+        ..remove(address);
+      if (!await _persistContacts(updated)) {
+        return false;
+      }
+      _contacts = updated;
+      notifyListeners();
+      return true;
+    });
   }
 
   /// Returns a contact label if [address] is in the user's contacts.
@@ -710,6 +802,21 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     value: updated,
     errorTitle: 'Failed to save contacts',
   );
+
+  Future<R> _enqueueKey<R>(String key, Future<R> Function() task) {
+    final Future<void> previous = _keyQueues[key] ?? Future<void>.value();
+    final Completer<R> completer = Completer<R>();
+    final Future<void> next = previous.whenComplete(() async {
+      try {
+        final R result = await task();
+        completer.complete(result);
+      } on Object catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    });
+    _keyQueues[key] = next.catchError((Object _) {});
+    return completer.future;
+  }
 
   Future<bool> _persistMap({
     required String key,
@@ -723,35 +830,43 @@ class AppUiPreferencesNotifier extends ChangeNotifier {
     _persistVersions[key] = version;
     try {
       await sharedPrefsService!.put(key, value);
-      return true;
+      return _persistVersions[key] == version;
     } on Object catch (error) {
       _reportPersistError(error, errorTitle);
       return false;
     }
   }
 
-  void _persistToggle<T>({
+  Future<void> _persistToggleAsync<T>({
     required String key,
+    required T value,
     required dynamic persistedValue,
-    required T previousValue,
+    required T initialPersistedValue,
+    required T Function() currentValue,
     required void Function(T) rollback,
   }) {
+    _persistedValues.putIfAbsent(key, () => initialPersistedValue);
     if (sharedPrefsService == null) {
-      return;
+      _persistedValues[key] = value;
+      return Future<void>.value();
     }
     final int version = (_persistVersions[key] ?? 0) + 1;
     _persistVersions[key] = version;
-    unawaited(
-      Future<void>.sync(
-        () => sharedPrefsService!.put(key, persistedValue),
-      ).catchError((Object error) {
+    return _enqueueKey<void>(key, () async {
+      try {
+        await sharedPrefsService!.put(key, persistedValue);
+        _persistedValues[key] = value;
+      } on Object catch (error) {
         if (_persistVersions[key] == version) {
-          rollback(previousValue);
-          notifyListeners();
+          final T lastPersisted = _persistedValues[key] as T;
+          if (currentValue() != lastPersisted) {
+            rollback(lastPersisted);
+            notifyListeners();
+          }
         }
         _reportPersistError(error, 'Failed to save preference');
-      }),
-    );
+      }
+    });
   }
 
   void _reportPersistError(Object error, String title) {

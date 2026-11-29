@@ -151,5 +151,41 @@ void main() {
       expect(editEvents.single.oldNode, customNode);
       expect(editEvents.single.newNode, editedNode);
     });
+
+    testWidgets(
+      'accepts pasted whitespace-padded URL in Edit node modal and submits '
+      'trimmed value cleanly',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(buildApp());
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('node_management_edit_$customNode')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.descendant(
+            of: find.byKey(const Key('edit_node_input_field')),
+            matching: find.byType(TextFormField),
+          ),
+          '  $editedNode  ',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('edit_node_save_button')));
+        await tester.pumpAndSettle();
+
+        final List<NodeManagementEditNodeRequested> editEvents = verify(
+          () => bloc.add(captureAny()),
+        ).captured.whereType<NodeManagementEditNodeRequested>().toList();
+        expect(editEvents, hasLength(1));
+        expect(editEvents.single.oldNode, customNode);
+        expect(editEvents.single.newNode, editedNode);
+      },
+    );
   });
 }
