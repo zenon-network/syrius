@@ -3,11 +3,14 @@ import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive_ce.dart';
 import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
@@ -73,6 +76,85 @@ void main() {
       expect(find.text('Create wallet'), findsOneWidget);
       expect(find.text('Import wallet'), findsOneWidget);
       expect(find.text('Hardware wallet'), findsOneWidget);
+    });
+
+    testWidgets('backing out of ImportWalletSeedChoiceScreen and '
+        'NewWalletSeedChoiceScreen preserves existing kAddressesBox entries', (
+      WidgetTester tester,
+    ) async {
+      _configureDesktopViewport(tester);
+
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'onboarding_preserve_addresses_',
+      );
+      Hive.init(tempDir.path);
+
+      const List<String> wallet1Addresses = <String>[
+        'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+        'z1qxemdeddedxt0kenxxxxxxxxxxxxxxxxh9amk0',
+      ];
+      final Box<dynamic> addressesBox = (await tester.runAsync(() async {
+        final Box<dynamic> box = await Hive.openBox<dynamic>(kAddressesBox);
+        await box.addAll(wallet1Addresses);
+        return box;
+      }))!;
+
+      final ValueNotifier<List<String>> exportedSeeds =
+          ValueNotifier<List<String>>(<String>[]);
+      addTearDown(exportedSeeds.dispose);
+
+      try {
+        await tester.pumpWidget(
+          ChangeNotifierProvider<ValueNotifier<List<String>>>.value(
+            value: exportedSeeds,
+            child: Layout(
+              child: MaterialApp(
+                theme: AppTheme.darkTheme,
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                builder: (BuildContext context, Widget? child) => MediaQuery(
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(textScaler: const TextScaler.linear(0.6)),
+                  child: child ?? const SizedBox.shrink(),
+                ),
+                initialRoute: AccessWalletScreen.route,
+                routes: <String, WidgetBuilder>{
+                  AccessWalletScreen.route: (_) => const AccessWalletScreen(),
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter ImportWalletSeedChoiceScreen and tap Back.
+        await tester.tap(find.text('Import wallet'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ImportWalletSeedChoiceScreen), findsOneWidget);
+        await tester.tap(find.text('Back'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccessWalletScreen), findsOneWidget);
+        expect(addressesBox.values.toList(), wallet1Addresses);
+
+        // Enter NewWalletSeedChoiceScreen and tap Go back.
+        await tester.tap(find.text('Create wallet'));
+        await tester.pumpAndSettle();
+        expect(find.byType(NewWalletSeedChoiceScreen), findsOneWidget);
+        await tester.tap(find.text('Go back'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccessWalletScreen), findsOneWidget);
+        expect(addressesBox.values.toList(), wallet1Addresses);
+      } finally {
+        await tester.runAsync(() async {
+          await Hive.close();
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+      }
     });
   });
 

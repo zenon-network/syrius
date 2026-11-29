@@ -1,8 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:hive_ce/hive_ce.dart';
-import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -13,32 +11,26 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// Redesigned wallet import screen matching mockup Screen 45.
 class ImportWalletSeedChoiceScreen extends StatelessWidget {
   /// Creates an [ImportWalletSeedChoiceScreen].
-  const ImportWalletSeedChoiceScreen({this._clearAddressesBox, super.key});
-
-  final Future<void> Function()? _clearAddressesBox;
+  ///
+  /// The optional [clearAddressesBox] parameter is retained for backwards
+  /// compatibility; [ZenonAddressUtils.setAddresses] isolates addresses per
+  /// wallet on decryption so this screen does not eagerly clear
+  /// `kAddressesBox` when mounted.
+  const ImportWalletSeedChoiceScreen({
+    // Retained for backwards compatibility with existing callers/tests.
+    // ignore: avoid_unused_constructor_parameters
+    Future<void> Function()? clearAddressesBox,
+    super.key,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return _View(
-      clearAddressesBox: _clearAddressesBox ?? _defaultClearAddressesBox,
-    );
-  }
-
-  static Future<void> _defaultClearAddressesBox() async {
-    final bool addressesBoxExists = await Hive.boxExists(kAddressesBox);
-    if (addressesBoxExists) {
-      final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
-        kAddressesBox,
-      );
-      await addressesBox.clear();
-    }
+    return const _View();
   }
 }
 
 class _View extends StatefulWidget {
-  const _View({required this._clearAddressesBox});
-
-  final Future<void> Function() _clearAddressesBox;
+  const _View();
 
   @override
   State<_View> createState() => _ViewState();
@@ -56,22 +48,6 @@ class _ViewState extends State<_View> {
       .split(RegExp(r'\s+'))
       .where((String w) => w.isNotEmpty)
       .toList();
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_clearCachedAddresses());
-  }
-
-  Future<void> _clearCachedAddresses() async {
-    try {
-      await widget._clearAddressesBox();
-    } on Object catch (error, stackTrace) {
-      Logger(
-        'ImportWalletSeedChoiceScreen',
-      ).log(Level.WARNING, '_clearCachedAddresses', error, stackTrace);
-    }
-  }
 
   @override
   void dispose() {

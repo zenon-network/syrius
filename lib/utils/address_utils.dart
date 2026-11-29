@@ -106,6 +106,16 @@ class ZenonAddressUtils {
         }
         listAddr.add(address);
         final Box<dynamic> addressesBox = Hive.box<dynamic>(kAddressesBox);
+        final List<String> existingInMemory = kDefaultAddressList
+            .whereType<String>()
+            .where((String a) => a.isNotEmpty)
+            .toList(growable: false);
+        if (addressesBox.length < existingInMemory.length) {
+          await addressesBox.clear();
+          for (final String existing in existingInMemory) {
+            await addressesBox.add(existing);
+          }
+        }
         await addressesBox.add(listAddr.elementAt(i).toString());
         _initAddresses(addressesBox);
         await _persistCurrentWalletAddresses();

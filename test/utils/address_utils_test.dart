@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:mutex/mutex.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_balance/multiple_balance.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
@@ -11,6 +14,12 @@ import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+class _MockZenon extends Mock implements Zenon {}
+
+class _MockLedgerApi extends Mock implements LedgerApi {}
+
+class _MockMultipleBalanceBloc extends Mock implements MultipleBalanceBloc {}
 
 class _FakeSharedPrefsService extends SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
@@ -299,6 +308,72 @@ void main() {
         kDefaultAddressList = <String?>[walletB0, walletB1];
         await ZenonAddressUtils.setDefaultAddress();
         expect(kSelectedAddress, walletB1);
+      },
+    );
+
+    test(
+      'generateNewAddress resyncs kAddressesBox from kDefaultAddressList when '
+      'the box is shorter than in-memory addresses',
+      () async {
+        const String walletA2 = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp';
+        registerFallbackValue(Address.parse(walletA0));
+        registerFallbackValue(
+          const MultipleBalanceFetch(addresses: <String>[]),
+        );
+
+        final Zenon? previousZenon = zenon;
+        final WalletFile? previousWalletFile = kWalletFile;
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        final _MockMultipleBalanceBloc mockBalanceBloc =
+            _MockMultipleBalanceBloc();
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        when(() => mockLedger.getUnreceivedBlocksByAddress(any())).thenAnswer(
+          (_) async => AccountBlockList(count: 0, list: <AccountBlock>[]),
+        );
+        when(
+          () => mockBalanceBloc.add(any<MultipleBalanceEvent>()),
+        ).thenReturn(null);
+
+        if (sl.isRegistered<MultipleBalanceBloc>()) {
+          await sl.unregister<MultipleBalanceBloc>();
+        }
+        sl.registerSingleton<MultipleBalanceBloc>(mockBalanceBloc);
+        zenon = mockZenon;
+        addTearDown(() async {
+          zenon = previousZenon;
+          kWalletFile = previousWalletFile;
+          if (sl.isRegistered<MultipleBalanceBloc>()) {
+            await sl.unregister<MultipleBalanceBloc>();
+          }
+        });
+
+        // Open both boxes, leaving kAddressesBox empty to simulate drift while
+        // kDefaultAddressList holds Wallet A's existing 2 addresses.
+        final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
+          kAddressesBox,
+        );
+        await Hive.openBox<dynamic>(kAddressLabelsBox);
+        kDefaultAddressList = <String?>[walletA0, walletA1];
+        kWalletFile = _TestWalletFile(
+          wallet: _FixedAddressWallet(<String>[walletA0, walletA1, walletA2]),
+        );
+
+        await ZenonAddressUtils.generateNewAddress();
+
+        expect(kDefaultAddressList, <String>[walletA0, walletA1, walletA2]);
+        expect(addressesBox.values.toList(), <String>[
+          walletA0,
+          walletA1,
+          walletA2,
+        ]);
+        expect(
+          jsonDecode(
+            fakePrefs.get(ZenonAddressUtils.walletAddressesStorageKey(walletA0))
+                as String,
+          ),
+          <String>[walletA0, walletA1, walletA2],
+        );
       },
     );
   });

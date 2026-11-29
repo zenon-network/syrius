@@ -347,7 +347,7 @@ class WalletUtils {
       if (override != null) {
         await override();
       } else if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
-        await sl<HtlcSwapLocalStorageApi>().close();
+        await sl<HtlcSwapLocalStorageApi>().close(clearActiveFile: true);
       }
     } on Object catch (error, stackTrace) {
       Logger('WalletUtils').log(

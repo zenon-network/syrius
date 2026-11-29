@@ -379,6 +379,51 @@ void main() {
         expect(legacyFile.existsSync(), isFalse);
       },
     );
+
+    test(
+      'close(clearActiveFile: true) prevents unqualified deleteDatabase from '
+      'deleting the previous wallet DB, while default close() preserves reset',
+      () async {
+        final File walletAFile = HtlcSwapLocalStorageApi.storageFileForWallet(
+          walletA,
+          cacheDirectory: multiWalletCacheDir,
+        );
+        final HtlcSwap swapA = _buildSwap(
+          id: 'swap-a-safe',
+          selfAddress: walletA,
+        );
+
+        await multiStorage.open(
+          encryptionKey,
+          walletBaseAddress: walletA,
+          walletAddresses: const <String>[walletA],
+        );
+        await multiRepo.storeSwap(swapA);
+        expect(walletAFile.existsSync(), isTrue);
+
+        // Switching away to Wallet B clears active file before any reset on
+        // Wallet B could invoke unqualified deleteDatabase().
+        await multiStorage.close(clearActiveFile: true);
+        await multiStorage.deleteDatabase();
+
+        expect(walletAFile.existsSync(), isTrue);
+
+        // Re-opening Wallet A still has its swap data intact.
+        await multiStorage.open(
+          encryptionKey,
+          walletBaseAddress: walletA,
+          walletAddresses: const <String>[walletA],
+        );
+        expect(await multiRepo.getAllSwaps(), <HtlcSwap>[swapA]);
+
+        // Default close() (used by SplashBloc reset of currently unlocked
+        // wallet) keeps _activeStorageFile so deleteDatabase() deletes it.
+        await multiStorage.close();
+        await multiStorage.deleteDatabase();
+
+        expect(walletAFile.existsSync(), isFalse);
+      },
+    );
   });
 }
 

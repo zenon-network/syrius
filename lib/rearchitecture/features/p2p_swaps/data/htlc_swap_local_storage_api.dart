@@ -203,8 +203,17 @@ class HtlcSwapLocalStorageApi {
     }
   }
 
-  /// Closes the database connection.
-  Future<void> close() => _mutex.protect(_closeConnection);
+  /// Closes the database connection, optionally clearing the remembered active
+  /// storage file when switching away from a wallet so a subsequent
+  /// unqualified [deleteDatabase] call cannot delete the previous wallet's
+  /// database.
+  Future<void> close({bool clearActiveFile = false}) =>
+      _mutex.protect(() async {
+        await _closeConnection();
+        if (clearActiveFile) {
+          _activeStorageFile = null;
+        }
+      });
 
   /// Closes and deletes the active (or [walletBaseAddress]-scoped) database
   /// and any rekey backup.

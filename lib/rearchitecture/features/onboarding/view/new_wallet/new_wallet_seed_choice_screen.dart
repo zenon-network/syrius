@@ -1,9 +1,5 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:hive_ce/hive_ce.dart';
-import 'package:logging/logging.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
@@ -15,39 +11,31 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// Screen generating and presenting a 12- or 24-word recovery seed for backup.
 class NewWalletSeedChoiceScreen extends StatelessWidget {
   /// Creates a [NewWalletSeedChoiceScreen].
+  ///
+  /// The optional [clearAddressesBox] parameter is retained for backwards
+  /// compatibility; [ZenonAddressUtils.setAddresses] isolates addresses per
+  /// wallet on decryption so this screen does not eagerly clear
+  /// `kAddressesBox` when mounted.
   const NewWalletSeedChoiceScreen({
     bool? export,
-    this._clearAddressesBox,
+    // Retained for backwards compatibility with existing callers/tests.
+    // ignore: avoid_unused_constructor_parameters
+    Future<void> Function()? clearAddressesBox,
     super.key,
   }) : _export = export ?? false;
 
   final bool _export;
-  final Future<void> Function()? _clearAddressesBox;
 
   @override
   Widget build(BuildContext context) {
-    return _View(
-      export: _export,
-      clearAddressesBox: _clearAddressesBox ?? _defaultClearAddressesBox,
-    );
-  }
-
-  static Future<void> _defaultClearAddressesBox() async {
-    final bool addressesBoxExists = await Hive.boxExists(kAddressesBox);
-    if (addressesBoxExists) {
-      final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
-        kAddressesBox,
-      );
-      await addressesBox.clear();
-    }
+    return _View(export: _export);
   }
 }
 
 class _View extends StatefulWidget {
-  const _View({required this._export, required this._clearAddressesBox});
+  const _View({required this._export});
 
   final bool _export;
-  final Future<void> Function() _clearAddressesBox;
 
   @override
   State<_View> createState() => _ViewState();
@@ -69,19 +57,8 @@ class _ViewState extends State<_View> {
   @override
   void initState() {
     super.initState();
-    unawaited(_clearCachedAddresses());
     _generatedSeed24 = Mnemonic.generateMnemonic(256).split(' ');
     _generatedSeed12 = Mnemonic.generateMnemonic(128).split(' ');
-  }
-
-  Future<void> _clearCachedAddresses() async {
-    try {
-      await widget._clearAddressesBox();
-    } on Object catch (error, stackTrace) {
-      Logger(
-        'NewWalletSeedChoiceScreen',
-      ).log(Level.WARNING, '_clearCachedAddresses', error, stackTrace);
-    }
   }
 
   @override
