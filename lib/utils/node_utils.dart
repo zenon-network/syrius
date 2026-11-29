@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -151,6 +152,20 @@ class NodeUtils {
     }
   }
 
+  static WsClient? _registeredCallbackClient;
+  static StreamSubscription<Map<String, dynamic>?>?
+  _unreceivedBlocksSubscription;
+  static Future<void>? _pendingReconnect;
+
+  /// Resets internal WebSocket callback registration state for unit tests.
+  @visibleForTesting
+  static void resetWebSocketCallbackRegistrationForTesting() {
+    _registeredCallbackClient = null;
+    _pendingReconnect = null;
+    unawaited(_unreceivedBlocksSubscription?.cancel());
+    _unreceivedBlocksSubscription = null;
+  }
+
   /// Stops the active Zenon WebSocket client, ignoring errors if uninitialized.
   static void stopWebSocketClient() {
     try {
@@ -158,26 +173,43 @@ class NodeUtils {
     } on Object catch (_) {}
   }
 
-  /// Reconnects the active Zenon WebSocket client if it has been closed (for
-  /// example after a mobile app returns from OS background suspension).
-  static Future<void> reconnectWebSocketIfNeeded() async {
+  /// Reconnects the active Zenon WebSocket client only when it is actually
+  /// disconnected or stopped (avoiding duplicate reconnect loops when already
+  /// connected or connecting).
+  static Future<void> reconnectWebSocketIfNeeded({
+    Future<void> Function()? initClient,
+  }) async {
     final Zenon? client = zenon;
     final String? node = kCurrentNode;
     if (client == null || node == null || node.isEmpty) {
       return;
     }
-    try {
-      if (client.wsClient.isClosed()) {
-        await initWebSocketClient();
-      }
-    } on Object catch (error, stackTrace) {
-      Logger('NodeUtils').log(
-        Level.WARNING,
-        'reconnectWebSocketIfNeeded',
-        error,
-        stackTrace,
-      );
+    if (_pendingReconnect != null) {
+      return;
     }
+    final WebsocketStatus status = client.wsClient.status();
+    final bool isConnecting = status == WebsocketStatus.connecting;
+    final bool isConnected =
+        status == WebsocketStatus.running && !client.wsClient.isClosed();
+    if (isConnecting || isConnected) {
+      return;
+    }
+    final Future<void> reconnectFuture = () async {
+      try {
+        await (initClient ?? initWebSocketClient)();
+      } on Object catch (error, stackTrace) {
+        Logger('NodeUtils').log(
+          Level.WARNING,
+          'reconnectWebSocketIfNeeded',
+          error,
+          stackTrace,
+        );
+      } finally {
+        _pendingReconnect = null;
+      }
+    }();
+    _pendingReconnect = reconnectFuture;
+    await reconnectFuture;
   }
 
   /// Registers connection callbacks and connects the WebSocket client to the
@@ -203,8 +235,16 @@ class NodeUtils {
 
   /// Registers the callback that subscribes to ledger events and starts
   /// auto-receive whenever the WebSocket connection is established.
+  ///
+  /// Idempotent per [WsClient] instance so reconnects never stack duplicate
+  /// listeners.
   static Future<void> addOnWebSocketConnectedCallback() async {
-    zenon!.wsClient.addOnConnectionEstablishedCallback((
+    final WsClient wsClient = zenon!.wsClient;
+    if (identical(_registeredCallbackClient, wsClient)) {
+      return;
+    }
+    _registeredCallbackClient = wsClient;
+    wsClient.addOnConnectionEstablishedCallback((
       Stream<Map<String, dynamic>?> allResponseBroadcaster,
     ) async {
       kNodeChainId = await getNodeChainIdentifier();
@@ -291,7 +331,8 @@ class NodeUtils {
   static void _initListenForUnreceivedAccountBlocks(
     Stream<Map<String, dynamic>?> broadcaster,
   ) {
-    broadcaster.listen(
+    unawaited(_unreceivedBlocksSubscription?.cancel());
+    _unreceivedBlocksSubscription = broadcaster.listen(
       (Map<String, dynamic>? event) {
         // Only process unreceived account blocks when autoReceive is enabled
         if (event != null &&

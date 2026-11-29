@@ -163,27 +163,24 @@ class _ViewState extends State<_View> {
             state.status == WalletUnlockStatus.initializing;
         final bool hasError = state.status == WalletUnlockStatus.failure;
 
+        final bool isCompact =
+            MediaQuery.sizeOf(context).width < 700 ||
+            platformCapabilities.isMobile;
+
         return SyriusAmbientBackdrop(
+          showBrandHeader: false,
           child: SafeArea(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.only(top: 16, left: 18, right: 18),
-                  child: Text(
-                    'S Y R I U S',
-                    style: TextStyle(
-                      fontSize: 11,
-                      letterSpacing: 3.5,
-                      color: tokens.textMuted,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
+                if (!isCompact) const SizedBox(height: 24),
                 Expanded(
                   child: Center(
                     child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(24),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isCompact ? 16 : 24,
+                        vertical: isCompact ? 12 : 24,
+                      ),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 400),
                         child: SyriusCard(
@@ -195,9 +192,13 @@ class _ViewState extends State<_View> {
                               mainAxisSize: MainAxisSize.min,
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: <Widget>[
-                                _buildBrandBanner(tokens, hasError: hasError),
+                                _buildBrandBanner(
+                                  tokens,
+                                  hasError: hasError,
+                                  isCompact: isCompact,
+                                ),
                                 Padding(
-                                  padding: const EdgeInsets.all(24),
+                                  padding: EdgeInsets.all(isCompact ? 18 : 24),
                                   child: Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.stretch,
@@ -355,9 +356,13 @@ class _ViewState extends State<_View> {
     );
   }
 
-  Widget _buildBrandBanner(SyriusThemeTokens tokens, {required bool hasError}) {
+  Widget _buildBrandBanner(
+    SyriusThemeTokens tokens, {
+    required bool hasError,
+    required bool isCompact,
+  }) {
     return Container(
-      height: 108,
+      height: isCompact ? 80 : 108,
       color: Colors.black,
       alignment: Alignment.center,
       child: hasError
@@ -409,12 +414,15 @@ class _ViewState extends State<_View> {
         children: <Widget>[
           Icon(Icons.key_rounded, size: 15, color: tokens.textMuted),
           const SizedBox(width: 8),
-          Text(
-            walletLabel,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w500,
-              color: tokens.textPrimary,
+          Flexible(
+            child: Text(
+              walletLabel,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+                color: tokens.textPrimary,
+              ),
             ),
           ),
           if (shortAddr.isNotEmpty) ...<Widget>[
@@ -513,14 +521,17 @@ class _ViewState extends State<_View> {
             ),
           ),
           const SizedBox(width: 8),
-          Text(
-            nodeLabel,
-            style: tokens.monoStyle(
-              fontSize: 11.5,
-              color: tokens.textSecondary,
+          Expanded(
+            child: Text(
+              nodeLabel,
+              overflow: TextOverflow.ellipsis,
+              style: tokens.monoStyle(
+                fontSize: 11.5,
+                color: tokens.textSecondary,
+              ),
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           SyriusGhostButton(
             label: context.l10n.whatChanged,
             onPressed: () =>

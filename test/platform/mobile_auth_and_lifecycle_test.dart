@@ -1,13 +1,19 @@
+import 'dart:io';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:path/path.dart' as path;
+import 'package:share_plus/share_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/change_wallet_password/change_wallet_password.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/export_wallet.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/lock/bloc/wallet_unlock_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/lock/view/lock_tab_child.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
@@ -18,12 +24,18 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _InMemoryCredentialStore implements SecureCredentialStore {
   final Map<String, String> _values = <String, String>{};
+  int readCalls = 0;
 
   bool get isEmpty => _values.isEmpty;
+
+  @override
+  Future<bool> containsKey({required String key}) async =>
+      _values.containsKey(key);
 
   @override
   Future<void> delete({required String key}) async {
@@ -31,11 +43,41 @@ class _InMemoryCredentialStore implements SecureCredentialStore {
   }
 
   @override
-  Future<String?> read({required String key}) async => _values[key];
+  Future<String?> read({required String key}) async {
+    readCalls += 1;
+    return _values[key];
+  }
 
   @override
   Future<void> write({required String key, required String value}) async {
     _values[key] = value;
+  }
+}
+
+class _StatefulProbe extends StatefulWidget {
+  const _StatefulProbe();
+
+  @override
+  State<_StatefulProbe> createState() => _StatefulProbeState();
+}
+
+class _StatefulProbeState extends State<_StatefulProbe> {
+  int count = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: <Widget>[
+          Text('Probe count: $count'),
+          TextButton(
+            key: const Key('probe_increment'),
+            onPressed: () => setState(() => count += 1),
+            child: const Text('Increment'),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -64,6 +106,8 @@ class _FakeBiometricAuthenticator implements BiometricAuthenticator {
 }
 
 class _MockWalletFile extends Mock implements WalletFile {}
+
+class _MockKeyStoreWalletFile extends Mock implements KeyStoreWalletFile {}
 
 class _MockHtlcSwapSyncService extends Mock implements HtlcSwapSyncService {}
 
@@ -225,6 +269,71 @@ void main() {
         expect(store.isEmpty, isTrue);
       },
     );
+
+    test(
+      'configures OS biometric-bound Keychain and Android KeyStore options',
+      () {
+        const IOSOptions ios = FlutterSecureCredentialStore.defaultIOSOptions;
+        expect(ios.accessibility, KeychainAccessibility.passcode);
+        expect(ios.synchronizable, isFalse);
+        expect(ios.accessControlFlags, <AccessControlFlag>[
+          AccessControlFlag.biometryCurrentSet,
+        ]);
+
+        final Map<String, String> androidMap =
+            FlutterSecureCredentialStore.defaultAndroidOptions.toMap();
+        expect(androidMap['enforceBiometrics'], 'true');
+        expect(
+          androidMap['biometricType'],
+          AndroidBiometricType.strongBiometricOnly.name,
+        );
+        expect(
+          androidMap['keyCipherAlgorithm'],
+          KeyCipherAlgorithm.AES_GCM_NoPadding.name,
+        );
+        expect(
+          androidMap['storageCipherAlgorithm'],
+          StorageCipherAlgorithm.AES_GCM_NoPadding.name,
+        );
+      },
+    );
+
+    test(
+      'scopes credentials per wallet filename and checks containsKey without '
+      'reading',
+      () async {
+        String? activeWalletPath = '/containers/uuid-1/znn/wallet/wallet_a';
+        final DefaultMobileAuthService service = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          authenticator: authenticator,
+          credentialStore: store,
+          walletPathProvider: () => activeWalletPath,
+        );
+
+        await service.enableBiometricUnlock(
+          password: 'WalletAPassword1!',
+          localizedReason: 'Enable',
+        );
+        expect(await service.isBiometricUnlockEnabled(), isTrue);
+        expect(store.readCalls, 0);
+
+        // Switching to a different wallet filename does not expose wallet_a's
+        // stored biometric password.
+        activeWalletPath = '/containers/uuid-2/znn/wallet/wallet_b';
+        expect(await service.isBiometricUnlockEnabled(), isFalse);
+        expect(
+          await service.authenticateAndRetrievePassword(
+            localizedReason: 'Unlock',
+          ),
+          isA<BiometricAuthInvalidated>(),
+        );
+
+        // Container UUID change with same wallet filename still resolves
+        // cleanly.
+        activeWalletPath = '/containers/uuid-2/znn/wallet/wallet_a';
+        expect(await service.isBiometricUnlockEnabled(), isTrue);
+      },
+    );
   });
 
   group('Mobile lifecycle locking and privacy curtain policies', () {
@@ -312,6 +421,15 @@ void main() {
       );
       expect(
         shouldShowPrivacyCurtainForLifecycle(
+          state: AppLifecycleState.resumed,
+          isMobile: true,
+          privacyScreenEnabled: true,
+          resumeEvaluationPending: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldShowPrivacyCurtainForLifecycle(
           state: AppLifecycleState.paused,
           isMobile: true,
           privacyScreenEnabled: false,
@@ -361,35 +479,135 @@ void main() {
       },
     );
 
-    testWidgets('MobilePrivacyCurtain renders cover overlay when visible', (
-      WidgetTester tester,
-    ) async {
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: MobilePrivacyCurtain(
-            visible: true,
-            child: Scaffold(body: Text('Sensitive balance')),
+    testWidgets(
+      'MobilePrivacyCurtain renders cover overlay without remounting child '
+      'state',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: MobilePrivacyCurtain(
+              visible: false,
+              child: _StatefulProbe(),
+            ),
           ),
-        ),
-      );
-      expect(find.byKey(const Key('mobile_privacy_curtain')), findsOneWidget);
+        );
+        expect(find.byKey(const Key('mobile_privacy_curtain')), findsNothing);
+        expect(find.text('Probe count: 0'), findsOneWidget);
 
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: MobilePrivacyCurtain(
-            visible: false,
-            child: Scaffold(body: Text('Sensitive balance')),
+        await tester.tap(find.byKey(const Key('probe_increment')));
+        await tester.pump();
+        expect(find.text('Probe count: 1'), findsOneWidget);
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: MobilePrivacyCurtain(
+              visible: true,
+              child: _StatefulProbe(),
+            ),
           ),
-        ),
-      );
-      expect(find.byKey(const Key('mobile_privacy_curtain')), findsNothing);
-    });
+        );
+        expect(find.byKey(const Key('mobile_privacy_curtain')), findsOneWidget);
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: MobilePrivacyCurtain(
+              visible: false,
+              child: _StatefulProbe(),
+            ),
+          ),
+        );
+        expect(find.byKey(const Key('mobile_privacy_curtain')), findsNothing);
+        // Child state survived false -> true -> false without remounting.
+        expect(find.text('Probe count: 1'), findsOneWidget);
+      },
+    );
+
+    test(
+      'MobilePrivacyScreenService tracks resume evaluation hold cleanly',
+      () {
+        final MobilePrivacyScreenService service = MobilePrivacyScreenService(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+        );
+        final List<bool> transitions = <bool>[];
+        service.resumeEvaluationPending.addListener(
+          () => transitions.add(service.isResumeEvaluationPending),
+        );
+
+        expect(service.isResumeEvaluationPending, isFalse);
+        service.markResumeEvaluationPending();
+        expect(service.isResumeEvaluationPending, isTrue);
+        service.completeResumeEvaluation();
+        expect(service.isResumeEvaluationPending, isFalse);
+        expect(transitions, <bool>[true, false]);
+      },
+    );
   });
 
   group('Biometric token wiping invariants', () {
+    test(
+      'stale biometric password clears credential WITHOUT incrementing '
+      'auto-erase counter in WalletUnlockBloc',
+      () async {
+        int clearCount = 0;
+        int saveAttemptCalls = 0;
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => '/tmp/wallet',
+          decryptWallet: (String _, String _) async {
+            throw IncorrectPasswordException();
+          },
+          getNumFailedAttempts: () => 2,
+          saveNumFailedAttempts: (_) async {
+            saveAttemptCalls += 1;
+          },
+          getAutoEraseWalletLimit: () => 3,
+          sendErrorNotification: (_, _) async {},
+          clearBiometricCredential: () async {
+            clearCount += 1;
+          },
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(
+          WalletUnlockSubmitted(
+            password: 'stale-biometric-password',
+            incorrectPasswordTitle: 'Incorrect password',
+            unlockFailedTitle: 'Unlock failed',
+            ledgerErrorTitleBuilder: (String d) => d,
+            fromBiometrics: true,
+          ),
+        );
+
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(<Matcher>[
+            isA<WalletUnlockState>().having(
+              (WalletUnlockState s) => s.status,
+              'status',
+              WalletUnlockStatus.decrypting,
+            ),
+            isA<WalletUnlockState>()
+                .having(
+                  (WalletUnlockState s) => s.status,
+                  'status',
+                  WalletUnlockStatus.failure,
+                )
+                .having(
+                  (WalletUnlockState s) => s.remainingAttempts,
+                  'remainingAttempts',
+                  1,
+                ),
+          ]),
+        );
+        expect(clearCount, 1);
+        expect(saveAttemptCalls, 0);
+      },
+    );
+
     blocTest<WalletUnlockBloc, WalletUnlockState>(
-      'clears biometric credential when auto-erase triggers or biometric '
-      'password fails',
+      'clears biometric credential when manual failed attempts trigger '
+      'auto-erase',
       build: () {
         int clearCount = 0;
         return WalletUnlockBloc(
@@ -411,11 +629,10 @@ void main() {
       },
       act: (WalletUnlockBloc bloc) => bloc.add(
         WalletUnlockSubmitted(
-          password: 'stale-biometric-password',
+          password: 'wrong-manual-password',
           incorrectPasswordTitle: 'Incorrect password',
           unlockFailedTitle: 'Unlock failed',
           ledgerErrorTitleBuilder: (String d) => d,
-          fromBiometrics: true,
         ),
       ),
       expect: () => <Matcher>[
@@ -430,6 +647,98 @@ void main() {
           WalletUnlockStatus.autoEraseTriggered,
         ),
       ],
+    );
+
+    test(
+      'WalletUtils.createKeyStoreWalletFile clears stored biometric credential',
+      () async {
+        final _MockKeyStoreWalletFile created = _MockKeyStoreWalletFile();
+        when(created.close).thenAnswer((_) async {});
+        when(() => created.walletPath).thenReturn('/tmp/new_mobile_wallet');
+
+        int biometricClearCalls = 0;
+        await WalletUtils.createKeyStoreWalletFile(
+          'seed',
+          'Pass123!',
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          createWalletFile: (_, _, {String? name}) async => created,
+          storeWalletPath: (_) async {},
+          clearBiometricCredential: () async {
+            biometricClearCalls += 1;
+          },
+        );
+        await WalletUtils.setWalletFile(null);
+
+        expect(biometricClearCalls, greaterThanOrEqualTo(1));
+      },
+    );
+
+    test(
+      'ExportWalletBloc fails on ShareResultStatus.unavailable and cleans up '
+      'temp export files',
+      () async {
+        final Directory tempRoot = Directory.systemTemp.createTempSync(
+          'syrius_export_test_',
+        );
+        addTearDown(() {
+          if (tempRoot.existsSync()) {
+            tempRoot.deleteSync(recursive: true);
+          }
+        });
+
+        final Directory exportDir = Directory(
+          path.join(tempRoot.path, 'syrius_export'),
+        )..createSync(recursive: true);
+        final File staleFile = File(
+          path.join(exportDir.path, 'stale-backup.json'),
+        )..writeAsStringSync('stale');
+
+        final List<String> reportedErrors = <String>[];
+        final ExportWalletBloc bloc = ExportWalletBloc(
+          capabilities: const RuntimePlatformCapabilities.android(),
+          getTempDirectory: () async => tempRoot,
+          saveKeyStore:
+              ({
+                required String seed,
+                required String password,
+                required String filePath,
+              }) async {
+                File(filePath).writeAsStringSync('{"encrypted":true}');
+              },
+          shareKeyStore:
+              ({
+                required String filePath,
+                required String suggestedName,
+              }) async => const ShareResult('', ShareResultStatus.unavailable),
+          reportError: (_, String title) async {
+            reportedErrors.add(title);
+          },
+          now: () => DateTime(2026, 11, 28, 12),
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(
+          ExportWalletRequested(
+            seed: 'seed words',
+            password: 'Password1!',
+            backupWalletFlow: true,
+            successTitle: 'Exported',
+            successDetailsBuilder: (String p) => 'Saved $p',
+            errorTitle: 'Export failed',
+          ),
+        );
+
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(<Matcher>[
+            isA<ExportWalletLoading>(),
+            isA<ExportWalletFailure>(),
+          ]),
+        );
+        expect(reportedErrors, <String>['Export failed']);
+        expect(staleFile.existsSync(), isFalse);
+        expect(exportDir.existsSync(), isFalse);
+      },
     );
 
     test(

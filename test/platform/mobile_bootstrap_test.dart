@@ -2,7 +2,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/main.dart'
+    show pruneSyriusLogDirectory, redactSensitiveLogText;
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/splash/bloc/splash_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -56,7 +59,8 @@ void main() {
     );
 
     test(
-      'configures iOS paths inside app support and excludes wallet from backup',
+      'configures iOS paths inside app support and excludes znn root from '
+      'backup',
       () async {
         final List<String> excludedPaths = <String>[];
 
@@ -73,7 +77,7 @@ void main() {
         );
 
         expect(paths.wallet.existsSync(), isTrue);
-        expect(excludedPaths, <String>[paths.wallet.path]);
+        expect(excludedPaths, <String>[paths.main.path]);
       },
     );
 
@@ -129,5 +133,130 @@ void main() {
         expect(hydratedDir.existsSync(), isTrue);
       },
     );
+
+    test(
+      'persists filename on mobile and migrates legacy iOS container UUID '
+      'paths',
+      () {
+        final Directory newContainerWalletDir = Directory(
+          path.join(tempRoot.path, 'NEW-UUID', 'znn', 'wallet'),
+        )..createSync(recursive: true);
+        final File migratedFile = File(
+          path.join(newContainerWalletDir.path, 'main_wallet'),
+        )..writeAsStringSync('{}');
+        const String legacyIosPath =
+            '/var/mobile/Containers/Data/Application/OLD-UUID/'
+            'Library/Application Support/znn/wallet/main_wallet';
+
+        expect(
+          encodePersistedWalletPath(
+            legacyIosPath,
+            capabilities: const RuntimePlatformCapabilities.ios(),
+          ),
+          'main_wallet',
+        );
+        expect(
+          encodePersistedWalletPath(
+            '/Users/alice/Library/znn/wallet/main_wallet',
+            capabilities: const RuntimePlatformCapabilities.macOS(),
+          ),
+          '/Users/alice/Library/znn/wallet/main_wallet',
+        );
+
+        // Relative filename resolves to current container wallet directory.
+        expect(
+          resolvePersistedWalletPath(
+            'main_wallet',
+            walletDirectory: newContainerWalletDir,
+            capabilities: const RuntimePlatformCapabilities.ios(),
+          ),
+          migratedFile.path,
+        );
+
+        // Legacy absolute path with stale iOS container UUID migrates to the
+        // matching filename inside the active container wallet directory.
+        expect(
+          resolvePersistedWalletPath(
+            legacyIosPath,
+            walletDirectory: newContainerWalletDir,
+            capabilities: const RuntimePlatformCapabilities.ios(),
+          ),
+          migratedFile.path,
+        );
+      },
+    );
+
+    test(
+      'SplashBloc routes to accessWallet on mobile when persisted wallet file '
+      'is missing',
+      () async {
+        final SplashBloc bloc = SplashBloc(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          getWalletPath: () => path.join(tempRoot.path, 'missing_wallet'),
+          getSelectedNode: () => 'wss://my.hc1node.com:35998',
+          walletFileExists: (_) => false,
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(SplashStarted(flow: SplashFlow.normal, initApp: () async {}));
+
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(const <SplashState>[
+            SplashInProgress(),
+            SplashNavigateTo(SplashDestination.accessWallet),
+          ]),
+        );
+      },
+    );
+
+    test(
+      'redactSensitiveLogText strips WalletConnect URIs and secret JSON fields',
+      () {
+        const String raw =
+            'INFO Main wc:abc123def@2?relay-protocol=irn&symKey=deadbeef '
+            '{"cipherData":"aabbcc","mnemonic":"abandon abandon", '
+            '"entropy":"001122","password":"secret"} '
+            'symKey=cafebabe';
+
+        final String sanitized = redactSensitiveLogText(raw);
+
+        expect(sanitized, contains('wc:[REDACTED]'));
+        expect(sanitized, isNot(contains('abc123def')));
+        expect(sanitized, isNot(contains('deadbeef')));
+        expect(sanitized, isNot(contains('aabbcc')));
+        expect(sanitized, isNot(contains('abandon abandon')));
+        expect(sanitized, isNot(contains('001122')));
+        expect(sanitized, isNot(contains('secret')));
+        expect(sanitized, isNot(contains('cafebabe')));
+      },
+    );
+
+    test('pruneSyriusLogDirectory retains only the newest maxFiles logs', () {
+      final Directory logDir = Directory(path.join(tempRoot.path, 'log'))
+        ..createSync(recursive: true);
+      for (int i = 1; i <= 7; i += 1) {
+        File(
+          path.join(logDir.path, 'syrius-100000000$i-0.log'),
+        ).writeAsStringSync('log $i');
+      }
+      File(path.join(logDir.path, 'other.txt')).writeAsStringSync('keep');
+
+      pruneSyriusLogDirectory(logDir, maxFiles: 3);
+
+      final List<String> remaining =
+          logDir
+              .listSync()
+              .whereType<File>()
+              .map((File f) => path.basename(f.path))
+              .toList()
+            ..sort();
+      expect(remaining, <String>[
+        'other.txt',
+        'syrius-1000000005-0.log',
+        'syrius-1000000006-0.log',
+        'syrius-1000000007-0.log',
+      ]);
+    });
   });
 }

@@ -6,6 +6,7 @@ import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_node_management_screen.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_wallet_connect_screen.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_wallet_tab.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -24,6 +25,8 @@ class MobileSettingsTab extends StatefulWidget {
     required this.onChangeAutoLockTime,
     this.mobileAuthService,
     this.mobilePrivacyScreenService,
+    this.onOpenNodeManagement,
+    this.onNodeChanged,
     super.key,
   });
 
@@ -39,6 +42,16 @@ class MobileSettingsTab extends StatefulWidget {
   /// Optional privacy screen service override for testing.
   final MobilePrivacyScreenService? mobilePrivacyScreenService;
 
+  /// Optional callback invoked when the user taps the Node Management row.
+  ///
+  /// When provided (for example by `MobileAppShell`), allows the shell to own
+  /// navigation and keep its active [WalletNetwork] synchronized.
+  final VoidCallback? onOpenNodeManagement;
+
+  /// Optional callback invoked when a node switch completes from standalone
+  /// navigation.
+  final void Function(String node, int chainId)? onNodeChanged;
+
   @override
   State<MobileSettingsTab> createState() => _MobileSettingsTabState();
 }
@@ -49,10 +62,14 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
   late final MobilePrivacyScreenService _privacyService =
       widget.mobilePrivacyScreenService ?? resolveMobilePrivacyScreenService();
 
+  late WalletNetwork _activeNetwork = widget.network;
   bool _biometricAvailable = false;
   bool _biometricEnabled = false;
   bool _biometricBusy = false;
   bool _privacyEnabled = kMobilePrivacyScreenDefaultValue;
+  bool _autoEraseEnabled = true;
+  bool _autoEraseBusy = false;
+  double _autoEraseLimit = kAutoEraseNumAttemptsDefault;
   bool _autoReceiveEnabled = kAutoReceiveDefaultValue;
   int _autoLockMinutes = kMobileAutoLockWalletDefaultIntervalMinutes;
 
@@ -71,7 +88,31 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
             )
             as bool? ??
         kAutoReceiveDefaultValue;
+    _loadAutoEraseState();
     unawaited(_loadBiometricState());
+  }
+
+  @override
+  void didUpdateWidget(covariant MobileSettingsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.network != widget.network) {
+      _activeNetwork = widget.network;
+    }
+  }
+
+  void _loadAutoEraseState() {
+    final dynamic storedLimit = sharedPrefsService?.get(
+      kAutoEraseNumAttemptsKey,
+    );
+    final dynamic storedEnabled = sharedPrefsService?.get(kAutoEraseEnabledKey);
+    _autoEraseLimit = storedLimit is num && storedLimit > 0
+        ? storedLimit.toDouble()
+        : ((kAutoEraseWalletLimit != null && kAutoEraseWalletLimit! > 0)
+              ? kAutoEraseWalletLimit!
+              : kAutoEraseNumAttemptsDefault);
+    _autoEraseEnabled = storedEnabled is bool
+        ? storedEnabled
+        : (kAutoEraseWalletEnabled ?? (_autoEraseLimit > 0));
   }
 
   Future<void> _loadBiometricState() async {
@@ -160,22 +201,27 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
               context.l10n.biometricUnlock,
               style: TextStyle(color: tokens.textPrimary, fontSize: 16),
             ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Text(
-                  context.l10n.enterPasswordToEnableBiometrics,
-                  style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
-                ),
-                const SizedBox(height: 12),
-                PasswordInputField(
-                  controller: controller,
-                  hintText: context.l10n.password,
-                  onSubmitted: (_) =>
-                      Navigator.of(dialogContext).pop(controller.text),
-                ),
-              ],
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    context.l10n.enterPasswordToEnableBiometrics,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  PasswordInputField(
+                    controller: controller,
+                    hintText: context.l10n.password,
+                    onSubmitted: (_) =>
+                        Navigator.of(dialogContext).pop(controller.text),
+                  ),
+                ],
+              ),
             ),
             actions: <Widget>[
               SyriusGhostButton(
@@ -202,6 +248,51 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     await _privacyService.setEnabled(enabled: enabled);
   }
 
+  Future<void> _toggleAutoErase(bool enabled) async {
+    if (_autoEraseBusy) {
+      return;
+    }
+    final bool previousEnabled = _autoEraseEnabled;
+    final double threshold = _autoEraseLimit > 0
+        ? _autoEraseLimit
+        : kAutoEraseNumAttemptsDefault;
+    setState(() {
+      _autoEraseEnabled = enabled;
+      _autoEraseBusy = true;
+    });
+    try {
+      // Match desktop SettingsSecurityBloc persistence semantics: never write 0
+      // to kAutoEraseNumAttemptsKey so older releases cannot interpret Off as
+      // an immediate-erase threshold on downgrade.
+      final dynamic storedLimit = sharedPrefsService?.get(
+        kAutoEraseNumAttemptsKey,
+      );
+      if (enabled ||
+          storedLimit is! num ||
+          storedLimit.toDouble() != threshold) {
+        await sharedPrefsService?.put(kAutoEraseNumAttemptsKey, threshold);
+      }
+      await sharedPrefsService?.put(kAutoEraseEnabledKey, enabled);
+      kAutoEraseWalletLimit = threshold;
+      kAutoEraseWalletEnabled = enabled;
+      _autoEraseLimit = threshold;
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() => _autoEraseEnabled = previousEnabled);
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            error,
+            context.l10n.errorConfirmingAutoEraseLimit,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _autoEraseBusy = false);
+      }
+    }
+  }
+
   Future<void> _updateAutoLockMinutes(int minutes) async {
     setState(() => _autoLockMinutes = minutes);
     kAutoLockWalletMinutes = minutes;
@@ -218,6 +309,61 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       } else {
         sl<AutoReceiveTxWorker>().clearPool();
       }
+    }
+  }
+
+  Future<void> _openChangePassword(BuildContext context) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => const MobileChangePasswordScreen(),
+      ),
+    );
+    if (!mounted) {
+      return;
+    }
+    await _loadBiometricState();
+  }
+
+  Future<void> _openNodeManagement(BuildContext context) async {
+    if (widget.onOpenNodeManagement != null) {
+      widget.onOpenNodeManagement!();
+      return;
+    }
+    final String? nodeBefore = kCurrentNode;
+    final int? chainIdBefore = kNodeChainId;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => MobileNodeManagementScreen(
+          onNodeChanged: (String node, int chainId) {
+            _syncLocalNetwork(node: node, chainId: chainId);
+            widget.onNodeChanged?.call(node, chainId);
+          },
+        ),
+      ),
+    );
+    if (!mounted) {
+      return;
+    }
+    if (kCurrentNode != nodeBefore || kNodeChainId != chainIdBefore) {
+      _syncLocalNetwork(node: kCurrentNode, chainId: kNodeChainId);
+    }
+  }
+
+  void _syncLocalNetwork({String? node, int? chainId}) {
+    final String resolvedNode = (node != null && node.isNotEmpty)
+        ? node
+        : _activeNetwork.rpcUrl;
+    final int resolvedChainId =
+        chainId ??
+        int.tryParse(_activeNetwork.chainId.split(':').last) ??
+        getChainIdentifier();
+    final WalletNetwork updated = WalletNetwork.zenon(
+      rpcUrl: resolvedNode,
+      chainIdentifier: resolvedChainId,
+      explorerUrl: _activeNetwork.explorerUrl,
+    );
+    if (updated != _activeNetwork && mounted) {
+      setState(() => _activeNetwork = updated);
     }
   }
 
@@ -304,13 +450,10 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
             key: const Key('mobile_settings_node_tile'),
             icon: Icons.language_rounded,
             title: context.l10n.nodeManagement,
-            subtitle: widget.network.rpcUrl.isNotEmpty
-                ? widget.network.rpcUrl
-                : widget.network.name,
-            onTap: () => NavigationUtils.push(
-              context,
-              const MobileNodeManagementScreen(),
-            ),
+            subtitle: _activeNetwork.rpcUrl.isNotEmpty
+                ? _activeNetwork.rpcUrl
+                : _activeNetwork.name,
+            onTap: () => unawaited(_openNodeManagement(context)),
           ),
         ]),
         const SizedBox(height: 16),
@@ -321,7 +464,6 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
             SwitchListTile(
               key: const Key('mobile_settings_biometric_switch'),
               value: _biometricEnabled,
-              activeThumbColor: tokens.znnGreen,
               title: Text(
                 context.l10n.biometricUnlock,
                 style: TextStyle(
@@ -343,7 +485,6 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
           SwitchListTile(
             key: const Key('mobile_settings_privacy_switch'),
             value: _privacyEnabled,
-            activeThumbColor: tokens.znnGreen,
             title: Text(
               context.l10n.privacyScreen,
               style: TextStyle(
@@ -357,6 +498,30 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
               style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
             ),
             onChanged: (bool val) => unawaited(_togglePrivacyScreen(val)),
+          ),
+          const SyriusDivider(),
+          SwitchListTile(
+            key: const Key('mobile_settings_auto_erase_switch'),
+            value: _autoEraseEnabled,
+            title: Text(
+              context.l10n.autoEraseWallet,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+                color: tokens.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              _autoEraseEnabled
+                  ? context.l10n.eraseAfterFailedPasswordAttempts(
+                      _autoEraseLimit.toInt(),
+                    )
+                  : context.l10n.off,
+              style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
+            ),
+            onChanged: _autoEraseBusy
+                ? null
+                : (bool val) => unawaited(_toggleAutoErase(val)),
           ),
           const SyriusDivider(),
           Padding(
@@ -398,14 +563,10 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
           const SyriusDivider(),
           _buildNavTile(
             tokens,
+            key: const Key('mobile_settings_change_password_tile'),
             icon: Icons.password_rounded,
             title: context.l10n.changePassword,
-            onTap: () => NavigationUtils.push(
-              context,
-              ChangeWalletPasswordScreen(
-                onStepperNotificationSeeMorePressed: () {},
-              ),
-            ),
+            onTap: () => unawaited(_openChangePassword(context)),
           ),
           const SyriusDivider(),
           _buildNavTile(
@@ -446,7 +607,6 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
           const SyriusDivider(),
           SwitchListTile(
             value: _autoReceiveEnabled,
-            activeThumbColor: tokens.znnGreen,
             title: Text(
               context.l10n.autoReceiver,
               style: TextStyle(
@@ -464,7 +624,6 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
           const SyriusDivider(),
           SwitchListTile(
             value: uiPrefs.hideBalances,
-            activeThumbColor: tokens.znnGreen,
             title: Text(
               context.l10n.hideBalances,
               style: TextStyle(
@@ -530,7 +689,9 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                widget.network.name,
+                _activeNetwork.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w600,
@@ -539,7 +700,9 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
               ),
               const SizedBox(height: 4),
               Text(
-                widget.network.chainId,
+                _activeNetwork.chainId,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
               ),
             ],
@@ -584,6 +747,8 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       ),
       title: Text(
         title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: 13.5,
           fontWeight: FontWeight.w500,
@@ -593,6 +758,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       subtitle: subtitle != null
           ? Text(
               subtitle,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: tokens.monoStyle(fontSize: 11.5, color: tokens.textMuted),
             )
@@ -615,109 +781,399 @@ class _MobileAddressesSheet extends StatelessWidget {
     final SyriusThemeTokens tokens = context.syriusTheme;
 
     return SafeArea(
-      child: BlocBuilder<SettingsAddressesBloc, SettingsAddressesState>(
-        builder: (BuildContext context, SettingsAddressesState state) {
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: tokens.borderStrong,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: <Widget>[
-                    Text(
-                      context.l10n.yourAddresses,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: tokens.textPrimary,
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+        ),
+        child: BlocBuilder<SettingsAddressesBloc, SettingsAddressesState>(
+          builder: (BuildContext context, SettingsAddressesState state) {
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                12,
+                16,
+                20 + MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: tokens.borderStrong,
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    const Spacer(),
-                    SyriusPillButton(
-                      label: context.l10n.addAddress,
-                      icon: Icons.add_rounded,
-                      compact: true,
-                      isLoading:
-                          state.status == SettingsAddressesStatus.loading,
-                      onPressed: state.status == SettingsAddressesStatus.loading
-                          ? null
-                          : () {
-                              context.read<SettingsAddressesBloc>().add(
-                                const SettingsAddressesGenerateRequested(
-                                  count: 1,
-                                ),
-                              );
-                            },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const SyriusDivider(),
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: state.addresses.length,
-                    separatorBuilder: (_, _) => const SyriusDivider(),
-                    itemBuilder: (_, int index) {
-                      final String addr = state.addresses[index];
-                      final bool selected = addr == state.selectedAddress;
-                      return ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                        ),
-                        leading: Icon(
-                          selected
-                              ? Icons.check_circle_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                          size: 18,
-                          color: selected ? tokens.znnGreen : tokens.textMuted,
-                        ),
-                        title: Text(
-                          state.addressLabels[addr] ??
-                              context.l10n.addressNumber(index + 1),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          context.l10n.yourAddresses,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
                             color: tokens.textPrimary,
                           ),
                         ),
-                        subtitle: Text(
-                          addr,
-                          overflow: TextOverflow.ellipsis,
-                          style: tokens.monoStyle(
-                            fontSize: 11.5,
-                            color: tokens.textMuted,
+                      ),
+                      const SizedBox(width: 8),
+                      SyriusPillButton(
+                        label: context.l10n.addAddress,
+                        icon: Icons.add_rounded,
+                        compact: true,
+                        isLoading:
+                            state.status == SettingsAddressesStatus.loading,
+                        onPressed:
+                            state.status == SettingsAddressesStatus.loading
+                            ? null
+                            : () {
+                                context.read<SettingsAddressesBloc>().add(
+                                  const SettingsAddressesGenerateRequested(
+                                    count: 1,
+                                  ),
+                                );
+                              },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  const SyriusDivider(),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: state.addresses.length,
+                      separatorBuilder: (_, _) => const SyriusDivider(),
+                      itemBuilder: (_, int index) {
+                        final String addr = state.addresses[index];
+                        final bool selected = addr == state.selectedAddress;
+                        return ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                          ),
+                          leading: Icon(
+                            selected
+                                ? Icons.check_circle_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            size: 18,
+                            color: selected
+                                ? tokens.znnGreen
+                                : tokens.textMuted,
+                          ),
+                          title: Text(
+                            state.addressLabels[addr] ??
+                                context.l10n.addressNumber(index + 1),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                          subtitle: Text(
+                            addr,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: tokens.monoStyle(
+                              fontSize: 11.5,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                          onTap: () {
+                            context.read<SettingsAddressesBloc>().add(
+                              SettingsAddressesDefaultChanged(address: addr),
+                            );
+                            context
+                                .read<SelectedAddressNotifier>()
+                                .changeSelectedAddress(addr);
+                            refreshMobileAddressScopedBlocs(context, addr);
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Touch-first mobile Change Wallet Password screen consuming
+/// [ChangeWalletPasswordBloc] with SafeArea and keyboard-safe scrolling.
+class MobileChangePasswordScreen extends StatelessWidget {
+  /// Creates a [MobileChangePasswordScreen].
+  const MobileChangePasswordScreen({this.bloc, super.key});
+
+  /// Optional injected BLoC for testing.
+  final ChangeWalletPasswordBloc? bloc;
+
+  @override
+  Widget build(BuildContext context) {
+    final ChangeWalletPasswordBloc? injected = bloc;
+    if (injected != null) {
+      return BlocProvider<ChangeWalletPasswordBloc>.value(
+        value: injected,
+        child: const _MobileChangePasswordView(),
+      );
+    }
+    return BlocProvider<ChangeWalletPasswordBloc>(
+      create: (_) => ChangeWalletPasswordBloc(),
+      child: const _MobileChangePasswordView(),
+    );
+  }
+}
+
+class _MobileChangePasswordView extends StatefulWidget {
+  const _MobileChangePasswordView();
+
+  @override
+  State<_MobileChangePasswordView> createState() =>
+      _MobileChangePasswordViewState();
+}
+
+class _MobileChangePasswordViewState extends State<_MobileChangePasswordView> {
+  final TextEditingController _currentController = TextEditingController();
+  final TextEditingController _newController = TextEditingController();
+  final TextEditingController _confirmController = TextEditingController();
+  bool _obscureCurrent = true;
+  bool _obscureNew = true;
+  bool _obscureConfirm = true;
+
+  @override
+  void dispose() {
+    _currentController.dispose();
+    _newController.dispose();
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  InputDecoration _decoration(
+    SyriusThemeTokens tokens, {
+    required String hintText,
+    required bool obscured,
+    required VoidCallback onToggleObscure,
+    String? errorText,
+  }) {
+    return InputDecoration(
+      filled: true,
+      fillColor: tokens.surfaceElevated,
+      hintText: hintText,
+      errorText: errorText,
+      errorMaxLines: 2,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: tokens.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: tokens.borderStrong),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: tokens.error),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: tokens.error),
+      ),
+      suffixIcon: IconButton(
+        color: tokens.textSecondary,
+        onPressed: onToggleObscure,
+        icon: Icon(
+          obscured ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+          size: 19,
+        ),
+      ),
+    );
+  }
+
+  void _submit(BuildContext context) {
+    context.read<ChangeWalletPasswordBloc>().add(
+      ChangeWalletPasswordSubmitted(
+        currentPassword: _currentController.text,
+        newPassword: _newController.text,
+        decryptErrorTitle: context.l10n.errorDecryptingWallet,
+        changePasswordErrorTitle: context.l10n.errorChangingPassword,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return BlocConsumer<ChangeWalletPasswordBloc, ChangeWalletPasswordState>(
+      listener: (BuildContext context, ChangeWalletPasswordState state) {
+        if (state is ChangeWalletPasswordSuccess &&
+            Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      },
+      builder: (BuildContext context, ChangeWalletPasswordState state) {
+        final bool isLoading = state is ChangeWalletPasswordLoading;
+        final String? currentError =
+            state is ChangeWalletPasswordIncorrectCurrentPassword
+            ? context.l10n.incorrectPassword
+            : null;
+        final String? newError = _newController.text.isNotEmpty
+            ? InputValidators.validatePassword(
+                _newController.text,
+                l10n: context.l10n,
+              )
+            : null;
+        final String? confirmError = _confirmController.text.isNotEmpty
+            ? InputValidators.checkPasswordMatch(
+                _newController.text,
+                _confirmController.text,
+                l10n: context.l10n,
+              )
+            : null;
+        final bool canSubmit =
+            !isLoading &&
+            currentError == null &&
+            _currentController.text.isNotEmpty &&
+            _newController.text.isNotEmpty &&
+            _confirmController.text.isNotEmpty &&
+            newError == null &&
+            confirmError == null;
+
+        return PopScope(
+          canPop: !isLoading,
+          child: Scaffold(
+            backgroundColor: tokens.shellBackground,
+            appBar: AppBar(
+              backgroundColor: tokens.shellBackground,
+              elevation: 0,
+              title: Text(
+                context.l10n.changeWalletPassword,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.textPrimary,
+                ),
+              ),
+            ),
+            body: SafeArea(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  14,
+                  14,
+                  14,
+                  24 + MediaQuery.viewInsetsOf(context).bottom,
+                ),
+                child: SyriusCard(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        context.l10n.currentPassword.toUpperCase(),
+                        style: tokens.microLabelStyle(),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        key: const Key('mobile_current_password_field'),
+                        controller: _currentController,
+                        obscureText: _obscureCurrent,
+                        onChanged: (_) {
+                          if (currentError != null) {
+                            context.read<ChangeWalletPasswordBloc>().add(
+                              const ChangeWalletPasswordErrorCleared(),
+                            );
+                          }
+                          setState(() {});
+                        },
+                        decoration: _decoration(
+                          tokens,
+                          hintText: context.l10n.currentPassword,
+                          errorText: currentError,
+                          obscured: _obscureCurrent,
+                          onToggleObscure: () => setState(
+                            () => _obscureCurrent = !_obscureCurrent,
                           ),
                         ),
-                        onTap: () {
-                          context.read<SettingsAddressesBloc>().add(
-                            SettingsAddressesDefaultChanged(address: addr),
-                          );
-                          context
-                              .read<SelectedAddressNotifier>()
-                              .changeSelectedAddress(addr);
-                        },
-                      );
-                    },
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        context.l10n.newPassword.toUpperCase(),
+                        style: tokens.microLabelStyle(),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        key: const Key('mobile_new_password_field'),
+                        controller: _newController,
+                        obscureText: _obscureNew,
+                        onChanged: (_) => setState(() {}),
+                        decoration: _decoration(
+                          tokens,
+                          hintText: context.l10n.newPassword,
+                          errorText: newError,
+                          obscured: _obscureNew,
+                          onToggleObscure: () =>
+                              setState(() => _obscureNew = !_obscureNew),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        context.l10n.repeatNewPassword.toUpperCase(),
+                        style: tokens.microLabelStyle(),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        key: const Key('mobile_confirm_password_field'),
+                        controller: _confirmController,
+                        obscureText: _obscureConfirm,
+                        onChanged: (_) => setState(() {}),
+                        decoration: _decoration(
+                          tokens,
+                          hintText: context.l10n.repeatNewPassword,
+                          errorText: confirmError,
+                          obscured: _obscureConfirm,
+                          onToggleObscure: () => setState(
+                            () => _obscureConfirm = !_obscureConfirm,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        context.l10n.useStrongPasswordRequirements,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      SyriusGradientButton(
+                        key: const Key('mobile_change_password_submit_button'),
+                        label: context.l10n.changePassword,
+                        height: 44,
+                        expanded: true,
+                        isLoading: isLoading,
+                        onPressed: canSubmit ? () => _submit(context) : null,
+                      ),
+                    ],
                   ),
                 ),
-              ],
+              ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }

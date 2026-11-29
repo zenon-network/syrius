@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -10,7 +11,8 @@ const MethodChannel _privacyPlatformChannel = MethodChannel(
 );
 
 /// Controls native mobile screenshot & app-switcher privacy protection
-/// (`FLAG_SECURE` on Android, blur overlay on iOS).
+/// (`FLAG_SECURE` on Android, blur overlay on iOS) and coordinates holding the
+/// Flutter privacy curtain while async resume auto-lock evaluation runs.
 class MobilePrivacyScreenService {
   /// Creates a [MobilePrivacyScreenService].
   MobilePrivacyScreenService({
@@ -22,10 +24,36 @@ class MobilePrivacyScreenService {
   final PlatformCapabilities? _capabilities;
   final SharedPrefsService? _prefsService;
   final Future<void> Function({required bool enabled})? _applyNativeFlag;
+  final ValueNotifier<bool> _resumeEvaluationPending = ValueNotifier<bool>(
+    false,
+  );
 
   PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
 
   SharedPrefsService? get _prefs => _prefsService ?? sharedPrefsService;
+
+  /// Notifies listeners (such as the root `MyApp` privacy curtain) whenever
+  /// async mobile resume auto-lock evaluation begins or completes.
+  ValueListenable<bool> get resumeEvaluationPending => _resumeEvaluationPending;
+
+  /// Whether async resume auto-lock evaluation is currently pending.
+  bool get isResumeEvaluationPending => _resumeEvaluationPending.value;
+
+  /// Holds the privacy curtain across `AppLifecycleState.resumed` until
+  /// [completeResumeEvaluation] is called.
+  void markResumeEvaluationPending() {
+    if (_caps.isMobile && !_resumeEvaluationPending.value) {
+      _resumeEvaluationPending.value = true;
+    }
+  }
+
+  /// Releases the privacy curtain hold once resume auto-lock evaluation (and
+  /// any resulting transition to the lock screen) has finished.
+  void completeResumeEvaluation() {
+    if (_resumeEvaluationPending.value) {
+      _resumeEvaluationPending.value = false;
+    }
+  }
 
   /// Whether privacy screen protection is enabled in user preferences.
   bool get isEnabled {

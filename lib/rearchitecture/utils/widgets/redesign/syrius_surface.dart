@@ -104,6 +104,8 @@ class SyriusAmbientBackdrop extends StatelessWidget {
         ? const Color(0xFF141514)
         : const Color(0xFFECEEEC);
 
+    final EdgeInsets safePadding = MediaQuery.paddingOf(context);
+
     return ColoredBox(
       color: baseBg,
       child: Stack(
@@ -150,8 +152,8 @@ class SyriusAmbientBackdrop extends StatelessWidget {
           ),
           if (showBrandHeader)
             Positioned(
-              top: 12,
-              left: 16,
+              top: safePadding.top + 12,
+              left: safePadding.left + 16,
               child: IgnorePointer(
                 child: Text(
                   'S Y R I U S',

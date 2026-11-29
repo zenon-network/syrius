@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
@@ -40,6 +41,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     void Function()? onFetchBalances,
     Future<void> Function(Object error, String title)? sendErrorNotification,
     Future<void> Function()? clearBiometricCredential,
+    this._capabilities,
+    this._getWalletDirectory,
+    this._fileExists,
   }) : _decryptWallet = decryptWallet ?? WalletUtils.decryptWalletFile,
        _initWalletAfterDecryption =
            initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
@@ -89,6 +93,38 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final Future<void> Function(Object error, String title)
   _sendErrorNotification;
   final Future<void> Function() _clearBiometricCredential;
+  final PlatformCapabilities? _capabilities;
+  final Directory Function()? _getWalletDirectory;
+  final bool Function(String candidatePath)? _fileExists;
+
+  String _resolveWalletPathForDecryption(String rawWalletPath) {
+    final PlatformCapabilities caps = _capabilities ?? platformCapabilities;
+    if (!caps.isMobile) {
+      return rawWalletPath;
+    }
+    final bool Function(String) exists =
+        _fileExists ?? (String candidate) => File(candidate).existsSync();
+    if (exists(rawWalletPath)) {
+      return rawWalletPath;
+    }
+    try {
+      final Directory walletDir =
+          (_getWalletDirectory ?? () => znnDefaultWalletDirectory)();
+      final String candidate = resolvePersistedWalletPath(
+        rawWalletPath,
+        walletDirectory: walletDir,
+        capabilities: caps,
+        fileExists: exists,
+      );
+      if (exists(candidate)) {
+        kWalletPath = candidate;
+        return candidate;
+      }
+    } on Object {
+      // Preserve raw path when SDK paths are not configured (e.g. unit tests).
+    }
+    return rawWalletPath;
+  }
 
   Future<void> _onUnlockSubmitted(
     WalletUnlockSubmitted event,
@@ -116,10 +152,11 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     );
 
     try {
-      final String? walletPath = _getWalletPath();
-      if (walletPath == null) {
+      final String? rawWalletPath = _getWalletPath();
+      if (rawWalletPath == null) {
         throw StateError('Wallet path is not initialized');
       }
+      final String walletPath = _resolveWalletPathForDecryption(rawWalletPath);
 
       final WalletFile walletFile = await _decryptWallet(
         walletPath,
@@ -158,7 +195,20 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     } on IncorrectPasswordException catch (error, stackTrace) {
       addError(error, stackTrace);
       if (event.fromBiometrics) {
+        // Stale biometric credentials (e.g. after a password change or
+        // restore) must be wiped without penalizing the manual auto-erase
+        // counter.
         await _safeClearBiometricCredential();
+        await _safeSendErrorNotification(error, event.incorrectPasswordTitle);
+        emit(
+          WalletUnlockState(
+            status: WalletUnlockStatus.failure,
+            remainingAttempts: currentRemaining,
+            autoEraseEnabled: autoEraseEnabled,
+            nonce: state.nonce + 1,
+          ),
+        );
+        return;
       }
       await _safeSendErrorNotification(error, event.incorrectPasswordTitle);
       final int updatedAttempts = currentAttempts + 1;

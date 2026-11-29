@@ -262,6 +262,7 @@
   "confirmNode": "Confirm node",
   "confirmPassword": "Confirm password",
   "confirmScale": "Confirm scale",
+  "confirmStake": "Confirm stake",
   "confirmTheme": "Confirm theme",
   "confirmYourSeed": "Confirm your seed",
   "connect": "Connect",
@@ -1007,6 +1008,7 @@
   "nodeManagement": "Node Management",
   "nodeNotSynced": "Node is not synced",
   "nodeSelection": "Node selection",
+  "nodeUrlMustUseWss": "Node URL must use wss://",
   "nodes": "Nodes",
   "nonAlphanetChainIdentifier": "Non-alphanet chain identifier",
   "noneYet": "None yet",
@@ -1353,6 +1355,24 @@
   "stake": "Stake",
   "stakeCollectDescription": "This card displays your current staking rewards that are ready to be collected. If there are any rewards available, you will be able to collect them",
   "stakeCollectTitle": "Stake Collect",
+  "stakeLockedForDurationUntil": "Stake {amount} {symbol} for {months} {months, plural, =1{month} other{months}}? Funds remain locked until {unlockDate}.",
+  "@stakeLockedForDurationUntil": {
+    "description": "Confirmation prompt shown before locking ZNN in a staking entry.",
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      },
+      "symbol": {
+        "type": "String"
+      },
+      "months": {
+        "type": "int"
+      },
+      "unlockDate": {
+        "type": "String"
+      }
+    }
+  },
   "staked": "Staked",
   "stakes": "Stakes",
   "stakesListDescription": "This card displays information about the stake entries for the selected address",
@@ -1515,6 +1535,15 @@
       "maxLength": {
         "type": "int",
         "example": "40"
+      }
+    }
+  },
+  "tokenNotAvailableInAccount": "Token {tokenStandard} is not available in this account",
+  "@tokenNotAvailableInAccount": {
+    "description": "Error shown when a payment request references a token standard that is not held or recognized by the active account.",
+    "placeholders": {
+      "tokenStandard": {
+        "type": "String"
       }
     }
   },

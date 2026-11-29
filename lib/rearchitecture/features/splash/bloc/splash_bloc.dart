@@ -37,6 +37,8 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     String? Function()? getWalletPath,
     String? Function()? getSelectedNode,
     void Function()? exitApp,
+    this._capabilities,
+    this._walletFileExists,
   }) : _setWalletInitIncomplete =
            setWalletInitIncomplete ?? _defaultSetWalletInitIncomplete,
        _clearLastNotification =
@@ -83,6 +85,22 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final String? Function() _getWalletPath;
   final String? Function() _getSelectedNode;
   final void Function() _exitApp;
+  final PlatformCapabilities? _capabilities;
+  final bool Function(String walletPath)? _walletFileExists;
+
+  bool _hasUsableWallet() {
+    final String? walletPath = _getWalletPath();
+    if (walletPath == null || walletPath.trim().isEmpty) {
+      return false;
+    }
+    final PlatformCapabilities caps = _capabilities ?? platformCapabilities;
+    if (caps.isMobile || _walletFileExists != null) {
+      final bool Function(String) exists =
+          _walletFileExists ?? (String p) => File(p).existsSync();
+      return exists(walletPath);
+    }
+    return true;
+  }
 
   Future<void> _onSplashStarted(
     SplashStarted event,
@@ -99,7 +117,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
           await event.initApp();
           emit(
             SplashNavigateTo(
-              _getWalletPath() == null
+              !_hasUsableWallet()
                   ? SplashDestination.accessWallet
                   : SplashDestination.home,
             ),
@@ -126,7 +144,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   SplashDestination _resolveDestination() {
-    if (_getWalletPath() == null) {
+    if (!_hasUsableWallet()) {
       return SplashDestination.accessWallet;
     }
     return _getSelectedNode() != null

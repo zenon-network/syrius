@@ -181,12 +181,17 @@ class _MainAppContainerState extends State<MainAppContainer>
   late final HostWindowService _hostWindowService = resolveHostWindowService(
     capabilities: _capabilities,
   );
+  late final MobilePrivacyScreenService _privacyScreenService =
+      resolveMobilePrivacyScreenService(capabilities: _capabilities);
 
   Timer? _navigateToLockTimer;
   DateTime? _backgroundedAt;
   TabController? _tabController;
   bool _initialUriIsHandled = false;
   bool _notificationsDrawerOpen = false;
+  String? _lastHandledDeepLinkUri;
+  DateTime? _lastHandledDeepLinkAt;
+  final List<BlocBase<dynamic>> _transientDeepLinkBlocs = <BlocBase<dynamic>>[];
 
   final AppLinks _appLinks = AppLinks();
   final ShellNavigationController _shellNavigation =
@@ -216,7 +221,9 @@ class _MainAppContainerState extends State<MainAppContainer>
     }
     _initLockBlock();
     _handleIncomingLinks();
-    if (kIsWeb || _capabilities.isLinux || _capabilities.isMobile) {
+    // On mobile, app_links' uriLinkStream already emits the initial cold-start
+    // link, so calling getInitialLink() as well would handle the URI twice.
+    if (kIsWeb || _capabilities.isLinux) {
       unawaited(_handleInitialUri());
     }
 
@@ -231,40 +238,58 @@ class _MainAppContainerState extends State<MainAppContainer>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _backgroundedAt ??= DateTime.now();
+      if (!_isWalletLocked()) {
+        _privacyScreenService.markResumeEvaluationPending();
+      }
     } else if (state == AppLifecycleState.resumed) {
       final DateTime? backgroundedAt = _backgroundedAt;
       _backgroundedAt = null;
+      if (backgroundedAt != null && !_isWalletLocked()) {
+        _privacyScreenService.markResumeEvaluationPending();
+      }
       unawaited(_handleMobileResume(backgroundedAt: backgroundedAt));
     }
   }
 
   Future<void> _handleMobileResume({required DateTime? backgroundedAt}) async {
-    if (!mounted) {
-      return;
-    }
-    final int autoLockMinutes =
-        kAutoLockWalletMinutes ?? kMobileAutoLockWalletDefaultIntervalMinutes;
-    final bool hasActiveIncomingSwaps =
-        sl.isRegistered<HtlcSwapSyncService>() &&
-        await sl<HtlcSwapSyncService>().hasActiveIncomingSwaps();
-    if (!mounted) {
-      return;
-    }
-    final bool shouldLock = shouldAutoLockOnAppResume(
-      backgroundedAt: backgroundedAt,
-      resumedAt: DateTime.now(),
-      autoLockMinutes: autoLockMinutes,
-      isWalletLocked: _isWalletLocked(),
-      hasActiveIncomingSwaps: hasActiveIncomingSwaps,
-    );
-    if (shouldLock) {
-      _lockBloc.add(const LockNavigateToLockRequested());
-      return;
-    }
-    if (!_isWalletLocked()) {
-      await NodeUtils.reconnectWebSocketIfNeeded();
-      if (mounted && !_isWalletLocked()) {
-        _refreshCurrentData();
+    bool deferredCurtainRelease = false;
+    try {
+      if (!mounted) {
+        return;
+      }
+      final int autoLockMinutes =
+          kAutoLockWalletMinutes ?? kMobileAutoLockWalletDefaultIntervalMinutes;
+      final bool hasActiveIncomingSwaps =
+          sl.isRegistered<HtlcSwapSyncService>() &&
+          await sl<HtlcSwapSyncService>().hasActiveIncomingSwaps();
+      if (!mounted) {
+        return;
+      }
+      final bool shouldLock = shouldAutoLockOnAppResume(
+        backgroundedAt: backgroundedAt,
+        resumedAt: DateTime.now(),
+        autoLockMinutes: autoLockMinutes,
+        isWalletLocked: _isWalletLocked(),
+        hasActiveIncomingSwaps: hasActiveIncomingSwaps,
+      );
+      if (shouldLock) {
+        _lockBloc.add(const LockNavigateToLockRequested());
+        deferredCurtainRelease = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _privacyScreenService.completeResumeEvaluation();
+        });
+        return;
+      }
+      _privacyScreenService.completeResumeEvaluation();
+      if (!_isWalletLocked()) {
+        await NodeUtils.reconnectWebSocketIfNeeded();
+        if (mounted && !_isWalletLocked()) {
+          _refreshCurrentData();
+        }
+      }
+    } finally {
+      if (!deferredCurtainRelease) {
+        _privacyScreenService.completeResumeEvaluation();
       }
     }
   }
@@ -668,6 +693,7 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   @override
   void dispose() {
+    _privacyScreenService.completeResumeEvaluation();
     WidgetsBinding.instance.removeObserver(this);
     if (_capabilities.supportsClipboardWatcher) {
       clipboardWatcher.removeListener(this);
@@ -677,6 +703,10 @@ class _MainAppContainerState extends State<MainAppContainer>
       _onTransferNavigationRequested,
     );
     unawaited(_nodeSyncStatusCubit.close());
+    for (final BlocBase<dynamic> bloc in _transientDeepLinkBlocs) {
+      unawaited(bloc.close());
+    }
+    _transientDeepLinkBlocs.clear();
     _shellNavigation.dispose();
     _navigateToLockTimer?.cancel();
     unawaited(_lockBlockStreamSubscription.cancel());
@@ -852,9 +882,17 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _handleIncomingUri(Uri uri) async {
-    await _hostWindowService.showAndFocus();
-
     final String uriRaw = uri.toString();
+    final DateTime now = DateTime.now();
+    if (_lastHandledDeepLinkUri == uriRaw &&
+        _lastHandledDeepLinkAt != null &&
+        now.difference(_lastHandledDeepLinkAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastHandledDeepLinkUri = uriRaw;
+    _lastHandledDeepLinkAt = now;
+
+    await _hostWindowService.showAndFocus();
 
     Logger('MainAppContainer').log(Level.INFO, '_handleIncomingUri $uriRaw');
 
@@ -906,17 +944,6 @@ class _MainAppContainerState extends State<MainAppContainer>
         );
       }
     }
-
-    final SendTransactionBloc sendTransactionBloc = SendTransactionBloc();
-    final DelegationBloc delegationBloc = DelegationBloc(
-      accountBlockUtils: AccountBlockUtils(),
-      zenon: zenon!,
-    );
-    final FusePlasmaBloc fusePlasmaBloc = FusePlasmaBloc(
-      accountBlockUtils: AccountBlockUtils(),
-      zenon: zenon!,
-      zenonAddressUtils: ZenonAddressUtils(),
-    );
 
     if (context.mounted) {
       switch (uri.host) {
@@ -1000,7 +1027,7 @@ class _MainAppContainerState extends State<MainAppContainer>
                 queryAmount.extractDecimals(kZnnCoin.decimals),
               );
 
-              sendTransactionBloc.add(
+              context.read<SendTransactionBloc>().add(
                 SendTransactionInitiateFromBlock(
                   block: block,
                   fromAddress: kSelectedAddress!,
@@ -1038,8 +1065,14 @@ class _MainAppContainerState extends State<MainAppContainer>
                 ],
               ),
             );
+            if (!mounted) return;
 
             if (actionAccepted ?? false) {
+              final DelegationBloc delegationBloc = DelegationBloc(
+                accountBlockUtils: AccountBlockUtils(),
+                zenon: zenon!,
+              );
+              _trackTransientDeepLinkBloc(delegationBloc);
               delegationBloc.add(
                 DelegationRequested(
                   address: Address.parse(kSelectedAddress!),
@@ -1077,8 +1110,15 @@ class _MainAppContainerState extends State<MainAppContainer>
                 ],
               ),
             );
+            if (!mounted) return;
 
             if (actionAccepted ?? false) {
+              final FusePlasmaBloc fusePlasmaBloc = FusePlasmaBloc(
+                accountBlockUtils: AccountBlockUtils(),
+                zenon: zenon!,
+                zenonAddressUtils: ZenonAddressUtils(),
+              );
+              _trackTransientDeepLinkBloc(fusePlasmaBloc);
               fusePlasmaBloc.add(
                 FusePlasmaRequested(
                   beneficiaryAddress: queryAddress,
@@ -1127,6 +1167,23 @@ class _MainAppContainerState extends State<MainAppContainer>
           );
       }
     }
+  }
+
+  void _trackTransientDeepLinkBloc(BlocBase<dynamic> bloc) {
+    _transientDeepLinkBlocs.add(bloc);
+    StreamSubscription<dynamic>? sub;
+    sub = bloc.stream.listen((dynamic state) {
+      final bool isTerminal =
+          state is DelegationDone ||
+          state is DelegationFailure ||
+          state is FusePlasmaDone ||
+          state is FusePlasmaFailure;
+      if (isTerminal) {
+        unawaited(sub?.cancel());
+        _transientDeepLinkBlocs.remove(bloc);
+        unawaited(bloc.close());
+      }
+    });
   }
 
   Future<void> _handleInitialUri() async {

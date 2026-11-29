@@ -2,9 +2,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform_capabilities.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 
 /// Result of attempting biometric wallet unlock.
 sealed class BiometricAuthResult {
@@ -89,6 +91,10 @@ final class LocalAuthBiometricAuthenticator implements BiometricAuthenticator {
 
 /// Thin abstraction over OS hardware-backed secure credential storage.
 abstract interface class SecureCredentialStore {
+  /// Returns whether a stored entry exists for [key] without decrypting it
+  /// (avoiding unnecessary OS biometric prompts when checking UI toggle state).
+  Future<bool> containsKey({required String key});
+
   /// Reads the stored value for [key], or `null` if absent.
   Future<String?> read({required String key});
 
@@ -100,19 +106,44 @@ abstract interface class SecureCredentialStore {
 }
 
 /// Default [SecureCredentialStore] backed by `flutter_secure_storage` using
-/// Android KeyStore AES-GCM / RSA-OAEP and non-synchronizable iOS Keychain.
+/// OS biometric-bound Android KeyStore AES-GCM (`enforceBiometrics: true`) and
+/// non-synchronizable iOS Keychain items bound to `biometryCurrentSet`.
 final class FlutterSecureCredentialStore implements SecureCredentialStore {
   /// Creates a [FlutterSecureCredentialStore].
   FlutterSecureCredentialStore({FlutterSecureStorage? storage})
-    : _storage =
-          storage ??
-          const FlutterSecureStorage(
-            iOptions: IOSOptions(
-              accessibility: KeychainAccessibility.unlocked_this_device,
-            ),
-          );
+    : _storage = storage ?? defaultBiometricSecureStorage;
+
+  /// Default OS biometric-bound [AndroidOptions] for wallet unlock storage.
+  static const AndroidOptions defaultAndroidOptions = AndroidOptions.biometric(
+    enforceBiometrics: true,
+    biometricType: AndroidBiometricType.strongBiometricOnly,
+    storageNamespace: 'syrius_biometric_unlock',
+    biometricPromptTitle: 'Unlock Syrius Wallet',
+    biometricPromptSubtitle: 'Authenticate with biometrics',
+    biometricPromptNegativeButton: 'Use password',
+  );
+
+  /// Default OS biometric-bound [IOSOptions] for wallet unlock storage.
+  static const IOSOptions defaultIOSOptions = IOSOptions(
+    accessibility: KeychainAccessibility.passcode,
+    accessControlFlags: <AccessControlFlag>[
+      AccessControlFlag.biometryCurrentSet,
+    ],
+  );
+
+  /// Default [FlutterSecureStorage] configured with hardware-backed,
+  /// OS biometric-bound options on both iOS and Android.
+  static const FlutterSecureStorage defaultBiometricSecureStorage =
+      FlutterSecureStorage(
+        aOptions: defaultAndroidOptions,
+        iOptions: defaultIOSOptions,
+      );
 
   final FlutterSecureStorage _storage;
+
+  @override
+  Future<bool> containsKey({required String key}) =>
+      _storage.containsKey(key: key);
 
   @override
   Future<String?> read({required String key}) => _storage.read(key: key);
@@ -164,14 +195,19 @@ final class DefaultMobileAuthService implements MobileAuthService {
     BiometricAuthenticator? authenticator,
     SecureCredentialStore? credentialStore,
     this._storageKey = kMobileBiometricCredentialStorageKey,
+    String? Function()? walletPathProvider,
   }) : _authenticator = authenticator ?? LocalAuthBiometricAuthenticator(),
-       _credentialStore = credentialStore ?? FlutterSecureCredentialStore();
+       _credentialStore = credentialStore ?? FlutterSecureCredentialStore(),
+       _walletPathProvider = walletPathProvider ?? _defaultWalletPathProvider;
 
   final PlatformCapabilities? _capabilities;
   final BiometricAuthenticator _authenticator;
   final SecureCredentialStore _credentialStore;
   final String _storageKey;
+  final String? Function() _walletPathProvider;
   final Logger _logger = Logger('MobileAuthService');
+
+  static String? _defaultWalletPathProvider() => kWalletPath;
 
   static const Set<String> _invalidationErrorCodes = <String>{
     'NotEnrolled',
@@ -180,9 +216,33 @@ final class DefaultMobileAuthService implements MobileAuthService {
     'NotAvailable',
     'KeyPermanentlyInvalidatedException',
     'InvalidKeyException',
+    'errSecItemNotFound',
+    'errSecAuthFailed',
+  };
+
+  static const Set<String> _cancellationErrorCodes = <String>{
+    'UserCanceled',
+    'AuthenticationCanceled',
+    'BiometricCanceled',
+    'errSecUserCanceled',
+    '-128',
   };
 
   PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
+
+  /// Resolves the storage key scoped to the active wallet filename (when one
+  /// is active), so biometric credentials never cross between distinct wallets.
+  String _resolvedStorageKey([String? walletPathOverride]) {
+    final String? walletPath = walletPathOverride ?? _walletPathProvider();
+    if (walletPath == null || walletPath.trim().isEmpty) {
+      return _storageKey;
+    }
+    final String fileName = path.basename(walletPath.trim());
+    if (fileName.isEmpty) {
+      return _storageKey;
+    }
+    return '${_storageKey}_$fileName';
+  }
 
   @override
   Future<bool> isBiometricAvailable() async {
@@ -218,8 +278,8 @@ final class DefaultMobileAuthService implements MobileAuthService {
       return false;
     }
     try {
-      final String? stored = await _credentialStore.read(key: _storageKey);
-      return stored != null && stored.isNotEmpty;
+      final String scopedKey = _resolvedStorageKey();
+      return await _credentialStore.containsKey(key: scopedKey);
     } on Object catch (error, stackTrace) {
       _logger.log(
         Level.WARNING,
@@ -247,7 +307,16 @@ final class DefaultMobileAuthService implements MobileAuthService {
       if (!authenticated) {
         return false;
       }
-      await _credentialStore.write(key: _storageKey, value: password);
+      final String scopedKey = _resolvedStorageKey();
+      await _credentialStore.write(key: scopedKey, value: password);
+      if (scopedKey != _storageKey) {
+        // Remove any legacy unscoped credential when migrating to wallet scope.
+        try {
+          await _credentialStore.delete(key: _storageKey);
+        } on Object {
+          // Best-effort legacy key cleanup.
+        }
+      }
       return true;
     } on Object catch (error, stackTrace) {
       _logger.log(
@@ -268,15 +337,21 @@ final class DefaultMobileAuthService implements MobileAuthService {
     if (!_caps.supportsBiometricUnlock) {
       return;
     }
-    try {
-      await _credentialStore.delete(key: _storageKey);
-    } on Object catch (error, stackTrace) {
-      _logger.log(
-        Level.WARNING,
-        'clearStoredCredential failed',
-        error,
-        stackTrace,
-      );
+    final Set<String> keysToDelete = <String>{
+      _resolvedStorageKey(),
+      _storageKey,
+    };
+    for (final String key in keysToDelete) {
+      try {
+        await _credentialStore.delete(key: key);
+      } on Object catch (error, stackTrace) {
+        _logger.log(
+          Level.WARNING,
+          'clearStoredCredential failed',
+          error,
+          stackTrace,
+        );
+      }
     }
   }
 
@@ -295,6 +370,14 @@ final class DefaultMobileAuthService implements MobileAuthService {
         return const BiometricAuthInvalidated();
       }
 
+      final String scopedKey = _resolvedStorageKey();
+      final bool hasStoredCredential = await _credentialStore.containsKey(
+        key: scopedKey,
+      );
+      if (!hasStoredCredential) {
+        return const BiometricAuthInvalidated();
+      }
+
       final bool authenticated = await _authenticator.authenticate(
         localizedReason: localizedReason,
       );
@@ -303,7 +386,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
       }
 
       final String? storedPassword = await _credentialStore.read(
-        key: _storageKey,
+        key: scopedKey,
       );
       if (storedPassword == null || storedPassword.isEmpty) {
         await clearStoredCredential();
@@ -318,6 +401,9 @@ final class DefaultMobileAuthService implements MobileAuthService {
         error,
         stackTrace,
       );
+      if (_isCancellationError(error)) {
+        return const BiometricAuthCancelled();
+      }
       if (_isInvalidationError(error)) {
         await clearStoredCredential();
         return const BiometricAuthInvalidated();
@@ -333,6 +419,14 @@ final class DefaultMobileAuthService implements MobileAuthService {
       await clearStoredCredential();
       return const BiometricAuthInvalidated();
     }
+  }
+
+  bool _isCancellationError(PlatformException error) {
+    if (_cancellationErrorCodes.contains(error.code)) {
+      return true;
+    }
+    final String lowerMessage = (error.message ?? '').toLowerCase();
+    return lowerMessage.contains('cancel');
   }
 
   bool _isInvalidationError(PlatformException error) {

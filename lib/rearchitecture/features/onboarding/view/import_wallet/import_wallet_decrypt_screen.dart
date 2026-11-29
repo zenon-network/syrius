@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -53,51 +54,134 @@ class _ViewState extends State<_View> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isCompact = isCompactOnboardingViewport(context);
+
     return Scaffold(
-      body: BlocConsumer<DecryptWalletFileBloc, DecryptWalletFileState>(
-        listener: _onDecryptStateChanged,
-        builder: (BuildContext context, DecryptWalletFileState state) {
-          return Container(
-            padding: const EdgeInsets.symmetric(vertical: 30),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                _buildHeader(context),
-                PasswordInputField(
-                  hintText: context.l10n.password,
-                  controller: _passwordController,
-                  onChanged: (_) => setState(() {}),
-                  errorText: _passwordErrorText,
-                  onSubmitted: (_) => _onSubmitPressed(context, state),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    _buildGoBackButton(context),
-                    kSpacingBetweenActionButtons,
-                    _buildContinueButton(context, state),
-                  ],
-                ),
-              ],
-            ),
-          );
-        },
+      body: SafeArea(
+        child: BlocConsumer<DecryptWalletFileBloc, DecryptWalletFileState>(
+          listener: _onDecryptStateChanged,
+          builder: (BuildContext context, DecryptWalletFileState state) {
+            return LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                if (isCompact) {
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 20,
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: 480,
+                          minHeight: (constraints.maxHeight - 40).clamp(
+                            0.0,
+                            double.infinity,
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            _buildHeader(context, isCompact: true),
+                            const SizedBox(height: 24),
+                            Center(
+                              child: PasswordInputField(
+                                hintText: context.l10n.password,
+                                controller: _passwordController,
+                                onChanged: (_) => setState(() {}),
+                                errorText: _passwordErrorText,
+                                onSubmitted: (_) =>
+                                    _onSubmitPressed(context, state),
+                              ),
+                            ),
+                            const SizedBox(height: 24),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                _buildGoBackButton(context),
+                                const SizedBox(height: 12),
+                                Center(
+                                  child: _buildContinueButton(
+                                    context,
+                                    state,
+                                    isCompact: true,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }
+
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 30,
+                    horizontal: 24,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: (constraints.maxHeight - 60).clamp(
+                        0.0,
+                        double.infinity,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        _buildHeader(context, isCompact: false),
+                        const SizedBox(height: 24),
+                        PasswordInputField(
+                          hintText: context.l10n.password,
+                          controller: _passwordController,
+                          onChanged: (_) => setState(() {}),
+                          errorText: _passwordErrorText,
+                          onSubmitted: (_) => _onSubmitPressed(context, state),
+                        ),
+                        const SizedBox(height: 24),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            _buildGoBackButton(context),
+                            kSpacingBetweenActionButtons,
+                            _buildContinueButton(
+                              context,
+                              state,
+                              isCompact: false,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }
 
-  Widget _buildHeader(BuildContext context) {
+  Widget _buildHeader(BuildContext context, {required bool isCompact}) {
     return Column(
       children: <Widget>[
-        const ProgressBar(currentLevel: 2),
-        const SizedBox(height: 30),
+        if (isCompact)
+          const CompactStepProgressBar(currentLevel: 2)
+        else
+          const ProgressBar(currentLevel: 2),
+        SizedBox(height: isCompact ? 24 : 30),
         Text(
           context.l10n.unlockYourSeedVault,
+          textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.headlineLarge,
         ),
         kVerticalSpacing,
         Text(
           context.l10n.inputSeedVaultKeyToContinue,
+          textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.headlineMedium,
         ),
       ],
@@ -113,13 +197,24 @@ class _ViewState extends State<_View> {
 
   Widget _buildContinueButton(
     BuildContext context,
-    DecryptWalletFileState state,
-  ) {
+    DecryptWalletFileState state, {
+    required bool isCompact,
+  }) {
+    final VoidCallback? onPressed = _passwordController.text.isNotEmpty
+        ? () => _onSubmitPressed(context, state)
+        : null;
+    if (isCompact) {
+      return LoadingButton(
+        key: _loadingButtonKey,
+        minimumSize: const Size(220, 44),
+        onPressed: onPressed,
+        text: context.l10n.continueText,
+      );
+    }
+
     return LoadingButton.onboarding(
       key: _loadingButtonKey,
-      onPressed: _passwordController.text.isNotEmpty
-          ? () => _onSubmitPressed(context, state)
-          : null,
+      onPressed: onPressed,
       text: context.l10n.continueText,
     );
   }

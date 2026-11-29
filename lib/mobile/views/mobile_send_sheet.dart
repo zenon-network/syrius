@@ -48,6 +48,11 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
   final TextEditingController _amountController = TextEditingController();
   late String _selectedSender;
   Token _selectedToken = kZnnCoin;
+  String? _pendingQrTokenStandard;
+  BigInt? _pendingQrAmount;
+  String? _qrTokenError;
+  bool _hasResolvedInitialQr = false;
+  bool _hasShownInitialQrSnackBar = false;
 
   @override
   void initState() {
@@ -59,13 +64,27 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     if (widget.initialRecipient != null) {
       _recipientController.text = widget.initialRecipient!;
     }
-    if (widget.initialTokenStandard == qsrTokenStandard) {
-      _selectedToken = kQsrCoin;
-    }
-    if (widget.initialAmount != null && widget.initialAmount! > BigInt.zero) {
+    final String? initialZts = widget.initialTokenStandard?.trim();
+    if (initialZts != null && initialZts.isNotEmpty) {
+      _pendingQrTokenStandard = initialZts;
+      _pendingQrAmount = widget.initialAmount;
+    } else if (widget.initialAmount != null &&
+        widget.initialAmount! > BigInt.zero) {
       _amountController.text = widget.initialAmount!.addDecimals(
         _selectedToken.decimals,
       );
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_hasResolvedInitialQr && _pendingQrTokenStandard != null) {
+      _hasResolvedInitialQr = true;
+      final MultipleBalanceState balanceState = context
+          .read<MultipleBalanceBloc>()
+          .state;
+      _resolvePendingQrToken(context, balanceState);
     }
   }
 
@@ -92,6 +111,65 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     return tokens.values.toList(growable: false);
   }
 
+  bool _isAwaitingInitialBalanceResolution(MultipleBalanceState balanceState) {
+    if (_pendingQrTokenStandard == null || _pendingQrTokenStandard!.isEmpty) {
+      return false;
+    }
+    final AccountInfo? accountInfo = balanceState.data?[_selectedSender];
+    return accountInfo == null &&
+        (balanceState.status == MultipleBalanceStatus.initial ||
+            balanceState.status == MultipleBalanceStatus.loading);
+  }
+
+  void _resolvePendingQrToken(
+    BuildContext context,
+    MultipleBalanceState balanceState, {
+    bool showSnackBar = true,
+  }) {
+    final String? requested = _pendingQrTokenStandard;
+    if (requested == null || requested.isEmpty) {
+      return;
+    }
+    final AccountInfo? accountInfo = balanceState.data?[_selectedSender];
+    final List<Token> availableTokens = _tokensForAccount(accountInfo);
+    final MobileQrTokenResolution resolution = resolveMobileQrToken(
+      requestedTokenStandard: requested,
+      availableTokens: availableTokens,
+      fallbackToken: _selectedToken,
+    );
+    switch (resolution) {
+      case MobileQrTokenMatched(:final Token token):
+        _selectedToken = token;
+        _qrTokenError = null;
+        if (_pendingQrAmount != null && _pendingQrAmount! > BigInt.zero) {
+          _amountController.text = _pendingQrAmount!.addDecimals(
+            token.decimals,
+          );
+        }
+        _pendingQrTokenStandard = null;
+        _pendingQrAmount = null;
+      case MobileQrTokenUnknown(:final String tokenStandard):
+        if (_isAwaitingInitialBalanceResolution(balanceState)) {
+          return;
+        }
+        final String message = context.l10n.tokenNotAvailableInAccount(
+          tokenStandard,
+        );
+        _qrTokenError = message;
+        if (showSnackBar && !_hasShownInitialQrSnackBar) {
+          _hasShownInitialQrSnackBar = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) {
+              return;
+            }
+            ScaffoldMessenger.maybeOf(
+              context,
+            )?.showSnackBar(SnackBar(content: Text(message)));
+          });
+        }
+    }
+  }
+
   Future<void> _pasteRecipient() async {
     final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
     final String? text = data?.text?.trim();
@@ -110,23 +188,45 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
             builder: (_) => const MobileQrScannerScreen(),
           ),
         );
-    if (!mounted || result == null) {
+    if (!context.mounted || result == null) {
       return;
     }
     if (result is MobileQrPayment) {
-      setState(() {
-        _recipientController.text = result.address;
-        if (result.tokenStandard == qsrTokenStandard) {
-          _selectedToken = kQsrCoin;
-        } else if (result.tokenStandard == znnTokenStandard) {
-          _selectedToken = kZnnCoin;
-        }
-        if (result.amount != null) {
-          _amountController.text = result.amount!.addDecimals(
-            _selectedToken.decimals,
+      final AccountInfo? accountInfo = context
+          .read<MultipleBalanceBloc>()
+          .state
+          .data?[_selectedSender];
+      final List<Token> availableTokens = _tokensForAccount(accountInfo);
+      final MobileQrTokenResolution resolution = resolveMobileQrToken(
+        requestedTokenStandard: result.tokenStandard,
+        availableTokens: availableTokens,
+        fallbackToken: _selectedToken,
+      );
+      switch (resolution) {
+        case MobileQrTokenMatched(:final Token token):
+          setState(() {
+            _qrTokenError = null;
+            _pendingQrTokenStandard = null;
+            _pendingQrAmount = null;
+            _recipientController.text = result.address;
+            _selectedToken = token;
+            if (result.amount != null && result.amount! > BigInt.zero) {
+              _amountController.text = result.amount!.addDecimals(
+                token.decimals,
+              );
+            }
+          });
+        case MobileQrTokenUnknown(:final String tokenStandard):
+          final String message = context.l10n.tokenNotAvailableInAccount(
+            tokenStandard,
           );
-        }
-      });
+          setState(() {
+            _qrTokenError = message;
+          });
+          ScaffoldMessenger.maybeOf(
+            context,
+          )?.showSnackBar(SnackBar(content: Text(message)));
+      }
     }
   }
 
@@ -148,7 +248,9 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
       BigInt.zero,
       l10n: context.l10n,
     );
-    if (recipientError != null || amountError != null) {
+    if (recipientError != null ||
+        amountError != null ||
+        _qrTokenError != null) {
       return;
     }
 
@@ -243,7 +345,15 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
           builder: (BuildContext context, SendTransactionState sendState) {
             final bool isSending =
                 sendState.status == SendTransactionStatus.loading;
-            return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
+            return BlocConsumer<MultipleBalanceBloc, MultipleBalanceState>(
+              listener:
+                  (BuildContext context, MultipleBalanceState balanceState) {
+                    if (_pendingQrTokenStandard != null) {
+                      setState(() {
+                        _resolvePendingQrToken(context, balanceState);
+                      });
+                    }
+                  },
               builder:
                   (BuildContext context, MultipleBalanceState balanceState) {
                     final Map<String, AccountInfo> balances =
@@ -285,8 +395,12 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                             l10n: context.l10n,
                           )
                         : null;
+                    final bool awaitingQrToken =
+                        _isAwaitingInitialBalanceResolution(balanceState);
                     final bool canSubmit =
                         !isSending &&
+                        !awaitingQrToken &&
+                        _qrTokenError == null &&
                         _selectedSender.isNotEmpty &&
                         _recipientController.text.trim().isNotEmpty &&
                         _amountController.text.trim().isNotEmpty &&
@@ -294,13 +408,27 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                         amountError == null;
 
                     return SingleChildScrollView(
-                      padding: const EdgeInsets.all(14),
+                      padding: EdgeInsets.fromLTRB(
+                        14,
+                        14,
+                        14,
+                        24 + MediaQuery.viewInsetsOf(context).bottom,
+                      ),
                       child: SyriusCard(
                         padding: const EdgeInsets.all(16),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
-                            _buildSenderSelector(context, tokens, addresses),
+                            if (_qrTokenError != null) ...<Widget>[
+                              _buildQrTokenErrorBanner(tokens, _qrTokenError!),
+                              const SizedBox(height: 14),
+                            ],
+                            _buildSenderSelector(
+                              context,
+                              tokens,
+                              addresses,
+                              balanceState,
+                            ),
                             const SizedBox(height: 16),
                             _buildTokenSelector(
                               context,
@@ -353,6 +481,31 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     );
   }
 
+  Widget _buildQrTokenErrorBanner(SyriusThemeTokens tokens, String message) {
+    return Container(
+      key: const Key('mobile_send_token_error_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: tokens.errorSurface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.errorBorder),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(Icons.error_outline_rounded, size: 18, color: tokens.error),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(fontSize: 12.5, color: tokens.error),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   InputDecoration _fieldDecoration(
     SyriusThemeTokens tokens, {
     String? hintText,
@@ -364,6 +517,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
       fillColor: tokens.surfaceElevated,
       hintText: hintText,
       errorText: errorText,
+      errorMaxLines: 2,
       suffixIcon: suffixIcon,
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       enabledBorder: OutlineInputBorder(
@@ -389,6 +543,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     BuildContext context,
     SyriusThemeTokens tokens,
     List<String> addresses,
+    MultipleBalanceState balanceState,
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -396,6 +551,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         Text(context.l10n.from.toUpperCase(), style: tokens.microLabelStyle()),
         const SizedBox(height: 6),
         DropdownButtonFormField<String>(
+          key: ValueKey<String>(_selectedSender),
           initialValue: addresses.contains(_selectedSender)
               ? _selectedSender
               : null,
@@ -420,6 +576,13 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
             }
             setState(() {
               _selectedSender = value;
+              if (_pendingQrTokenStandard != null) {
+                _resolvePendingQrToken(
+                  context,
+                  balanceState,
+                  showSnackBar: false,
+                );
+              }
             });
           },
         ),
@@ -444,11 +607,13 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
               context.l10n.asset.toUpperCase(),
               style: tokens.microLabelStyle(),
             ),
+            const SizedBox(width: 8),
             Flexible(
               child: Text(
                 '${context.l10n.available}: '
                 '${availableBalance.addDecimals(selectedToken.decimals)} '
                 '${selectedToken.symbol}',
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: tokens.monoStyle(
                   fontSize: 12,
@@ -460,6 +625,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         ),
         const SizedBox(height: 6),
         DropdownButtonFormField<TokenStandard>(
+          key: ValueKey<TokenStandard>(selectedToken.tokenStandard),
           initialValue: selectedToken.tokenStandard,
           isExpanded: true,
           dropdownColor: tokens.surfaceElevated,
@@ -475,6 +641,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                       Expanded(
                         child: Text(
                           '${token.symbol} (${token.name})',
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: tokens.textPrimary,
@@ -497,6 +664,9 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
             );
             setState(() {
               _selectedToken = next;
+              _qrTokenError = null;
+              _pendingQrTokenStandard = null;
+              _pendingQrAmount = null;
             });
           },
         ),

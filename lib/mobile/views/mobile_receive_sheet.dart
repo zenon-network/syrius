@@ -78,8 +78,14 @@ class MobileReceiveSheet extends StatelessWidget {
     );
 
     return SafeArea(
+      top: false,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          12,
+          20,
+          24 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -114,6 +120,8 @@ class MobileReceiveSheet extends StatelessWidget {
                       if (addressLabel != null && addressLabel!.isNotEmpty)
                         Text(
                           addressLabel!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 12,
                             color: tokens.textSecondary,
@@ -178,6 +186,7 @@ class MobileReceiveSheet extends StatelessWidget {
                     label: context.l10n.copyAddress,
                     icon: Icons.copy_rounded,
                     height: 44,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                     onPressed: () => unawaited(_copyAddress(context)),
                   ),
                 ),
@@ -188,6 +197,7 @@ class MobileReceiveSheet extends StatelessWidget {
                     label: context.l10n.share,
                     icon: Icons.share_rounded,
                     height: 44,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                     expanded: true,
                     onPressed: () => unawaited(_shareAddress()),
                   ),

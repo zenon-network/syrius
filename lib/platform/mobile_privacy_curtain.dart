@@ -19,56 +19,55 @@ class MobilePrivacyCurtain extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!visible) {
-      return child;
-    }
-
+    // Always keep [child] mounted at index 0 of the same [Stack] so toggling
+    // [visible] never unmounts/remounts the app subtree or drops state.
     return Stack(
       textDirection: TextDirection.ltr,
       children: <Widget>[
         child,
-        Positioned.fill(
-          key: const Key('mobile_privacy_curtain'),
-          child: ColoredBox(
-            color: Colors.black,
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: AppColors.znnColor.withValues(alpha: 0.75),
-                        width: 2,
+        if (visible)
+          Positioned.fill(
+            key: const Key('mobile_privacy_curtain'),
+            child: ColoredBox(
+              color: Colors.black,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: AppColors.znnColor.withValues(alpha: 0.75),
+                          width: 2,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.lock_outline_rounded,
+                        color: AppColors.znnColor,
+                        size: 28,
                       ),
                     ),
-                    alignment: Alignment.center,
-                    child: const Icon(
-                      Icons.lock_outline_rounded,
-                      color: AppColors.znnColor,
-                      size: 28,
+                    const SizedBox(height: 16),
+                    const Text(
+                      'S  Y  R  I  U  S',
+                      textDirection: TextDirection.ltr,
+                      style: TextStyle(
+                        fontSize: 16,
+                        letterSpacing: 6,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.white70,
+                        decoration: TextDecoration.none,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'S  Y  R  I  U  S',
-                    textDirection: TextDirection.ltr,
-                    style: TextStyle(
-                      fontSize: 16,
-                      letterSpacing: 6,
-                      fontWeight: FontWeight.w500,
-                      color: Colors.white70,
-                      decoration: TextDecoration.none,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
-        ),
       ],
     );
   }

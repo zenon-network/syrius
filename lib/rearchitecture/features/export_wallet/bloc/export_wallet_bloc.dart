@@ -188,6 +188,9 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
     final Directory exportDir = Directory(
       path.join(tempRoot.path, 'syrius_export'),
     );
+    // Clean up any leftover temporary backup files from prior interrupted
+    // exports (for example on Android if the app was terminated mid-share).
+    _cleanupDirectoryFiles(exportDir);
     if (!exportDir.existsSync()) {
       exportDir.createSync(recursive: true);
     }
@@ -204,9 +207,16 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
         filePath: tempPath,
         suggestedName: suggestedName,
       );
-      if (shareResult.status == ShareResultStatus.dismissed) {
-        emit(const ExportWalletInitial());
-        return;
+      switch (shareResult.status) {
+        case ShareResultStatus.dismissed:
+          emit(const ExportWalletInitial());
+          return;
+        case ShareResultStatus.unavailable:
+          throw StateError(
+            'Unable to confirm wallet export: OS share sheet is unavailable.',
+          );
+        case ShareResultStatus.success:
+          break;
       }
 
       if (event.backupWalletFlow) {
@@ -227,14 +237,32 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
         ),
       );
     } finally {
-      final File tempFile = File(tempPath);
-      if (tempFile.existsSync()) {
-        try {
-          tempFile.deleteSync();
-        } on Object {
-          // Best-effort cleanup of temporary exported keystore file.
+      _cleanupDirectoryFiles(exportDir, removeEmptyDirectory: true);
+    }
+  }
+
+  static void _cleanupDirectoryFiles(
+    Directory directory, {
+    bool removeEmptyDirectory = false,
+  }) {
+    if (!directory.existsSync()) {
+      return;
+    }
+    try {
+      for (final FileSystemEntity entity in directory.listSync()) {
+        if (entity is File) {
+          try {
+            entity.deleteSync();
+          } on Object {
+            // Best-effort cleanup of temporary exported keystore file.
+          }
         }
       }
+      if (removeEmptyDirectory && directory.listSync().isEmpty) {
+        directory.deleteSync();
+      }
+    } on Object {
+      // Best-effort cleanup of temporary export directory.
     }
   }
 

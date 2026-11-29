@@ -24,12 +24,23 @@ bool shouldAutoLockOnAppResume({
 
 /// Pure policy determining whether the Flutter-level privacy curtain should
 /// obscure wallet contents for the current [AppLifecycleState].
+///
+/// When [resumeEvaluationPending] is `true`, the curtain remains up on
+/// [AppLifecycleState.resumed] until asynchronous auto-lock evaluation finishes
+/// so unlocked balances never flash before locking.
 bool shouldShowPrivacyCurtainForLifecycle({
   required AppLifecycleState state,
   required bool isMobile,
   required bool privacyScreenEnabled,
+  bool resumeEvaluationPending = false,
 }) {
-  if (!isMobile || !privacyScreenEnabled) {
+  if (!isMobile) {
+    return false;
+  }
+  if (resumeEvaluationPending && state == AppLifecycleState.resumed) {
+    return true;
+  }
+  if (!privacyScreenEnabled) {
     return false;
   }
   return state == AppLifecycleState.inactive ||

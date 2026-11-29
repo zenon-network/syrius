@@ -11,8 +11,13 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockSharedPrefsService extends Mock implements SharedPrefsService {}
+
+class _MockZenon extends Mock implements Zenon {}
+
+class _MockWsClient extends Mock implements WsClient {}
 
 void main() {
   group('Mobile node defaults and embedded node gating', () {
@@ -159,5 +164,65 @@ void main() {
         throwsA(isA<UnsupportedError>()),
       );
     });
+
+    test(
+      'addOnWebSocketConnectedCallback is idempotent and '
+      'reconnectWebSocketIfNeeded skips when already connecting or connected',
+      () async {
+        final Zenon? previousZenon = zenon;
+        addTearDown(() {
+          zenon = previousZenon;
+          NodeUtils.resetWebSocketCallbackRegistrationForTesting();
+        });
+        NodeUtils.resetWebSocketCallbackRegistrationForTesting();
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWsClient = _MockWsClient();
+        when(() => mockZenon.wsClient).thenReturn(mockWsClient);
+        int callbackRegistrations = 0;
+        when(
+          () => mockWsClient.addOnConnectionEstablishedCallback(any()),
+        ).thenAnswer((_) {
+          callbackRegistrations += 1;
+        });
+
+        zenon = mockZenon;
+        kCurrentNode = 'wss://my.hc1node.com:35998';
+
+        // Registering repeatedly on the same WsClient only attaches once.
+        await NodeUtils.addOnWebSocketConnectedCallback();
+        await NodeUtils.addOnWebSocketConnectedCallback();
+        await NodeUtils.addOnWebSocketConnectedCallback();
+        expect(callbackRegistrations, 1);
+
+        int reconnectCalls = 0;
+        Future<void> fakeInit() async {
+          reconnectCalls += 1;
+        }
+
+        // Skip when already connecting (even if isClosed() returns true).
+        when(mockWsClient.status).thenReturn(WebsocketStatus.connecting);
+        when(mockWsClient.isClosed).thenReturn(true);
+        await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
+        expect(reconnectCalls, 0);
+
+        // Skip when running and open.
+        when(mockWsClient.status).thenReturn(WebsocketStatus.running);
+        when(mockWsClient.isClosed).thenReturn(false);
+        await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
+        expect(reconnectCalls, 0);
+
+        // Reconnect when stopped or running-but-closed.
+        when(mockWsClient.status).thenReturn(WebsocketStatus.stopped);
+        when(mockWsClient.isClosed).thenReturn(true);
+        await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
+        expect(reconnectCalls, 1);
+
+        when(mockWsClient.status).thenReturn(WebsocketStatus.running);
+        when(mockWsClient.isClosed).thenReturn(true);
+        await NodeUtils.reconnectWebSocketIfNeeded(initClient: fakeInit);
+        expect(reconnectCalls, 2);
+      },
+    );
   });
 }

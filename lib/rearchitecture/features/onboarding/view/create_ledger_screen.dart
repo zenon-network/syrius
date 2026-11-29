@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -63,27 +64,34 @@ class _View extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isCompact = isCompactOnboardingViewport(context);
+
     return Scaffold(
-      body: Container(
-        padding: const EdgeInsets.symmetric(vertical: 30),
-        child: Center(
-          child: BlocBuilder<LedgerWalletFileBloc, LedgerWalletFileState>(
-            builder: (BuildContext context, LedgerWalletFileState state) {
-              return switch (state) {
-                LedgerWalletFileSuccess() => _buildNodeManagement(context),
-                LedgerWalletFileFailure(:final Object error) =>
-                  SyriusErrorWidget(error),
-                LedgerWalletFileInitial() ||
-                LedgerWalletFileLoading() => const SyriusLoadingWidget(),
-              };
-            },
+      body: SafeArea(
+        child: Container(
+          padding: EdgeInsets.symmetric(vertical: isCompact ? 16 : 30),
+          child: Center(
+            child: BlocBuilder<LedgerWalletFileBloc, LedgerWalletFileState>(
+              builder: (BuildContext context, LedgerWalletFileState state) {
+                return switch (state) {
+                  LedgerWalletFileSuccess() => _buildNodeManagement(
+                    context,
+                    isCompact: isCompact,
+                  ),
+                  LedgerWalletFileFailure(:final Object error) =>
+                    SyriusErrorWidget(error),
+                  LedgerWalletFileInitial() ||
+                  LedgerWalletFileLoading() => const SyriusLoadingWidget(),
+                };
+              },
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildNodeManagement(BuildContext context) {
+  Widget _buildNodeManagement(BuildContext context, {required bool isCompact}) {
     void onConfirmed() {
       NavigationUtils.push(
         context,
@@ -93,10 +101,19 @@ class _View extends StatelessWidget {
 
     return Column(
       children: <Widget>[
-        ProgressBar(
-          currentLevel: _progressBarNumLevels - 1,
-          numLevels: _progressBarNumLevels,
-        ),
+        if (isCompact)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+            child: CompactStepProgressBar(
+              currentLevel: _progressBarNumLevels - 1,
+              numLevels: _progressBarNumLevels,
+            ),
+          )
+        else
+          ProgressBar(
+            currentLevel: _progressBarNumLevels - 1,
+            numLevels: _progressBarNumLevels,
+          ),
         Expanded(
           child: _nodeManagementBuilder != null
               ? _nodeManagementBuilder(onConfirmed)

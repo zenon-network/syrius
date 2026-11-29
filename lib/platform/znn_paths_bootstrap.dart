@@ -38,8 +38,8 @@ Future<ZnnPaths> configureAppZnnDataDirectories({
     configureZnnPaths(paths);
     ensureDirectoriesExist();
     if (capabilities.isIOS) {
-      await _excludeWalletDirectoryFromBackup(
-        paths.wallet.path,
+      await _excludeRootDirectoryFromBackup(
+        paths.main.path,
         excludeFromIosBackup: excludeFromIosBackup,
       );
     }
@@ -85,25 +85,85 @@ Future<Directory> resolveHydratedStorageDirectory({
   return directory;
 }
 
-Future<void> _excludeWalletDirectoryFromBackup(
-  String walletDirectoryPath, {
+/// Encodes [walletPath] for persistent storage.
+///
+/// On mobile (especially iOS, where the sandbox container UUID changes across
+/// app updates and reinstalls), only the wallet filename is persisted so
+/// startup resolves it dynamically against the active
+/// [znnDefaultWalletDirectory]. On desktop, the full path is preserved.
+String encodePersistedWalletPath(
+  String walletPath, {
+  required PlatformCapabilities capabilities,
+}) {
+  if (!capabilities.isMobile) {
+    return walletPath;
+  }
+  final String trimmed = walletPath.trim();
+  if (trimmed.isEmpty) {
+    return trimmed;
+  }
+  return path.basename(trimmed);
+}
+
+/// Resolves a previously persisted [storedPath] against the active
+/// [walletDirectory].
+///
+/// On mobile, relative filenames are joined onto [walletDirectory]. Legacy
+/// absolute paths (for example from a prior iOS container UUID) prefer the
+/// matching filename inside [walletDirectory] if it exists, falling back to
+/// [storedPath] if it still exists on disk, or otherwise returning the
+/// current container's expected path.
+String resolvePersistedWalletPath(
+  String storedPath, {
+  required Directory walletDirectory,
+  required PlatformCapabilities capabilities,
+  bool Function(String candidatePath)? fileExists,
+}) {
+  if (!capabilities.isMobile) {
+    return storedPath;
+  }
+  final String trimmed = storedPath.trim();
+  if (trimmed.isEmpty) {
+    return trimmed;
+  }
+  final String fileName = path.basename(trimmed);
+  if (fileName.isEmpty) {
+    return trimmed;
+  }
+  final String inCurrentWalletDir = path.join(walletDirectory.path, fileName);
+  if (!path.isAbsolute(trimmed)) {
+    return inCurrentWalletDir;
+  }
+  final bool Function(String) exists =
+      fileExists ?? (String candidate) => File(candidate).existsSync();
+  if (exists(inCurrentWalletDir)) {
+    return inCurrentWalletDir;
+  }
+  if (exists(trimmed)) {
+    return trimmed;
+  }
+  return inCurrentWalletDir;
+}
+
+Future<void> _excludeRootDirectoryFromBackup(
+  String rootDirectoryPath, {
   Future<void> Function(String directoryPath)? excludeFromIosBackup,
 }) async {
   try {
     if (excludeFromIosBackup != null) {
-      await excludeFromIosBackup(walletDirectoryPath);
+      await excludeFromIosBackup(rootDirectoryPath);
       return;
     }
     await _mobilePlatformChannel.invokeMethod<void>(
       'excludeFromBackup',
-      <String, Object>{'path': walletDirectoryPath},
+      <String, Object>{'path': rootDirectoryPath},
     );
   } on MissingPluginException {
     // Expected in unit/widget tests without a native iOS channel handler.
   } on Object catch (error, stackTrace) {
     Logger('MobileBootstrap').log(
       Level.WARNING,
-      'Failed to exclude wallet directory from iOS backup',
+      'Failed to exclude znn root directory from iOS backup',
       error,
       stackTrace,
     );

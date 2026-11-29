@@ -67,13 +67,21 @@ class _ViewState extends State<_View> {
     return BlocConsumer<SplashBloc, SplashState>(
       listener: _onSplashStateChanged,
       builder: (BuildContext context, SplashState state) {
-        return switch (state) {
-          SplashFailure(:final Object error) => Text(
-            context.l10n.errorWithMessage(error.toString()),
-          ),
-          SplashNavigateTo() => const SizedBox.shrink(),
-          _ => const Center(child: CircularProgressIndicator()),
-        };
+        return SafeArea(
+          child: switch (state) {
+            SplashFailure(:final Object error) => Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  context.l10n.errorWithMessage(error.toString()),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+            SplashNavigateTo() => const SizedBox.shrink(),
+            _ => const Center(child: CircularProgressIndicator()),
+          },
+        );
       },
     );
   }

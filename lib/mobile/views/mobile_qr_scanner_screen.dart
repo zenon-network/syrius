@@ -79,7 +79,7 @@ class _MobileQrScannerScreenState extends State<MobileQrScannerScreen> {
                   }
                 });
                 return Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.all(24),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -92,6 +92,7 @@ class _MobileQrScannerScreenState extends State<MobileQrScannerScreen> {
                         const SizedBox(height: 12),
                         Text(
                           context.l10n.qrCodeScanFailed,
+                          textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,

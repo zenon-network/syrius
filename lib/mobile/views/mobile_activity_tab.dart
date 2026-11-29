@@ -98,6 +98,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
 
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: tokens.surface,
       shape: RoundedRectangleBorder(
@@ -106,8 +107,14 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
       ),
       builder: (BuildContext sheetContext) {
         return SafeArea(
+          top: false,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              12,
+              20,
+              24 + MediaQuery.viewInsetsOf(sheetContext).bottom,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -125,15 +132,19 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                 const SizedBox(height: 14),
                 Row(
                   children: <Widget>[
-                    Text(
-                      context.l10n.transactionDetails,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: tokens.textPrimary,
+                    Expanded(
+                      child: Text(
+                        context.l10n.transactionDetails,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: tokens.textPrimary,
+                        ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     SyriusStatusBadge(
                       label: isPending
                           ? context.l10n.pending
@@ -178,6 +189,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                         label: context.l10n.hash,
                         icon: Icons.copy_rounded,
                         height: 42,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
                         onPressed: () {
                           unawaited(
                             Clipboard.setData(ClipboardData(text: hash)),
@@ -192,6 +204,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                         label: context.l10n.viewOnExplorer,
                         icon: Icons.open_in_new_rounded,
                         height: 42,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
                         expanded: true,
                         onPressed: () {
                           Navigator.of(sheetContext).pop();
@@ -236,6 +249,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final AppUiPreferencesNotifier uiPrefs = context
         .watch<AppUiPreferencesNotifier>();
+    context.watch<SelectedAddressNotifier>();
 
     return RefreshIndicator(
       color: tokens.znnGreen,
@@ -253,12 +267,16 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        Text(
-                          context.l10n.activity,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            color: tokens.textPrimary,
+                        Flexible(
+                          child: Text(
+                            context.l10n.activity,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textPrimary,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -333,18 +351,24 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
         final List<AccountBlock> items = state.data ?? const <AccountBlock>[];
         if (items.isEmpty) {
           return ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
             children: <Widget>[
               const SizedBox(height: 64),
               Center(
-                child: Text(
-                  context.l10n.noPendingTransactions,
-                  style: TextStyle(fontSize: 13, color: tokens.textMuted),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    context.l10n.noPendingTransactions,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: tokens.textMuted),
+                  ),
                 ),
               ),
             ],
           );
         }
         return ListView.separated(
+          physics: const AlwaysScrollableScrollPhysics(),
           itemCount: items.length,
           separatorBuilder: (_, _) => const SyriusDivider(),
           itemBuilder: (BuildContext context, int index) {
@@ -387,12 +411,17 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
         }
         if (filtered.isEmpty) {
           return ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
             children: <Widget>[
               const SizedBox(height: 64),
               Center(
-                child: Text(
-                  context.l10n.noTransactionsYet,
-                  style: TextStyle(fontSize: 13, color: tokens.textMuted),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    context.l10n.noTransactionsYet,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: tokens.textMuted),
+                  ),
                 ),
               ),
             ],
@@ -400,6 +429,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
         }
 
         return ListView.separated(
+          physics: const AlwaysScrollableScrollPhysics(),
           itemCount: filtered.length,
           separatorBuilder: (_, _) => const SyriusDivider(),
           itemBuilder: (BuildContext context, int index) {
@@ -489,6 +519,8 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                         : (isReceive
                               ? context.l10n.received
                               : context.l10n.sent),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -498,6 +530,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                   const SizedBox(height: 2),
                   Text(
                     label,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: tokens.monoStyle(
                       fontSize: 11.5,
@@ -508,11 +541,17 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
               ),
             ),
             const SizedBox(width: 8),
-            Text(
-              amountText,
-              style: tokens.monoStyle(
-                fontWeight: FontWeight.w600,
-                color: isReceive ? tokens.znnGreen : tokens.textPrimary,
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 150),
+              child: Text(
+                amountText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.right,
+                style: tokens.monoStyle(
+                  fontWeight: FontWeight.w600,
+                  color: isReceive ? tokens.znnGreen : tokens.textPrimary,
+                ),
               ),
             ),
           ],

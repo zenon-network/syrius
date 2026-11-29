@@ -12,6 +12,52 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+/// Refreshes active-address-scoped wallet BLoCs (Activity, Pillars/Delegation,
+/// and Plasma stats) consistently whenever the user switches the selected
+/// address on mobile.
+void refreshMobileAddressScopedBlocs(BuildContext context, String address) {
+  if (address.isEmpty) {
+    return;
+  }
+  final Address parsed = Address.parse(address);
+
+  _tryReadBloc<LatestTransactionsBloc>(
+    context,
+  )?.add(InfiniteListRefreshRequested(address: parsed));
+  _tryReadBloc<PendingTransactionsBloc>(
+    context,
+  )?.add(InfiniteListRefreshRequested(address: parsed));
+  _tryReadBloc<DelegationStatsBloc>(
+    context,
+  )?.add(FetchRequestData(address: parsed));
+  _tryReadBloc<PillarsByOwnerBloc>(
+    context,
+  )?.add(FetchRequestData(address: parsed));
+  _tryReadBloc<PillarRewardsHistoryBloc>(
+    context,
+  )?.add(FetchRequestData(address: parsed));
+  _tryReadBloc<StakingRewardsHistoryBloc>(
+    context,
+  )?.add(FetchRequestData(address: parsed));
+  _tryReadBloc<SentinelRewardsHistoryBloc>(
+    context,
+  )?.add(FetchRequestData(address: parsed));
+  _tryReadBloc<PlasmaStatsBloc>(
+    context,
+  )?.add(const InfiniteListRefreshRequested());
+}
+
+T? _tryReadBloc<T extends Object>(BuildContext context) {
+  try {
+    return context.read<T>();
+  } on Object {
+    if (sl.isRegistered<T>()) {
+      return sl<T>();
+    }
+    return null;
+  }
+}
+
 /// Mobile adaptation of the Syrius desktop Home screen (Screens 01–06).
 ///
 /// Preserves the signature [SyriusHeroBanner], mono ZNN/QSR balance stack,
@@ -90,6 +136,7 @@ class MobileWalletTab extends StatelessWidget {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final String? picked = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: tokens.surface,
       shape: RoundedRectangleBorder(
@@ -98,78 +145,95 @@ class MobileWalletTab extends StatelessWidget {
       ),
       builder: (BuildContext sheetContext) {
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: tokens.borderStrong,
-                      borderRadius: BorderRadius.circular(2),
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.75,
+            ),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                12,
+                16,
+                20 + MediaQuery.viewInsetsOf(sheetContext).bottom,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: tokens.borderStrong,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  context.l10n.selectAddress,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: tokens.textPrimary,
+                  const SizedBox(height: 14),
+                  Text(
+                    context.l10n.selectAddress,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.textPrimary,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                const SyriusDivider(),
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: addresses.length,
-                    separatorBuilder: (_, _) => const SyriusDivider(),
-                    itemBuilder: (_, int index) {
-                      final String addr = addresses[index];
-                      final bool isSelected = addr == kSelectedAddress;
-                      return ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 2,
-                        ),
-                        leading: Icon(
-                          isSelected
-                              ? Icons.check_circle_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                          color: isSelected
-                              ? tokens.znnGreen
-                              : tokens.textMuted,
-                          size: 20,
-                        ),
-                        title: Text(
-                          ZenonAddressUtils.getLabel(addr),
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: isSelected
-                                ? FontWeight.w600
-                                : FontWeight.w500,
-                            color: tokens.textPrimary,
+                  const SizedBox(height: 10),
+                  const SyriusDivider(),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: addresses.length,
+                      separatorBuilder: (_, _) => const SyriusDivider(),
+                      itemBuilder: (_, int index) {
+                        final String addr = addresses[index];
+                        final bool isSelected = addr == kSelectedAddress;
+                        return ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
                           ),
-                        ),
-                        subtitle: Text(
-                          _shorten(addr),
-                          style: tokens.monoStyle(
-                            fontSize: 12,
-                            color: tokens.textMuted,
+                          leading: Icon(
+                            isSelected
+                                ? Icons.check_circle_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            color: isSelected
+                                ? tokens.znnGreen
+                                : tokens.textMuted,
+                            size: 20,
                           ),
-                        ),
-                        onTap: () => Navigator.of(sheetContext).pop(addr),
-                      );
-                    },
+                          title: Text(
+                            ZenonAddressUtils.getLabel(addr),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: isSelected
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                          subtitle: Text(
+                            _shorten(addr),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: tokens.monoStyle(
+                              fontSize: 12,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                          onTap: () => Navigator.of(sheetContext).pop(addr),
+                        );
+                      },
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -180,16 +244,7 @@ class MobileWalletTab extends StatelessWidget {
       return;
     }
     context.read<SelectedAddressNotifier>().changeSelectedAddress(picked);
-    if (sl.isRegistered<LatestTransactionsBloc>()) {
-      sl<LatestTransactionsBloc>().add(
-        InfiniteListRefreshRequested(address: Address.parse(picked)),
-      );
-    }
-    if (sl.isRegistered<PendingTransactionsBloc>()) {
-      sl<PendingTransactionsBloc>().add(
-        InfiniteListRefreshRequested(address: Address.parse(picked)),
-      );
-    }
+    refreshMobileAddressScopedBlocs(context, picked);
   }
 
   @override
@@ -207,6 +262,7 @@ class MobileWalletTab extends StatelessWidget {
       color: tokens.znnGreen,
       onRefresh: onRefreshRequested,
       child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
         children: <Widget>[
           _buildHeroBanner(context, tokens, uiPrefs, selected),
@@ -348,6 +404,7 @@ class MobileWalletTab extends StatelessWidget {
                   Flexible(
                     child: Text(
                       znnFormatted,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: tokens.monoStyle(
                         fontSize: 30,
@@ -376,6 +433,7 @@ class MobileWalletTab extends StatelessWidget {
                   Flexible(
                     child: Text(
                       qsrFormatted,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: tokens.monoStyle(
                         fontSize: 15,
@@ -475,7 +533,11 @@ class MobileWalletTab extends StatelessWidget {
                 break;
               }
             }
-            match ??= entries.isNotEmpty ? entries.first : null;
+            if (match == null &&
+                selectedAddress.isEmpty &&
+                entries.isNotEmpty) {
+              match = entries.first;
+            }
             final int currentPlasma = match?.plasmaInfo.currentPlasma ?? 0;
             final int maxPlasma = math.max(
               match?.plasmaInfo.maxPlasma ?? 100000,
@@ -500,10 +562,15 @@ class MobileWalletTab extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: <Widget>[
-                      Text(
-                        context.l10n.plasma.toUpperCase(),
-                        style: tokens.microLabelStyle(),
+                      Flexible(
+                        child: Text(
+                          context.l10n.plasma.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: tokens.microLabelStyle(),
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         levelLabel,
                         style: tokens.microLabelStyle(
@@ -519,6 +586,8 @@ class MobileWalletTab extends StatelessWidget {
                   const SizedBox(height: 5),
                   Text(
                     context.l10n.enoughForAboutSends(estimatedSends),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11.5,
                       color: tokens.textSecondary,
@@ -567,15 +636,19 @@ class MobileWalletTab extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                 child: Row(
                   children: <Widget>[
-                    Text(
-                      context.l10n.tokens,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: tokens.textPrimary,
+                    Expanded(
+                      child: Text(
+                        context.l10n.tokens,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: tokens.textPrimary,
+                        ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     SyriusStatusBadge(label: '${2 + extraTokens.length}'),
                   ],
                 ),
@@ -644,6 +717,8 @@ class MobileWalletTab extends StatelessWidget {
               children: <Widget>[
                 Text(
                   symbol,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -652,18 +727,26 @@ class MobileWalletTab extends StatelessWidget {
                 ),
                 Text(
                   name,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
                 ),
               ],
             ),
           ),
-          Text(
-            amount,
-            style: tokens.monoStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600,
-              color: tokens.textPrimary,
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 145),
+            child: Text(
+              amount,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.right,
+              style: tokens.monoStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: tokens.textPrimary,
+              ),
             ),
           ),
         ],
@@ -690,15 +773,19 @@ class MobileWalletTab extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                 child: Row(
                   children: <Widget>[
-                    Text(
-                      context.l10n.toReceive,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: tokens.textPrimary,
+                    Expanded(
+                      child: Text(
+                        context.l10n.toReceive,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: tokens.textPrimary,
+                        ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     SyriusStatusBadge(
                       label: '${items.length}',
                       tone: items.isEmpty
@@ -754,6 +841,8 @@ class MobileWalletTab extends StatelessWidget {
               children: <Widget>[
                 Text(
                   amountText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: tokens.monoStyle(
                     fontWeight: FontWeight.w600,
                     color: tokens.textPrimary,
@@ -761,6 +850,8 @@ class MobileWalletTab extends StatelessWidget {
                 ),
                 Text(
                   _shorten(block.address.toString()),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: tokens.monoStyle(
                     fontSize: 11.5,
                     color: tokens.textMuted,
@@ -769,6 +860,7 @@ class MobileWalletTab extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(width: 8),
           SyriusStatusBadge(
             label: context.l10n.pending,
             tone: SyriusBadgeTone.info,

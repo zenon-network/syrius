@@ -498,6 +498,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get confirmScale => 'Confirm scale';
 
   @override
+  String get confirmStake => 'Confirm stake';
+
+  @override
   String get confirmTheme => 'Confirm theme';
 
   @override
@@ -1997,6 +2000,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get nodeSelection => 'Node selection';
 
   @override
+  String get nodeUrlMustUseWss => 'Node URL must use wss://';
+
+  @override
   String get nodes => 'Nodes';
 
   @override
@@ -2936,6 +2942,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stakeCollectTitle => 'Stake Collect';
 
   @override
+  String stakeLockedForDurationUntil(
+    String amount,
+    String symbol,
+    int months,
+    String unlockDate,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      months,
+      locale: localeName,
+      other: 'months',
+      one: 'month',
+    );
+    return 'Stake $amount $symbol for $months $_temp0? Funds remain locked until $unlockDate.';
+  }
+
+  @override
   String get staked => 'Staked';
 
   @override
@@ -3292,6 +3314,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String tokenNameMaxLength(int maxLength) {
     return 'Token name must be at most $maxLength characters';
+  }
+
+  @override
+  String tokenNotAvailableInAccount(String tokenStandard) {
+    return 'Token $tokenStandard is not available in this account';
   }
 
   @override

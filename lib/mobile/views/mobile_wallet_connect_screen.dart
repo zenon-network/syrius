@@ -47,10 +47,16 @@ class MobileWalletConnectScreen extends StatelessWidget {
           backgroundColor: context.syriusTheme.shellBackground,
           title: Text(context.l10n.walletConnect),
         ),
-        body: Center(
-          child: Text(
-            context.l10n.unavailable,
-            style: TextStyle(color: context.syriusTheme.textMuted),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                context.l10n.unavailable,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: context.syriusTheme.textMuted),
+              ),
+            ),
           ),
         ),
       );
@@ -180,7 +186,12 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
             final bool isPairing =
                 pairState.status == WalletConnectPairStatus.loading;
             return ListView(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+              padding: EdgeInsets.fromLTRB(
+                12,
+                8,
+                12,
+                24 + MediaQuery.viewInsetsOf(context).bottom,
+              ),
               children: <Widget>[
                 _buildPairCard(context, tokens, isPairing: isPairing),
                 const SizedBox(height: 12),
@@ -257,6 +268,7 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
                     label: context.l10n.scanQr,
                     icon: Icons.qr_code_scanner_rounded,
                     height: 42,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                     onPressed: isPairing
                         ? null
                         : () => unawaited(_scanQr(context)),
@@ -270,6 +282,7 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
                   label: context.l10n.pair,
                   icon: Icons.link_rounded,
                   height: 42,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   expanded: true,
                   isLoading: isPairing,
                   onPressed: _uriController.text.trim().isEmpty || isPairing

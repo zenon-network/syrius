@@ -151,58 +151,62 @@ class _ViewState extends State<_View> {
           onTap: _skipIntro,
           child: ColoredBox(
             color: Colors.black,
-            child: Stack(
-              children: <Widget>[
-                const Positioned(
-                  top: 16,
-                  left: 18,
-                  child: Text(
-                    'S Y R I U S',
-                    style: TextStyle(
-                      fontSize: 11,
-                      letterSpacing: 3.5,
-                      color: Colors.white38,
-                      fontWeight: FontWeight.w500,
-                      decoration: TextDecoration.none,
-                    ),
-                  ),
-                ),
-                Center(
-                  child: FutureBuilder<LottieComposition>(
-                    future: _composition,
-                    builder:
-                        (
-                          BuildContext context,
-                          AsyncSnapshot<LottieComposition> snapshot,
-                        ) {
-                          final LottieComposition? composition = snapshot.data;
-                          if (composition != null) {
-                            return Lottie(
-                              composition: composition,
-                              repeat: false,
-                            );
-                          }
-                          return const CircularProgressIndicator();
-                        },
-                  ),
-                ),
-                Positioned(
-                  bottom: 32,
-                  left: 0,
-                  right: 0,
-                  child: Center(
+            child: SafeArea(
+              child: Stack(
+                children: <Widget>[
+                  const Positioned(
+                    top: 16,
+                    left: 18,
                     child: Text(
-                      context.l10n.clickOrPressAKeyToSkip,
-                      style: const TextStyle(
-                        fontSize: 12,
+                      'S Y R I U S',
+                      style: TextStyle(
+                        fontSize: 11,
+                        letterSpacing: 3.5,
                         color: Colors.white38,
-                        fontWeight: FontWeight.w400,
+                        fontWeight: FontWeight.w500,
                         decoration: TextDecoration.none,
                       ),
                     ),
                   ),
-                ),
-              ],
+                  Center(
+                    child: FutureBuilder<LottieComposition>(
+                      future: _composition,
+                      builder:
+                          (
+                            BuildContext context,
+                            AsyncSnapshot<LottieComposition> snapshot,
+                          ) {
+                            final LottieComposition? composition =
+                                snapshot.data;
+                            if (composition != null) {
+                              return Lottie(
+                                composition: composition,
+                                repeat: false,
+                              );
+                            }
+                            return const CircularProgressIndicator();
+                          },
+                    ),
+                  ),
+                  Positioned(
+                    bottom: 24,
+                    left: 24,
+                    right: 24,
+                    child: Center(
+                      child: Text(
+                        context.l10n.clickOrPressAKeyToSkip,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.white38,
+                          fontWeight: FontWeight.w400,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_svg/svg.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/bloc/export_wallet_bloc.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -57,40 +58,98 @@ class _ViewState extends State<_View> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isCompact = isCompactOnboardingViewport(context);
+
     return Scaffold(
-      body: BlocConsumer<ExportWalletBloc, ExportWalletState>(
-        listener: (BuildContext context, ExportWalletState state) {
-          if (state is ExportWalletSuccess) {
-            if (!state.backupWalletFlow) {
-              _updateExportedSeedList(context);
+      body: SafeArea(
+        child: BlocConsumer<ExportWalletBloc, ExportWalletState>(
+          listener: (BuildContext context, ExportWalletState state) {
+            if (state is ExportWalletSuccess) {
+              if (!state.backupWalletFlow) {
+                _updateExportedSeedList(context);
+              }
+              NavigationUtils.popRepeated(context, 2);
             }
-            NavigationUtils.popRepeated(context, 2);
-          }
-        },
-        builder: (BuildContext context, ExportWalletState state) {
-          final bool isLoading = state is ExportWalletLoading;
-          return Container(
-            padding: const EdgeInsets.symmetric(vertical: 30),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                _buildHeaderAndForm(context),
-                DottedBorderInfoWidget(
-                  text: context.l10n.storeSeedVaultOfflineLocations,
-                ),
-                _buildActionButtons(context, isLoading: isLoading),
-              ],
-            ),
-          );
-        },
+          },
+          builder: (BuildContext context, ExportWalletState state) {
+            final bool isLoading = state is ExportWalletLoading;
+            return LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                if (isCompact) {
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 20,
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 480),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            _buildHeaderAndForm(context, isCompact: true),
+                            const SizedBox(height: 20),
+                            DottedBorderInfoWidget(
+                              text: context.l10n.storeSeedVaultOfflineLocations,
+                            ),
+                            const SizedBox(height: 24),
+                            _buildActionButtons(
+                              context,
+                              isLoading: isLoading,
+                              isCompact: true,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }
+
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 30,
+                    horizontal: 24,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: (constraints.maxHeight - 60).clamp(
+                        0.0,
+                        double.infinity,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        _buildHeaderAndForm(context, isCompact: false),
+                        const SizedBox(height: 20),
+                        DottedBorderInfoWidget(
+                          text: context.l10n.storeSeedVaultOfflineLocations,
+                        ),
+                        const SizedBox(height: 20),
+                        _buildActionButtons(
+                          context,
+                          isLoading: isLoading,
+                          isCompact: false,
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }
 
-  Widget _buildHeaderAndForm(BuildContext context) {
+  Widget _buildHeaderAndForm(BuildContext context, {required bool isCompact}) {
     return Column(
       children: <Widget>[
-        const ProgressBar(currentLevel: 2, numLevels: 2),
+        if (isCompact)
+          const CompactStepProgressBar(currentLevel: 2, numLevels: 2)
+        else
+          const ProgressBar(currentLevel: 2, numLevels: 2),
         kVerticalSpacing,
         SvgPicture.asset(
           'assets/svg/ic_export_seed.svg',
@@ -98,19 +157,21 @@ class _ViewState extends State<_View> {
             AppColors.znnColor,
             BlendMode.srcIn,
           ),
-          height: 55,
+          height: isCompact ? 44 : 55,
         ),
         kVerticalSpacing,
         Text(
           context.l10n.exportSeedVault,
+          textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.headlineLarge,
         ),
         kVerticalSpacing,
         Text(
           context.l10n.enterStrongSeedVaultKey,
+          textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.headlineMedium,
         ),
-        const SizedBox(height: 50),
+        SizedBox(height: isCompact ? 24 : 50),
         Column(
           children: <Widget>[
             Form(
@@ -155,37 +216,54 @@ class _ViewState extends State<_View> {
     );
   }
 
-  Widget _buildActionButtons(BuildContext context, {required bool isLoading}) {
+  Widget _buildActionButtons(
+    BuildContext context, {
+    required bool isLoading,
+    required bool isCompact,
+  }) {
+    final Widget goBackButton = OnboardingButton(
+      onPressed: isLoading
+          ? null
+          : () {
+              Navigator.of(context).pop();
+            },
+      text: context.l10n.goBack,
+    );
+    final Widget exportButton = OnboardingButton(
+      onPressed: !isLoading && _arePasswordsValid()
+          ? () {
+              context.read<ExportWalletBloc>().add(
+                ExportWalletRequested(
+                  seed: widget._seed,
+                  password: _passwordController.text,
+                  backupWalletFlow: widget._backupWalletFlow,
+                  successTitle: context.l10n.seedVaultExported,
+                  successDetailsBuilder: context.l10n.seedVaultExportedToPath,
+                  errorTitle: context.l10n.errorExportingSeedVault,
+                ),
+              );
+            }
+          : null,
+      text: context.l10n.export,
+    );
+
+    if (isCompact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          goBackButton,
+          const SizedBox(height: 12),
+          exportButton,
+        ],
+      );
+    }
+
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
-        OnboardingButton(
-          onPressed: isLoading
-              ? null
-              : () {
-                  Navigator.of(context).pop();
-                },
-          text: context.l10n.goBack,
-        ),
+        goBackButton,
         kSpacingBetweenActionButtons,
-        OnboardingButton(
-          onPressed: !isLoading && _arePasswordsValid()
-              ? () {
-                  context.read<ExportWalletBloc>().add(
-                    ExportWalletRequested(
-                      seed: widget._seed,
-                      password: _passwordController.text,
-                      backupWalletFlow: widget._backupWalletFlow,
-                      successTitle: context.l10n.seedVaultExported,
-                      successDetailsBuilder:
-                          context.l10n.seedVaultExportedToPath,
-                      errorTitle: context.l10n.errorExportingSeedVault,
-                    ),
-                  );
-                }
-              : null,
-          text: context.l10n.export,
-        ),
+        exportButton,
       ],
     );
   }

@@ -946,6 +946,12 @@ abstract class AppLocalizations {
   /// **'Confirm scale'**
   String get confirmScale;
 
+  /// No description provided for @confirmStake.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm stake'**
+  String get confirmStake;
+
   /// No description provided for @confirmTheme.
   ///
   /// In en, this message translates to:
@@ -3506,6 +3512,12 @@ abstract class AppLocalizations {
   /// **'Node selection'**
   String get nodeSelection;
 
+  /// No description provided for @nodeUrlMustUseWss.
+  ///
+  /// In en, this message translates to:
+  /// **'Node URL must use wss://'**
+  String get nodeUrlMustUseWss;
+
   /// No description provided for @nodes.
   ///
   /// In en, this message translates to:
@@ -5190,6 +5202,17 @@ abstract class AppLocalizations {
   /// **'Stake Collect'**
   String get stakeCollectTitle;
 
+  /// Confirmation prompt shown before locking ZNN in a staking entry.
+  ///
+  /// In en, this message translates to:
+  /// **'Stake {amount} {symbol} for {months} {months, plural, =1{month} other{months}}? Funds remain locked until {unlockDate}.'**
+  String stakeLockedForDurationUntil(
+    String amount,
+    String symbol,
+    int months,
+    String unlockDate,
+  );
+
   /// No description provided for @staked.
   ///
   /// In en, this message translates to:
@@ -5803,6 +5826,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Token name must be at most {maxLength} characters'**
   String tokenNameMaxLength(int maxLength);
+
+  /// Error shown when a payment request references a token standard that is not held or recognized by the active account.
+  ///
+  /// In en, this message translates to:
+  /// **'Token {tokenStandard} is not available in this account'**
+  String tokenNotAvailableInAccount(String tokenStandard);
 
   /// No description provided for @tokenNotInFavorites.
   ///

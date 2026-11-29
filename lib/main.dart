@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:isolate';
 
@@ -58,6 +59,80 @@ final FlutterLocalNotificationsPlugin localNotificationsPlugin =
 /// Backwards-compatible alias for [localNotificationsPlugin].
 FlutterLocalNotificationsPlugin get desktopNotificationsPlugin =>
     localNotificationsPlugin;
+
+/// Maximum number of rotated Syrius log files retained on disk.
+const int kMaxLogFiles = 5;
+
+/// Maximum size (in bytes) of a single Syrius log file before rotation.
+const int kMaxLogFileBytes = 512 * 1024;
+
+final RegExp _wcUriLogPattern = RegExp(
+  r'''wc:[^\s"'}\],]+''',
+  caseSensitive: false,
+);
+final RegExp _sensitiveJsonLogPattern = RegExp(
+  r'''("(?:cipherData|ciphertext|mnemonic|entropy|password|passphrase|privateKey|secretKey|seed|symKey|nonce|salt)"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|\[[^\]]*\]|\{[^}]*\}|[^\s,}]+)''',
+  caseSensitive: false,
+);
+final RegExp _sensitiveQueryLogPattern = RegExp(
+  r'''(\b(?:symKey|password|passphrase|mnemonic|entropy|seed|privateKey|secretKey)=)[^\s&"'}\],]+''',
+  caseSensitive: false,
+);
+
+/// Redacts sensitive wallet secrets, encrypted keystore JSON fields, and
+/// WalletConnect URIs before log entries are emitted to console or disk.
+@visibleForTesting
+String redactSensitiveLogText(String input) {
+  return input
+      .replaceAll(_wcUriLogPattern, 'wc:[REDACTED]')
+      .replaceAllMapped(
+        _sensitiveJsonLogPattern,
+        (Match match) => '${match.group(1)}"[REDACTED]"',
+      )
+      .replaceAllMapped(
+        _sensitiveQueryLogPattern,
+        (Match match) => '${match.group(1)}[REDACTED]',
+      );
+}
+
+/// Removes older `syrius-*.log` files in [logDirectory] so at most [maxFiles]
+/// remain on disk.
+@visibleForTesting
+void pruneSyriusLogDirectory(
+  Directory logDirectory, {
+  int maxFiles = kMaxLogFiles,
+}) {
+  if (!logDirectory.existsSync() || maxFiles < 0) {
+    return;
+  }
+  try {
+    final List<File> logFiles =
+        logDirectory
+            .listSync()
+            .whereType<File>()
+            .where((File file) {
+              final String name = path.basename(file.path);
+              return name.startsWith('syrius-') && name.endsWith('.log');
+            })
+            .toList()
+          ..sort(
+            (File a, File b) =>
+                path.basename(b.path).compareTo(path.basename(a.path)),
+          );
+    if (logFiles.length <= maxFiles) {
+      return;
+    }
+    for (final File stale in logFiles.skip(maxFiles)) {
+      try {
+        stale.deleteSync();
+      } on Object {
+        // Best-effort log rotation cleanup.
+      }
+    }
+  } on Object {
+    // Best-effort log rotation cleanup.
+  }
+}
 
 /// Root navigator key used for global navigation outside build contexts.
 final GlobalKey<NavigatorState> globalNavigatorKey =
@@ -141,33 +216,54 @@ Future<void> main() async {
 
   Hive.init(znnPaths.cache.path);
 
-  // Setup logger
+  // Setup logger with redaction and bounded file rotation
   final Directory syriusLogDir = Directory(
     path.join(znnPaths.cache.path, 'log'),
   );
   if (!syriusLogDir.existsSync()) {
     syriusLogDir.createSync(recursive: true);
   }
-  final File logFile = File(
+  pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
+  int logRotationSequence = 0;
+  File currentLogFile = File(
     '${syriusLogDir.path}${path.separator}'
-    'syrius-${DateTime.now().millisecondsSinceEpoch}.log',
+    'syrius-${DateTime.now().millisecondsSinceEpoch}-$logRotationSequence.log',
   );
-  Logger.root.level = Level.ALL;
+  int currentLogBytes = 0;
+  Future<void> logWriteChain = Future<void>.value();
+
+  Logger.root.level = kDebugMode ? Level.ALL : Level.WARNING;
   Logger.root.onRecord.listen((LogRecord record) {
+    final String rawLine =
+        '${record.level.name} ${record.loggerName} ${record.message} '
+        '${record.time}: ${record.error} ${record.stackTrace}\n';
+    final String sanitizedLine = redactSensitiveLogText(rawLine);
     if (kDebugMode) {
-      print(
-        '${record.level.name} ${record.loggerName} ${record.message} '
-        '${record.time}: ${record.error} ${record.stackTrace}\n',
-      );
+      print(sanitizedLine);
     }
-    unawaited(
-      logFile.writeAsString(
-        '${record.level.name} ${record.loggerName} ${record.message} '
-        '${record.time}: ${record.error} ${record.stackTrace}\n',
-        mode: FileMode.append,
-        flush: true,
-      ),
-    );
+    final int lineBytes = utf8.encode(sanitizedLine).length;
+    logWriteChain = logWriteChain.then((_) async {
+      try {
+        if (currentLogBytes + lineBytes > kMaxLogFileBytes) {
+          logRotationSequence += 1;
+          currentLogFile = File(
+            '${syriusLogDir.path}${path.separator}'
+            'syrius-${DateTime.now().millisecondsSinceEpoch}-'
+            '$logRotationSequence.log',
+          );
+          currentLogBytes = 0;
+          pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
+        }
+        await currentLogFile.writeAsString(
+          sanitizedLine,
+          mode: FileMode.append,
+          flush: true,
+        );
+        currentLogBytes += lineBytes;
+      } on Object {
+        // Avoid crashing the app if log storage is full or temporarily locked.
+      }
+    });
   });
 
   await hostWindowService.initialize();
@@ -403,22 +499,32 @@ class _MyAppState extends State<MyApp>
   );
   late final MobilePrivacyScreenService _privacyScreenService =
       resolveMobilePrivacyScreenService(capabilities: _capabilities);
+  AppLifecycleState _lastLifecycleState = AppLifecycleState.resumed;
   bool _privacyCurtainVisible = false;
 
   @override
   void initState() {
     WidgetsBinding.instance.addObserver(this);
     _hostWindowService.addWindowListener(this);
+    _privacyScreenService.resumeEvaluationPending.addListener(
+      _syncPrivacyCurtain,
+    );
     unawaited(initPlatformState());
     super.initState();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lastLifecycleState = state;
+    _syncPrivacyCurtain();
+  }
+
+  void _syncPrivacyCurtain() {
     final bool shouldObscure = shouldShowPrivacyCurtainForLifecycle(
-      state: state,
+      state: _lastLifecycleState,
       isMobile: _capabilities.isMobile,
       privacyScreenEnabled: _privacyScreenService.isEnabled,
+      resumeEvaluationPending: _privacyScreenService.isResumeEvaluationPending,
     );
     if (shouldObscure != _privacyCurtainVisible && mounted) {
       setState(() {
@@ -568,6 +674,9 @@ class _MyAppState extends State<MyApp>
 
   @override
   void dispose() {
+    _privacyScreenService.resumeEvaluationPending.removeListener(
+      _syncPrivacyCurtain,
+    );
     WidgetsBinding.instance.removeObserver(this);
     _hostWindowService
       ..removeWindowListener(this)

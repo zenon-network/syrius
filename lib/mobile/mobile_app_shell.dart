@@ -35,6 +35,7 @@ class MobileAppShell extends StatefulWidget {
     this.mobileAuthService,
     this.mobilePrivacyScreenService,
     this.onShareText,
+    this.onNodeChanged,
     super.key,
   });
 
@@ -62,6 +63,10 @@ class MobileAppShell extends StatefulWidget {
   /// Optional share text override for widget testing.
   final Future<void> Function(String text)? onShareText;
 
+  /// Optional callback invoked when the active node changes from Node
+  /// Management.
+  final VoidCallback? onNodeChanged;
+
   @override
   State<MobileAppShell> createState() => _MobileAppShellState();
 }
@@ -69,6 +74,7 @@ class MobileAppShell extends StatefulWidget {
 class _MobileAppShellState extends State<MobileAppShell> {
   static final NumberFormat _intFormat = NumberFormat.decimalPattern();
   late int _currentIndex = widget.initialTabIndex.clamp(0, 3);
+  late WalletNetwork _activeNetwork = widget.network;
   MobileEarnSection _earnSection = MobileEarnSection.staking;
 
   @override
@@ -78,6 +84,14 @@ class _MobileAppShellState extends State<MobileAppShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _onIncomingWalletConnectUri();
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant MobileAppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.network != widget.network) {
+      _activeNetwork = widget.network;
+    }
   }
 
   @override
@@ -95,6 +109,51 @@ class _MobileAppShellState extends State<MobileAppShell> {
     NavigationUtils.push(context, MobileWalletConnectScreen(initialUri: uri));
   }
 
+  void _syncActiveNetwork({String? node, int? chainId}) {
+    final String resolvedNode = (node != null && node.isNotEmpty)
+        ? node
+        : _activeNetwork.rpcUrl;
+    final int resolvedChainId =
+        chainId ??
+        int.tryParse(_activeNetwork.chainId.split(':').last) ??
+        getChainIdentifier();
+    final WalletNetwork updated = WalletNetwork.zenon(
+      rpcUrl: resolvedNode,
+      chainIdentifier: resolvedChainId,
+      explorerUrl: _activeNetwork.explorerUrl,
+    );
+    if (updated != _activeNetwork && mounted) {
+      setState(() => _activeNetwork = updated);
+    }
+  }
+
+  Future<void> _openNodeManagement() async {
+    final String? nodeBefore = kCurrentNode;
+    final int? chainIdBefore = kNodeChainId;
+    bool switched = false;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => MobileNodeManagementScreen(
+          onNodeChanged: (String node, int chainId) {
+            switched = true;
+            _syncActiveNetwork(node: node, chainId: chainId);
+            widget.onNodeChanged?.call();
+          },
+        ),
+      ),
+    );
+    if (!mounted) {
+      return;
+    }
+    if (kCurrentNode != nodeBefore || kNodeChainId != chainIdBefore) {
+      switched = true;
+      _syncActiveNetwork(node: kCurrentNode, chainId: kNodeChainId);
+    }
+    if (switched) {
+      unawaited(widget.onRefreshRequested());
+    }
+  }
+
   void _openSend({
     String? initialRecipient,
     String? initialTokenStandard,
@@ -103,7 +162,7 @@ class _MobileAppShellState extends State<MobileAppShell> {
     NavigationUtils.push(
       context,
       MobileSendScreen(
-        network: widget.network,
+        network: _activeNetwork,
         initialRecipient: initialRecipient,
         initialTokenStandard: initialTokenStandard,
         initialAmount: initialAmount,
@@ -181,7 +240,7 @@ class _MobileAppShellState extends State<MobileAppShell> {
             Expanded(
               child: switch (_currentIndex) {
                 0 => MobileWalletTab(
-                  network: widget.network,
+                  network: _activeNetwork,
                   onSendPressed: _openSend,
                   onReceivePressed: _openReceive,
                   onScanQrPressed: () => unawaited(_openQrScanner()),
@@ -189,18 +248,19 @@ class _MobileAppShellState extends State<MobileAppShell> {
                   onRefreshRequested: widget.onRefreshRequested,
                 ),
                 1 => MobileActivityTab(
-                  network: widget.network,
+                  network: _activeNetwork,
                   onRefreshRequested: widget.onRefreshRequested,
                 ),
                 2 => MobileEarnTab(
-                  network: widget.network,
+                  network: _activeNetwork,
                   initialSection: _earnSection,
                 ),
                 _ => MobileSettingsTab(
-                  network: widget.network,
+                  network: _activeNetwork,
                   onChangeAutoLockTime: widget.onChangeAutoLockTime,
                   mobileAuthService: widget.mobileAuthService,
                   mobilePrivacyScreenService: widget.mobilePrivacyScreenService,
+                  onOpenNodeManagement: () => unawaited(_openNodeManagement()),
                 ),
               },
             ),
@@ -259,7 +319,7 @@ class _MobileAppShellState extends State<MobileAppShell> {
       return _nodeChip(
         context,
         tokens,
-        label: widget.network.chainKind.displayName,
+        label: _activeNetwork.name,
         tone: SyriusBadgeTone.neutral,
       );
     }
@@ -281,7 +341,7 @@ class _MobileAppShellState extends State<MobileAppShell> {
         };
         final String label = height > 0
             ? '#${_intFormat.format(height)}'
-            : widget.network.chainKind.displayName;
+            : _activeNetwork.name;
         return _nodeChip(context, tokens, label: label, tone: tone);
       },
     );
@@ -296,8 +356,7 @@ class _MobileAppShellState extends State<MobileAppShell> {
     return InkWell(
       key: const Key('mobile_node_telemetry_pill'),
       borderRadius: BorderRadius.circular(999),
-      onTap: () =>
-          NavigationUtils.push(context, const MobileNodeManagementScreen()),
+      onTap: () => unawaited(_openNodeManagement()),
       child: SyriusStatusBadge(label: label, tone: tone, leadingDot: true),
     );
   }

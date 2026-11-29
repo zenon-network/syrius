@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -38,43 +39,106 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isCompact = isCompactOnboardingViewport(context);
+
     return Scaffold(
-      body: Container(
-        padding: const EdgeInsets.symmetric(vertical: 30),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: <Widget>[
-            Column(
-              children: <Widget>[
-                ProgressBar(
-                  currentLevel: widget._currentLevel,
-                  numLevels: widget._numLevels,
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            if (isCompact) {
+              return SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 20,
                 ),
-                const SizedBox(height: 30),
-                Text(
-                  context.l10n.createWalletPassword,
-                  style: Theme.of(context).textTheme.headlineLarge,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 480),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        CompactStepProgressBar(
+                          currentLevel: widget._currentLevel,
+                          numLevels: widget._numLevels,
+                        ),
+                        const SizedBox(height: 24),
+                        Text(
+                          context.l10n.createWalletPassword,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.headlineLarge,
+                        ),
+                        kVerticalSpacing,
+                        Text(
+                          context.l10n.passwordRequiredToUnlockWallet,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                        const SizedBox(height: 24),
+                        _buildPasswordFields(context, isCompact: true),
+                        const SizedBox(height: 20),
+                        DottedBorderInfoWidget(
+                          text: context.l10n.useStrongPasswordRequirements,
+                        ),
+                        const SizedBox(height: 24),
+                        _buildActionRow(context, isCompact: true),
+                      ],
+                    ),
+                  ),
                 ),
-                kVerticalSpacing,
-                Text(
-                  context.l10n.passwordRequiredToUnlockWallet,
-                  style: Theme.of(context).textTheme.headlineMedium,
+              );
+            }
+
+            return SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: (constraints.maxHeight - 60).clamp(
+                    0.0,
+                    double.infinity,
+                  ),
                 ),
-                SizedBox(height: widget._headerSpacing),
-                _buildPasswordFields(context),
-              ],
-            ),
-            DottedBorderInfoWidget(
-              text: context.l10n.useStrongPasswordRequirements,
-            ),
-            _buildActionRow(context),
-          ],
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Column(
+                      children: <Widget>[
+                        ProgressBar(
+                          currentLevel: widget._currentLevel,
+                          numLevels: widget._numLevels,
+                        ),
+                        const SizedBox(height: 30),
+                        Text(
+                          context.l10n.createWalletPassword,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.headlineLarge,
+                        ),
+                        kVerticalSpacing,
+                        Text(
+                          context.l10n.passwordRequiredToUnlockWallet,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                        SizedBox(height: widget._headerSpacing),
+                        _buildPasswordFields(context, isCompact: false),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                    DottedBorderInfoWidget(
+                      text: context.l10n.useStrongPasswordRequirements,
+                    ),
+                    const SizedBox(height: 20),
+                    _buildActionRow(context, isCompact: false),
+                  ],
+                ),
+              ),
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _buildPasswordFields(BuildContext context) {
+  Widget _buildPasswordFields(BuildContext context, {required bool isCompact}) {
     return Column(
       children: <Widget>[
         Form(
@@ -105,7 +169,7 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
             onSubmitted: (_) => _submitIfValid(),
           ),
         ),
-        SizedBox(height: widget._progressBarSpacing),
+        SizedBox(height: isCompact ? 16 : widget._progressBarSpacing),
         PasswordProgressBar(
           password: _passwordController.text,
           passwordKey: _passwordKey,
@@ -114,7 +178,18 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
     );
   }
 
-  Widget _buildActionRow(BuildContext context) {
+  Widget _buildActionRow(BuildContext context, {required bool isCompact}) {
+    if (isCompact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _buildGoBackButton(context),
+          const SizedBox(height: 12),
+          _buildConfirmButton(context),
+        ],
+      );
+    }
+
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[

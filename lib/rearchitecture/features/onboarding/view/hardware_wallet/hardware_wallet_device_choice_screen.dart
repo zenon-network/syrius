@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -46,45 +47,92 @@ class _View extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isCompact = isCompactOnboardingViewport(context);
+
     return Scaffold(
-      body: BlocBuilder<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(
-        builder: (BuildContext context, HardwareWalletDeviceState state) {
-          return Container(
-            padding: const EdgeInsets.symmetric(vertical: 30),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                Column(
-                  children: <Widget>[
-                    const ProgressBar(currentLevel: 1, numLevels: 4),
-                    const SizedBox(height: 30),
-                    if (_showNotificationBanner) const NotificationWidget(),
-                    Text(
-                      context.l10n.chooseYourDevice,
-                      style: Theme.of(context).textTheme.headlineLarge,
+      body: SafeArea(
+        child: BlocBuilder<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(
+          builder: (BuildContext context, HardwareWalletDeviceState state) {
+            return LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                return SingleChildScrollView(
+                  padding: EdgeInsets.symmetric(
+                    vertical: isCompact ? 20 : 30,
+                    horizontal: isCompact ? 20 : 24,
+                  ),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: isCompact ? 480 : double.infinity,
+                        minHeight:
+                            (constraints.maxHeight - (isCompact ? 40 : 60))
+                                .clamp(0.0, double.infinity),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: isCompact
+                            ? CrossAxisAlignment.stretch
+                            : CrossAxisAlignment.center,
+                        children: <Widget>[
+                          Column(
+                            children: <Widget>[
+                              if (isCompact)
+                                const CompactStepProgressBar(
+                                  currentLevel: 1,
+                                  numLevels: 4,
+                                )
+                              else
+                                const ProgressBar(
+                                  currentLevel: 1,
+                                  numLevels: 4,
+                                ),
+                              SizedBox(height: isCompact ? 20 : 30),
+                              if (_showNotificationBanner)
+                                const NotificationWidget(),
+                              Text(
+                                context.l10n.chooseYourDevice,
+                                textAlign: TextAlign.center,
+                                style: Theme.of(
+                                  context,
+                                ).textTheme.headlineLarge,
+                              ),
+                              kVerticalSpacing,
+                              Text(
+                                context.l10n.connectAndUnlockYourDevice,
+                                textAlign: TextAlign.center,
+                                style: Theme.of(
+                                  context,
+                                ).textTheme.headlineMedium,
+                              ),
+                              kVerticalSpacing,
+                              SizedBox(
+                                height: 40,
+                                child: _buildScanDevicesButton(context, state),
+                              ),
+                              kVerticalSpacing,
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 420,
+                                ),
+                                child: _buildDevicesList(context, state),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 20),
+                          _buildActionButtons(
+                            context,
+                            state,
+                            isCompact: isCompact,
+                          ),
+                        ],
+                      ),
                     ),
-                    kVerticalSpacing,
-                    Text(
-                      context.l10n.connectAndUnlockYourDevice,
-                      style: Theme.of(context).textTheme.headlineMedium,
-                    ),
-                    kVerticalSpacing,
-                    SizedBox(
-                      height: 40,
-                      child: _buildScanDevicesButton(context, state),
-                    ),
-                    kVerticalSpacing,
-                    SizedBox(
-                      width: 420,
-                      child: _buildDevicesList(context, state),
-                    ),
-                  ],
-                ),
-                _buildActionButtons(context, state),
-              ],
-            ),
-          );
-        },
+                  ),
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }
@@ -242,28 +290,43 @@ class _View extends StatelessWidget {
 
   Widget _buildActionButtons(
     BuildContext context,
-    HardwareWalletDeviceState state,
-  ) {
+    HardwareWalletDeviceState state, {
+    required bool isCompact,
+  }) {
     final WalletDefinition? selectedDevice = state.selectedDevice;
+    final Widget goBackButton = OnboardingButton(
+      onPressed: () => Navigator.pop(context),
+      text: context.l10n.goBack,
+    );
+    final Widget continueButton = OnboardingButton(
+      onPressed: selectedDevice != null
+          ? () {
+              NavigationUtils.push(
+                context,
+                HardwareWalletPasswordScreen(selectedDevice),
+              );
+            }
+          : null,
+      text: context.l10n.continueText,
+    );
+
+    if (isCompact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          goBackButton,
+          const SizedBox(height: 12),
+          continueButton,
+        ],
+      );
+    }
+
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
-        OnboardingButton(
-          onPressed: () => Navigator.pop(context),
-          text: context.l10n.goBack,
-        ),
+        goBackButton,
         kSpacingBetweenActionButtons,
-        OnboardingButton(
-          onPressed: selectedDevice != null
-              ? () {
-                  NavigationUtils.push(
-                    context,
-                    HardwareWalletPasswordScreen(selectedDevice),
-                  );
-                }
-              : null,
-          text: context.l10n.continueText,
-        ),
+        continueButton,
       ],
     );
   }

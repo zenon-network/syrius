@@ -48,10 +48,8 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }
@@ -76,4 +74,36 @@ dependencies {
 
 flutter {
     source = "../.."
+}
+
+gradle.taskGraph.whenReady {
+    val isReleaseBuild = allTasks.any { task ->
+        task.name.contains("Release", ignoreCase = false) &&
+            (task.name.startsWith("assemble") ||
+                task.name.startsWith("bundle") ||
+                task.name.startsWith("package") ||
+                task.name.startsWith("validateSigning"))
+    }
+    if (isReleaseBuild) {
+        val missingEnv = listOf(
+            "SYRIUS_ANDROID_KEYSTORE_PATH" to releaseKeystorePath,
+            "SYRIUS_ANDROID_KEYSTORE_PASSWORD" to releaseKeystorePassword,
+            "SYRIUS_ANDROID_KEY_ALIAS" to releaseKeyAlias,
+            "SYRIUS_ANDROID_KEY_PASSWORD" to releaseKeyPassword,
+        ).filter { (_, value) -> value.isNullOrBlank() }.map { (key, _) -> key }
+        if (missingEnv.isNotEmpty()) {
+            throw org.gradle.api.GradleException(
+                "Android release signing is not configured. Missing environment " +
+                    "variable(s): ${missingEnv.joinToString(", ")}. " +
+                    "Release builds do not fall back to the debug keystore."
+            )
+        }
+        val keystoreFile = File(releaseKeystorePath!!)
+        if (!keystoreFile.isFile) {
+            throw org.gradle.api.GradleException(
+                "Android release keystore file not found at " +
+                    "SYRIUS_ANDROID_KEYSTORE_PATH=${keystoreFile.path}."
+            )
+        }
+    }
 }
