@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:bloc/bloc.dart';
@@ -8,8 +9,10 @@ import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 
@@ -31,9 +34,13 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function(String boxName)? deleteCacheBox,
     Future<void> Function()? deleteWeb3Cache,
     Future<void> Function()? deleteHtlcDatabase,
+    this._deleteHtlcDatabaseForWallet,
     Future<void> Function()? deleteLegacyHtlcBoxes,
     Future<void> Function()? deleteKeyStoreBox,
     Future<void> Function()? closeAndDeleteWalletFile,
+    Future<void> Function()? clearBiometricCredential,
+    this._readWalletFileEntry,
+    this._clearWalletBackupStatus,
     Future<List<WalletFileMetadata>> Function(String deletingWalletPath)?
     discoverRemainingWallets,
     Future<String?> Function(String walletPath)? peekWalletBaseAddress,
@@ -44,6 +51,8 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     String? Function()? getWalletPath,
     String? Function()? getSelectedNode,
     void Function()? exitApp,
+    this._capabilities,
+    this._walletFileExists,
   }) : _setWalletInitIncomplete =
            setWalletInitIncomplete ?? _defaultSetWalletInitIncomplete,
        _clearLastNotification =
@@ -58,12 +67,14 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _closeHive = closeHive ?? Hive.close,
        _deleteCacheBox = deleteCacheBox ?? Hive.deleteBoxFromDisk,
        _deleteWeb3Cache = deleteWeb3Cache ?? _defaultDeleteWeb3Cache,
-       _deleteHtlcDatabase = deleteHtlcDatabase ?? _defaultDeleteHtlcDatabase,
+       _deleteHtlcDatabaseOverride = deleteHtlcDatabase,
        _deleteLegacyHtlcBoxes =
            deleteLegacyHtlcBoxes ?? _defaultDeleteLegacyHtlcBoxes,
        _deleteKeyStoreBox = deleteKeyStoreBox ?? _defaultDeleteKeyStoreBox,
        _closeAndDeleteWalletFile =
            closeAndDeleteWalletFile ?? _defaultCloseAndDeleteWalletFile,
+       _clearBiometricCredential =
+           clearBiometricCredential ?? _defaultClearBiometricCredential,
        _discoverRemainingWallets =
            discoverRemainingWallets ??
            (closeAndDeleteWalletFile == null && deleteCacheBox == null
@@ -97,10 +108,16 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _closeHive;
   final Future<void> Function(String boxName) _deleteCacheBox;
   final Future<void> Function() _deleteWeb3Cache;
-  final Future<void> Function() _deleteHtlcDatabase;
+  final Future<void> Function()? _deleteHtlcDatabaseOverride;
+  final Future<void> Function(String? walletBaseAddress)?
+  _deleteHtlcDatabaseForWallet;
   final Future<void> Function() _deleteLegacyHtlcBoxes;
   final Future<void> Function() _deleteKeyStoreBox;
   final Future<void> Function() _closeAndDeleteWalletFile;
+  final Future<void> Function() _clearBiometricCredential;
+  final Future<WalletFileEntry?> Function(String walletPath)?
+  _readWalletFileEntry;
+  final Future<void> Function()? _clearWalletBackupStatus;
   final Future<List<WalletFileMetadata>> Function(String deletingWalletPath)
   _discoverRemainingWallets;
   final Future<String?> Function(String walletPath) _peekWalletBaseAddress;
@@ -113,7 +130,23 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final String? Function() _getWalletPath;
   final String? Function() _getSelectedNode;
   final void Function() _exitApp;
+  final PlatformCapabilities? _capabilities;
+  final bool Function(String walletPath)? _walletFileExists;
   _PendingSingleWalletReset? _pendingSingleWalletReset;
+
+  bool _hasUsableWallet() {
+    final String? walletPath = _getWalletPath();
+    if (walletPath == null || walletPath.trim().isEmpty) {
+      return false;
+    }
+    final PlatformCapabilities caps = _capabilities ?? platformCapabilities;
+    if (caps.isMobile || _walletFileExists != null) {
+      final bool Function(String) exists =
+          _walletFileExists ?? (String path) => File(path).existsSync();
+      return exists(walletPath);
+    }
+    return true;
+  }
 
   Future<void> _onSplashStarted(
     SplashStarted event,
@@ -130,7 +163,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
           await event.initApp();
           emit(
             SplashNavigateTo(
-              _getWalletPath() == null
+              !_hasUsableWallet()
                   ? SplashDestination.accessWallet
                   : SplashDestination.home,
             ),
@@ -157,7 +190,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   SplashDestination _resolveDestination() {
-    if (_getWalletPath() == null) {
+    if (!_hasUsableWallet()) {
       return SplashDestination.accessWallet;
     }
     return _getSelectedNode() != null
@@ -197,9 +230,32 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         await _deleteSingleWalletOnly(pending);
         _pendingSingleWalletReset = null;
       } else {
-        await _deleteCache();
-        await _deleteHtlcSwapsData();
+        final String? targetBaseAddress = await _resolveResetTargetBaseAddress(
+          deletingPath,
+        );
+        // Snapshot surviving wallets' per-wallet metadata, surviving
+        // kAddressLabelsBox labels, AND the target wallet's backup status
+        // before _deleteCache() closes Hive and deletes kSharedPrefsBox and
+        // kAddressLabelsBox from disk. Keeping the target wallet's backup
+        // status in the snapshot guarantees an unbacked wallet remains
+        // unbacked if deleteWeb3Cache, cache deletion, or wallet file deletion
+        // fails.
+        final _SurvivingWalletResetSnapshot survivingSnapshot =
+            await _safeSnapshotSurvivingWalletData(
+              deletingWalletPath: deletingPath,
+              deletedBaseAddress: targetBaseAddress,
+            );
+        try {
+          await _deleteCache();
+        } finally {
+          await _restoreSurvivingWalletData(survivingSnapshot);
+        }
+        await _deleteHtlcSwapsData(walletBaseAddress: targetBaseAddress);
         await _deleteWalletFile();
+        // Only clear the target wallet's backup status AFTER wallet file
+        // deletion succeeds so an aborted reset never drops an unbacked
+        // wallet's backup warning.
+        await _safeClearWalletBackupStatus(walletPath: deletingPath);
       }
     }
 
@@ -218,9 +274,17 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       );
       pending.baseAddressPeeked = true;
     }
+    if (!pending.biometricCleared) {
+      await _clearBiometricCredential();
+      pending.biometricCleared = true;
+    }
     if (!pending.fileDeleted) {
       await _closeAndDeleteWalletFile();
       pending.fileDeleted = true;
+    }
+    if (!pending.backupStatusCleared) {
+      await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
+      pending.backupStatusCleared = true;
     }
     final String? baseAddress = pending.peekedBaseAddress;
     if (baseAddress != null && baseAddress.isNotEmpty) {
@@ -249,8 +313,323 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     await _selectRemainingWallet(pending.remainingWallets.first.walletPath);
   }
 
-  Future<void> _deleteHtlcSwapsData() async {
-    await _deleteHtlcDatabase();
+  Future<String?> _resolveResetTargetBaseAddress(String? walletPath) async {
+    if (walletPath == null || walletPath.trim().isEmpty) {
+      return null;
+    }
+    try {
+      final Future<WalletFileEntry?> Function(String walletPath)? reader =
+          _readWalletFileEntry;
+      final WalletFileEntry? entry = reader != null
+          ? await reader(walletPath)
+          : await WalletUtils.readWalletFileEntry(
+              walletPath,
+              capabilities: _capabilities,
+            );
+      final String? entryBaseAddress = entry?.baseAddress?.trim();
+      if (entryBaseAddress != null && entryBaseAddress.isNotEmpty) {
+        return entryBaseAddress;
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('SplashScreen').log(
+        Level.WARNING,
+        'Failed to read wallet metadata before reset',
+        error,
+        stackTrace,
+      );
+    }
+    // Fallback for unlocked legacy wallet files lacking plaintext baseAddress
+    // metadata: only trust kDefaultAddressList when the currently unlocked
+    // wallet handle matches the reset target.
+    final WalletFile? activeFile = kWalletFile;
+    if (kWalletInitCompleted &&
+        activeFile != null &&
+        WalletUtils.isSameWalletPath(
+          activeFile.walletPath,
+          walletPath,
+          capabilities: _capabilities,
+        )) {
+      final String? activeBase = kDefaultAddressList
+          .whereType<String>()
+          .where((String a) => a.isNotEmpty)
+          .firstOrNull;
+      if (activeBase != null && activeBase.isNotEmpty) {
+        return activeBase;
+      }
+    }
+    return null;
+  }
+
+  static bool _isPerWalletSharedPrefsKey(String key) {
+    return key.startsWith(kWalletBackupStatusStorageKeyPrefix) ||
+        key.startsWith(kUnlockFailedAttemptsStorageKeyPrefix) ||
+        key.startsWith(ZenonAddressUtils.walletAddressesKeyPrefix) ||
+        key.startsWith(ZenonAddressUtils.walletDefaultAddressKeyPrefix) ||
+        key.startsWith(ZenonAddressUtils.walletAddressLabelsKeyPrefix);
+  }
+
+  static Iterable<String> _decodeStoredAddressList(dynamic raw) {
+    if (raw is List<dynamic>) {
+      return raw.whereType<String>().where((String a) => a.isNotEmpty);
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is List<dynamic>) {
+          return decoded.whereType<String>().where((String a) => a.isNotEmpty);
+        }
+      } on Object {
+        // Ignore malformed legacy entries.
+      }
+    }
+    return const <String>[];
+  }
+
+  static Iterable<String> _decodeStoredAddressLabelKeys(dynamic raw) {
+    if (raw is Map<dynamic, dynamic>) {
+      return raw.keys.whereType<String>().where((String a) => a.isNotEmpty);
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is Map<dynamic, dynamic>) {
+          return decoded.keys.whereType<String>().where(
+            (String a) => a.isNotEmpty,
+          );
+        }
+      } on Object {
+        // Ignore malformed legacy entries.
+      }
+    }
+    return const <String>[];
+  }
+
+  Future<_SurvivingWalletResetSnapshot> _safeSnapshotSurvivingWalletData({
+    required String? deletingWalletPath,
+    required String? deletedBaseAddress,
+  }) async {
+    final Map<String, dynamic> survivingPrefs = <String, dynamic>{};
+    final Set<String> survivingAddresses = <String>{};
+    final Set<String> deletedAddresses = <String>{};
+    final String? normalizedDeletedBase = deletedBaseAddress?.trim();
+    if (normalizedDeletedBase != null && normalizedDeletedBase.isNotEmpty) {
+      deletedAddresses.add(normalizedDeletedBase);
+    }
+
+    final String? deletingBackupKey = walletBackupStatusStorageKey(
+      deletingWalletPath,
+    );
+    bool hasOtherSurvivingWalletKeys = false;
+
+    try {
+      Box<dynamic>? prefsBox;
+      if (Hive.isBoxOpen(kSharedPrefsBox)) {
+        prefsBox = Hive.box<dynamic>(kSharedPrefsBox);
+      } else if (await Hive.boxExists(kSharedPrefsBox)) {
+        prefsBox = await Hive.openBox<dynamic>(kSharedPrefsBox);
+      }
+      if (prefsBox != null) {
+        final Set<String> excludedKeys = <String>{
+          // NOTE: Intentionally do NOT exclude deletingBackupKey here!
+          // Keep Wallet A's backup-status record in the snapshot until BOTH
+          // deleteWeb3Cache and _deleteWalletFile succeed, then clear it.
+          ?unlockFailedAttemptsStorageKey(deletingWalletPath),
+          if (normalizedDeletedBase != null &&
+              normalizedDeletedBase.isNotEmpty) ...<String>[
+            ZenonAddressUtils.walletAddressesStorageKey(normalizedDeletedBase),
+            ZenonAddressUtils.walletDefaultAddressStorageKey(
+              normalizedDeletedBase,
+            ),
+            ZenonAddressUtils.walletAddressLabelsStorageKey(
+              normalizedDeletedBase,
+            ),
+          ],
+        };
+
+        if (normalizedDeletedBase != null && normalizedDeletedBase.isNotEmpty) {
+          deletedAddresses
+            ..addAll(
+              _decodeStoredAddressList(
+                prefsBox.get(
+                  ZenonAddressUtils.walletAddressesStorageKey(
+                    normalizedDeletedBase,
+                  ),
+                ),
+              ),
+            )
+            ..addAll(
+              _decodeStoredAddressLabelKeys(
+                prefsBox.get(
+                  ZenonAddressUtils.walletAddressLabelsStorageKey(
+                    normalizedDeletedBase,
+                  ),
+                ),
+              ),
+            );
+        }
+
+        for (final dynamic rawKey in prefsBox.keys) {
+          if (rawKey is! String ||
+              !_isPerWalletSharedPrefsKey(rawKey) ||
+              excludedKeys.contains(rawKey)) {
+            continue;
+          }
+          final dynamic value = prefsBox.get(rawKey);
+          if (value != null) {
+            survivingPrefs[rawKey] = value;
+            if (rawKey != deletingBackupKey) {
+              hasOtherSurvivingWalletKeys = true;
+            }
+            if (rawKey.startsWith(ZenonAddressUtils.walletAddressesKeyPrefix)) {
+              survivingAddresses.addAll(_decodeStoredAddressList(value));
+            } else if (rawKey.startsWith(
+              ZenonAddressUtils.walletAddressLabelsKeyPrefix,
+            )) {
+              survivingAddresses.addAll(_decodeStoredAddressLabelKeys(value));
+            } else if (rawKey.startsWith(
+                  ZenonAddressUtils.walletDefaultAddressKeyPrefix,
+                ) &&
+                value is String &&
+                value.isNotEmpty) {
+              survivingAddresses.add(value);
+            }
+          }
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('SplashScreen').log(
+        Level.WARNING,
+        'Failed to snapshot surviving wallet preferences before reset',
+        error,
+        stackTrace,
+      );
+    }
+
+    final Map<String, String> survivingLabels = <String, String>{};
+    if (hasOtherSurvivingWalletKeys || survivingAddresses.isNotEmpty) {
+      deletedAddresses.removeAll(survivingAddresses);
+      try {
+        Box<dynamic>? labelsBox;
+        if (Hive.isBoxOpen(kAddressLabelsBox)) {
+          labelsBox = Hive.box<dynamic>(kAddressLabelsBox);
+        } else if (await Hive.boxExists(kAddressLabelsBox)) {
+          labelsBox = await Hive.openBox<dynamic>(kAddressLabelsBox);
+        }
+        if (labelsBox != null) {
+          for (final dynamic rawKey in labelsBox.keys) {
+            if (rawKey is! String || rawKey.isEmpty) {
+              continue;
+            }
+            final dynamic rawValue = labelsBox.get(rawKey);
+            if (rawValue is! String || rawValue.isEmpty) {
+              continue;
+            }
+            if (survivingAddresses.contains(rawKey) ||
+                (hasOtherSurvivingWalletKeys &&
+                    !deletedAddresses.contains(rawKey))) {
+              survivingLabels[rawKey] = rawValue;
+            }
+          }
+        }
+      } on Object catch (error, stackTrace) {
+        Logger('SplashScreen').log(
+          Level.WARNING,
+          'Failed to snapshot surviving wallet address labels before reset',
+          error,
+          stackTrace,
+        );
+      }
+    }
+
+    return _SurvivingWalletResetSnapshot(
+      sharedPrefs: survivingPrefs,
+      addressLabels: survivingLabels,
+    );
+  }
+
+  Future<void> _restoreSurvivingWalletData(
+    _SurvivingWalletResetSnapshot snapshot,
+  ) async {
+    if (snapshot.isEmpty) {
+      return;
+    }
+    try {
+      if (snapshot.sharedPrefs.isNotEmpty) {
+        final SharedPrefsService? prefs = sharedPrefsService;
+        if (prefs != null) {
+          await prefs.checkIfBoxIsOpen();
+          for (final MapEntry<String, dynamic> entry
+              in snapshot.sharedPrefs.entries) {
+            await prefs.put(entry.key, entry.value);
+          }
+        } else {
+          final Box<dynamic> prefsBox = Hive.isBoxOpen(kSharedPrefsBox)
+              ? Hive.box<dynamic>(kSharedPrefsBox)
+              : await Hive.openBox<dynamic>(kSharedPrefsBox);
+          for (final MapEntry<String, dynamic> entry
+              in snapshot.sharedPrefs.entries) {
+            await prefsBox.put(entry.key, entry.value);
+          }
+        }
+      }
+      if (snapshot.addressLabels.isNotEmpty) {
+        final Box<dynamic> labelsBox = Hive.isBoxOpen(kAddressLabelsBox)
+            ? Hive.box<dynamic>(kAddressLabelsBox)
+            : await Hive.openBox<dynamic>(kAddressLabelsBox);
+        for (final MapEntry<String, String> entry
+            in snapshot.addressLabels.entries) {
+          await labelsBox.put(entry.key, entry.value);
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('SplashScreen').log(
+        Level.WARNING,
+        'Failed to restore surviving wallet preferences after reset',
+        error,
+        stackTrace,
+      );
+      rethrow;
+    }
+  }
+
+  Future<void> _safeClearWalletBackupStatus({String? walletPath}) async {
+    try {
+      final Future<void> Function()? override = _clearWalletBackupStatus;
+      if (override != null) {
+        await override();
+      } else {
+        final SharedPrefsService? prefs = sharedPrefsService;
+        if (prefs != null) {
+          try {
+            await prefs.checkIfBoxIsOpen();
+          } on Object {
+            // Allow in-memory test fakes that do not initialize Hive.
+          }
+        }
+        await WalletBackupStore(
+          walletPathProvider: () => walletPath ?? _getWalletPath(),
+        ).clear();
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('SplashScreen').log(
+        Level.WARNING,
+        'Failed to clear wallet backup status during reset',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
+  Future<void> _deleteHtlcSwapsData({String? walletBaseAddress}) async {
+    final Future<void> Function(String? walletBaseAddress)? forWallet =
+        _deleteHtlcDatabaseForWallet;
+    if (forWallet != null) {
+      await forWallet(walletBaseAddress);
+    } else if (_deleteHtlcDatabaseOverride != null) {
+      await _deleteHtlcDatabaseOverride();
+    } else {
+      await _defaultDeleteHtlcDatabase(walletBaseAddress: walletBaseAddress);
+    }
     await _deleteLegacyHtlcBoxes();
   }
 
@@ -274,6 +653,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   Future<void> _deleteWalletFile() async {
+    await _clearBiometricCredential();
     await _deleteKeyStoreBox();
     await _closeAndDeleteWalletFile();
   }
@@ -298,7 +678,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   static Future<void> _defaultCloseHtlcSwapStorage() async {
-    await sl<HtlcSwapLocalStorageApi>().close();
+    await sl<HtlcSwapLocalStorageApi>().close(clearActiveFile: true);
   }
 
   static Future<void> _defaultDeleteWeb3Cache() async {
@@ -316,8 +696,13 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
-  static Future<void> _defaultDeleteHtlcDatabase() async {
-    await sl<HtlcSwapLocalStorageApi>().deleteDatabase();
+  static Future<void> _defaultDeleteHtlcDatabase({
+    String? walletBaseAddress,
+  }) async {
+    await sl<HtlcSwapLocalStorageApi>().deleteDatabase(
+      walletBaseAddress: walletBaseAddress,
+      purgeOrphanedPerWalletDatabases: walletBaseAddress == null,
+    );
   }
 
   static Future<void> _defaultDeleteLegacyHtlcBoxes() async {
@@ -337,6 +722,12 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     if (kWalletPath != null) {
       await FileUtils.deleteFile(kWalletPath!);
       kWalletPath = null;
+    }
+  }
+
+  static Future<void> _defaultClearBiometricCredential() async {
+    if (sl.isRegistered<MobileAuthService>()) {
+      await sl<MobileAuthService>().clearStoredCredential();
     }
   }
 
@@ -387,6 +778,18 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   static void _defaultExitApp() => exit(0);
 }
 
+class _SurvivingWalletResetSnapshot {
+  const _SurvivingWalletResetSnapshot({
+    required this.sharedPrefs,
+    required this.addressLabels,
+  });
+
+  final Map<String, dynamic> sharedPrefs;
+  final Map<String, String> addressLabels;
+
+  bool get isEmpty => sharedPrefs.isEmpty && addressLabels.isEmpty;
+}
+
 class _PendingSingleWalletReset {
   _PendingSingleWalletReset({
     required this.deletingPath,
@@ -397,6 +800,8 @@ class _PendingSingleWalletReset {
   final List<WalletFileMetadata> remainingWallets;
   String? peekedBaseAddress;
   bool baseAddressPeeked = false;
+  bool backupStatusCleared = false;
+  bool biometricCleared = false;
   bool fileDeleted = false;
   bool htlcDatabaseDeleted = false;
   bool addressesDeleted = false;

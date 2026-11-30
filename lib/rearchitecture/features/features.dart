@@ -106,6 +106,7 @@ export 'update/update.dart';
 export 'update_phase_stepper/update_phase_stepper.dart';
 export 'update_pillar/update_pillar.dart';
 export 'update_pillar_stepper/update_pillar_stepper.dart';
+export 'wallet_backup/wallet_backup.dart';
 export 'wallet_connect_camera/wallet_connect_camera.dart';
 export 'wallet_connect_pair/wallet_connect_pair.dart';
 export 'wallet_connect_pairings/wallet_connect_pairings.dart';

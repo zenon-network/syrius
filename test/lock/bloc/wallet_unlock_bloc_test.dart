@@ -4,13 +4,34 @@ import 'dart:convert';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockWalletFile extends Mock implements WalletFile {}
+
+class _FakeSharedPrefsService extends SharedPrefsService {
+  final Map<String, dynamic> store = <String, dynamic>{};
+  bool failPut = false;
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) {
+    return store.containsKey(key) ? store[key] : defaultValue;
+  }
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    if (failPut) {
+      throw StateError('simulated prefs.put failure');
+    }
+    store[key] = value;
+  }
+}
 
 void main() {
   group('WalletUnlockBloc', () {
@@ -564,6 +585,61 @@ void main() {
     );
 
     blocTest<WalletUnlockBloc, WalletUnlockState>(
+      'WalletUnlockWalletChanged clears transient failure status without '
+      'resetting failed attempts or weakening auto-erase threshold',
+      setUp: () {
+        failedAttempts = 1;
+        autoEraseLimit = 3;
+      },
+      build: () => buildBloc(
+        decryptWallet: (_, _) =>
+            Future<WalletFile>.error(IncorrectPasswordException()),
+      ),
+      act: (WalletUnlockBloc bloc) async {
+        bloc.add(buildEvent('bad-1'));
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(const WalletUnlockWalletChanged());
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(buildEvent('bad-2'));
+      },
+      expect: () => const <WalletUnlockState>[
+        WalletUnlockState(
+          status: WalletUnlockStatus.decrypting,
+          remainingAttempts: 2,
+          nonce: 1,
+          selectedWalletPath: '/tmp/wallet',
+        ),
+        WalletUnlockState(
+          status: WalletUnlockStatus.failure,
+          remainingAttempts: 1,
+          nonce: 2,
+          isIncorrectPassword: true,
+          selectedWalletPath: '/tmp/wallet',
+        ),
+        WalletUnlockState(
+          remainingAttempts: 1,
+          nonce: 3,
+          selectedWalletPath: '/tmp/wallet',
+        ),
+        WalletUnlockState(
+          status: WalletUnlockStatus.decrypting,
+          remainingAttempts: 1,
+          nonce: 4,
+          selectedWalletPath: '/tmp/wallet',
+        ),
+        WalletUnlockState(
+          status: WalletUnlockStatus.autoEraseTriggered,
+          remainingAttempts: 0,
+          nonce: 5,
+          selectedWalletPath: '/tmp/wallet',
+        ),
+      ],
+      verify: (_) {
+        expect(failedAttempts, 3);
+      },
+    );
+
+    blocTest<WalletUnlockBloc, WalletUnlockState>(
       'switches active wallet via switching status and recomputes attempts on '
       'WalletUnlockWalletSelected',
       setUp: () {
@@ -804,5 +880,468 @@ void main() {
       expect(catchUpCalls, 1);
       expect(stalledCatchUp.isCompleted, isFalse);
     });
+  });
+
+  group('WalletUnlockBloc per-wallet failed-attempt isolation', () {
+    late SharedPrefsService? originalSharedPrefs;
+    late int? originalNumFailedAttempts;
+    late String? originalWalletPath;
+    late _FakeSharedPrefsService fakePrefs;
+    late _MockWalletFile mockWalletB;
+
+    WalletUnlockSubmitted submitPassword(String password) {
+      return WalletUnlockSubmitted(
+        password: password,
+        incorrectPasswordTitle: 'Incorrect password',
+        unlockFailedTitle: 'Unlock failed',
+        ledgerErrorTitleBuilder: (String details) => 'Ledger: $details',
+      );
+    }
+
+    setUp(() {
+      originalSharedPrefs = sharedPrefsService;
+      originalNumFailedAttempts = kNumFailedUnlockAttempts;
+      originalWalletPath = kWalletPath;
+      fakePrefs = _FakeSharedPrefsService();
+      sharedPrefsService = fakePrefs;
+      kNumFailedUnlockAttempts = 0;
+      kWalletPath = null;
+      mockWalletB = _MockWalletFile();
+    });
+
+    tearDown(() {
+      WalletUnlockBloc.resetUnpersistedFailedAttemptsForTesting();
+      sharedPrefsService = originalSharedPrefs;
+      kNumFailedUnlockAttempts = originalNumFailedAttempts;
+      kWalletPath = originalWalletPath;
+    });
+
+    test(
+      'failing N-1 times on Wallet A then switching to Wallet B gives '
+      'Wallet B full remaining attempts and 1 miss on B does NOT erase B',
+      () async {
+        const String walletA = '/wallets/wallet_a';
+        const String walletB = '/wallets/wallet_b';
+        String activeWallet = walletA;
+
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          decryptWallet: (_, _) async => throw IncorrectPasswordException(),
+          getWalletPath: () => activeWallet,
+          setWalletFile: (_) {},
+          isWalletInitCompleted: () => true,
+          getAutoEraseWalletLimit: () => 3,
+          onFetchBalances: () {},
+          sendErrorNotification: (_, _) async {},
+          clearBiometricCredential: () async {},
+          clearWalletBackupStatus: () async {},
+          prefsService: fakePrefs,
+        );
+        addTearDown(bloc.close);
+
+        expect(bloc.state.remainingAttempts, 3);
+
+        // Fail twice on Wallet A (limit = 3 -> 1 remaining).
+        bloc.add(submitPassword('wrong-a-1'));
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            const WalletUnlockState(
+              status: WalletUnlockStatus.failure,
+              remainingAttempts: 2,
+              nonce: 2,
+              isIncorrectPassword: true,
+              selectedWalletPath: walletA,
+            ),
+          ),
+        );
+        bloc.add(submitPassword('wrong-a-2'));
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            const WalletUnlockState(
+              status: WalletUnlockStatus.failure,
+              remainingAttempts: 1,
+              nonce: 4,
+              isIncorrectPassword: true,
+              selectedWalletPath: walletA,
+            ),
+          ),
+        );
+        expect(fakePrefs.get('unlock_failed_attempts_v1_wallet_a'), 2);
+        expect(kNumFailedUnlockAttempts, 2);
+
+        // Switch to Wallet B -> remainingAttempts reloads to full 3.
+        activeWallet = walletB;
+        bloc.add(const WalletUnlockWalletChanged());
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            const WalletUnlockState(
+              remainingAttempts: 3,
+              nonce: 5,
+              selectedWalletPath: walletB,
+            ),
+          ),
+        );
+        expect(kNumFailedUnlockAttempts, 0);
+
+        // Failing once on Wallet B must NOT trigger auto-erase on Wallet B.
+        bloc.add(submitPassword('wrong-b-1'));
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            const WalletUnlockState(
+              status: WalletUnlockStatus.failure,
+              remainingAttempts: 2,
+              nonce: 7,
+              isIncorrectPassword: true,
+              selectedWalletPath: walletB,
+            ),
+          ),
+        );
+        expect(bloc.state.status, WalletUnlockStatus.failure);
+        expect(fakePrefs.get('unlock_failed_attempts_v1_wallet_b'), 1);
+        expect(fakePrefs.get('unlock_failed_attempts_v1_wallet_a'), 2);
+      },
+    );
+
+    test('unlocking Wallet B does NOT reset Wallet A failure count when '
+        'switching back to A', () async {
+      const String walletA = '/wallets/victim_wallet_a';
+      const String walletB = '/wallets/throwaway_wallet_b';
+      String activeWallet = walletA;
+
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        decryptWallet: (String path, String password) async {
+          if (path == walletB && password == 'pass-b') {
+            return mockWalletB;
+          }
+          throw IncorrectPasswordException();
+        },
+        getWalletPath: () => activeWallet,
+        setWalletFile: (_) {},
+        isWalletInitCompleted: () => true,
+        getAutoEraseWalletLimit: () => 3,
+        onFetchBalances: () {},
+        sendErrorNotification: (_, _) async {},
+        clearBiometricCredential: () async {},
+        clearWalletBackupStatus: () async {},
+        prefsService: fakePrefs,
+      );
+      addTearDown(bloc.close);
+
+      // Fail twice on Wallet A (2 of 3).
+      bloc.add(submitPassword('wrong-a-1'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<WalletUnlockState>().having(
+            (WalletUnlockState s) => s.remainingAttempts,
+            'remainingAttempts',
+            2,
+          ),
+        ),
+      );
+      bloc.add(submitPassword('wrong-a-2'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<WalletUnlockState>().having(
+            (WalletUnlockState s) => s.remainingAttempts,
+            'remainingAttempts',
+            1,
+          ),
+        ),
+      );
+      expect(fakePrefs.get('unlock_failed_attempts_v1_victim_wallet_a'), 2);
+
+      // Switch to throwaway Wallet B and unlock it successfully.
+      activeWallet = walletB;
+      bloc.add(const WalletUnlockWalletChanged());
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<WalletUnlockState>().having(
+            (WalletUnlockState s) => s.remainingAttempts,
+            'remainingAttempts',
+            3,
+          ),
+        ),
+      );
+
+      bloc.add(submitPassword('pass-b'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<WalletUnlockState>().having(
+            (WalletUnlockState s) => s.status,
+            'status',
+            WalletUnlockStatus.success,
+          ),
+        ),
+      );
+      expect(fakePrefs.get('unlock_failed_attempts_v1_throwaway_wallet_b'), 0);
+      expect(fakePrefs.get('unlock_failed_attempts_v1_victim_wallet_a'), 2);
+
+      // Switch back to Victim Wallet A -> still has 2 failed attempts (1 left).
+      activeWallet = walletA;
+      bloc.add(const WalletUnlockWalletChanged());
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<WalletUnlockState>()
+              .having(
+                (WalletUnlockState s) => s.status,
+                'status',
+                WalletUnlockStatus.initial,
+              )
+              .having(
+                (WalletUnlockState s) => s.remainingAttempts,
+                'remainingAttempts',
+                1,
+              ),
+        ),
+      );
+      expect(kNumFailedUnlockAttempts, 2);
+
+      // One more wrong password on Wallet A hits the limit and triggers
+      // auto-erase on Wallet A.
+      bloc.add(submitPassword('wrong-a-3'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<WalletUnlockState>()
+              .having(
+                (WalletUnlockState s) => s.status,
+                'status',
+                WalletUnlockStatus.autoEraseTriggered,
+              )
+              .having(
+                (WalletUnlockState s) => s.remainingAttempts,
+                'remainingAttempts',
+                0,
+              ),
+        ),
+      );
+      expect(fakePrefs.get('unlock_failed_attempts_v1_victim_wallet_a'), 3);
+      expect(fakePrefs.get('unlock_failed_attempts_v1_throwaway_wallet_b'), 0);
+    });
+
+    test('migrates non-zero legacy global counter to active wallet once '
+        'without leaking it onto other wallets', () async {
+      await fakePrefs.put(kNumUnlockFailedAttemptsKey, 2);
+
+      const String walletA = '/sandbox/uuid-1/wallets/legacy_a';
+      const String walletB = '/sandbox/uuid-1/wallets/fresh_b';
+      String activeWallet = walletA;
+
+      final int synced = await WalletUnlockBloc.syncFailedAttemptsForWallet(
+        walletA,
+        prefsService: fakePrefs,
+      );
+      expect(synced, 2);
+      expect(kNumFailedUnlockAttempts, 2);
+      expect(fakePrefs.get('unlock_failed_attempts_v1_legacy_a'), 2);
+      expect(fakePrefs.get(kNumUnlockFailedAttemptsKey), 0);
+
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        decryptWallet: (_, _) async => throw IncorrectPasswordException(),
+        getWalletPath: () => activeWallet,
+        setWalletFile: (_) {},
+        isWalletInitCompleted: () => true,
+        getAutoEraseWalletLimit: () => 3,
+        onFetchBalances: () {},
+        sendErrorNotification: (_, _) async {},
+        prefsService: fakePrefs,
+      );
+      addTearDown(bloc.close);
+
+      expect(bloc.state.remainingAttempts, 1);
+
+      activeWallet = walletB;
+      bloc.add(const WalletUnlockWalletChanged());
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<WalletUnlockState>().having(
+            (WalletUnlockState s) => s.remainingAttempts,
+            'remainingAttempts',
+            3,
+          ),
+        ),
+      );
+      expect(kNumFailedUnlockAttempts, 0);
+    });
+
+    test(
+      'retains failed-attempt high-water mark in memory when prefs.put fails '
+      'and clears it once persistence or clear succeeds',
+      () async {
+        const String walletA = '/wallets/storage_fail_a';
+        const String walletB = '/wallets/storage_fail_b';
+        fakePrefs.failPut = true;
+
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          decryptWallet: (_, _) async => throw IncorrectPasswordException(),
+          getWalletPath: () => walletA,
+          setWalletFile: (_) {},
+          isWalletInitCompleted: () => true,
+          getAutoEraseWalletLimit: () => 3,
+          onFetchBalances: () {},
+          sendErrorNotification: (_, _) async {},
+          clearBiometricCredential: () async {},
+          clearWalletBackupStatus: () async {},
+          prefsService: fakePrefs,
+        );
+        addTearDown(bloc.close);
+
+        // First wrong password: prefs.put throws, but in-memory high-water mark
+        // holds 1 so readFailedAttemptsForWallet never drops back to 0.
+        bloc.add(submitPassword('bad-1'));
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            const WalletUnlockState(
+              status: WalletUnlockStatus.failure,
+              remainingAttempts: 2,
+              nonce: 2,
+              isIncorrectPassword: true,
+              selectedWalletPath: walletA,
+            ),
+          ),
+        );
+        expect(fakePrefs.get('unlock_failed_attempts_v1_storage_fail_a'), null);
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletA,
+            prefsService: fakePrefs,
+          ),
+          1,
+        );
+        // Distinct wallet remains unaffected.
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletB,
+            prefsService: fakePrefs,
+          ),
+          0,
+        );
+
+        // Second wrong password (still failing prefs.put) advances from 1 -> 2.
+        bloc.add(submitPassword('bad-2'));
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            const WalletUnlockState(
+              status: WalletUnlockStatus.failure,
+              remainingAttempts: 1,
+              nonce: 4,
+              isIncorrectPassword: true,
+              selectedWalletPath: walletA,
+            ),
+          ),
+        );
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletA,
+            prefsService: fakePrefs,
+          ),
+          2,
+        );
+
+        // Third wrong password still reaches autoEraseTriggered at limit = 3!
+        bloc.add(submitPassword('bad-3'));
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            const WalletUnlockState(
+              status: WalletUnlockStatus.autoEraseTriggered,
+              remainingAttempts: 0,
+              nonce: 6,
+              selectedWalletPath: walletA,
+            ),
+          ),
+        );
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletA,
+            prefsService: fakePrefs,
+          ),
+          3,
+        );
+
+        // Failing clearFailedAttemptsForWallet does NOT clear the high-water
+        // mark.
+        await expectLater(
+          WalletUnlockBloc.clearFailedAttemptsForWallet(
+            walletA,
+            prefsService: fakePrefs,
+          ),
+          throwsStateError,
+        );
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletA,
+            prefsService: fakePrefs,
+          ),
+          3,
+        );
+
+        // Once prefs.put recovers, clearFailedAttemptsForWallet clears it.
+        fakePrefs.failPut = false;
+        await WalletUnlockBloc.clearFailedAttemptsForWallet(
+          walletA,
+          prefsService: fakePrefs,
+        );
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletA,
+            prefsService: fakePrefs,
+          ),
+          0,
+        );
+
+        // Successful saveFailedAttemptsForWallet also clears an earlier
+        // unpersisted entry (e.g. reset to 0 after successful unlock).
+        fakePrefs.failPut = true;
+        await expectLater(
+          WalletUnlockBloc.saveFailedAttemptsForWallet(
+            walletA,
+            2,
+            prefsService: fakePrefs,
+          ),
+          throwsStateError,
+        );
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletA,
+            prefsService: fakePrefs,
+          ),
+          2,
+        );
+
+        fakePrefs.failPut = false;
+        await WalletUnlockBloc.saveFailedAttemptsForWallet(
+          walletA,
+          0,
+          prefsService: fakePrefs,
+        );
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletA,
+            prefsService: fakePrefs,
+          ),
+          0,
+        );
+      },
+    );
   });
 }

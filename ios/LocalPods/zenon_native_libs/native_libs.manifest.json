@@ -1,0 +1,69 @@
+{
+  "platform": "ios",
+  "frameworks": [
+    {
+      "name": "pow_links",
+      "xcframework": "pow_links.xcframework",
+      "repository": "zenon-network/znn-pow-links-cpp",
+      "releaseTag": "v0.1.0",
+      "releaseUrl": "https://github.com/zenon-network/znn-pow-links-cpp/releases/tag/v0.1.0",
+      "commitSha": "c7ee2cab4602eb187fcedeb526432d4a52db1c46",
+      "ciRunId": 46248017301,
+      "ciRunUrl": "https://github.com/zenon-network/znn-pow-links-cpp/actions/runs/46248017301",
+      "sourceArchiveSha256": "6858f779247c0a73e9c9992af2bbbb81a0efcd7faa5b96f10252df9e9e8b4ff7",
+      "slices": [
+        {
+          "libraryIdentifier": "ios-arm64_x86_64-simulator",
+          "binaryPath": "pow_links.xcframework/ios-arm64_x86_64-simulator/pow_links.framework/pow_links",
+          "architectures": [
+            "x86_64",
+            "arm64"
+          ],
+          "sha256": "2b1ee2ce0d061c9b5cc688389a0dcb3c1b375dfb4d419740bda600580a9c8cff",
+          "sizeBytes": 84888
+        },
+        {
+          "libraryIdentifier": "ios-arm64",
+          "binaryPath": "pow_links.xcframework/ios-arm64/pow_links.framework/pow_links",
+          "architectures": [
+            "arm64"
+          ],
+          "sha256": "6615ca8bffc914fba2f0b053483a26f809dd11a4f98567d705b314be697ed7eb",
+          "sizeBytes": 67968
+        }
+      ]
+    },
+    {
+      "name": "argon2_ffi",
+      "xcframework": "argon2_ffi.xcframework",
+      "repository": "zenon-network/argon2_ffi",
+      "releaseTag": "v0.1.0",
+      "releaseUrl": "https://github.com/zenon-network/argon2_ffi/releases/tag/v0.1.0",
+      "commitSha": "73af0af8627f4e24d5e00d9a189581aaef44c644",
+      "ciRunId": 46248020462,
+      "ciRunUrl": "https://github.com/zenon-network/argon2_ffi/actions/runs/46248020462",
+      "sourceArchiveSha256": "1ca6e147359352b41d57ccf66369d99ec66d7ef46d3d0829cb4e3c93dd9921ff",
+      "slices": [
+        {
+          "libraryIdentifier": "ios-arm64_x86_64-simulator",
+          "binaryPath": "argon2_ffi.xcframework/ios-arm64_x86_64-simulator/argon2_ffi.framework/argon2_ffi",
+          "architectures": [
+            "x86_64",
+            "arm64"
+          ],
+          "sha256": "5dbb700e3f19944f8f63e4a818622d3987c02ecf972317eb88d9066fc187da0d",
+          "sizeBytes": 120136
+        },
+        {
+          "libraryIdentifier": "ios-arm64",
+          "binaryPath": "argon2_ffi.xcframework/ios-arm64/argon2_ffi.framework/argon2_ffi",
+          "architectures": [
+            "arm64"
+          ],
+          "sha256": "0580b9ac6a258867d69aa9683379bced03c6bc89d872fc959ba134140fc55918",
+          "sizeBytes": 70344
+        }
+      ]
+    }
+  ]
+}

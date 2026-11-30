@@ -558,48 +558,75 @@ class HtlcSwapLocalStorageApi {
     }
   }
 
-  /// Closes the database connection.
-  Future<void> close() => _mutex.protect(_closeConnection);
-
-  /// Closes (if active) and deletes ONLY the per-wallet swap database for
-  /// [walletId] without disturbing other wallets' swap databases.
-  Future<void> deleteDatabaseForWallet(String walletId) =>
+  /// Closes the database connection, optionally resetting the remembered
+  /// storage file target back to the default/legacy path when switching away
+  /// from a wallet so a subsequent unqualified [deleteDatabase] call cannot
+  /// delete the previous wallet's database.
+  Future<void> close({bool clearActiveFile = false}) =>
       _mutex.protect(() async {
-        final File targetFile =
-            _fixedDatabaseFile ??
-            databaseFileForWallet(walletId, cacheDirectory: _cacheDirectory);
-        if (_connection != null &&
-            path.normalize(_storageFile.path) ==
-                path.normalize(targetFile.path)) {
-          await _closeConnection();
-        }
-        await _deleteSqliteFiles(targetFile);
-        await _deleteSqliteFiles(File('${targetFile.path}.rekey-backup'));
-        final Directory parent = targetFile.parent;
-        if (parent.existsSync()) {
-          final String corruptPrefix =
-              '${path.basename(targetFile.path).toLowerCase()}.corrupt.';
-          for (final FileSystemEntity entity in parent.listSync()) {
-            if (entity is! File) {
-              continue;
-            }
-            if (path
-                .basename(entity.path)
-                .toLowerCase()
-                .startsWith(corruptPrefix)) {
-              try {
-                await entity.delete();
-              } on FileSystemException {
-                // Best-effort cleanup of quarantined swap databases.
-              }
-            }
-          }
+        await _closeConnection();
+        if (clearActiveFile) {
+          _storageFile = _fixedDatabaseFile ?? _legacyDatabaseFile;
         }
       });
 
-  /// Closes and deletes the swap database(s) and any rekey backups (used for a
-  /// full reset when no wallets remain on disk).
-  Future<void> deleteDatabase() => _mutex.protect(() async {
+  /// Closes (if active) and deletes ONLY the per-wallet swap database, rekey
+  /// backup, and quarantined `.corrupt.*` copies for [walletId] without
+  /// disturbing other wallets' swap databases.
+  Future<void> deleteDatabaseForWallet(String walletId) =>
+      _mutex.protect(() => _deleteDatabaseForWalletLocked(walletId));
+
+  Future<void> _deleteDatabaseForWalletLocked(String walletId) async {
+    final File targetFile =
+        _fixedDatabaseFile ??
+        databaseFileForWallet(walletId, cacheDirectory: _cacheDirectory);
+    if (path.normalize(_storageFile.path) == path.normalize(targetFile.path)) {
+      if (_connection != null) {
+        await _closeConnection();
+      }
+      _storageFile = _fixedDatabaseFile ?? _legacyDatabaseFile;
+    }
+    await _deleteSqliteFiles(targetFile);
+    await _deleteSqliteFiles(File('${targetFile.path}.rekey-backup'));
+    final Directory parent = targetFile.parent;
+    if (parent.existsSync()) {
+      final String corruptPrefix =
+          '${path.basename(targetFile.path).toLowerCase()}.corrupt.';
+      for (final FileSystemEntity entity in parent.listSync()) {
+        if (entity is! File) {
+          continue;
+        }
+        if (path.basename(
+          entity.path,
+        ).toLowerCase().startsWith(corruptPrefix)) {
+          try {
+            await entity.delete();
+          } on FileSystemException {
+            // Best-effort cleanup of quarantined swap databases.
+          }
+        }
+      }
+    }
+  }
+
+  /// Closes and deletes the swap database(s) and any rekey backups.
+  ///
+  /// When [walletBaseAddress] is provided, deletes ONLY that wallet's
+  /// per-wallet database, rekey backup, and quarantined `.corrupt.*` copies
+  /// without disturbing other wallets (used for targeted cold resets).
+  ///
+  /// When [walletBaseAddress] is omitted, deletes the active/legacy database
+  /// and — when [purgeOrphanedPerWalletDatabases] is `true` — also sweeps
+  /// orphaned `htlc_swaps_*.sqlite*` files during a full reset when no wallets
+  /// remain on disk.
+  Future<void> deleteDatabase({
+    String? walletBaseAddress,
+    bool purgeOrphanedPerWalletDatabases = false,
+  }) => _mutex.protect(() async {
+    if (walletBaseAddress != null && walletBaseAddress.trim().isNotEmpty) {
+      await _deleteDatabaseForWalletLocked(walletBaseAddress);
+      return;
+    }
     await _closeConnection();
     await _deleteSqliteFiles(_storageFile);
     await _deleteSqliteFiles(_rekeyBackupFile);
@@ -608,18 +635,20 @@ class HtlcSwapLocalStorageApi {
       await _deleteSqliteFiles(
         File('${_legacyDatabaseFile.path}.rekey-backup'),
       );
-      final Directory dir = _cacheDirectory ?? znnDefaultPaths.cache;
-      if (dir.existsSync()) {
-        for (final FileSystemEntity entity in dir.listSync()) {
-          if (entity is! File) {
-            continue;
-          }
-          final String name = path.basename(entity.path).toLowerCase();
-          if (name.startsWith('htlc_swaps_') && name.contains('.sqlite')) {
-            try {
-              await entity.delete();
-            } on FileSystemException {
-              // Best-effort cleanup of orphaned per-wallet swap databases.
+      if (purgeOrphanedPerWalletDatabases) {
+        final Directory dir = _cacheDirectory ?? znnDefaultPaths.cache;
+        if (dir.existsSync()) {
+          for (final FileSystemEntity entity in dir.listSync()) {
+            if (entity is! File) {
+              continue;
+            }
+            final String name = path.basename(entity.path).toLowerCase();
+            if (name.startsWith('htlc_swaps_') && name.contains('.sqlite')) {
+              try {
+                await entity.delete();
+              } on FileSystemException {
+                // Best-effort cleanup of orphaned per-wallet swap databases.
+              }
             }
           }
         }

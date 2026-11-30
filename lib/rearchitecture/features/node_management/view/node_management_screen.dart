@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_management/node_management.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -66,105 +67,123 @@ class _ViewState extends State<_View> {
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
-        child: MultiBlocListener(
-          listeners: <BlocListener<NodeManagementBloc, NodeManagementState>>[
-            BlocListener<NodeManagementBloc, NodeManagementState>(
-              listenWhen:
-                  (NodeManagementState previous, NodeManagementState current) =>
-                      previous.nodeConfirmedNonce != current.nodeConfirmedNonce,
-              listener: (BuildContext context, _) {
-                final VoidCallback? callback = widget._nodeConfirmationCallback;
-                if (callback != null) {
-                  callback();
-                } else {
-                  Navigator.of(
-                    context,
-                    rootNavigator: true,
-                  ).pushReplacementNamed(MainAppContainer.route);
-                }
-              },
-            ),
-            BlocListener<NodeManagementBloc, NodeManagementState>(
-              listenWhen:
-                  (NodeManagementState previous, NodeManagementState current) =>
-                      previous.nodeAddedNonce != current.nodeAddedNonce,
-              listener: (_, _) {
-                _newNodeController.clear();
-                _newNodeKey.currentState?.reset();
-                setState(() {});
-              },
-            ),
-          ],
-          child: BlocBuilder<NodeManagementBloc, NodeManagementState>(
-            builder: (BuildContext context, NodeManagementState state) {
-              return Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 660),
-                    child: SyriusCard(
-                      bordered: true,
-                      borderRadius: 12,
-                      padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          const NotificationWidget(),
-                          Text(
-                            context.l10n.nodeManagement,
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.textPrimary,
+        child: SafeArea(
+          child: MultiBlocListener(
+            listeners: <BlocListener<NodeManagementBloc, NodeManagementState>>[
+              BlocListener<NodeManagementBloc, NodeManagementState>(
+                listenWhen:
+                    (
+                      NodeManagementState previous,
+                      NodeManagementState current,
+                    ) =>
+                        previous.nodeConfirmedNonce !=
+                        current.nodeConfirmedNonce,
+                listener: (BuildContext context, _) {
+                  final VoidCallback? callback =
+                      widget._nodeConfirmationCallback;
+                  if (callback != null) {
+                    callback();
+                  } else {
+                    Navigator.of(
+                      context,
+                      rootNavigator: true,
+                    ).pushReplacementNamed(MainAppContainer.route);
+                  }
+                },
+              ),
+              BlocListener<NodeManagementBloc, NodeManagementState>(
+                listenWhen:
+                    (
+                      NodeManagementState previous,
+                      NodeManagementState current,
+                    ) => previous.nodeAddedNonce != current.nodeAddedNonce,
+                listener: (_, _) {
+                  _newNodeController.clear();
+                  _newNodeKey.currentState?.reset();
+                  setState(() {});
+                },
+              ),
+            ],
+            child: BlocBuilder<NodeManagementBloc, NodeManagementState>(
+              builder: (BuildContext context, NodeManagementState state) {
+                final bool isCompact = MediaQuery.sizeOf(context).width < 720;
+                return Center(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.all(isCompact ? 16 : 24),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 660),
+                      child: SyriusCard(
+                        bordered: true,
+                        borderRadius: 12,
+                        padding: EdgeInsets.fromLTRB(
+                          isCompact ? 18 : 28,
+                          isCompact ? 20 : 24,
+                          isCompact ? 18 : 28,
+                          isCompact ? 20 : 26,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            const NotificationWidget(),
+                            Text(
+                              context.l10n.nodeManagement,
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.textPrimary,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            context.l10n.embeddedNodeSyncExplanation,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              color: tokens.textSecondary,
+                            const SizedBox(height: 6),
+                            Text(
+                              platformCapabilities.supportsEmbeddedNode
+                                  ? context.l10n.embeddedNodeSyncExplanation
+                                  : context.l10n.selectRemoteNodeExplanation,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                color: tokens.textSecondary,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 18),
-                          Text(
-                            context.l10n.nodeSelection.toUpperCase(),
-                            style: tokens.microLabelStyle(),
-                          ),
-                          const SizedBox(height: 8),
-                          _buildNodeList(context, tokens, state),
-                          const SizedBox(height: 16),
-                          Divider(height: 1, color: tokens.border),
-                          const SizedBox(height: 12),
-                          _buildAutoReceiveRow(context, tokens, state),
-                          const SizedBox(height: 12),
-                          Divider(height: 1, color: tokens.border),
-                          const SizedBox(height: 14),
-                          Text(
-                            context.l10n.addNode.toUpperCase(),
-                            style: tokens.microLabelStyle(),
-                          ),
-                          const SizedBox(height: 8),
-                          _buildAddNodeRow(context, state),
-                          const SizedBox(height: 22),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: SyriusGradientButton(
-                              label: context.l10n.continueText,
-                              isLoading: state.isConfirmingNode,
-                              onPressed: state.isConfirmingNode
-                                  ? null
-                                  : () => _onConfirmNodePressed(context, state),
+                            const SizedBox(height: 18),
+                            Text(
+                              context.l10n.nodeSelection.toUpperCase(),
+                              style: tokens.microLabelStyle(),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 8),
+                            _buildNodeList(context, tokens, state),
+                            const SizedBox(height: 16),
+                            Divider(height: 1, color: tokens.border),
+                            const SizedBox(height: 12),
+                            _buildAutoReceiveRow(context, tokens, state),
+                            const SizedBox(height: 12),
+                            Divider(height: 1, color: tokens.border),
+                            const SizedBox(height: 14),
+                            Text(
+                              context.l10n.addNode.toUpperCase(),
+                              style: tokens.microLabelStyle(),
+                            ),
+                            const SizedBox(height: 8),
+                            _buildAddNodeRow(context, state),
+                            const SizedBox(height: 22),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: SyriusGradientButton(
+                                label: context.l10n.continueText,
+                                isLoading: state.isConfirmingNode,
+                                onPressed: state.isConfirmingNode
+                                    ? null
+                                    : () =>
+                                          _onConfirmNodePressed(context, state),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
       ),

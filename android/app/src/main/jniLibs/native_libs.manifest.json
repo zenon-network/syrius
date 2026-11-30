@@ -1,0 +1,99 @@
+{
+  "platform": "android",
+  "libraries": [
+    {
+      "name": "libpow_links.so",
+      "repository": "zenon-network/znn-pow-links-cpp",
+      "releaseTag": "v0.1.0",
+      "releaseUrl": "https://github.com/zenon-network/znn-pow-links-cpp/releases/tag/v0.1.0",
+      "commitSha": "c7ee2cab4602eb187fcedeb526432d4a52db1c46",
+      "ciRunId": 46248017301,
+      "ciRunUrl": "https://github.com/zenon-network/znn-pow-links-cpp/actions/runs/46248017301",
+      "abis": [
+        {
+          "abi": "arm64-v8a",
+          "path": "arm64-v8a/libpow_links.so",
+          "sha256": "b8c8fbb2f90f7041d99dfcf93d316efac6054057375e19c6c803525fee59cbc0",
+          "sizeBytes": 233400,
+          "ptLoadAlignments": [
+            "0x4000",
+            "0x4000",
+            "0x4000"
+          ],
+          "sourceArchiveSha256": "5d0141e8a3905053cdbe9be98f8f892dfc5fe3522716896e6449375efcd39d5e"
+        },
+        {
+          "abi": "x86_64",
+          "path": "x86_64/libpow_links.so",
+          "sha256": "fede9f33b96a655213ad847e65cd81f1824dcbdf9b1c4a3b930b8161f9149131",
+          "sizeBytes": 221496,
+          "ptLoadAlignments": [
+            "0x4000",
+            "0x4000",
+            "0x4000"
+          ],
+          "sourceArchiveSha256": "5dd1d705bc010e5f01d13cae9d36f1d42e19f7a8ca7a9ce27990da9a5738fa14"
+        },
+        {
+          "abi": "armeabi-v7a",
+          "path": "armeabi-v7a/libpow_links.so",
+          "sha256": "7d886cc5eb88723620fc6a881681cbff54d0f49505b417b07bf8bd7a7645c82e",
+          "sizeBytes": 136788,
+          "ptLoadAlignments": [
+            "0x4000",
+            "0x4000",
+            "0x4000"
+          ],
+          "sourceArchiveSha256": "f9cc28b4c54e685c719e6ac7f888624a2facb1dfcebcbf5e7bfe4003cd527f64"
+        }
+      ]
+    },
+    {
+      "name": "libargon2_ffi.so",
+      "repository": "zenon-network/argon2_ffi",
+      "releaseTag": "v0.1.0",
+      "releaseUrl": "https://github.com/zenon-network/argon2_ffi/releases/tag/v0.1.0",
+      "commitSha": "73af0af8627f4e24d5e00d9a189581aaef44c644",
+      "ciRunId": 46248020462,
+      "ciRunUrl": "https://github.com/zenon-network/argon2_ffi/actions/runs/46248020462",
+      "abis": [
+        {
+          "abi": "arm64-v8a",
+          "path": "arm64-v8a/libargon2_ffi.so",
+          "sha256": "d1a5af675ed685bd8fd8563cc1f3f695d62797b95bc3bfc648cf0846a4d8867e",
+          "sizeBytes": 38904,
+          "ptLoadAlignments": [
+            "0x4000",
+            "0x4000",
+            "0x4000"
+          ],
+          "sourceArchiveSha256": "9311fb79c06cb5f5753890addf7f7cc904b21e7942d5e79c7dc0bce211730052"
+        },
+        {
+          "abi": "x86_64",
+          "path": "x86_64/libargon2_ffi.so",
+          "sha256": "07e57e73ea8a9ee3632a984de681f3fe762f1755a892ffde4de76f1ff7ff79ec",
+          "sizeBytes": 42488,
+          "ptLoadAlignments": [
+            "0x4000",
+            "0x4000",
+            "0x4000"
+          ],
+          "sourceArchiveSha256": "a5230c845d009b2e846798daafd080c8902a561a520a347b2f8c8ea347e5a79f"
+        },
+        {
+          "abi": "armeabi-v7a",
+          "path": "armeabi-v7a/libargon2_ffi.so",
+          "sha256": "188e5c68a1e0e54357980ebdd023251c44bf4de75ee9d3f91eb4b80010dbc358",
+          "sizeBytes": 31932,
+          "ptLoadAlignments": [
+            "0x4000",
+            "0x4000",
+            "0x4000"
+          ],
+          "sourceArchiveSha256": "65d1a392b335601a6e4dc1cd0027c152d1bca5bd1bc98536df1a1c23c62ab538"
+        }
+      ]
+    }
+  ]
+}

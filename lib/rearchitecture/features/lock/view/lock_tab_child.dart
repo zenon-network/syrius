@@ -8,15 +8,18 @@ import 'package:lottie/lottie.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
+import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Full-window lock screen matching mockups Screens 40–42 (`#lock-screen`,
-/// `#lock-wrong`, `#lock-pick`).
+/// `#lock-wrong`, `#lock-pick`) with mobile biometric unlock and bottom-sheet
+/// wallet picker support.
 class LockTabChild extends StatelessWidget {
   /// Creates a [LockTabChild].
   const LockTabChild(
@@ -27,6 +30,10 @@ class LockTabChild extends StatelessWidget {
     this._splashCompositionFuture,
     this._releaseUpdateService,
     this._uiPreferences,
+    this._mobileAuthService,
+    this._listWalletFiles,
+    this._selectWalletPath,
+    this._backupStore,
     super.key,
   });
 
@@ -37,14 +44,22 @@ class LockTabChild extends StatelessWidget {
   final Future<LottieComposition>? _splashCompositionFuture;
   final ReleaseUpdateService? _releaseUpdateService;
   final AppUiPreferencesNotifier? _uiPreferences;
+  final MobileAuthService? _mobileAuthService;
+  final Future<List<WalletFileEntry>> Function()? _listWalletFiles;
+  final Future<void> Function(String walletPath)? _selectWalletPath;
+  final WalletBackupStore? _backupStore;
 
   @override
   Widget build(BuildContext context) {
     final Widget view = _View(
-      discoverWallets: _discoverWallets ?? WalletUtils.discoverWallets,
+      discoverWallets: _discoverWallets,
       splashCompositionFuture: _splashCompositionFuture,
       releaseUpdateService: _releaseUpdateService,
       uiPreferences: _uiPreferences,
+      mobileAuthService: _mobileAuthService,
+      listWalletFiles: _listWalletFiles,
+      selectWalletPath: _selectWalletPath,
+      backupStore: _backupStore,
     );
     final WalletUnlockBloc? injectedBloc = _unlockBloc;
     if (injectedBloc != null) {
@@ -64,18 +79,40 @@ class LockTabChild extends StatelessWidget {
   }
 }
 
+sealed class _LockWalletPickerResult {
+  const _LockWalletPickerResult();
+}
+
+final class _SelectWalletResult extends _LockWalletPickerResult {
+  const _SelectWalletResult(this._wallet);
+
+  final WalletFileMetadata _wallet;
+}
+
+final class _AddWalletResult extends _LockWalletPickerResult {
+  const _AddWalletResult();
+}
+
 class _View extends StatefulWidget {
   const _View({
-    required this._discoverWallets,
-    this._splashCompositionFuture,
-    this._releaseUpdateService,
-    this._uiPreferences,
+    this.discoverWallets,
+    this.splashCompositionFuture,
+    this.releaseUpdateService,
+    this.uiPreferences,
+    this.mobileAuthService,
+    this.listWalletFiles,
+    this.selectWalletPath,
+    this.backupStore,
   });
 
-  final Future<List<WalletFileMetadata>> Function() _discoverWallets;
-  final Future<LottieComposition>? _splashCompositionFuture;
-  final ReleaseUpdateService? _releaseUpdateService;
-  final AppUiPreferencesNotifier? _uiPreferences;
+  final Future<List<WalletFileMetadata>> Function()? discoverWallets;
+  final Future<LottieComposition>? splashCompositionFuture;
+  final ReleaseUpdateService? releaseUpdateService;
+  final AppUiPreferencesNotifier? uiPreferences;
+  final MobileAuthService? mobileAuthService;
+  final Future<List<WalletFileEntry>> Function()? listWalletFiles;
+  final Future<void> Function(String walletPath)? selectWalletPath;
+  final WalletBackupStore? backupStore;
 
   @override
   State<_View> createState() => _ViewState();
@@ -89,10 +126,20 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
 
   late final AnimationController _shakeController;
   late final Future<LottieComposition> _splashComposition;
+  late final MobileAuthService _mobileAuthService =
+      widget.mobileAuthService ?? resolveMobileAuthService();
+  late final WalletBackupStore _backupStore =
+      widget.backupStore ?? WalletBackupStore();
 
   List<WalletFileMetadata> _discoveredWallets = const <WalletFileMetadata>[];
   bool _walletPickerOpen = false;
+  bool _isSwitchingWallet = false;
   int _wellReplayNonce = 0;
+
+  bool _biometricEnabled = false;
+  bool _biometricInProgress = false;
+  String? _biometricNotice;
+  int _biometricLoadGeneration = 0;
 
   @override
   void initState() {
@@ -102,20 +149,21 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       duration: const Duration(milliseconds: 320),
     );
     _splashComposition =
-        widget._splashCompositionFuture ??
+        widget.splashCompositionFuture ??
         AssetLottie('assets/lottie/ic_anim_splash.json').load();
     unawaited(_loadWallets());
+    unawaited(_loadBiometricAvailability());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;
       }
       final AppUiPreferencesNotifier? uiPrefs =
-          widget._uiPreferences ?? _maybeReadUiPreferences(context);
+          widget.uiPreferences ?? _maybeReadUiPreferences(context);
       if (uiPrefs?.autoCheckUpdates != true) {
         return;
       }
       final ReleaseUpdateService? updateService =
-          widget._releaseUpdateService ??
+          widget.releaseUpdateService ??
           _maybeReadReleaseUpdateService(context);
       if (updateService != null) {
         unawaited(updateService.checkNow());
@@ -123,9 +171,31 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     });
   }
 
+  Future<List<WalletFileMetadata>> _fetchWallets() async {
+    if (widget.discoverWallets != null) {
+      return await widget.discoverWallets!();
+    }
+    if (widget.listWalletFiles != null) {
+      final List<WalletFileEntry> entries = await widget.listWalletFiles!();
+      return entries
+          .map(
+            (WalletFileEntry e) => WalletFileMetadata(
+              walletPath: e.path,
+              displayName: e.displayName,
+              baseAddress: e.baseAddress,
+              walletType: e.isHardwareWallet
+                  ? ledgerWalletType
+                  : keyStoreWalletType,
+            ),
+          )
+          .toList(growable: false);
+    }
+    return await WalletUtils.discoverWallets();
+  }
+
   Future<void> _loadWallets() async {
     try {
-      final List<WalletFileMetadata> wallets = await widget._discoverWallets();
+      final List<WalletFileMetadata> wallets = await _fetchWallets();
       if (!mounted) {
         return;
       }
@@ -135,6 +205,22 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     } on Object catch (_) {
       // Fall back silently to kWalletPath / kSelectedAddress.
     }
+  }
+
+  Future<void> _loadBiometricAvailability() async {
+    if (!platformCapabilities.supportsBiometricUnlock) {
+      return;
+    }
+    final int generation = ++_biometricLoadGeneration;
+    final bool available = await _mobileAuthService.isBiometricAvailable();
+    final bool enabled =
+        available && await _mobileAuthService.isBiometricUnlockEnabled();
+    if (!mounted || generation != _biometricLoadGeneration) {
+      return;
+    }
+    setState(() {
+      _biometricEnabled = enabled;
+    });
   }
 
   String? _resolveActiveWalletPath(WalletUnlockState state) {
@@ -152,9 +238,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     if (activeWalletPath == null) {
       return _discoveredWallets.firstOrNull;
     }
-    final String normalizedTarget = p.normalize(activeWalletPath);
     for (final WalletFileMetadata wallet in _discoveredWallets) {
-      if (p.normalize(wallet.walletPath) == normalizedTarget) {
+      if (WalletUtils.isSameWalletPath(wallet.walletPath, activeWalletPath)) {
         return wallet;
       }
     }
@@ -182,10 +267,10 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       return metaShort;
     }
     final String? addr = kSelectedAddress;
-    if (addr == null || addr.length < 14) {
-      return '';
+    if (kWalletInitCompleted && addr != null && addr.length >= 14) {
+      return '${addr.substring(0, 6)}…${addr.substring(addr.length - 4)}';
     }
-    return '${addr.substring(0, 6)}…${addr.substring(addr.length - 4)}';
+    return '';
   }
 
   bool _isHardwareWalletFor(String? activeWalletPath) =>
@@ -213,22 +298,20 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     if (currentPath != null &&
         currentPath.isNotEmpty &&
         (blocPath == null ||
-            p.normalize(currentPath) != p.normalize(blocPath))) {
+            !WalletUtils.isSameWalletPath(currentPath, blocPath))) {
       unlockBloc.add(WalletUnlockWalletSelected(walletPath: currentPath));
     }
+    await _loadBiometricAvailability();
   }
 
   void _openResetWallet(BuildContext context, String? activeWalletPath) {
     final String? targetPath = activeWalletPath ?? kWalletPath;
     final String walletName = _currentWalletLabel(context, activeWalletPath);
-    final String? normalizedTarget = targetPath != null
-        ? p.normalize(targetPath)
-        : null;
     final bool? hasOtherWallets = _discoveredWallets.isNotEmpty
         ? _discoveredWallets.any(
             (WalletFileMetadata meta) =>
-                normalizedTarget == null ||
-                p.normalize(meta.walletPath) != normalizedTarget,
+                targetPath == null ||
+                !WalletUtils.isSameWalletPath(meta.walletPath, targetPath),
           )
         : null;
     NavigationUtils.push(
@@ -241,204 +324,421 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     );
   }
 
-  void _selectWallet(
+  Future<void> _selectWallet(
     BuildContext context,
     WalletFileMetadata wallet,
     WalletUnlockState state,
-  ) {
-    if (state.isBusy) {
+  ) async {
+    if (state.isBusy || _isSwitchingWallet) {
       return;
     }
+    final String? currentPath = _resolveActiveWalletPath(state);
+    if (WalletUtils.isSameWalletPath(wallet.walletPath, currentPath)) {
+      if (_walletPickerOpen) {
+        setState(() => _walletPickerOpen = false);
+      }
+      return;
+    }
+    final WalletUnlockBloc unlockBloc = context.read<WalletUnlockBloc>();
+    final String unlockFailedTitle = context.l10n.unlockFailed;
+    final bool hasCustomSelect = widget.selectWalletPath != null;
     setState(() {
       _walletPickerOpen = false;
       _passwordController.clear();
+      _biometricNotice = null;
+      _biometricEnabled = false;
+      if (hasCustomSelect) {
+        _isSwitchingWallet = true;
+      }
     });
-    context.read<WalletUnlockBloc>().add(
-      WalletUnlockWalletSelected(walletPath: wallet.walletPath),
+    if (hasCustomSelect) {
+      try {
+        await widget.selectWalletPath!(wallet.walletPath);
+        if (!mounted) {
+          return;
+        }
+        unlockBloc.add(const WalletUnlockWalletChanged());
+      } on Object catch (error) {
+        if (mounted) {
+          unawaited(
+            NotificationUtils.sendNotificationError(error, unlockFailedTitle),
+          );
+        }
+        return;
+      } finally {
+        if (mounted) {
+          setState(() => _isSwitchingWallet = false);
+        }
+      }
+    } else {
+      unlockBloc.add(WalletUnlockWalletSelected(walletPath: wallet.walletPath));
+    }
+    if (!platformCapabilities.isMobile) {
+      _passwordFocusNode.requestFocus();
+    }
+    await _loadBiometricAvailability();
+  }
+
+  Future<void> _openMobileWalletPicker(
+    BuildContext context,
+    WalletUnlockState state,
+    String? activeWalletPath,
+  ) async {
+    if (state.isBusy || _isSwitchingWallet) {
+      return;
+    }
+    await _loadWallets();
+    if (!context.mounted) {
+      return;
+    }
+    final List<WalletFileMetadata> wallets = List<WalletFileMetadata>.of(
+      _discoveredWallets,
     );
-    _passwordFocusNode.requestFocus();
+    if (activeWalletPath != null &&
+        activeWalletPath.isNotEmpty &&
+        !wallets.any(
+          (WalletFileMetadata w) =>
+              WalletUtils.isSameWalletPath(w.walletPath, activeWalletPath),
+        )) {
+      wallets.insert(
+        0,
+        WalletFileMetadata(
+          walletPath: activeWalletPath,
+          displayName: _currentWalletLabel(context, activeWalletPath),
+          baseAddress: kWalletInitCompleted ? kSelectedAddress : null,
+          walletType: _isHardwareWalletFor(activeWalletPath)
+              ? ledgerWalletType
+              : keyStoreWalletType,
+        ),
+      );
+    }
+
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final _LockWalletPickerResult? result =
+        await showModalBottomSheet<_LockWalletPickerResult>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          backgroundColor: tokens.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+            side: BorderSide(color: tokens.border),
+          ),
+          builder: (BuildContext sheetContext) => _LockWalletPickerContent(
+            wallets,
+            activeWalletPath,
+            _backupStore,
+            showBackupBadge: platformCapabilities.isMobile,
+          ),
+        );
+    if (!context.mounted || result == null) {
+      return;
+    }
+    switch (result) {
+      case _AddWalletResult():
+        await _openAddWallet(context);
+      case _SelectWalletResult():
+        await _selectWallet(
+          context,
+          result._wallet,
+          context.read<WalletUnlockBloc>().state,
+        );
+    }
+  }
+
+  Future<void> _onBiometricUnlockPressed(
+    BuildContext context,
+    WalletUnlockState state,
+    String? activeWalletPath,
+  ) async {
+    if (_biometricInProgress || state.isBusy || _isSwitchingWallet) {
+      return;
+    }
+    setState(() {
+      _biometricInProgress = true;
+      _biometricNotice = null;
+    });
+    try {
+      final BiometricAuthResult result = await _mobileAuthService
+          .authenticateAndRetrievePassword(
+            localizedReason: context.l10n.unlockYourSyriusWallet,
+          );
+      if (!context.mounted || _isSwitchingWallet) {
+        return;
+      }
+      switch (result) {
+        case BiometricAuthSuccess(:final String password):
+          context.read<WalletUnlockBloc>().add(
+            WalletUnlockSubmitted(
+              password: password,
+              walletPath: activeWalletPath,
+              incorrectPasswordTitle: context.l10n.incorrectPassword,
+              unlockFailedTitle: context.l10n.unlockFailed,
+              ledgerErrorTitleBuilder: context.l10n.ledgerWithDetails,
+              fromBiometrics: true,
+            ),
+          );
+        case BiometricAuthCancelled():
+          break;
+        case BiometricAuthInvalidated():
+          setState(() {
+            _biometricEnabled = false;
+            _biometricNotice =
+                context.l10n.biometricCredentialsInvalidatedEnterPassword;
+          });
+        case BiometricAuthFailure():
+          setState(() {
+            _biometricNotice = context.l10n.biometricAuthenticationFailed;
+          });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _biometricInProgress = false;
+        });
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isMobile = platformCapabilities.isMobile;
+    final bool isCompact = MediaQuery.sizeOf(context).width < 700 || isMobile;
 
     return BlocConsumer<WalletUnlockBloc, WalletUnlockState>(
       listener: _onUnlockStateChanged,
       builder: (BuildContext context, WalletUnlockState state) {
         final String? activeWalletPath = _resolveActiveWalletPath(state);
+        final bool isBusy = state.isBusy || _isSwitchingWallet;
         final bool isInitializing =
             state.status == WalletUnlockStatus.initializing;
         final bool hasError = state.status == WalletUnlockStatus.failure;
-        final bool canUnlock =
-            _passwordController.text.isNotEmpty && !state.isBusy;
+        final bool canUnlock = _passwordController.text.isNotEmpty && !isBusy;
 
         return SyriusAmbientBackdrop(
-          child: Stack(
-            children: <Widget>[
-              Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(24, 36, 24, 72),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 420),
-                    child: SyriusGlassCard(
-                      blurSigma: 12,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          Hero(
-                            tag: kSplashBrandHeroTag,
-                            child: _SplashWellBanner(
-                              compositionFuture: _splashComposition,
-                              replayNonce: _wellReplayNonce,
+          showBrandHeader: false,
+          child: SafeArea(
+            child: Stack(
+              children: <Widget>[
+                Center(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      isCompact ? 16 : 24,
+                      isCompact ? 12 : 36,
+                      isCompact ? 16 : 24,
+                      72,
+                    ),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 420),
+                      child: SyriusGlassCard(
+                        blurSigma: 12,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Hero(
+                              tag: kSplashBrandHeroTag,
+                              child: _SplashWellBanner(
+                                compositionFuture: _splashComposition,
+                                replayNonce: _wellReplayNonce,
+                                height: isCompact ? 86 : 118,
+                              ),
                             ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(28, 20, 28, 22),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: <Widget>[
-                                Text(
-                                  context.l10n.wallet.toUpperCase(),
-                                  style: tokens.microLabelStyle(),
-                                ),
-                                const SizedBox(height: 6),
-                                _buildActiveWalletSelector(
-                                  context,
-                                  tokens,
-                                  activeWalletPath: activeWalletPath,
-                                  enabled: !state.isBusy,
-                                ),
-                                AnimatedSize(
-                                  duration: const Duration(milliseconds: 220),
-                                  curve: Curves.easeOutCubic,
-                                  alignment: Alignment.topCenter,
-                                  child: _walletPickerOpen && !state.isBusy
-                                      ? Padding(
-                                          padding: const EdgeInsets.only(
-                                            top: 6,
-                                          ),
-                                          child: _buildWalletPickerMenu(
-                                            context,
-                                            tokens,
-                                            state: state,
-                                            activeWalletPath: activeWalletPath,
-                                          ),
-                                        )
-                                      : const SizedBox.shrink(),
-                                ),
-                                const SizedBox(height: 14),
-                                Text(
-                                  context.l10n.password.toUpperCase(),
-                                  style: tokens.microLabelStyle(),
-                                ),
-                                const SizedBox(height: 6),
-                                AnimatedBuilder(
-                                  animation: _shakeController,
-                                  builder:
-                                      (BuildContext context, Widget? child) {
-                                        final double offset =
-                                            math.sin(
-                                              _shakeController.value *
-                                                  math.pi *
-                                                  4,
-                                            ) *
-                                            4 *
-                                            (1 - _shakeController.value);
-                                        return Transform.translate(
-                                          offset: Offset(offset, 0),
-                                          child: child,
-                                        );
-                                      },
-                                  child: PasswordInputField(
-                                    key: const Key('wallet_password_field'),
-                                    controller: _passwordController,
-                                    focusNode: _passwordFocusNode,
-                                    expand: true,
-                                    hasError: hasError,
-                                    hintText: context.l10n.password,
-                                    onChanged: (_) => setState(() {}),
-                                    onSubmitted: (_) =>
-                                        _onSubmitPressed(context, state),
+                            Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                isCompact ? 18 : 28,
+                                isCompact ? 16 : 20,
+                                isCompact ? 18 : 28,
+                                isCompact ? 18 : 22,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  Text(
+                                    context.l10n.wallet.toUpperCase(),
+                                    style: tokens.microLabelStyle(),
                                   ),
-                                ),
-                                if (isInitializing ||
-                                    hasError ||
-                                    (state.autoEraseEnabled &&
-                                        state.remainingAttempts ==
-                                            1)) ...<Widget>[
-                                  const SizedBox(height: 10),
-                                  _buildStatusMessage(
+                                  const SizedBox(height: 6),
+                                  _buildActiveWalletSelector(
                                     context,
                                     tokens,
-                                    isInitializing: isInitializing,
-                                    hasError: hasError,
-                                    isIncorrectPassword:
-                                        state.isIncorrectPassword,
-                                    autoEraseEnabled: state.autoEraseEnabled,
-                                    remainingAttempts: state.remainingAttempts,
+                                    state: state,
+                                    activeWalletPath: activeWalletPath,
+                                    enabled: !isBusy && !_biometricInProgress,
+                                    useBottomSheet: isMobile,
                                   ),
-                                ],
-                                const SizedBox(height: 16),
-                                SyriusGradientButton(
-                                  key: const Key('wallet_unlock_button'),
-                                  label: context.l10n.unlock,
-                                  icon: Icons.lock_outline_rounded,
-                                  height: 46,
-                                  fontSize: 15.5,
-                                  expanded: true,
-                                  isLoading: state.isBusy,
-                                  onPressed: canUnlock
-                                      ? () => _onSubmitPressed(context, state)
-                                      : null,
-                                ),
-                                const SizedBox(height: 14),
-                                Row(
-                                  children: <Widget>[
-                                    Flexible(
-                                      child: SyriusGhostButton(
-                                        label: context.l10n.addAWallet,
-                                        onPressed: state.isBusy
-                                            ? null
-                                            : () => unawaited(
-                                                _openAddWallet(context),
-                                              ),
+                                  if (!isMobile)
+                                    AnimatedSize(
+                                      duration: const Duration(
+                                        milliseconds: 220,
                                       ),
+                                      curve: Curves.easeOutCubic,
+                                      alignment: Alignment.topCenter,
+                                      child: _walletPickerOpen && !isBusy
+                                          ? Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: 6,
+                                              ),
+                                              child: _buildWalletPickerMenu(
+                                                context,
+                                                tokens,
+                                                state: state,
+                                                activeWalletPath:
+                                                    activeWalletPath,
+                                              ),
+                                            )
+                                          : const SizedBox.shrink(),
                                     ),
-                                    const SizedBox(width: 8),
-                                    Flexible(
-                                      child: Align(
-                                        alignment: Alignment.centerRight,
-                                        child: SyriusGhostButton(
-                                          label: context.l10n.forgotThePassword,
-                                          onPressed: state.isBusy
-                                              ? null
-                                              : () => _openResetWallet(
-                                                  context,
-                                                  activeWalletPath,
-                                                ),
-                                        ),
+                                  const SizedBox(height: 14),
+                                  Text(
+                                    context.l10n.password.toUpperCase(),
+                                    style: tokens.microLabelStyle(),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  AnimatedBuilder(
+                                    animation: _shakeController,
+                                    builder:
+                                        (BuildContext context, Widget? child) {
+                                          final double offset =
+                                              math.sin(
+                                                _shakeController.value *
+                                                    math.pi *
+                                                    4,
+                                              ) *
+                                              4 *
+                                              (1 - _shakeController.value);
+                                          return Transform.translate(
+                                            offset: Offset(offset, 0),
+                                            child: child,
+                                          );
+                                        },
+                                    child: PasswordInputField(
+                                      key: const Key('wallet_password_field'),
+                                      controller: _passwordController,
+                                      focusNode: _passwordFocusNode,
+                                      expand: true,
+                                      hasError: hasError,
+                                      hintText: context.l10n.password,
+                                      onChanged: (_) => setState(() {}),
+                                      onSubmitted: (_) =>
+                                          _onSubmitPressed(context, state),
+                                    ),
+                                  ),
+                                  if (isInitializing ||
+                                      hasError ||
+                                      (state.autoEraseEnabled &&
+                                          state.remainingAttempts ==
+                                              1)) ...<Widget>[
+                                    const SizedBox(height: 10),
+                                    _buildStatusMessage(
+                                      context,
+                                      tokens,
+                                      isInitializing: isInitializing,
+                                      hasError: hasError,
+                                      isIncorrectPassword:
+                                          state.isIncorrectPassword,
+                                      autoEraseEnabled: state.autoEraseEnabled,
+                                      remainingAttempts:
+                                          state.remainingAttempts,
+                                    ),
+                                  ],
+                                  const SizedBox(height: 16),
+                                  SyriusGradientButton(
+                                    key: const Key('wallet_unlock_button'),
+                                    label: context.l10n.unlock,
+                                    icon: Icons.lock_outline_rounded,
+                                    height: 46,
+                                    fontSize: 15.5,
+                                    expanded: true,
+                                    isLoading: isBusy,
+                                    onPressed: canUnlock
+                                        ? () => _onSubmitPressed(context, state)
+                                        : null,
+                                  ),
+                                  if (_biometricEnabled) ...<Widget>[
+                                    const SizedBox(height: 10),
+                                    OutlinedButton.icon(
+                                      key: const Key(
+                                        'wallet_biometric_unlock_button',
+                                      ),
+                                      onPressed: isBusy || _biometricInProgress
+                                          ? null
+                                          : () => unawaited(
+                                              _onBiometricUnlockPressed(
+                                                context,
+                                                state,
+                                                activeWalletPath,
+                                              ),
+                                            ),
+                                      icon: const Icon(
+                                        Icons.fingerprint_rounded,
+                                        size: 20,
+                                      ),
+                                      label: Text(
+                                        context.l10n.unlockWithBiometrics,
                                       ),
                                     ),
                                   ],
-                                ),
-                              ],
+                                  if (_biometricNotice != null) ...<Widget>[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      _biometricNotice!,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: tokens.warning,
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 14),
+                                  Row(
+                                    children: <Widget>[
+                                      Flexible(
+                                        child: SyriusGhostButton(
+                                          label: context.l10n.addAWallet,
+                                          onPressed: isBusy
+                                              ? null
+                                              : () => unawaited(
+                                                  _openAddWallet(context),
+                                                ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Align(
+                                          alignment: Alignment.centerRight,
+                                          child: SyriusGhostButton(
+                                            label:
+                                                context.l10n.forgotThePassword,
+                                            onPressed: isBusy
+                                                ? null
+                                                : () => _openResetWallet(
+                                                    context,
+                                                    activeWalletPath,
+                                                  ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              Positioned(
-                left: 16,
-                right: 16,
-                bottom: 14,
-                child: _buildFooterStrip(context, tokens),
-              ),
-            ],
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 14,
+                  child: _buildFooterStrip(context, tokens),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -448,8 +748,10 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   Widget _buildActiveWalletSelector(
     BuildContext context,
     SyriusThemeTokens tokens, {
+    required WalletUnlockState state,
     required String? activeWalletPath,
     required bool enabled,
+    required bool useBottomSheet,
   }) {
     final String walletLabel = _currentWalletLabel(context, activeWalletPath);
     final String shortAddr = _shortActiveAddressFor(activeWalletPath);
@@ -459,7 +761,15 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       child: InkWell(
         key: const Key('lock_wallet_picker_trigger'),
         onTap: enabled
-            ? () => setState(() => _walletPickerOpen = !_walletPickerOpen)
+            ? () {
+                if (useBottomSheet) {
+                  unawaited(
+                    _openMobileWalletPicker(context, state, activeWalletPath),
+                  );
+                } else {
+                  setState(() => _walletPickerOpen = !_walletPickerOpen);
+                }
+              }
             : null,
         borderRadius: BorderRadius.circular(8),
         mouseCursor: enabled
@@ -510,7 +820,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
               ],
               const Spacer(),
               AnimatedRotation(
-                turns: _walletPickerOpen && enabled ? 0.5 : 0,
+                turns: !useBottomSheet && _walletPickerOpen && enabled
+                    ? 0.5
+                    : 0,
                 duration: const Duration(milliseconds: 200),
                 child: Icon(
                   Icons.keyboard_arrow_down_rounded,
@@ -531,10 +843,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     required WalletUnlockState state,
     required String? activeWalletPath,
   }) {
-    final String? normalizedActive = activeWalletPath != null
-        ? p.normalize(activeWalletPath)
-        : null;
-    final bool enabled = !state.isBusy;
+    final bool enabled = !state.isBusy && !_isSwitchingWallet;
 
     return Container(
       key: const Key('lock_wallet_picker_menu'),
@@ -564,9 +873,10 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
               wallet: wallet,
               state: state,
               enabled: enabled,
-              selected:
-                  normalizedActive != null &&
-                  p.normalize(wallet.walletPath) == normalizedActive,
+              selected: WalletUtils.isSameWalletPath(
+                wallet.walletPath,
+                activeWalletPath,
+              ),
             ),
           if (_discoveredWallets.isNotEmpty) ...<Widget>[
             Padding(
@@ -575,6 +885,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
             ),
           ],
           InkWell(
+            key: const Key('lock_wallet_picker_add_wallet_button'),
             onTap: enabled ? () => unawaited(_openAddWallet(context)) : null,
             borderRadius: BorderRadius.circular(6),
             child: Padding(
@@ -613,8 +924,12 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     required bool selected,
   }) {
     final String shortAddr = wallet.shortBaseAddress;
+    final String fileName = p.basename(wallet.walletPath);
     return InkWell(
-      onTap: enabled ? () => _selectWallet(context, wallet, state) : null,
+      key: Key('lock_wallet_picker_item_$fileName'),
+      onTap: enabled
+          ? () => unawaited(_selectWallet(context, wallet, state))
+          : null,
       borderRadius: BorderRadius.circular(6),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -754,11 +1069,13 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   Widget _buildFooterStrip(BuildContext context, SyriusThemeTokens tokens) {
     final NodeSyncStatusCubit? syncCubit = _maybeReadSyncCubit(context);
     final ReleaseUpdateService? updateService =
-        widget._releaseUpdateService ?? _maybeReadReleaseUpdateService(context);
-    final String nodeLabel =
-        kCurrentNode == kEmbeddedNode || kCurrentNode == null
+        widget.releaseUpdateService ?? _maybeReadReleaseUpdateService(context);
+    final String nodeLabel = kCurrentNode == kEmbeddedNode
         ? context.l10n.embeddedNode
-        : kCurrentNode!;
+        : (kCurrentNode ??
+              (platformCapabilities.supportsEmbeddedNode
+                  ? context.l10n.embeddedNode
+                  : context.l10n.node));
 
     Widget buildStripRow(Color dotColor, int height) {
       return SyriusCard(
@@ -776,9 +1093,13 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
               ),
             ),
             const SizedBox(width: 8),
-            Text(
-              nodeLabel,
-              style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
+            Flexible(
+              child: Text(
+                nodeLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
+              ),
             ),
             if (height > 0) ...<Widget>[
               const SizedBox(width: 8),
@@ -889,7 +1210,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   }
 
   void _onSubmitPressed(BuildContext context, WalletUnlockState state) {
-    if (_passwordController.text.isEmpty || state.isBusy) {
+    if (_passwordController.text.isEmpty ||
+        state.isBusy ||
+        _isSwitchingWallet) {
       return;
     }
 
@@ -940,16 +1263,179 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   }
 }
 
+class _LockWalletPickerContent extends StatelessWidget {
+  const _LockWalletPickerContent(
+    this._wallets,
+    this._activeWalletPath,
+    this._backupStore, {
+    required this._showBackupBadge,
+  });
+
+  final List<WalletFileMetadata> _wallets;
+  final String? _activeWalletPath;
+  final WalletBackupStore _backupStore;
+  final bool _showBackupBadge;
+
+  String? _displaySubtitle(BuildContext context, WalletFileMetadata wallet) {
+    final String shortAddr = wallet.shortBaseAddress;
+    if (shortAddr.isNotEmpty && shortAddr != wallet.displayName) {
+      return shortAddr;
+    }
+    if (wallet.isHardwareWallet) {
+      return context.l10n.hardwareWallet;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.75,
+        ),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            12,
+            16,
+            20 + MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: tokens.borderStrong,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      context.l10n.selectWallet,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const SyriusDivider(),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: _wallets.length,
+                  separatorBuilder: (_, _) => const SyriusDivider(),
+                  itemBuilder: (BuildContext itemContext, int index) =>
+                      _buildWalletTile(itemContext, tokens, _wallets[index]),
+                ),
+              ),
+              const SyriusDivider(),
+              const SizedBox(height: 12),
+              SyriusPillButton(
+                key: const Key('lock_wallet_picker_add_wallet_button'),
+                label: context.l10n.addAWallet,
+                icon: Icons.add_rounded,
+                height: 42,
+                onPressed: () =>
+                    Navigator.of(context).pop(const _AddWalletResult()),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWalletTile(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    WalletFileMetadata wallet,
+  ) {
+    final bool isActive = WalletUtils.isSameWalletPath(
+      wallet.walletPath,
+      _activeWalletPath,
+    );
+    final String? subtitle = _displaySubtitle(context, wallet);
+    final WalletBackupRecord? backupRecord =
+        _showBackupBadge && !wallet.isHardwareWallet
+        ? _backupStore.read(walletPath: wallet.walletPath)
+        : null;
+    final String fileName = p.basename(wallet.walletPath);
+
+    return ListTile(
+      key: Key('lock_wallet_picker_item_$fileName'),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      leading: Icon(
+        isActive
+            ? Icons.check_circle_rounded
+            : (wallet.isHardwareWallet
+                  ? Icons.usb_rounded
+                  : Icons.radio_button_unchecked_rounded),
+        color: isActive ? tokens.znnGreen : tokens.textMuted,
+        size: 20,
+      ),
+      title: Text(
+        wallet.displayName,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+          color: tokens.textPrimary,
+        ),
+      ),
+      subtitle: subtitle != null
+          ? Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
+            )
+          : null,
+      trailing: backupRecord != null
+          ? SyriusStatusBadge(
+              label: backupRecord.isBackedUp
+                  ? context.l10n.backedUp
+                  : context.l10n.notBackedUp,
+              tone: backupRecord.isBackedUp
+                  ? SyriusBadgeTone.success
+                  : SyriusBadgeTone.warning,
+            )
+          : null,
+      onTap: () => Navigator.of(context).pop(_SelectWalletResult(wallet)),
+    );
+  }
+}
+
 /// 118px black header well displaying the launch animation's final chrome
 /// wordmark frame, replaying from frame 14 on hover or wrong password.
 class _SplashWellBanner extends StatefulWidget {
   const _SplashWellBanner({
     required this.compositionFuture,
     required this.replayNonce,
+    this.height = 118,
   });
 
   final Future<LottieComposition> compositionFuture;
   final int replayNonce;
+  final double height;
 
   @override
   State<_SplashWellBanner> createState() => _SplashWellBannerState();
@@ -1018,7 +1504,7 @@ class _SplashWellBannerState extends State<_SplashWellBanner>
       child: Material(
         color: Colors.black,
         child: SizedBox(
-          height: 118,
+          height: widget.height,
           width: double.infinity,
           child: ClipRect(
             child: composition != null

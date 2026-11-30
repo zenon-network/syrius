@@ -92,6 +92,8 @@ class DecryptWalletFileBloc
         DecryptWalletFileFailureReason.fileTooLarge,
       WalletFileReadFailureReason.unsupportedWalletType =>
         DecryptWalletFileFailureReason.unsupportedWalletType,
+      WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile =>
+        DecryptWalletFileFailureReason.hardwareWalletNotSupportedOnMobile,
     };
   }
 }

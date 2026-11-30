@@ -194,39 +194,47 @@ class _ViewState extends State<_View> {
                     ),
                   ),
                 ),
-                const Positioned(
-                  top: 12,
-                  left: 16,
-                  child: IgnorePointer(
-                    child: Text(
-                      'S Y R I U S',
-                      style: TextStyle(
-                        fontSize: 11,
-                        letterSpacing: 3.2,
-                        color: Color(0xFF555555),
-                        fontWeight: FontWeight.w500,
-                        decoration: TextDecoration.none,
-                      ),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  bottom: 26,
-                  left: 0,
-                  right: 0,
-                  child: IgnorePointer(
-                    child: Center(
-                      child: Text(
-                        context.l10n.clickOrPressAKeyToSkip,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          letterSpacing: 0.48,
-                          color: Color(0xFF5A5F5A),
-                          fontWeight: FontWeight.w400,
-                          decoration: TextDecoration.none,
+                SafeArea(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      const Positioned(
+                        top: 12,
+                        left: 16,
+                        child: IgnorePointer(
+                          child: Text(
+                            'S Y R I U S',
+                            style: TextStyle(
+                              fontSize: 11,
+                              letterSpacing: 3.2,
+                              color: Color(0xFF555555),
+                              fontWeight: FontWeight.w500,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      Positioned(
+                        bottom: 26,
+                        left: 24,
+                        right: 24,
+                        child: IgnorePointer(
+                          child: Center(
+                            child: Text(
+                              context.l10n.clickOrPressAKeyToSkip,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                letterSpacing: 0.48,
+                                color: Color(0xFF5A5F5A),
+                                fontWeight: FontWeight.w400,
+                                decoration: TextDecoration.none,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:lottie/lottie.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -8,19 +9,23 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 /// wallet (Screen 43 `#welcome`).
 class AccessWalletScreen extends StatelessWidget {
   /// Creates an [AccessWalletScreen].
-  const AccessWalletScreen({super.key});
+  const AccessWalletScreen({this._mobileCreateWalletBuilder, super.key});
 
   /// Named route for [AccessWalletScreen].
   static const String route = 'access-wallet-screen';
 
+  final WidgetBuilder? _mobileCreateWalletBuilder;
+
   @override
   Widget build(BuildContext context) {
-    return const _View();
+    return _View(mobileCreateWalletBuilder: _mobileCreateWalletBuilder);
   }
 }
 
 class _View extends StatefulWidget {
-  const _View();
+  const _View({this._mobileCreateWalletBuilder});
+
+  final WidgetBuilder? _mobileCreateWalletBuilder;
 
   @override
   State<_View> createState() => _ViewState();
@@ -69,37 +74,53 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final PlatformCapabilities caps = platformCapabilities;
     final bool canPop = Navigator.of(context).canPop();
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
-        child: Stack(
-          children: <Widget>[
-            if (canPop)
-              Positioned(
-                top: 40,
-                left: 16,
-                child: SyriusGhostButton(
-                  key: const Key('welcome_back_button'),
-                  label: context.l10n.back,
-                  icon: Icons.chevron_left,
-                  onPressed: () => Navigator.of(context).pop(),
+        child: SafeArea(
+          child: Stack(
+            children: <Widget>[
+              if (canPop)
+                Positioned(
+                  top: 32,
+                  left: 16,
+                  child: SyriusGhostButton(
+                    key: const Key('welcome_back_button'),
+                    label: context.l10n.back,
+                    icon: Icons.chevron_left,
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
                 ),
-              ),
-            Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(32),
+              Center(
                 child: LayoutBuilder(
                   builder: (BuildContext context, BoxConstraints constraints) {
-                    final double globeSize = constraints.maxWidth >= 960
-                        ? 470
-                        : 360;
-                    return ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 940),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          ClipRect(
+                    final bool isCompact =
+                        constraints.maxWidth < 720 || caps.isMobile;
+                    final double globeSize = isCompact
+                        ? 160
+                        : (constraints.maxWidth >= 960 ? 470 : 360);
+
+                    final Widget artwork = isCompact
+                        ? SizedBox.square(
+                            dimension: globeSize,
+                            child: Lottie.asset(
+                              'assets/lottie/ic_anim_welcome.json',
+                              animate:
+                                  !MediaQuery.disableAnimationsOf(context) &&
+                                  WidgetsBinding.instance
+                                      is WidgetsFlutterBinding,
+                              repeat: true,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, _, _) => Icon(
+                                Icons.public,
+                                size: 88,
+                                color: tokens.znnGreen.withValues(alpha: 0.4),
+                              ),
+                            ),
+                          )
+                        : ClipRect(
                             child: SizedBox.square(
                               dimension: globeSize,
                               child: OverflowBox(
@@ -131,98 +152,127 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                 ),
                               ),
                             ),
+                          );
+
+                    final Widget optionsColumn = ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 400),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            context.l10n.welcome,
+                            style: TextStyle(
+                              fontSize: isCompact ? 24 : 28,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textPrimary,
+                              letterSpacing: -0.4,
+                            ),
                           ),
-                          const SizedBox(width: 36),
-                          Expanded(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 400),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  Text(
-                                    context.l10n.welcome,
-                                    style: TextStyle(
-                                      fontSize: 28,
-                                      fontWeight: FontWeight.w600,
-                                      color: tokens.textPrimary,
-                                      letterSpacing: -0.4,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    context.l10n.oneWalletEveryAddress,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: tokens.textSecondary,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 20),
-                                  _buildStaggeredRow(
-                                    0,
-                                    _WelcomeOptionTile(
-                                      title: context.l10n.createWallet,
-                                      subtitle: context
-                                          .l10n
-                                          .newSeedOfTwelveOrTwentyFourWords,
-                                      icon: Icons.add,
-                                      highlight: true,
-                                      onTap: () => NavigationUtils.push(
-                                        context,
-                                        const NewWalletSeedChoiceScreen(
-                                          export: false,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  _buildStaggeredRow(
-                                    1,
-                                    _WelcomeOptionTile(
-                                      title: context.l10n.importWallet,
-                                      subtitle: context
-                                          .l10n
-                                          .seedOrWalletFileDroppedHere,
-                                      icon: Icons.description_outlined,
-                                      onTap: () => NavigationUtils.push(
-                                        context,
-                                        const ImportWalletSeedChoiceScreen(),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  _buildStaggeredRow(
-                                    2,
-                                    _WelcomeOptionTile(
-                                      title: context.l10n.hardwareWallet,
-                                      subtitle:
-                                          context.l10n.ledgerWithZenonAppOpen,
-                                      icon: Icons.usb_rounded,
-                                      onTap: _openHardwareWallet,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 18),
-                                  Text(
-                                    context
+                          const SizedBox(height: 6),
+                          Text(
+                            context.l10n.oneWalletEveryAddress,
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: tokens.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          _buildStaggeredRow(
+                            0,
+                            _WelcomeOptionTile(
+                              title: context.l10n.createWallet,
+                              subtitle: caps.isMobile
+                                  ? context
                                         .l10n
-                                        .nodeAndChainChangedLaterInSettings,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: tokens.textMuted,
-                                    ),
-                                  ),
-                                ],
+                                        .getStartedInSecondsBackUpAnytime
+                                  : context
+                                        .l10n
+                                        .newSeedOfTwelveOrTwentyFourWords,
+                              icon: Icons.add,
+                              highlight: true,
+                              onTap: () => NavigationUtils.push(
+                                context,
+                                caps.isMobile
+                                    ? (widget._mobileCreateWalletBuilder?.call(
+                                            context,
+                                          ) ??
+                                          const MobileCreateWalletScreen())
+                                    : const NewWalletSeedChoiceScreen(
+                                        export: false,
+                                      ),
                               ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          _buildStaggeredRow(
+                            1,
+                            _WelcomeOptionTile(
+                              title: context.l10n.importWallet,
+                              subtitle: caps.isMobile
+                                  ? context.l10n.inputSeedOrImportSeedVault
+                                  : context.l10n.seedOrWalletFileDroppedHere,
+                              icon: Icons.description_outlined,
+                              onTap: () => NavigationUtils.push(
+                                context,
+                                const ImportWalletSeedChoiceScreen(),
+                              ),
+                            ),
+                          ),
+                          if (caps.supportsUsbHardwareWallet) ...<Widget>[
+                            const SizedBox(height: 12),
+                            _buildStaggeredRow(
+                              2,
+                              _WelcomeOptionTile(
+                                title: context.l10n.hardwareWallet,
+                                subtitle: context.l10n.ledgerWithZenonAppOpen,
+                                icon: Icons.usb_rounded,
+                                onTap: _openHardwareWallet,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 18),
+                          Text(
+                            context.l10n.nodeAndChainChangedLaterInSettings,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: tokens.textMuted,
                             ),
                           ),
                         ],
                       ),
                     );
+
+                    return SingleChildScrollView(
+                      padding: isCompact
+                          ? EdgeInsets.fromLTRB(20, canPop ? 72 : 44, 20, 24)
+                          : const EdgeInsets.all(32),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 940),
+                        child: isCompact
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  artwork,
+                                  const SizedBox(height: 20),
+                                  optionsColumn,
+                                ],
+                              )
+                            : Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: <Widget>[
+                                  artwork,
+                                  const SizedBox(width: 36),
+                                  Expanded(child: optionsColumn),
+                                ],
+                              ),
+                      ),
+                    );
                   },
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -310,7 +360,7 @@ class _WelcomeOptionTileState extends State<_WelcomeOptionTile> {
                       const SizedBox(height: 2),
                       Text(
                         widget.subtitle,
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 13,

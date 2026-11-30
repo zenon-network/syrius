@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -125,60 +126,68 @@ class _ViewState extends State<_View> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isCompact = isCompactOnboardingViewport(context);
     final List<String> steps = _resolvedSteps(context);
     final int activeStep = (steps.length - 2).clamp(0, steps.length - 1);
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
-        child: BlocConsumer<LedgerWalletFileBloc, LedgerWalletFileState>(
-          listener: (BuildContext context, LedgerWalletFileState state) {
-            if (state is LedgerWalletFileSuccess &&
-                widget._nodeManagementBuilder == null) {
-              unawaited(
-                _ensureDefaultNodePersisted().then((_) {
-                  if (context.mounted) {
-                    _navigateToWalletReady(context);
-                  }
-                }),
-              );
-            }
-          },
-          builder: (BuildContext context, LedgerWalletFileState state) {
-            if (state is LedgerWalletFileSuccess &&
-                widget._nodeManagementBuilder != null) {
-              return _buildInjectedNodeStep(context, steps, activeStep);
-            }
+        child: SafeArea(
+          child: BlocConsumer<LedgerWalletFileBloc, LedgerWalletFileState>(
+            listener: (BuildContext context, LedgerWalletFileState state) {
+              if (state is LedgerWalletFileSuccess &&
+                  widget._nodeManagementBuilder == null) {
+                unawaited(
+                  _ensureDefaultNodePersisted().then((_) {
+                    if (context.mounted) {
+                      _navigateToWalletReady(context);
+                    }
+                  }),
+                );
+              }
+            },
+            builder: (BuildContext context, LedgerWalletFileState state) {
+              if (state is LedgerWalletFileSuccess &&
+                  widget._nodeManagementBuilder != null) {
+                return _buildInjectedNodeStep(context, steps, activeStep);
+              }
 
-            return Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 540),
-                  child: SyriusCard(
-                    bordered: true,
-                    borderRadius: 12,
-                    padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        SyriusHorizontalStepper(
-                          steps: steps,
-                          currentStep: activeStep,
-                        ),
-                        const SizedBox(height: 28),
-                        switch (state) {
-                          LedgerWalletFileFailure(:final Object error) =>
-                            _buildFailureBody(context, tokens, error),
-                          _ => _buildLoadingBody(context, tokens),
-                        },
-                      ],
+              return Center(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.all(isCompact ? 16 : 24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 540),
+                    child: SyriusCard(
+                      bordered: true,
+                      borderRadius: 12,
+                      padding: EdgeInsets.fromLTRB(
+                        isCompact ? 18 : 28,
+                        isCompact ? 20 : 24,
+                        isCompact ? 18 : 28,
+                        isCompact ? 20 : 26,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          SyriusHorizontalStepper(
+                            steps: steps,
+                            currentStep: activeStep,
+                          ),
+                          const SizedBox(height: 28),
+                          switch (state) {
+                            LedgerWalletFileFailure(:final Object error) =>
+                              _buildFailureBody(context, tokens, error),
+                            _ => _buildLoadingBody(context, tokens),
+                          },
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
     );

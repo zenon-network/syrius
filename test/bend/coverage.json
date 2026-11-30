@@ -372,6 +372,18 @@
         {
           "file": "test/hide_widget/hide_widget_cubit_test.dart",
           "kind": "unit"
+        },
+        {
+          "file": "test/utils/wallet_utils_test.dart",
+          "kind": "unit"
+        },
+        {
+          "file": "test/onboarding/bloc/onboarding_blocs_test.dart",
+          "kind": "unit"
+        },
+        {
+          "file": "test/rearchitecture/features/wallet_backup/wallet_backup_status_cubit_test.dart",
+          "kind": "unit"
         }
       ],
       "oracle_ops": [
@@ -515,6 +527,10 @@
         },
         {
           "file": "test/account_chain_stats/bloc/account_chain_stats_bloc_test.dart",
+          "kind": "unit"
+        },
+        {
+          "file": "test/utils/wallet_utils_test.dart",
           "kind": "unit"
         }
       ],

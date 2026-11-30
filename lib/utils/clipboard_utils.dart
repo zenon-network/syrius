@@ -4,12 +4,22 @@ import 'package:clipboard_watcher/clipboard_watcher.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 
 /// Utilities for clipboard read/write actions and clipboard watcher control.
 class ClipboardUtils {
   /// Starts or stops the system clipboard watcher according to user settings.
-  static void toggleClipboardWatcherStatus() {
+  ///
+  /// On mobile platforms where background clipboard polling is unsupported,
+  /// this is a no-op to avoid invasive OS paste notifications.
+  static void toggleClipboardWatcherStatus({
+    PlatformCapabilities? capabilities,
+  }) {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (!caps.supportsClipboardWatcher) {
+      return;
+    }
     final bool enableClipboardWatcher = sharedPrefsService!.get(
       kEnableClipboardWatcherKey,
       defaultValue: kEnableClipboardWatcherDefaultValue,

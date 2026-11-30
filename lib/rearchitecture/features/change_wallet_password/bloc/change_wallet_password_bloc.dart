@@ -6,6 +6,7 @@ import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/legacy_htlc_swaps_migrator.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
@@ -31,11 +32,14 @@ class ChangeWalletPasswordBloc
     this._storageApi,
     this._legacyMigrator,
     this._reportError,
+    Future<void> Function()? clearBiometricCredential,
   }) : _decryptWalletFile = decryptWalletFile ?? WalletUtils.decryptWalletFile,
        _walletPathProvider = walletPathProvider ?? _defaultWalletPath,
        _walletFileProvider = walletFileProvider ?? _defaultWalletFile,
        _walletBaseAddressProvider =
            walletBaseAddressProvider ?? _defaultWalletBaseAddress,
+       _clearBiometricCredential =
+           clearBiometricCredential ?? _defaultClearBiometricCredential,
        super(const ChangeWalletPasswordInitial()) {
     on<ChangeWalletPasswordSubmitted>(_onSubmitted, transformer: droppable());
     on<ChangeWalletPasswordErrorCleared>(_onErrorCleared);
@@ -50,6 +54,13 @@ class ChangeWalletPasswordBloc
   final HtlcSwapLocalStorageApi? _storageApi;
   final LegacyHtlcSwapsMigrator? _legacyMigrator;
   final Future<void> Function(Object error, String title)? _reportError;
+  final Future<void> Function() _clearBiometricCredential;
+
+  static Future<void> _defaultClearBiometricCredential() async {
+    if (sl.isRegistered<MobileAuthService>()) {
+      await sl<MobileAuthService>().clearStoredCredential();
+    }
+  }
 
   static Future<void> _serializedTransactions = Future<void>.value();
 
@@ -131,6 +142,16 @@ class ChangeWalletPasswordBloc
           currentPassword: event.currentPassword,
           newPassword: event.newPassword,
         );
+        try {
+          await _clearBiometricCredential();
+        } on Object catch (clearError, clearStackTrace) {
+          Logger('ChangeWalletPasswordBloc').log(
+            Level.WARNING,
+            'Failed to clear biometric credential after password change',
+            clearError,
+            clearStackTrace,
+          );
+        }
         if (!isClosed) {
           emit(const ChangeWalletPasswordSuccess());
         }

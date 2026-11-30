@@ -1,6 +1,7 @@
 name: zenon_syrius_wallet_flutter
 description: Zenon cross-platform non-custodial wallet
 publish_to: none
+version: 0.3.0+1
 
 environment:
   sdk: '>=3.12.0'
@@ -49,6 +50,7 @@ dependencies:
   json_rpc_2: ^4.0.0
   launch_at_startup: ^0.5.1
   layout: ^1.0.2
+  local_auth: ^2.3.0
   logging: ^1.2.0
   lottie: ^3.1.2
   marquee_widget: ^1.2.0
@@ -84,16 +86,16 @@ dependencies:
   znn_sdk_dart:
     git:
       url: https://github.com/zenon-network/znn_sdk_dart.git
-      ref: v1.1.0
+      ref: v1.2.0
   zxing2: ^0.2.0
 
 # Override znn_ledger_dart v1.0.0's transitive pin on znn_sdk_dart v1.0.0
-# until znn_ledger_dart updates its SDK ref to v1.1.0.
+# so all packages resolve to the upstream v1.2.0 release.
 dependency_overrides:
   znn_sdk_dart:
     git:
       url: https://github.com/zenon-network/znn_sdk_dart.git
-      ref: v1.1.0
+      ref: v1.2.0
 
 dev_dependencies:
   bdd_widget_test: ^2.1.4

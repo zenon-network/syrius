@@ -17,10 +17,26 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Utilities for managing wallet addresses, labels, and address balances.
 class ZenonAddressUtils {
-  static const String _perWalletAddressesPrefix = 'wallet_addresses_';
-  static const String _perWalletDefaultAddressPrefix =
-      'wallet_default_address_';
-  static const String _perWalletAddressLabelsPrefix = 'wallet_address_labels_';
+  /// Shared preferences key prefix storing per-wallet derived addresses.
+  static const String walletAddressesKeyPrefix = 'wallet_addresses_';
+
+  /// Shared preferences key prefix storing per-wallet selected default address.
+  static const String walletDefaultAddressKeyPrefix = 'wallet_default_address_';
+
+  /// Shared preferences key prefix storing per-wallet address labels.
+  static const String walletAddressLabelsKeyPrefix = 'wallet_address_labels_';
+
+  /// Returns the per-wallet persisted address list key for [baseAddress].
+  static String walletAddressesStorageKey(String baseAddress) =>
+      '$walletAddressesKeyPrefix$baseAddress';
+
+  /// Returns the per-wallet persisted default address key for [baseAddress].
+  static String walletDefaultAddressStorageKey(String baseAddress) =>
+      '$walletDefaultAddressKeyPrefix$baseAddress';
+
+  /// Returns the per-wallet persisted address labels key for [baseAddress].
+  static String walletAddressLabelsStorageKey(String baseAddress) =>
+      '$walletAddressLabelsKeyPrefix$baseAddress';
 
   /// Triggers a balance refresh for all derived wallet addresses.
   void refreshBalance() {
@@ -35,6 +51,30 @@ class ZenonAddressUtils {
   /// no label is set.
   static String getLabel(String address) =>
       kAddressLabelMap[address] ?? address;
+
+  /// Persists [address] as the selected default address both globally and
+  /// scoped to the active wallet's base address.
+  static Future<void> persistDefaultAddress(
+    String address, {
+    String? baseAddress,
+  }) async {
+    if (sharedPrefsService == null || address.isEmpty) {
+      return;
+    }
+    await sharedPrefsService!.put(kDefaultAddressKey, address);
+    final String? effectiveBase =
+        baseAddress ??
+        kDefaultAddressList
+            .whereType<String>()
+            .where((String a) => a.isNotEmpty)
+            .firstOrNull;
+    if (effectiveBase != null && effectiveBase.isNotEmpty) {
+      await sharedPrefsService!.put(
+        walletDefaultAddressStorageKey(effectiveBase),
+        address,
+      );
+    }
+  }
 
   /// Derives and persists [numAddr] new wallet addresses, invoking [callback]
   /// after each address is added.
@@ -73,6 +113,16 @@ class ZenonAddressUtils {
         }
         listAddr.add(address);
         final Box<dynamic> addressesBox = Hive.box<dynamic>(kAddressesBox);
+        final List<String> existingInMemory = kDefaultAddressList
+            .whereType<String>()
+            .where((String a) => a.isNotEmpty)
+            .toList(growable: false);
+        if (addressesBox.length < existingInMemory.length) {
+          await addressesBox.clear();
+          for (final String existing in existingInMemory) {
+            await addressesBox.add(existing);
+          }
+        }
         await addressesBox.add(listAddr.elementAt(i).toString());
         _initAddresses(addressesBox);
 
@@ -127,7 +177,7 @@ class ZenonAddressUtils {
     }
     final String baseAddress = addresses.first;
     await sharedPrefsService!.put(
-      '$_perWalletAddressesPrefix$baseAddress',
+      walletAddressesStorageKey(baseAddress),
       addresses,
     );
 
@@ -136,7 +186,7 @@ class ZenonAddressUtils {
         sharedPrefsService!.get(kDefaultAddressKey) as String?;
     if (selected != null && addresses.contains(selected)) {
       await sharedPrefsService!.put(
-        '$_perWalletDefaultAddressPrefix$baseAddress',
+        walletDefaultAddressStorageKey(baseAddress),
         selected,
       );
     }
@@ -166,7 +216,7 @@ class ZenonAddressUtils {
     }
     if (labels.isNotEmpty) {
       await sharedPrefsService!.put(
-        '$_perWalletAddressLabelsPrefix$baseAddress',
+        walletAddressLabelsStorageKey(baseAddress),
         jsonEncode(labels),
       );
     }
@@ -182,22 +232,20 @@ class ZenonAddressUtils {
     }
     final Set<String> ownedAddresses = <String>{normalizedBase};
     if (sharedPrefsService != null) {
-      final Object? rawSaved = sharedPrefsService!.get(
-        '$_perWalletAddressesPrefix$normalizedBase',
-      );
-      if (rawSaved is List<dynamic>) {
-        ownedAddresses.addAll(rawSaved.whereType<String>());
+      final List<String>? saved = _readPersistedAddresses(normalizedBase);
+      if (saved != null) {
+        ownedAddresses.addAll(saved);
       }
       await sharedPrefsService!.put(
-        '$_perWalletAddressesPrefix$normalizedBase',
+        walletAddressesStorageKey(normalizedBase),
         null,
       );
       await sharedPrefsService!.put(
-        '$_perWalletDefaultAddressPrefix$normalizedBase',
+        walletDefaultAddressStorageKey(normalizedBase),
         null,
       );
       await sharedPrefsService!.put(
-        '$_perWalletAddressLabelsPrefix$normalizedBase',
+        walletAddressLabelsStorageKey(normalizedBase),
         null,
       );
     }
@@ -249,7 +297,7 @@ class ZenonAddressUtils {
         : null;
     if (baseAddress != null && sharedPrefsService != null) {
       final Object? rawSaved = sharedPrefsService!.get(
-        '$_perWalletAddressLabelsPrefix$baseAddress',
+        walletAddressLabelsStorageKey(baseAddress),
       );
       if (rawSaved is String && rawSaved.isNotEmpty) {
         try {
@@ -291,7 +339,7 @@ class ZenonAddressUtils {
     }
     final String baseAddress = activeAddresses.first;
     final String? perWalletSaved =
-        sharedPrefsService?.get('$_perWalletDefaultAddressPrefix$baseAddress')
+        sharedPrefsService?.get(walletDefaultAddressStorageKey(baseAddress))
             as String?;
     final String? globalSaved =
         sharedPrefsService?.get(kDefaultAddressKey) as String?;
@@ -307,7 +355,7 @@ class ZenonAddressUtils {
 
     await sharedPrefsService?.put(kDefaultAddressKey, resolved);
     await sharedPrefsService?.put(
-      '$_perWalletDefaultAddressPrefix$baseAddress',
+      walletDefaultAddressStorageKey(baseAddress),
       resolved,
     );
     kSelectedAddress = resolved;
@@ -350,18 +398,12 @@ class ZenonAddressUtils {
 
     if (addressesBox.isEmpty) {
       List<String>? restored;
-      if (baseAddress != null && sharedPrefsService != null) {
-        final Object? rawSaved = sharedPrefsService!.get(
-          '$_perWalletAddressesPrefix$baseAddress',
-        );
-        if (rawSaved is List<dynamic>) {
-          final List<String> candidate = rawSaved
-              .whereType<String>()
-              .where((String a) => a.isNotEmpty)
-              .toList();
-          if (candidate.isNotEmpty && candidate.first == baseAddress) {
-            restored = candidate;
-          }
+      if (baseAddress != null) {
+        final List<String>? candidate = _readPersistedAddresses(baseAddress);
+        if (candidate != null &&
+            candidate.isNotEmpty &&
+            candidate.first == baseAddress) {
+          restored = candidate;
         }
       }
 
@@ -388,6 +430,34 @@ class ZenonAddressUtils {
 
     _initAddresses(addressesBox);
     await snapshotActiveWalletAddresses();
+  }
+
+  static List<String>? _readPersistedAddresses(String baseAddress) {
+    final Object? raw = sharedPrefsService?.get(
+      walletAddressesStorageKey(baseAddress),
+    );
+    if (raw is List<dynamic>) {
+      final List<String> parsed = raw
+          .whereType<String>()
+          .where((String a) => a.isNotEmpty)
+          .toList(growable: false);
+      return parsed.isEmpty ? null : parsed;
+    }
+    if (raw is String && raw.isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is List<dynamic>) {
+          final List<String> parsed = decoded
+              .whereType<String>()
+              .where((String a) => a.isNotEmpty)
+              .toList(growable: false);
+          return parsed.isEmpty ? null : parsed;
+        }
+      } on Object {
+        return null;
+      }
+    }
+    return null;
   }
 
   static void _initAddresses(Box<dynamic> addressesBox) =>

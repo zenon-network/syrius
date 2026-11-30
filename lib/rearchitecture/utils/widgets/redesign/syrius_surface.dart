@@ -338,6 +338,8 @@ class SyriusAmbientBackdrop extends StatelessWidget {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final bool renderHeader = showBrandHeader && showTitleBar;
 
+    final EdgeInsets safePadding = MediaQuery.paddingOf(context);
+
     return ColoredBox(
       color: tokens.shellBackground,
       child: Stack(
@@ -384,9 +386,9 @@ class SyriusAmbientBackdrop extends StatelessWidget {
           ),
           if (renderHeader)
             Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
+              top: safePadding.top,
+              left: safePadding.left,
+              right: safePadding.right,
               height: 32,
               child: IgnorePointer(
                 child: Padding(

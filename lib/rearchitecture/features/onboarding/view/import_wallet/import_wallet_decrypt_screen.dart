@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -66,152 +67,163 @@ class _ViewState extends State<_View> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isCompact = isCompactOnboardingViewport(context);
     final String fileName = p.basename(widget._path);
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
-        child: BlocConsumer<DecryptWalletFileBloc, DecryptWalletFileState>(
-          listener: _onDecryptStateChanged,
-          builder: (BuildContext context, DecryptWalletFileState state) {
-            final bool isLoading =
-                state is DecryptWalletFileLoading || _isExtractingMnemonic;
-            final bool canContinue =
-                _passwordController.text.isNotEmpty && !isLoading;
+        child: SafeArea(
+          child: BlocConsumer<DecryptWalletFileBloc, DecryptWalletFileState>(
+            listener: _onDecryptStateChanged,
+            builder: (BuildContext context, DecryptWalletFileState state) {
+              final bool isLoading =
+                  state is DecryptWalletFileLoading || _isExtractingMnemonic;
+              final bool canContinue =
+                  _passwordController.text.isNotEmpty && !isLoading;
 
-            return Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 580),
-                  child: SyriusCard(
-                    bordered: true,
-                    borderRadius: 12,
-                    padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            SyriusGhostButton(
-                              label: context.l10n.back,
-                              icon: Icons.chevron_left,
-                              onPressed: isLoading
-                                  ? null
-                                  : () => Navigator.of(context).pop(),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                context.l10n.unlockYourSeedVault,
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w600,
-                                  color: tokens.textPrimary,
-                                ),
+              return Center(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.all(isCompact ? 16 : 24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 580),
+                    child: SyriusCard(
+                      bordered: true,
+                      borderRadius: 12,
+                      padding: EdgeInsets.fromLTRB(
+                        isCompact ? 18 : 28,
+                        isCompact ? 20 : 24,
+                        isCompact ? 18 : 28,
+                        isCompact ? 20 : 26,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              SyriusGhostButton(
+                                label: context.l10n.back,
+                                icon: Icons.chevron_left,
+                                onPressed: isLoading
+                                    ? null
+                                    : () => Navigator.of(context).pop(),
                               ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                        SyriusHorizontalStepper(
-                          steps: <String>[
-                            context.l10n.seedOrFile,
-                            context.l10n.password,
-                            context.l10n.ready,
-                          ],
-                          currentStep: 0,
-                        ),
-                        const SizedBox(height: 18),
-                        Tooltip(
-                          message: widget._path,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
-                            ),
-                            decoration: BoxDecoration(
-                              color: tokens.surfaceSubtle,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: tokens.border),
-                            ),
-                            child: Row(
-                              children: <Widget>[
-                                Icon(
-                                  Icons.description_outlined,
-                                  size: 16,
-                                  color: tokens.znnGreen,
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    fileName,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: tokens.monoStyle(
-                                      fontSize: 12.5,
-                                      color: tokens.textPrimary,
-                                    ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  context.l10n.unlockYourSeedVault,
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w600,
+                                    color: tokens.textPrimary,
                                   ),
                                 ),
-                              ],
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          SyriusHorizontalStepper(
+                            steps: <String>[
+                              context.l10n.seedOrFile,
+                              context.l10n.password,
+                              context.l10n.ready,
+                            ],
+                            currentStep: 0,
+                          ),
+                          const SizedBox(height: 18),
+                          Tooltip(
+                            message: widget._path,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.surfaceSubtle,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: tokens.border),
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  Icon(
+                                    Icons.description_outlined,
+                                    size: 16,
+                                    color: tokens.znnGreen,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      fileName,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: tokens.monoStyle(
+                                        fontSize: 12.5,
+                                        color: tokens.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          context.l10n.inputSeedVaultKeyToContinue,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: tokens.textSecondary,
+                          const SizedBox(height: 16),
+                          Text(
+                            context.l10n.inputSeedVaultKeyToContinue,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: tokens.textSecondary,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          context.l10n.password.toUpperCase(),
-                          style: tokens.microLabelStyle(),
-                        ),
-                        const SizedBox(height: 6),
-                        PasswordInputField(
-                          controller: _passwordController,
-                          expand: true,
-                          autofocus: true,
-                          hasError: _passwordErrorText != null,
-                          hintText: context.l10n.password,
-                          errorText: _passwordErrorText,
-                          onChanged: (_) {
-                            setState(() {
-                              _passwordErrorText = null;
-                            });
-                          },
-                          onSubmitted: (_) => _onSubmitPressed(context, state),
-                        ),
-                        const SizedBox(height: 22),
-                        Row(
-                          children: <Widget>[
-                            SyriusPillButton(
-                              label: context.l10n.goBack,
-                              onPressed: isLoading
-                                  ? null
-                                  : () => Navigator.of(context).pop(),
-                            ),
-                            const Spacer(),
-                            SyriusGradientButton(
-                              key: const Key('import_decrypt_continue_button'),
-                              label: context.l10n.continueText,
-                              isLoading: isLoading,
-                              onPressed: canContinue
-                                  ? () => _onSubmitPressed(context, state)
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      ],
+                          const SizedBox(height: 10),
+                          Text(
+                            context.l10n.password.toUpperCase(),
+                            style: tokens.microLabelStyle(),
+                          ),
+                          const SizedBox(height: 6),
+                          PasswordInputField(
+                            controller: _passwordController,
+                            expand: true,
+                            autofocus: true,
+                            hasError: _passwordErrorText != null,
+                            hintText: context.l10n.password,
+                            errorText: _passwordErrorText,
+                            onChanged: (_) {
+                              setState(() {
+                                _passwordErrorText = null;
+                              });
+                            },
+                            onSubmitted: (_) =>
+                                _onSubmitPressed(context, state),
+                          ),
+                          const SizedBox(height: 22),
+                          Row(
+                            children: <Widget>[
+                              SyriusPillButton(
+                                label: context.l10n.goBack,
+                                onPressed: isLoading
+                                    ? null
+                                    : () => Navigator.of(context).pop(),
+                              ),
+                              const Spacer(),
+                              SyriusGradientButton(
+                                key: const Key(
+                                  'import_decrypt_continue_button',
+                                ),
+                                label: context.l10n.continueText,
+                                isLoading: isLoading,
+                                onPressed: canContinue
+                                    ? () => _onSubmitPressed(context, state)
+                                    : null,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
     );
@@ -267,6 +279,8 @@ class _ViewState extends State<_View> {
         context.l10n.walletFileTooLarge,
       DecryptWalletFileFailureReason.unsupportedWalletType =>
         context.l10n.unsupportedWalletFileType,
+      DecryptWalletFileFailureReason.hardwareWalletNotSupportedOnMobile =>
+        context.l10n.hardwareWalletsNotSupportedOnMobile,
       DecryptWalletFileFailureReason.unknown =>
         state.isIncorrectPassword
             ? context.l10n.incorrectPassword

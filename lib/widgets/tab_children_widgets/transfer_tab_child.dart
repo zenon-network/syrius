@@ -530,7 +530,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
           )
         : null;
 
-    final _LookalikeMatch? lookalike = _lookalikeDismissed
+    final LookalikeAddressMatch? lookalike = _lookalikeDismissed
         ? null
         : _detectLookalikeAddress(context, recipient, uiPrefs);
 
@@ -852,7 +852,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
   Widget _buildLookalikeWarning(
     BuildContext context,
     SyriusThemeTokens tokens,
-    _LookalikeMatch match,
+    LookalikeAddressMatch match,
     String typed, {
     VoidCallback? onUseMatch,
     VoidCallback? onDismissAnyway,
@@ -960,9 +960,6 @@ class _TransferTabChildState extends State<TransferTabChild> {
         style: tokens.monoStyle(fontSize: 12.5, color: middleColor),
       );
     }
-    final String prefix = address.substring(0, 6);
-    final String middle = address.substring(6, address.length - 4);
-    final String suffix = address.substring(address.length - 4);
     final TextStyle dimStyle = tokens.monoStyle(
       fontSize: 12.5,
       color: tokens.textMuted,
@@ -975,11 +972,11 @@ class _TransferTabChildState extends State<TransferTabChild> {
 
     return SelectableText.rich(
       TextSpan(
-        children: <InlineSpan>[
-          TextSpan(text: prefix, style: dimStyle),
-          TextSpan(text: middle, style: midStyle),
-          TextSpan(text: suffix, style: dimStyle),
-        ],
+        children: buildDiffHighlightedAddressSpans(
+          address: address,
+          dimStyle: dimStyle,
+          middleStyle: midStyle,
+        ),
       ),
     );
   }
@@ -1698,7 +1695,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
     final String? targetError = target.isNotEmpty
         ? InputValidators.checkAddress(target, l10n: context.l10n)
         : null;
-    final _LookalikeMatch? zapLookalike = _zapLookalikeDismissed
+    final LookalikeAddressMatch? zapLookalike = _zapLookalikeDismissed
         ? null
         : _detectLookalikeAddress(context, target, uiPrefs);
     final String? knownZapLabel =
@@ -2954,76 +2951,21 @@ class _TransferTabChildState extends State<TransferTabChild> {
     }
   }
 
-  _LookalikeMatch? _detectLookalikeAddress(
+  LookalikeAddressMatch? _detectLookalikeAddress(
     BuildContext context,
     String typed,
     AppUiPreferencesNotifier uiPrefs,
   ) {
-    if (typed.length < 16 || InputValidators.checkAddress(typed) != null) {
-      return null;
-    }
-    // Restrict the trusted known set strictly to:
-    // 1. Own wallet addresses (kDefaultAddressList),
-    // 2. Saved contacts (uiPrefs.contacts),
-    // 3. Addresses the user actually sent to (recent recipients + outgoing
-    //    send-block recipients ONLY — never incoming senders!).
-    final Set<String> ownAddresses = <String>{};
-    final Map<String, String> known = <String, String>{};
-    for (final String? own in kDefaultAddressList) {
-      if (own != null && own.length >= 16) {
-        ownAddresses.add(own);
-        known[own] = kAddressLabelMap[own] ?? ZenonAddressUtils.getLabel(own);
-      }
-    }
-    for (final MapEntry<String, String> contact in uiPrefs.contacts.entries) {
-      if (contact.key.length >= 16) {
-        known[contact.key] = contact.value;
-      }
-    }
-    for (final String recent in uiPrefs.recentRecipientAddresses(limit: 50)) {
-      if (recent.length >= 16) {
-        known.putIfAbsent(recent, () => _shorten(recent));
-      }
-    }
     final LatestTransactionsBloc? txBloc =
         _tryReadProvider<LatestTransactionsBloc>(context);
-    final List<AccountBlock> history =
-        txBloc?.state.data ?? const <AccountBlock>[];
-    for (final AccountBlock block in history) {
-      if (!BlockUtils.isSendBlock(block.blockType)) {
-        continue;
-      }
-      if (ownAddresses.isNotEmpty &&
-          !ownAddresses.contains(block.address.toString())) {
-        continue;
-      }
-      final Address recipient = block.toAddress;
-      if (recipient == emptyAddress ||
-          recipient.isEmbedded() ||
-          embeddedContractAddresses.contains(recipient)) {
-        continue;
-      }
-      final String recipientStr = recipient.toString();
-      if (recipientStr.length >= 16) {
-        known.putIfAbsent(recipientStr, () => _shorten(recipientStr));
-      }
-    }
-    // Never flag an address that is itself already in the trusted known set.
-    if (known.containsKey(typed)) {
-      return null;
-    }
-    final String prefix = typed.substring(0, 6);
-    final String suffix = typed.substring(typed.length - 4);
-    for (final MapEntry<String, String> entry in known.entries) {
-      final String addr = entry.key;
-      if (addr == typed || addr.length < 16) {
-        continue;
-      }
-      if (addr.startsWith(prefix) && addr.endsWith(suffix)) {
-        return _LookalikeMatch(address: addr, label: entry.value);
-      }
-    }
-    return null;
+    return detectLookalikeAddress(
+      candidate: typed,
+      ownAddresses: kDefaultAddressList,
+      contacts: uiPrefs.contacts,
+      recentRecipients: uiPrefs.recentRecipientAddresses(limit: 50),
+      transactionHistory: txBloc?.state.data ?? const <AccountBlock>[],
+      addressLabels: kAddressLabelMap,
+    );
   }
 
   List<MapEntry<String, String>> _buildRecentRecipients(
@@ -3176,13 +3118,6 @@ class _TransferTabChildState extends State<TransferTabChild> {
     }
     return context.l10n.daysShortCount(diff.inDays);
   }
-}
-
-class _LookalikeMatch {
-  const _LookalikeMatch({required this.address, required this.label});
-
-  final String address;
-  final String label;
 }
 
 class _PendingSendSummary {

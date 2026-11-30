@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lottie/lottie.dart';
 import 'package:path/path.dart' as p;
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -152,107 +153,120 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isCompact = isCompactOnboardingViewport(context);
     final List<String> steps = _resolvedSteps(context);
     final int currentStep = _resolvedCurrentStep(steps);
     final bool canContinue = _arePasswordsValid() && _isWalletNameValid();
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 580),
-              child: SyriusCard(
-                bordered: true,
-                borderRadius: 12,
-                padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        SyriusGhostButton(
-                          label: context.l10n.back,
-                          icon: Icons.chevron_left,
-                          onPressed: _popBack,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            context.l10n.createWalletPassword,
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.textPrimary,
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.all(isCompact ? 16 : 24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 580),
+                child: SyriusCard(
+                  bordered: true,
+                  borderRadius: 12,
+                  padding: EdgeInsets.fromLTRB(
+                    isCompact ? 18 : 28,
+                    isCompact ? 20 : 24,
+                    isCompact ? 18 : 28,
+                    isCompact ? 20 : 26,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          SyriusGhostButton(
+                            label: context.l10n.back,
+                            icon: Icons.chevron_left,
+                            onPressed: _popBack,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              context.l10n.createWalletPassword,
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.textPrimary,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    SyriusHorizontalStepper(
-                      steps: steps,
-                      currentStep: currentStep,
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      context.l10n.passwordRequiredToUnlockWallet,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        color: tokens.textSecondary,
+                        ],
                       ),
-                    ),
-                    SizedBox(height: widget._headerSpacing),
-                    if (widget._showWalletNameField) ...<Widget>[
-                      _buildWalletNameField(context, tokens),
-                      const SizedBox(height: 14),
-                    ],
-                    _buildPasswordFields(context, tokens),
-                    SizedBox(height: widget._progressBarSpacing),
-                    _buildStrengthMeter(tokens),
-                    const SizedBox(height: 14),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Padding(
-                          padding: const EdgeInsets.only(top: 1),
-                          child: Icon(
-                            Icons.info_outline_rounded,
-                            size: 15,
-                            color: tokens.textMuted,
-                          ),
+                      const SizedBox(height: 16),
+                      SyriusHorizontalStepper(
+                        steps: steps,
+                        currentStep: currentStep,
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        context.l10n.passwordRequiredToUnlockWallet,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          color: tokens.textSecondary,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            context.l10n.useStrongPasswordRequirements,
-                            style: TextStyle(
-                              fontSize: 12.5,
+                      ),
+                      SizedBox(height: isCompact ? 16 : widget._headerSpacing),
+                      if (widget._showWalletNameField) ...<Widget>[
+                        _buildWalletNameField(context, tokens),
+                        const SizedBox(height: 14),
+                      ],
+                      _buildPasswordFields(context, tokens),
+                      SizedBox(height: widget._progressBarSpacing),
+                      _buildStrengthMeter(tokens),
+                      const SizedBox(height: 14),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.only(top: 1),
+                            child: Icon(
+                              Icons.info_outline_rounded,
+                              size: 15,
                               color: tokens.textMuted,
-                              height: 1.4,
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 22),
-                    Row(
-                      children: <Widget>[
-                        SyriusPillButton(
-                          label: context.l10n.goBack,
-                          onPressed: _popBack,
-                        ),
-                        const Spacer(),
-                        SyriusGradientButton(
-                          key: const Key('onboarding_password_confirm_button'),
-                          label: context.l10n.confirmPassword,
-                          onPressed: canContinue ? _submitIfValid : null,
-                        ),
-                      ],
-                    ),
-                  ],
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              context.l10n.useStrongPasswordRequirements,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: tokens.textMuted,
+                                height: 1.4,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 22),
+                      Row(
+                        children: <Widget>[
+                          SyriusPillButton(
+                            label: context.l10n.goBack,
+                            onPressed: _popBack,
+                          ),
+                          const Spacer(),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: SyriusGradientButton(
+                              key: const Key(
+                                'onboarding_password_confirm_button',
+                              ),
+                              label: context.l10n.confirmPassword,
+                              onPressed: canContinue ? _submitIfValid : null,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

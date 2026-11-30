@@ -422,8 +422,9 @@ void main() {
           );
         });
         kWalletPath = activePath;
-        final String failedAttemptsKey =
-            '${kNumUnlockFailedAttemptsKey}_${p.normalize(inactivePath)}';
+        final String failedAttemptsKey = unlockFailedAttemptsStorageKey(
+          inactivePath,
+        )!;
         prefsStore[failedAttemptsKey] = 2;
 
         final List<WalletFileMetadata> discovered = (await tester.runAsync(
@@ -534,10 +535,8 @@ void main() {
           );
         });
         kWalletPath = activePath;
-        final String oldKey =
-            '${kNumUnlockFailedAttemptsKey}_${p.normalize(inactivePath)}';
-        final String newKey =
-            '${kNumUnlockFailedAttemptsKey}_${p.normalize(renamedPath)}';
+        final String oldKey = unlockFailedAttemptsStorageKey(inactivePath)!;
+        final String newKey = unlockFailedAttemptsStorageKey(renamedPath)!;
         prefsStore[oldKey] = 2;
 
         final List<WalletFileMetadata> discovered = (await tester.runAsync(

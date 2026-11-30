@@ -20,6 +20,7 @@ final class ExportWalletRequested extends ExportWalletEvent {
     required this.successTitle,
     required this.successDetailsBuilder,
     required this.errorTitle,
+    this.sharePositionOrigin,
   });
 
   /// Mnemonic seed string to encrypt.
@@ -41,6 +42,9 @@ final class ExportWalletRequested extends ExportWalletEvent {
   /// Localized error notification title if exporting fails.
   final String errorTitle;
 
+  /// Optional global screen rect anchoring the OS share popover on iPad.
+  final Rect? sharePositionOrigin;
+
   @override
   List<Object?> get props => <Object?>[
     seed,
@@ -48,5 +52,6 @@ final class ExportWalletRequested extends ExportWalletEvent {
     backupWalletFlow,
     successTitle,
     errorTitle,
+    sharePositionOrigin,
   ];
 }

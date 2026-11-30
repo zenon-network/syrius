@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lottie/lottie.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 
@@ -103,13 +104,17 @@ class SyriusStatusBadge extends StatelessWidget {
             Icon(icon, size: 12.5, color: fg),
             const SizedBox(width: 5),
           ],
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              color: fg,
-              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: fg,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
@@ -725,6 +730,47 @@ class SyriusInlineEmptyStrip extends StatelessWidget {
   }
 }
 
+/// Responsive segmented horizontal progress bar for compact viewports that
+/// conveys onboarding step progress without overflowing narrow phone widths.
+class CompactStepProgressBar extends StatelessWidget {
+  /// Creates a [CompactStepProgressBar].
+  const CompactStepProgressBar({
+    required this.currentLevel,
+    this.numLevels = 5,
+    super.key,
+  });
+
+  /// Number of completed or active segments to highlight (1-based).
+  final int currentLevel;
+
+  /// Total number of segments rendered.
+  final int numLevels;
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final List<Widget> children = <Widget>[];
+    for (int i = 0; i < numLevels; i++) {
+      if (i > 0) {
+        children.add(const SizedBox(width: 8));
+      }
+      final bool isActive = currentLevel >= i + 1;
+      children.add(
+        Expanded(
+          child: Container(
+            height: 5,
+            decoration: BoxDecoration(
+              color: isActive ? tokens.znnBrand : tokens.border,
+              borderRadius: BorderRadius.circular(999),
+            ),
+          ),
+        ),
+      );
+    }
+    return Row(children: children);
+  }
+}
+
 /// Horizontal numbered step progress indicator stretching full width across
 /// Onboarding cards (Screens 44–46, `.steps`).
 class SyriusHorizontalStepper extends StatelessWidget {
@@ -744,6 +790,16 @@ class SyriusHorizontalStepper extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (MediaQuery.sizeOf(context).width < 700 ||
+        platformCapabilities.isMobile) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: CompactStepProgressBar(
+          currentLevel: currentStep + 1,
+          numLevels: steps.length,
+        ),
+      );
+    }
     final SyriusThemeTokens tokens = context.syriusTheme;
     final List<Widget> children = <Widget>[];
     for (int i = 0; i < steps.length; i++) {

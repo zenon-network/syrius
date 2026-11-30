@@ -1376,7 +1376,10 @@ void main() {
       final DefaultNodeManagementRepository repository =
           DefaultNodeManagementRepository();
       expect(kDefaultNodes, <String>[kEmbeddedNode]);
-      expect(repository.getAvailableNodes(), <String>[kEmbeddedNode]);
+      expect(repository.getAvailableNodes(), <String>[
+        kEmbeddedNode,
+        ...kDefaultPublicCommunityNodes,
+      ]);
       expect(repository.isDefaultNode(kEmbeddedNode), isTrue);
       expect(repository.isDefaultNode(kLocalhostDefaultNodeUrl), isFalse);
       expect(InputValidators.node(kLocalhostDefaultNodeUrl), isNull);

@@ -16,6 +16,8 @@ final class KeyStoreFileCreateRequested extends KeyStoreFileEvent {
     required this.mnemonic,
     required this.password,
     this.walletName,
+    this.markCreatedUnbacked = false,
+    this.markBackedUp = false,
   });
 
   /// BIP-39 mnemonic phrase for the wallet.
@@ -27,6 +29,22 @@ final class KeyStoreFileCreateRequested extends KeyStoreFileEvent {
   /// Optional human-readable file name for the new keystore.
   final String? walletName;
 
+  /// When `true`, persists `isBackedUp: false` immediately after the keystore
+  /// file is written and before post-decryption initialization runs so an init
+  /// failure cannot leave a never-shown recovery phrase looking backed up.
+  final bool markCreatedUnbacked;
+
+  /// When `true`, persists `isBackedUp: true` immediately after the keystore
+  /// file is written (for example, when importing an existing wallet). Takes
+  /// precedence over [markCreatedUnbacked] if both are set.
+  final bool markBackedUp;
+
   @override
-  List<Object?> get props => <Object?>[mnemonic, password, walletName];
+  List<Object?> get props => <Object?>[
+    mnemonic,
+    password,
+    walletName,
+    markCreatedUnbacked,
+    markBackedUp,
+  ];
 }

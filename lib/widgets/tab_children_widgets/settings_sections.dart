@@ -3343,29 +3343,31 @@ class _WalletSettingsPaneState extends State<_WalletSettingsPane> {
                       },
                     ),
                   ),
-                  Divider(height: 1, color: tokens.border),
-                  _SettingsRow(
-                    title: context.l10n.launchAtStartup,
-                    trailing: Switch(
-                      value: state.launchAtStartup,
-                      onChanged: (bool enabled) {
-                        final String status = enabled
-                            ? context.l10n.enabled
-                            : context.l10n.disabled;
-                        bloc.add(
-                          SettingsWalletOptionsLaunchAtStartupToggled(
-                            enabled: enabled,
-                            notificationTitle: context.l10n
-                                .launchAtStartupStatus(status),
-                            notificationDetails: context.l10n
-                                .launchAtStartupPreferenceStatus(status),
-                            errorTitle:
-                                context.l10n.errorSettingLaunchAtStartup,
-                          ),
-                        );
-                      },
+                  if (platformCapabilities.supportsLaunchAtStartup) ...<Widget>[
+                    Divider(height: 1, color: tokens.border),
+                    _SettingsRow(
+                      title: context.l10n.launchAtStartup,
+                      trailing: Switch(
+                        value: state.launchAtStartup,
+                        onChanged: (bool enabled) {
+                          final String status = enabled
+                              ? context.l10n.enabled
+                              : context.l10n.disabled;
+                          bloc.add(
+                            SettingsWalletOptionsLaunchAtStartupToggled(
+                              enabled: enabled,
+                              notificationTitle: context.l10n
+                                  .launchAtStartupStatus(status),
+                              notificationDetails: context.l10n
+                                  .launchAtStartupPreferenceStatus(status),
+                              errorTitle:
+                                  context.l10n.errorSettingLaunchAtStartup,
+                            ),
+                          );
+                        },
+                      ),
                     ),
-                  ),
+                  ],
                   Divider(height: 1, color: tokens.border),
                   _buildModesRow(context, tokens, uiPrefs),
                   Divider(height: 1, color: tokens.border),
@@ -3786,10 +3788,11 @@ class _AppsSettingsPane extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
-                        BlocBuilder<
-                          SettingsWalletOptionsBloc,
-                          SettingsWalletOptionsState
-                        >(
+                        if (platformCapabilities.supportsClipboardWatcher)
+                          BlocBuilder<
+                            SettingsWalletOptionsBloc,
+                            SettingsWalletOptionsState
+                          >(
                           builder:
                               (
                                 BuildContext context,

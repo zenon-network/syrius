@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
@@ -47,121 +48,138 @@ class _View extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isCompact = isCompactOnboardingViewport(context);
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
-        child: BlocBuilder<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(
-          builder: (BuildContext context, HardwareWalletDeviceState state) {
-            final WalletDefinition? selectedDevice = state.selectedDevice;
-            final bool canContinue =
-                selectedDevice != null && !state.isConnecting;
+        child: SafeArea(
+          child:
+              BlocBuilder<HardwareWalletDeviceBloc, HardwareWalletDeviceState>(
+                builder:
+                    (BuildContext context, HardwareWalletDeviceState state) {
+                      final WalletDefinition? selectedDevice =
+                          state.selectedDevice;
+                      final bool canContinue =
+                          selectedDevice != null && !state.isConnecting;
 
-            return Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 620),
-                  child: SyriusCard(
-                    bordered: true,
-                    borderRadius: 12,
-                    padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            SyriusGhostButton(
-                              label: context.l10n.back,
-                              icon: Icons.chevron_left,
-                              onPressed: () => Navigator.of(context).pop(),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                context.l10n.chooseYourDevice,
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w600,
-                                  color: tokens.textPrimary,
-                                ),
+                      return Center(
+                        child: SingleChildScrollView(
+                          padding: EdgeInsets.all(isCompact ? 16 : 24),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 620),
+                            child: SyriusCard(
+                              bordered: true,
+                              borderRadius: 12,
+                              padding: EdgeInsets.fromLTRB(
+                                isCompact ? 18 : 28,
+                                isCompact ? 20 : 24,
+                                isCompact ? 18 : 28,
+                                isCompact ? 20 : 26,
                               ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                        SyriusHorizontalStepper(
-                          steps: <String>[
-                            context.l10n.device,
-                            context.l10n.password,
-                            context.l10n.ready,
-                          ],
-                          currentStep: 0,
-                        ),
-                        if (_showNotificationBanner) ...<Widget>[
-                          const SizedBox(height: 12),
-                          const NotificationWidget(),
-                        ],
-                        const SizedBox(height: 18),
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Text(
-                                context.l10n.connectAndUnlockYourDevice,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  color: tokens.textSecondary,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            SyriusPillButton(
-                              label: context.l10n.scanDevices,
-                              icon: Icons.usb_rounded,
-                              isLoading: state.isScanning,
-                              onPressed: state.isScanning
-                                  ? null
-                                  : () => _onScanPressed(context),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                        if (state.devices.isEmpty)
-                          _buildEmptyDevicesHint(context, tokens)
-                        else
-                          _buildDevicesList(context, tokens, state),
-                        const SizedBox(height: 22),
-                        Row(
-                          children: <Widget>[
-                            SyriusPillButton(
-                              label: context.l10n.goBack,
-                              onPressed: () => Navigator.of(context).pop(),
-                            ),
-                            const Spacer(),
-                            SyriusGradientButton(
-                              key: const Key('hardware_device_continue_button'),
-                              label: context.l10n.continueText,
-                              isLoading: state.isConnecting,
-                              onPressed: canContinue
-                                  ? () {
-                                      NavigationUtils.push(
-                                        context,
-                                        HardwareWalletPasswordScreen(
-                                          selectedDevice,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  Row(
+                                    children: <Widget>[
+                                      SyriusGhostButton(
+                                        label: context.l10n.back,
+                                        icon: Icons.chevron_left,
+                                        onPressed: () =>
+                                            Navigator.of(context).pop(),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          context.l10n.chooseYourDevice,
+                                          style: TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w600,
+                                            color: tokens.textPrimary,
+                                          ),
                                         ),
-                                      );
-                                    }
-                                  : null,
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 16),
+                                  SyriusHorizontalStepper(
+                                    steps: <String>[
+                                      context.l10n.device,
+                                      context.l10n.password,
+                                      context.l10n.ready,
+                                    ],
+                                    currentStep: 0,
+                                  ),
+                                  if (_showNotificationBanner) ...<Widget>[
+                                    const SizedBox(height: 12),
+                                    const NotificationWidget(),
+                                  ],
+                                  const SizedBox(height: 18),
+                                  Wrap(
+                                    spacing: 12,
+                                    runSpacing: 10,
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: <Widget>[
+                                      Text(
+                                        context.l10n.connectAndUnlockYourDevice,
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          color: tokens.textSecondary,
+                                        ),
+                                      ),
+                                      SyriusPillButton(
+                                        label: context.l10n.scanDevices,
+                                        icon: Icons.usb_rounded,
+                                        isLoading: state.isScanning,
+                                        onPressed: state.isScanning
+                                            ? null
+                                            : () => _onScanPressed(context),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 16),
+                                  if (state.devices.isEmpty)
+                                    _buildEmptyDevicesHint(context, tokens)
+                                  else
+                                    _buildDevicesList(context, tokens, state),
+                                  const SizedBox(height: 22),
+                                  Row(
+                                    children: <Widget>[
+                                      SyriusPillButton(
+                                        label: context.l10n.goBack,
+                                        onPressed: () =>
+                                            Navigator.of(context).pop(),
+                                      ),
+                                      const Spacer(),
+                                      SyriusGradientButton(
+                                        key: const Key(
+                                          'hardware_device_continue_button',
+                                        ),
+                                        label: context.l10n.continueText,
+                                        isLoading: state.isConnecting,
+                                        onPressed: canContinue
+                                            ? () {
+                                                NavigationUtils.push(
+                                                  context,
+                                                  HardwareWalletPasswordScreen(
+                                                    selectedDevice,
+                                                  ),
+                                                );
+                                              }
+                                            : null,
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
-                          ],
+                          ),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
+                      );
+                    },
               ),
-            );
-          },
         ),
       ),
     );

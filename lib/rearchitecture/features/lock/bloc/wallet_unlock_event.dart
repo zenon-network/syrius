@@ -17,10 +17,11 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
     required this.incorrectPasswordTitle,
     required this.unlockFailedTitle,
     required this.ledgerErrorTitleBuilder,
+    this.fromBiometrics = false,
     this.walletPath,
   });
 
-  /// Password entered by the user.
+  /// Password entered by the user or retrieved via OS biometric unlock.
   final String password;
 
   /// Localized notification title for an incorrect password.
@@ -32,6 +33,9 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
   /// Builds a localized notification title for a Ledger error.
   final String Function(String details) ledgerErrorTitleBuilder;
 
+  /// Whether [password] originated from a stored mobile biometric credential.
+  final bool fromBiometrics;
+
   /// Explicit wallet path the user intended to unlock; if provided and no
   /// longer matching the BLoC's active wallet selection, the submission is
   /// aborted before decrypting or charging failed unlock attempts.
@@ -42,8 +46,16 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
     password,
     incorrectPasswordTitle,
     unlockFailedTitle,
+    fromBiometrics,
     walletPath,
   ];
+}
+
+/// Clears transient unlock error state and refreshes per-wallet remaining
+/// attempts after the user switches to a different wallet on the lock screen.
+final class WalletUnlockWalletChanged extends WalletUnlockEvent {
+  /// Creates a [WalletUnlockWalletChanged] event.
+  const WalletUnlockWalletChanged();
 }
 
 /// Switches the active wallet file selected on the lock screen (`#lock-pick`).

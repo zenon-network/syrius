@@ -55,6 +55,16 @@ final class HiveSettingsAddressesRepository
     final Box<dynamic> box =
         _sharedPrefsBox ?? Hive.box<dynamic>(kSharedPrefsBox);
     await box.put(kDefaultAddressKey, address);
+    final String? baseAddress = kDefaultAddressList
+        .whereType<String>()
+        .where((String a) => a.isNotEmpty)
+        .firstOrNull;
+    if (baseAddress != null && baseAddress.isNotEmpty) {
+      await box.put(
+        ZenonAddressUtils.walletDefaultAddressStorageKey(baseAddress),
+        address,
+      );
+    }
   }
 
   @override

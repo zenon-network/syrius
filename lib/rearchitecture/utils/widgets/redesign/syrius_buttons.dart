@@ -302,6 +302,7 @@ class _SyriusPillButtonState extends State<SyriusPillButton> {
                       Flexible(
                         child: Text(
                           widget.label,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: widget.compact ? 12.5 : 13.5,

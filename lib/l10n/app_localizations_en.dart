@@ -12,6 +12,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get about => 'About';
 
   @override
+  String get aboutToReceiveFundsBackUp =>
+      'About to receive funds? Back up your recovery phrase so you never lose access.';
+
+  @override
   String get abstain => 'Abstain';
 
   @override
@@ -106,6 +110,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addNode => 'Add node';
 
   @override
+  String get addressCopied => 'Address copied';
+
+  @override
   String get addWallet => 'Add a wallet';
 
   @override
@@ -147,6 +154,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addresses => 'Addresses';
 
   @override
+  String get advancedTwentyFourWordPhrase => 'Advanced: 24-word phrase';
+
+  @override
   String get all => 'All';
 
   @override
@@ -180,6 +190,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Any file name. It is accepted if it decrypts as a Syrius keyfile.';
 
   @override
+  String get anyoneWithRecoveryPhraseControlsFunds =>
+      'Anyone with your recovery phrase can access your funds.';
+
+  @override
   String get approve => 'Approve';
 
   @override
@@ -203,6 +217,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String attemptsLeft(int count) {
     return '$count attempts left';
   }
+
+  @override
+  String get authenticateToBackUpWallet =>
+      'Authenticate to back up your wallet';
+
+  @override
+  String get authenticateToViewRecoveryPhrase =>
+      'Authenticate to view your recovery phrase';
 
   @override
   String get auto => 'Auto';
@@ -270,11 +292,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String get back => 'Back';
 
   @override
+  String get backedUp => 'Backed Up';
+
+  @override
   String get backedUpSeedInSafeLocation =>
       'I have backed up my seed in a safe location';
 
   @override
   String get backup => 'Backup';
+
+  @override
+  String get backUpNow => 'Back Up Now';
+
+  @override
+  String get backupRecommendedTakesSixtySeconds =>
+      'Backup recommended · Takes 60s';
+
+  @override
+  String get backUpRecoveryPhrase => 'Back Up Recovery Phrase';
+
+  @override
+  String get backUpRecoveryPhraseToProtectFunds =>
+      'Back up your recovery phrase to protect your funds';
 
   @override
   String get backupSeedEncryptedOrClearText =>
@@ -284,6 +323,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get backupWallet => 'Backup wallet';
 
   @override
+  String get backUpYourWallet => 'Back Up Your Wallet';
+
+  @override
   String get balance => 'Balance';
 
   @override
@@ -291,10 +333,32 @@ class AppLocalizationsEn extends AppLocalizations {
       'Balance is unavailable for the selected address';
 
   @override
+  String get beforeYouRevealRecoveryPhrase =>
+      'Before you reveal your recovery phrase';
+
+  @override
   String get beneficiary => 'Beneficiary';
 
   @override
   String get beneficiaryAddress => 'Beneficiary address';
+
+  @override
+  String get biometricAuthenticationFailed => 'Biometric authentication failed';
+
+  @override
+  String get biometricCredentialsInvalidatedEnterPassword =>
+      'Biometrics changed. Please enter your password to unlock.';
+
+  @override
+  String get biometricSetupSkippedEnableInSettings =>
+      'Biometric unlock wasn\'t enabled — you can turn it on anytime in Settings';
+
+  @override
+  String get biometricUnlock => 'Biometric unlock';
+
+  @override
+  String get biometricUnlockDescription =>
+      'Unlock your wallet using Face ID, Touch ID, or fingerprint';
 
   @override
   String get block => 'Block';
@@ -346,6 +410,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cameraQrScanner => 'Camera QR Scanner';
+
+  @override
+  String get cameraQrScannerNotSupported =>
+      'Camera QR scanner is not supported on this platform';
 
   @override
   String get cancel => 'Cancel';
@@ -467,6 +535,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get checking => 'Checking...';
+
+  @override
+  String get chooseHowToBackUp =>
+      'Choose how you want to back up your wallet so you can always recover access.';
 
   @override
   String get chooseYourDevice => 'Choose your device';
@@ -597,7 +669,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Confirm these words from your seed phrase to continue:';
 
   @override
+  String get confirmStake => 'Confirm stake';
+
+  @override
   String get confirmTheme => 'Confirm theme';
+
+  @override
+  String get confirmYourIdentity => 'Confirm your identity';
 
   @override
   String get confirmYourSeed => 'Confirm your seed';
@@ -626,6 +704,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get connecting => 'Connecting...';
+
+  @override
+  String get connectingToCommunityNode =>
+      'Connecting to a Zenon community node...';
+
+  @override
+  String get connectsToCommunityNodeByDefault =>
+      'By default, Syrius connects to a public community node (my.hc1node.com, node.zenonhub.io, or node.atsocy.com), which can see your IP address and derived addresses. You can switch nodes anytime in Settings → Node Management.';
 
   @override
   String connectionCouldNotBeEstablished(String node) {
@@ -671,9 +757,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get copyPaymentRequest => 'Copy payment request';
 
   @override
+  String get couldNotEnableScreenProtection =>
+      'Unable to enable screen capture protection. Recovery phrase will not be shown.';
+
+  @override
   String couldNotReconnectToNode(String node) {
     return 'Could not reconnect to $node';
   }
+
+  @override
+  String get couldNotSaveBackupStatus =>
+      'Could not save your backup status. Please try again.';
 
   @override
   String couldNotSend(Object amount, Object recipient, Object symbol) {
@@ -719,6 +813,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get createAnotherToken => 'Create another Token';
+
+  @override
+  String get createPasswordEncryptedBackupFile =>
+      'Create a password-encrypted backup file you can store offline.';
 
   @override
   String get createPhase => 'Create phase';
@@ -1171,6 +1269,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get earlier => 'Earlier';
 
   @override
+  String get earn => 'Earn';
+
+  @override
   String get edit => 'Edit';
 
   @override
@@ -1181,6 +1282,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get embeddedNode => 'Embedded node';
+
+  @override
+  String get embeddedNodeNotSupportedOnMobile =>
+      'Embedded node is not supported on mobile';
 
   @override
   String get embeddedNodeSyncExplanation =>
@@ -1211,6 +1316,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get enabled => 'enabled';
+
+  @override
+  String get enableFaceIdOrBiometrics => 'Enable Face ID / Biometrics';
 
   @override
   String get encryptedConnection => 'Encrypted connection';
@@ -1248,6 +1356,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Enter the password to access the wallet';
 
   @override
+  String get enterPasswordToEnableBiometrics =>
+      'Enter your wallet password to enable biometric unlock';
+
+  @override
   String get enterPublicKey => 'Enter public key';
 
   @override
@@ -1269,6 +1381,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get enterValidDomainWithoutProtocol =>
       'Enter a valid domain without protocol (e.g. example.com)';
+
+  @override
+  String get enterWalletPasswordToContinueBackup =>
+      'Enter your wallet password to continue with your backup.';
 
   @override
   String get enterWalletPasswordToDumpMnemonic =>
@@ -1532,6 +1648,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get export => 'Export';
 
   @override
+  String get exportEncryptedSeedVault => 'Export Encrypted Seed Vault';
+
+  @override
   String get exportSeed => 'Export Seed';
 
   @override
@@ -1666,6 +1785,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Generic wallet & network information';
 
   @override
+  String get getStartedInSecondsBackUpAnytime =>
+      'Get started in seconds · Back up anytime';
+
+  @override
   String get globeAnimation => 'Globe';
 
   @override
@@ -1673,6 +1796,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hardwareWallet => 'Hardware wallet';
+
+  @override
+  String get hardwareWalletsNotSupportedOnMobile =>
+      'Hardware wallets are not yet supported on mobile';
 
   @override
   String get hash => 'Hash';
@@ -1745,6 +1872,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get idle => 'Idle';
+
+  @override
+  String get iHaveWrittenItDown => 'I\'ve Written It Down';
 
   @override
   String get importWallet => 'Import wallet';
@@ -1952,6 +2082,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get lastSevenDays => 'Last 7 days';
 
   @override
+  String get laterTwentyFourHours => 'Later (24h)';
+
+  @override
   String get latestTransactionsDescription =>
       'This card displays the latest transactions (including ZTS tokens) of your selected address';
 
@@ -2075,6 +2208,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get mainOptional => 'Main (optional)';
+
+  @override
+  String get mainWallet => 'Main';
 
   @override
   String get makeAnotherDonation => 'Make another donation';
@@ -2264,8 +2400,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get needsYou => 'Needs you';
 
   @override
+  String get network => 'Network';
+
+  @override
   String get networkProtocolUpgradesOnChain =>
       'Network protocol upgrades published on-chain.';
+
+  @override
+  String get neverShareOrScreenshotRecoveryPhrase =>
+      'Never share your words or take a screenshot.';
 
   @override
   String get newOwnerAddress => 'New owner address';
@@ -2292,13 +2435,25 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noAccountBlocksAvailable => 'No account blocks available';
 
   @override
+  String get noActivePairings => 'No active pairings';
+
+  @override
   String get noActiveProjects => 'No active projects';
+
+  @override
+  String get noActiveSessions => 'No active sessions';
 
   @override
   String get noActiveStakingEntries => 'No active staking entries';
 
   @override
   String get noDelegationStatsAvailable => 'No delegation stats available';
+
+  @override
+  String get nodeUrlMustUseWss => 'Node URL must use wss://';
+
+  @override
+  String get noFusedPlasmaEntries => 'No fused Plasma entries';
 
   @override
   String get noItemsFound => 'No items founds';
@@ -2319,6 +2474,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noPeersFound => 'No peers found';
 
   @override
+  String get noPendingTransactions => 'No pending transactions';
+
+  @override
   String get noProjectsFound => 'No projects found';
 
   @override
@@ -2337,7 +2495,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noSwapsYet => 'No swaps yet';
 
   @override
+  String get notBackedUp => 'Not Backed Up';
+
+  @override
+  String get notDelegated => 'Not delegated';
+
+  @override
   String get noTokensYet => 'No tokens yet';
+
+  @override
+  String get noTransactionsYet => 'No transactions yet';
 
   @override
   String noVotesCount(int count) {
@@ -2627,10 +2794,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get paid => 'Paid';
 
   @override
+  String get pair => 'Pair';
+
+  @override
   String get pairingFailed => 'Pairing failed';
 
   @override
   String get pairingTopic => 'Pairing Topic';
+
+  @override
+  String get pairWithDapp => 'Pair with dApp';
 
   @override
   String get password => 'Password';
@@ -2647,6 +2820,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get passwordsDoNotMatch => 'Passwords do not match';
+
+  @override
+  String get paste => 'Paste';
 
   @override
   String get pasteFromClipboard => 'Paste from clipboard';
@@ -2852,6 +3028,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get preview => 'Preview';
 
   @override
+  String get privacyScreen => 'Privacy screen';
+
+  @override
+  String get privacyScreenDescription =>
+      'Hide wallet content in the app switcher and block screenshots';
+
+  @override
   String get proceedAnyway => 'Proceed anyway';
 
   @override
@@ -2904,6 +3087,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get projects => 'Projects';
+
+  @override
+  String get protectYourWallet => 'Protect your wallet';
 
   @override
   String get publicKey => 'Public Key';
@@ -2967,6 +3153,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get receive => 'Receive';
+
+  @override
+  String get receiveAddress => 'Receive address';
 
   @override
   String get receiveSwappedFundsToAddress =>
@@ -3035,6 +3224,21 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get reconnect => 'Reconnect';
+
+  @override
+  String get recoveryPhrase => 'Recovery Phrase';
+
+  @override
+  String get recoveryPhraseHiddenForSecurity =>
+      'Recovery phrase hidden for your security. Authenticate again to view.';
+
+  @override
+  String get recoveryPhraseOrEncryptedVault =>
+      'Recovery phrase or encrypted Seed Vault';
+
+  @override
+  String get recoveryPhraseVerifiedStoreOffline =>
+      'Your recovery phrase has been verified. Store it somewhere safe and offline.';
 
   @override
   String get refresh => 'Refresh';
@@ -3136,6 +3340,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get returnToProjectList => 'Return to project list';
 
   @override
+  String get revealRecoveryPhrase => 'Reveal Recovery Phrase';
+
+  @override
   String get revocable => 'Revocable';
 
   @override
@@ -3175,6 +3382,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get saveQr => 'Save QR';
 
   @override
+  String get scanAddressOrWalletConnectQr =>
+      'Scan a Zenon address or WalletConnect QR code';
+
+  @override
   String get scanDevices => 'Scan devices';
 
   @override
@@ -3195,6 +3406,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get screenRecordingPermissionRequired =>
       'Screen Recording permission is required to scan and process the on-screen WalletConnect QR code';
+
+  @override
+  String get screenshotDetectedDeleteImmediately =>
+      'Screenshot detected — delete it from Photos and iCloud immediately';
 
   @override
   String get searchByIdNameDescriptionUrl =>
@@ -3260,6 +3475,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get seedVaultExported => 'Seed Vault successfully exported';
 
   @override
+  String get seedVaultExportedStoreSafely =>
+      'Your encrypted Seed Vault has been exported. Keep the file and its key stored safely offline.';
+
+  @override
   String seedVaultExportedToPath(String path) {
     return 'The Seed Vault was successfully exported to $path';
   }
@@ -3268,12 +3487,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get seedVaultKey => 'Seed Vault Key';
 
   @override
+  String get selectAddress => 'Select address';
+
+  @override
   String get selectDefaultAddressForOperations =>
       'Select the default address that will be used throughout the wallet for any network operation';
 
   @override
+  String get selectDuration => 'Select duration';
+
+  @override
   String get selectOptionToAccessWallet =>
       'Select an option to access your wallet';
+
+  @override
+  String get selectRemoteNodeExplanation =>
+      'Connect to a remote Zenon node to synchronize your wallet with the Network of Momentum.';
 
   @override
   String get selectRowsToCancelTogether => 'Select rows to cancel together';
@@ -3283,6 +3512,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get selected => 'selected';
+
+  @override
+  String get selectWallet => 'Select wallet';
 
   @override
   String get send => 'Send';
@@ -3399,6 +3631,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get setBudgetForProject => 'Set a budget for the project';
 
   @override
+  String get setPasswordToEncryptWallet =>
+      'Set a strong password to encrypt your wallet on this device';
+
+  @override
   String get setZnnNodeToConnect =>
       'This card allows one to set the ZNN Node used to connect to. By default the wallet is connected to the Embedded Node. If you are running a local ZNN Node, please use the localhost option';
 
@@ -3407,6 +3643,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settings => 'Settings';
+
+  @override
+  String get share => 'Share';
 
   @override
   String get shareDepositIdWithCounterparty =>
@@ -3423,6 +3662,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get show => 'Show';
+
+  @override
+  String get showBalances => 'Show balances';
 
   @override
   String get showDetails => 'Show details';
@@ -3513,6 +3755,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get staked => 'Staked';
 
   @override
+  String stakeLockedForDurationUntil(
+    String amount,
+    String symbol,
+    int months,
+    String unlockDate,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      months,
+      locale: localeName,
+      other: 'months',
+      one: 'month',
+    );
+    return 'Stake $amount $symbol for $months $_temp0? Funds remain locked until $unlockDate.';
+  }
+
+  @override
   String get stakes => 'Stakes';
 
   @override
@@ -3546,6 +3804,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String stakingStatsDescription(Object kZnnCoinSymbol) {
     return 'This card displays the number of staking entries and the total $kZnnCoinSymbol that you are currently staking';
   }
+
+  @override
+  String get standardTwelveWordPhraseUsedByDefault =>
+      'A standard 12-word recovery phrase is generated by default. Enable this option to generate a 24-word phrase instead.';
 
   @override
   String get startProjectByCreatingPhase =>
@@ -3702,6 +3964,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get switchPillar => 'Switch pillar';
 
   @override
+  String get switchWallet => 'Switch wallet';
+
+  @override
   String get synced => 'Synced';
 
   @override
@@ -3741,6 +4006,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get system => 'System';
+
+  @override
+  String get tapToSelectFile => 'Tap to select a file';
 
   @override
   String get textScaleChangeFailed => 'Text scale change failed';
@@ -3812,6 +4080,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get toCollect => 'To collect';
+
+  @override
+  String tokenNotAvailableInAccount(String tokenStandard) {
+    return 'Token $tokenStandard is not available in this account';
+  }
 
   @override
   String get toReceive => 'To receive';
@@ -3989,6 +4262,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get transactionDetails => 'Transaction details';
+
+  @override
   String get transactionError => 'Error while receiving transaction';
 
   @override
@@ -4078,6 +4354,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Uncheck to disable the auto-receiver and receive transactions manually';
 
   @override
+  String get uncollectedRewards => 'Uncollected rewards';
+
+  @override
   String get undelegate => 'UNDELEGATE';
 
   @override
@@ -4109,6 +4388,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get unlocks => 'Unlocks';
+
+  @override
+  String get unlockYourSyriusWallet => 'Unlock your Syrius wallet';
 
   @override
   String get unsuccessful => 'Unsuccessful';
@@ -4164,6 +4446,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Use a password that has at least 8 characters, one number, one uppercase letter, one lowercase letter and one symbol';
 
   @override
+  String get useTwentyFourWordRecoveryPhrase => 'Use a 24-word recovery phrase';
+
+  @override
   String get useZnnControllerDeploySentinel =>
       'Use znn-controller to deploy your Sentinel node and check its status.';
 
@@ -4217,6 +4502,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String verifyNonFavoriteToken(String tokenStandard) {
     return 'You are receiving a token that is not in your favorites. Please verify that the token standard is correct: $tokenStandard';
   }
+
+  @override
+  String get verifyRecoveryPhrase => 'Verify Recovery Phrase';
 
   @override
   String get verifySignature => 'Verify a signature';
@@ -4338,6 +4626,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Wallet appearance and theme settings';
 
   @override
+  String get walletBackedUp => 'Wallet Backed Up';
+
+  @override
   String get walletConnect => 'WalletConnect';
 
   @override
@@ -4389,6 +4680,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Your wallet will not be auto-locked while the swap is in progress.';
 
   @override
+  String get walletNotIncludedInCloudBackups =>
+      'Your wallet is not included in iCloud or phone backups. You will be reminded to back up your recovery phrase before holding funds.';
+
+  @override
   String get walletNotUnlocked => 'Wallet is not unlocked.';
 
   @override
@@ -4399,7 +4694,25 @@ class AppLocalizationsEn extends AppLocalizations {
       'Selected wallet path is not a regular file';
 
   @override
+  String get walletReadyBackUpAnytime =>
+      'Your wallet is ready · Back up anytime in Settings';
+
+  @override
   String get walletResetFailed => 'Wallet reset failed';
+
+  @override
+  String get wallets => 'Wallets';
+
+  @override
+  String walletsCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count wallets',
+      one: '1 wallet',
+    );
+    return '$_temp0';
+  }
 
   @override
   String get walletSuccessfullyCreated =>
@@ -4446,8 +4759,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get wordDoesNotMatchTryAgain => 'That word does not match. Try again.';
 
   @override
-  String wordNumber(int number) {
-    return 'Word $number';
+  String wordNumber(int index) {
+    return 'Word $index';
   }
 
   @override
@@ -4458,6 +4771,17 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get writeDownAndExportSeedSafely =>
       'Please carefully write down your seed and export it to a safe location';
+
+  @override
+  String get writeDownOnPaperStoreOffline =>
+      'Write your words down on paper and keep them in a safe offline place.';
+
+  @override
+  String get writeDownRecoveryPhrase => 'Write Down Recovery Phrase';
+
+  @override
+  String get writeWordsOnPaperAndVerify =>
+      'Write your recovery words on paper and verify 3 words (~60s).';
 
   @override
   String get writtenBySenderNotSyrius =>

@@ -58,6 +58,16 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# local_auth_windows (through 2.0.2) compiles with MSVC /await and includes
+# <pplawait.h>, triggering MSVC 14.52+ error STL1011 in
+# <experimental/coroutine>. Scope the opt-out to that plugin target only.
+if(TARGET local_auth_windows_plugin)
+  target_compile_definitions(
+    local_auth_windows_plugin
+    PRIVATE _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+  )
+endif()
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

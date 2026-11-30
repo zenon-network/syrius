@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_management/repository/node_management_repository.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -27,8 +28,11 @@ class NodeManagementBloc
     if (shuffleCommunityNodes) {
       resolvedRepository.shuffleCommunityNodes();
     }
+    final String fallbackNode = platformCapabilities.supportsEmbeddedNode
+        ? kEmbeddedNode
+        : (NodeUtils.resolveDefaultNode() ?? '');
     final String currentNode = resolvedRepository.getCurrentNode(
-      fallback: kEmbeddedNode,
+      fallback: fallbackNode,
     );
     return NodeManagementBloc._(
       repository: resolvedRepository,

@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/view/export_wallet_password_screen.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 
@@ -10,11 +13,13 @@ class ExportWalletInfoScreen extends StatefulWidget {
   const ExportWalletInfoScreen(
     this._seed, {
     this._backupWalletFlow = false,
+    this._onExportSuccess,
     super.key,
   });
 
   final String _seed;
   final bool _backupWalletFlow;
+  final FutureOr<void> Function()? _onExportSuccess;
 
   @override
   State<ExportWalletInfoScreen> createState() => _ExportWalletInfoScreenState();
@@ -26,61 +31,73 @@ class _ExportWalletInfoScreenState extends State<ExportWalletInfoScreen> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool isCompact = isCompactOnboardingViewport(context);
 
     return Scaffold(
       body: SyriusAmbientBackdrop(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 600),
-              child: SyriusCard(
-                bordered: true,
-                borderRadius: 12,
-                padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        SyriusGhostButton(
-                          label: context.l10n.back,
-                          icon: Icons.chevron_left,
-                          onPressed: () => Navigator.of(context).pop(),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            context.l10n.exportSeedVault,
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.textPrimary,
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.all(isCompact ? 16 : 24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 600),
+                child: SyriusCard(
+                  bordered: true,
+                  borderRadius: 12,
+                  padding: EdgeInsets.fromLTRB(
+                    isCompact ? 18 : 28,
+                    isCompact ? 20 : 24,
+                    isCompact ? 18 : 28,
+                    isCompact ? 20 : 26,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          SyriusGhostButton(
+                            label: context.l10n.back,
+                            icon: Icons.chevron_left,
+                            onPressed: () => Navigator.of(context).pop(),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              context.l10n.exportSeedVault,
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.textPrimary,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    SyriusHorizontalStepper(
-                      steps: <String>[
-                        context.l10n.seedVault,
-                        context.l10n.password,
-                      ],
-                      currentStep: 0,
-                    ),
-                    const SizedBox(height: 20),
-                    _buildExplanationBox(context, tokens),
-                    const SizedBox(height: 20),
-                    _buildSeedVaultIcons(context, tokens),
-                    const SizedBox(height: 18),
-                    Divider(height: 1, color: tokens.border),
-                    const SizedBox(height: 12),
-                    _buildConfirmationCheckbox(context, tokens),
-                    const SizedBox(height: 20),
-                    _buildActionButtons(context),
-                  ],
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      SyriusHorizontalStepper(
+                        steps: <String>[
+                          context.l10n.seedVault,
+                          context.l10n.password,
+                        ],
+                        currentStep: 0,
+                      ),
+                      const SizedBox(height: 20),
+                      _buildExplanationBox(context, tokens),
+                      const SizedBox(height: 20),
+                      _buildSeedVaultIcons(
+                        context,
+                        tokens,
+                        isCompact: isCompact,
+                      ),
+                      const SizedBox(height: 18),
+                      Divider(height: 1, color: tokens.border),
+                      const SizedBox(height: 12),
+                      _buildConfirmationCheckbox(context, tokens),
+                      const SizedBox(height: 20),
+                      _buildActionButtons(context),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -109,7 +126,12 @@ class _ExportWalletInfoScreenState extends State<ExportWalletInfoScreen> {
     );
   }
 
-  Widget _buildSeedVaultIcons(BuildContext context, SyriusThemeTokens tokens) {
+  Widget _buildSeedVaultIcons(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required bool isCompact,
+  }) {
+    final double gap = isCompact ? 6 : 10;
     return Row(
       children: <Widget>[
         Expanded(
@@ -118,31 +140,35 @@ class _ExportWalletInfoScreenState extends State<ExportWalletInfoScreen> {
             icon: SvgPicture.asset(
               'assets/svg/ic_seed.svg',
               colorFilter: ColorFilter.mode(tokens.qsrBlue, BlendMode.srcIn),
-              height: 28,
+              height: isCompact ? 24 : 28,
             ),
             label: context.l10n.seed,
           ),
         ),
-        const SizedBox(width: 10),
+        SizedBox(width: gap),
         Icon(Icons.add_rounded, size: 16, color: tokens.textMuted),
-        const SizedBox(width: 10),
+        SizedBox(width: gap),
         Expanded(
           child: _buildConceptTile(
             tokens: tokens,
-            icon: Icon(Icons.key_rounded, size: 28, color: tokens.error),
+            icon: Icon(
+              Icons.key_rounded,
+              size: isCompact ? 24 : 28,
+              color: tokens.error,
+            ),
             label: context.l10n.seedVaultKey,
           ),
         ),
-        const SizedBox(width: 10),
+        SizedBox(width: gap),
         Icon(Icons.arrow_forward_rounded, size: 16, color: tokens.textMuted),
-        const SizedBox(width: 10),
+        SizedBox(width: gap),
         Expanded(
           child: _buildConceptTile(
             tokens: tokens,
             icon: SvgPicture.asset(
               'assets/svg/ic_vault_seed.svg',
               colorFilter: ColorFilter.mode(tokens.znnGreen, BlendMode.srcIn),
-              height: 28,
+              height: isCompact ? 24 : 28,
             ),
             label: context.l10n.seedVault,
           ),
@@ -157,7 +183,7 @@ class _ExportWalletInfoScreenState extends State<ExportWalletInfoScreen> {
     required String label,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
       decoration: BoxDecoration(
         color: tokens.surfaceSubtle,
         borderRadius: BorderRadius.circular(10),
@@ -238,6 +264,7 @@ class _ExportWalletInfoScreenState extends State<ExportWalletInfoScreen> {
                     ExportWalletPasswordScreen(
                       widget._seed,
                       backupWalletFlow: widget._backupWalletFlow,
+                      onExportSuccess: widget._onExportSuccess,
                     ),
                   );
                 }

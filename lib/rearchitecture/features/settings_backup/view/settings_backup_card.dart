@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/dump_mnemonic/dump_mnemonic.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/export_wallet.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/settings_backup/settings_backup.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/wallet_backup.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -12,29 +13,43 @@ import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 /// Displays encrypted Seed Vault backup and mnemonic dump actions in Settings.
 class SettingsBackupCard extends StatelessWidget {
   /// Creates a [SettingsBackupCard].
-  const SettingsBackupCard({super.key, this._cubit});
+  const SettingsBackupCard({
+    super.key,
+    this._cubit,
+    this._reauthenticate,
+    this._backupStore,
+  });
 
   final SettingsBackupCubit? _cubit;
+  final BackupReauthenticationCallback? _reauthenticate;
+  final WalletBackupStore? _backupStore;
 
   @override
   Widget build(BuildContext context) {
     final SettingsBackupCubit? injected = _cubit;
+    final Widget view = _View(
+      reauthenticate: _reauthenticate,
+      backupStore: _backupStore,
+    );
     if (injected != null) {
       return BlocProvider<SettingsBackupCubit>.value(
         value: injected,
-        child: const _View(),
+        child: view,
       );
     }
 
     return BlocProvider<SettingsBackupCubit>(
-      create: (_) => SettingsBackupCubit(),
-      child: const _View(),
+      create: (_) => SettingsBackupCubit(requireReauthentication: true),
+      child: view,
     );
   }
 }
 
 class _View extends StatelessWidget {
-  const _View();
+  const _View({this._reauthenticate, this._backupStore});
+
+  final BackupReauthenticationCallback? _reauthenticate;
+  final WalletBackupStore? _backupStore;
 
   @override
   Widget build(BuildContext context) {
@@ -45,7 +60,13 @@ class _View extends StatelessWidget {
           if (state case SettingsBackupSeedLoaded(:final String seed)) {
             NavigationUtils.push(
               context,
-              ExportWalletInfoScreen(seed, backupWalletFlow: true),
+              ExportWalletInfoScreen(
+                seed,
+                backupWalletFlow: true,
+                onExportSuccess: () async {
+                  await (_backupStore ?? WalletBackupStore()).markBackedUp();
+                },
+              ),
             );
           } else if (state case SettingsBackupFailure(:final Object error)) {
             unawaited(
@@ -91,7 +112,11 @@ class _View extends StatelessWidget {
         onPressed: enabled
             ? () {
                 unawaited(
-                  context.read<SettingsBackupCubit>().requestBackupSeed(),
+                  context.read<SettingsBackupCubit>().requestBackupSeed(
+                    reauthenticate:
+                        _reauthenticate ??
+                        () => authenticateWalletBackup(context: context),
+                  ),
                 );
               }
             : null,

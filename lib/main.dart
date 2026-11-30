@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show kDebugMode, kIsWeb, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -15,14 +17,14 @@ import 'package:logging/logging.dart';
 import 'package:nested/nested.dart';
 import 'package:overlay_support/overlay_support.dart';
 import 'package:path/path.dart' as path;
-import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:retry/retry.dart';
-import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/hive/hive_registrar.g.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_chain.dart';
@@ -51,31 +53,110 @@ const String _znnDataDirectoryName = String.fromEnvironment(
 /// Global service locator used for dependency injection across the app.
 final GetIt sl = GetIt.instance;
 
-/// Plugin instance used to display native desktop notifications.
-final FlutterLocalNotificationsPlugin desktopNotificationsPlugin =
+/// Plugin instance used to display native local notifications.
+final FlutterLocalNotificationsPlugin localNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
+
+/// Backwards-compatible alias for [localNotificationsPlugin].
+FlutterLocalNotificationsPlugin get desktopNotificationsPlugin =>
+    localNotificationsPlugin;
+
+/// Maximum number of rotated Syrius log files retained on disk.
+const int kMaxLogFiles = 5;
+
+/// Maximum size (in bytes) of a single Syrius log file before rotation.
+const int kMaxLogFileBytes = 512 * 1024;
+
+final RegExp _wcUriLogPattern = RegExp(
+  r'''wc:[^\s"'}\],]+''',
+  caseSensitive: false,
+);
+final RegExp _sensitiveJsonLogPattern = RegExp(
+  r'''("(?:cipherData|ciphertext|mnemonic|entropy|password|passphrase|privateKey|secretKey|seed|symKey|nonce|salt)"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|\[[^\]]*\]|\{[^}]*\}|[^\s,}]+)''',
+  caseSensitive: false,
+);
+final RegExp _sensitiveQueryLogPattern = RegExp(
+  r'''(\b(?:symKey|password|passphrase|mnemonic|entropy|seed|privateKey|secretKey)=)[^\s&"'}\],]+''',
+  caseSensitive: false,
+);
+
+/// Redacts sensitive wallet secrets, encrypted keystore JSON fields, and
+/// WalletConnect URIs before log entries are emitted to console or disk.
+@visibleForTesting
+String redactSensitiveLogText(String input) {
+  return input
+      .replaceAll(_wcUriLogPattern, 'wc:[REDACTED]')
+      .replaceAllMapped(
+        _sensitiveJsonLogPattern,
+        (Match match) => '${match.group(1)}"[REDACTED]"',
+      )
+      .replaceAllMapped(
+        _sensitiveQueryLogPattern,
+        (Match match) => '${match.group(1)}[REDACTED]',
+      );
+}
+
+/// Removes older `syrius-*.log` files in [logDirectory] so at most [maxFiles]
+/// remain on disk.
+@visibleForTesting
+void pruneSyriusLogDirectory(
+  Directory logDirectory, {
+  int maxFiles = kMaxLogFiles,
+}) {
+  if (!logDirectory.existsSync() || maxFiles < 0) {
+    return;
+  }
+  try {
+    final List<File> logFiles =
+        logDirectory.listSync().whereType<File>().where((File file) {
+          final String name = path.basename(file.path);
+          return name.startsWith('syrius-') && name.endsWith('.log');
+        }).toList()..sort(
+          (File a, File b) =>
+              path.basename(b.path).compareTo(path.basename(a.path)),
+        );
+    if (logFiles.length <= maxFiles) {
+      return;
+    }
+    for (final File stale in logFiles.skip(maxFiles)) {
+      try {
+        stale.deleteSync();
+      } on Object {
+        // Best-effort log rotation cleanup.
+      }
+    }
+  } on Object {
+    // Best-effort log rotation cleanup.
+  }
+}
 
 /// Root navigator key used for global navigation outside build contexts.
 final GlobalKey<NavigatorState> globalNavigatorKey =
     GlobalKey<NavigatorState>();
 
-TrayIcon? _trayIcon;
-
-/// Initializes platform-specific desktop notification settings.
-Future<void> initializeDesktopNotifications() async {
-  if (!isDesktopPlatform()) {
+/// Initializes platform-specific local notification settings for both desktop
+/// and mobile platforms.
+Future<void> initializeLocalNotifications({
+  PlatformCapabilities? capabilities,
+}) async {
+  final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+  if (!caps.isDesktop && !caps.isMobile) {
     return;
   }
 
   const InitializationSettings initializationSettings = InitializationSettings(
+    android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+    iOS: DarwinInitializationSettings(
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
+    ),
     macOS: DarwinInitializationSettings(
       requestAlertPermission: false,
       requestBadgePermission: false,
       requestSoundPermission: false,
     ),
-    linux: LinuxInitializationSettings(
-      defaultActionName: 'Open notification',
-    ),
+    linux: LinuxInitializationSettings(defaultActionName: 'Open notification'),
     windows: WindowsInitializationSettings(
       appName: 's y r i u s',
       appUserModelId: 'Network.Zenon.Syrius',
@@ -85,26 +166,38 @@ Future<void> initializeDesktopNotifications() async {
     ),
   );
 
-  await desktopNotificationsPlugin.initialize(
-    settings: initializationSettings,
-  );
+  await localNotificationsPlugin.initialize(settings: initializationSettings);
 }
+
+/// Backwards-compatible wrapper for [initializeLocalNotifications].
+Future<void> initializeDesktopNotifications() => initializeLocalNotifications();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   Bloc.observer = CustomBlocObserver();
-  if (Platform.isWindows) {
+
+  final PlatformCapabilities capabilities =
+      RuntimePlatformCapabilities.current();
+  final HostWindowService hostWindowService =
+      capabilities.supportsWindowManagement
+      ? DesktopHostWindowService()
+      : const NoOpHostWindowService();
+
+  if (capabilities.isWindows) {
     registerProtocolHandler(kDeepLinkingUrlScheme);
   }
-  _configureZnnDataDirectories();
-  ensureDirectoriesExist();
 
-  final Directory hydratedStorageDirectory = _znnDataDirectoryName.isEmpty
-      ? await getTemporaryDirectory()
-      : Directory(path.join(znnDefaultCacheDirectory.path, 'hydrated_bloc'));
-  if (!hydratedStorageDirectory.existsSync()) {
-    hydratedStorageDirectory.createSync(recursive: true);
-  }
+  final ZnnPaths znnPaths = await configureAppZnnDataDirectories(
+    capabilities: capabilities,
+    customDirectoryName: _znnDataDirectoryName,
+  );
+
+  final Directory hydratedStorageDirectory =
+      await resolveHydratedStorageDirectory(
+        capabilities: capabilities,
+        paths: znnPaths,
+        customDirectoryName: _znnDataDirectoryName,
+      );
   // Init hydrated bloc storage
   HydratedBloc.storage = await HydratedStorage.build(
     storageDirectory: kIsWeb
@@ -113,45 +206,65 @@ Future<void> main() async {
   );
   Provider.debugCheckInvalidValueType = null;
 
-  Hive.init(znnDefaultPaths.cache.path);
+  Hive.init(znnPaths.cache.path);
 
-  // Setup logger
+  // Setup logger with redaction and bounded file rotation
   final Directory syriusLogDir = Directory(
-    path.join(znnDefaultCacheDirectory.path, 'log'),
+    path.join(znnPaths.cache.path, 'log'),
   );
   if (!syriusLogDir.existsSync()) {
     syriusLogDir.createSync(recursive: true);
   }
-  final File logFile = File(
+  pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
+  int logRotationSequence = 0;
+  File currentLogFile = File(
     '${syriusLogDir.path}${path.separator}'
-    'syrius-${DateTime.now().millisecondsSinceEpoch}.log',
+    'syrius-${DateTime.now().millisecondsSinceEpoch}-$logRotationSequence.log',
   );
-  Logger.root.level = Level.ALL;
+  int currentLogBytes = 0;
+  Future<void> logWriteChain = Future<void>.value();
+
+  Logger.root.level = kDebugMode ? Level.ALL : Level.WARNING;
   Logger.root.onRecord.listen((LogRecord record) {
+    final String rawLine =
+        '${record.level.name} ${record.loggerName} ${record.message} '
+        '${record.time}: ${record.error} ${record.stackTrace}\n';
+    final String sanitizedLine = redactSensitiveLogText(rawLine);
     if (kDebugMode) {
-      print(
-        '${record.level.name} ${record.loggerName} ${record.message} '
-        '${record.time}: ${record.error} ${record.stackTrace}\n',
-      );
+      print(sanitizedLine);
     }
-    unawaited(
-      logFile.writeAsString(
-        '${record.level.name} ${record.loggerName} ${record.message} '
-        '${record.time}: ${record.error} ${record.stackTrace}\n',
-        mode: FileMode.append,
-        flush: true,
-      ),
-    );
+    final int lineBytes = utf8.encode(sanitizedLine).length;
+    logWriteChain = logWriteChain.then((_) async {
+      try {
+        if (currentLogBytes + lineBytes > kMaxLogFileBytes) {
+          logRotationSequence += 1;
+          currentLogFile = File(
+            '${syriusLogDir.path}${path.separator}'
+            'syrius-${DateTime.now().millisecondsSinceEpoch}-'
+            '$logRotationSequence.log',
+          );
+          currentLogBytes = 0;
+          pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
+        }
+        await currentLogFile.writeAsString(
+          sanitizedLine,
+          mode: FileMode.append,
+          flush: true,
+        );
+        currentLogBytes += lineBytes;
+      } on Object {
+        // Avoid crashing the app if log storage is full or temporarily locked.
+      }
+    });
   });
 
-  await windowManager.ensureInitialized();
-  await windowManager.setPreventClose(true);
+  await hostWindowService.initialize();
 
   web3WalletService = Web3WalletService();
   web3WalletService!.create();
 
   // Setup services
-  setup();
+  setup(capabilities: capabilities, hostWindowService: hostWindowService);
 
   unawaited(
     retry(
@@ -161,10 +274,12 @@ Future<void> main() async {
     ),
   );
 
-  await initializeDesktopNotifications();
+  await initializeLocalNotifications(capabilities: capabilities);
 
-  // Setup tray manager
-  _setupTrayManager();
+  // Setup tray manager on desktop platforms
+  if (capabilities.supportsSystemTray) {
+    hostWindowService.setupTray();
+  }
 
   // Load default community nodes from assets
   await _loadDefaultCommunityNodes();
@@ -178,162 +293,79 @@ Future<void> main() async {
     await sharedPrefsService!.checkIfBoxIsOpen();
   }
 
-  unawaited(
-    windowManager.waitUntilReadyToShow().then((_) async {
-      await windowManager.setTitle('s y r i u s');
-      await windowManager.setMinimumSize(const Size(1200, 600));
-      await windowManager.show();
+  unawaited(hostWindowService.configureInitialWindow(sharedPrefsService));
 
-      if (sharedPrefsService != null) {
-        final double? windowSizeWidth = sharedPrefsService!.get(
-          kWindowSizeWidthKey,
-        );
-        final double? windowSizeHeight = sharedPrefsService!.get(
-          kWindowSizeHeightKey,
-        );
-        if (windowSizeWidth != null &&
-            windowSizeWidth >= 1200 &&
-            windowSizeHeight != null &&
-            windowSizeHeight >= 600) {
-          await windowManager.setSize(Size(windowSizeWidth, windowSizeHeight));
-        } else {
-          await windowManager.setSize(const Size(1200, 600));
-        }
-
-        double? windowPositionX = sharedPrefsService!.get(kWindowPositionXKey);
-        double? windowPositionY = sharedPrefsService!.get(kWindowPositionYKey);
-        if (windowPositionX != null && windowPositionY != null) {
-          windowPositionX = windowPositionX >= 0 ? windowPositionX : 100;
-          windowPositionY = windowPositionY >= 0 ? windowPositionY : 100;
-          await windowManager.setPosition(
-            Offset(windowPositionX, windowPositionY),
-          );
-        }
-
-        final bool? windowMaximized = sharedPrefsService!.get(
-          kWindowMaximizedKey,
-        );
-        if (windowMaximized == true) {
-          await windowManager.maximize();
-        }
-      }
-    }),
-  );
-
-  runApp(
-    const MyApp(),
-  );
+  runApp(const MyApp());
 }
 
-void _configureZnnDataDirectories() {
-  if (_znnDataDirectoryName.isEmpty) {
-    return;
-  }
-
-  final Directory root = Directory(
-    path.join(znnDefaultDirectory.parent.path, _znnDataDirectoryName),
-  );
-  znnDefaultPaths = ZnnPaths(
-    main: root,
-    wallet: Directory(path.join(root.path, 'wallet')),
-    cache: Directory(path.join(root.path, 'syrius')),
-  );
-  znnDefaultDirectory = znnDefaultPaths.main;
-  znnDefaultWalletDirectory = znnDefaultPaths.wallet;
-  znnDefaultCacheDirectory = znnDefaultPaths.cache;
-}
-
-void _setupTrayManager() {
-  final TrayIcon trayIcon =
-      TrayIcon.create() ?? (throw StateError('Unable to create the tray icon'));
-  _trayIcon = trayIcon;
-
-  final String iconPath = Platform.isWindows
-      ? 'assets/images/tray_app_icon.ico'
-      : 'assets/images/tray_app_icon.png';
-  trayIcon.icon =
-      ImageAsset.fromAsset(iconPath) ??
-      (throw StateError('Unable to load the tray icon'));
-  if (Platform.isMacOS) {
-    trayIcon.setTooltip('s y r i u s');
-  }
-
-  final Menu menu = Menu.create()!;
-  final MenuItem showWalletItem = MenuItem.createWithLabelAndType(
-    'Show wallet',
-    MenuItemType.normal,
-  )!;
-  final MenuItem hideWalletItem = MenuItem.createWithLabelAndType(
-    'Hide wallet',
-    MenuItemType.normal,
-  )!;
-  final MenuItem exitWalletItem = MenuItem.createWithLabelAndType(
-    'Exit wallet',
-    MenuItemType.normal,
-  )!;
-
-  showWalletItem.addListener((MenuEvent event) {
-    if (event is MenuItemClickedEvent) {
-      unawaited(windowManager.show());
-    }
-  });
-  hideWalletItem.addListener((MenuEvent event) {
-    if (event is MenuItemClickedEvent) {
-      unawaited(_minimizeWindow());
-    }
-  });
-  exitWalletItem.addListener((MenuEvent event) {
-    if (event is MenuItemClickedEvent) {
-      unawaited(windowManager.destroy());
-    }
-  });
-
-  menu
-    ..addItem(showWalletItem)
-    ..addItem(hideWalletItem)
-    ..addSeparator()
-    ..addItem(exitWalletItem);
-
-  trayIcon
-    ..addListener((TrayIconEvent event) {
-      if (event is TrayIconClickedEvent) {
-        trayIcon.openContextMenu();
-      }
-    })
-    ..setContextMenu(menu)
-    ..setVisible(true);
-}
-
-Future<void> _minimizeWindow() async {
-  if (!await windowManager.isMinimized()) {
-    await windowManager.minimize();
-  }
-}
-
-Future<void> _loadDefaultCommunityNodes() async {
+/// Loads default community nodes from `assets/community-nodes.json` and merges
+/// them with [kDefaultPublicCommunityNodes] into [kDefaultCommunityNodes].
+@visibleForTesting
+Future<List<String>> loadDefaultCommunityNodes({
+  Future<dynamic> Function(String assetPath)? loadAssetJson,
+}) async {
+  List<dynamic> assetNodes = const <dynamic>[];
   try {
-    final List<dynamic> nodes =
-        await loadJsonFromAssets('assets/community-nodes.json')
-            as List<dynamic>;
-    kDefaultCommunityNodes = nodes
-        .map((dynamic node) => node.toString())
-        .where((String node) => InputValidators.node(node) == null)
-        .toList();
+    final dynamic decoded = await (loadAssetJson ?? loadJsonFromAssets)(
+      'assets/community-nodes.json',
+    );
+    if (decoded is List<dynamic>) {
+      assetNodes = decoded;
+    }
   } on Object catch (e, stackTrace) {
     Logger(
       'main',
     ).log(Level.WARNING, '_loadDefaultCommunityNodes', e, stackTrace);
   }
+  return kDefaultCommunityNodes = NodeUtils.mergeDefaultCommunityNodes(
+    assetNodes,
+  );
+}
+
+Future<void> _loadDefaultCommunityNodes() async {
+  await loadDefaultCommunityNodes();
 }
 
 /// Registers core services, repositories, and BLoCs in the [sl] service
 /// locator.
-void setup() {
+void setup({
+  PlatformCapabilities? capabilities,
+  HostWindowService? hostWindowService,
+  MobileAuthService? mobileAuthService,
+  MobilePrivacyScreenService? mobilePrivacyScreenService,
+  WalletVault? walletVault,
+}) {
+  final PlatformCapabilities resolvedCapabilities =
+      capabilities ?? RuntimePlatformCapabilities.current();
+  if (!sl.isRegistered<PlatformCapabilities>()) {
+    sl.registerSingleton<PlatformCapabilities>(resolvedCapabilities);
+  }
+  if (!sl.isRegistered<HostWindowService>()) {
+    sl.registerSingleton<HostWindowService>(
+      hostWindowService ??
+          (resolvedCapabilities.supportsWindowManagement
+              ? DesktopHostWindowService()
+              : const NoOpHostWindowService()),
+    );
+  }
+  if (!sl.isRegistered<MobileAuthService>()) {
+    sl.registerSingleton<MobileAuthService>(
+      mobileAuthService ??
+          DefaultMobileAuthService(capabilities: resolvedCapabilities),
+    );
+  }
+  if (!sl.isRegistered<MobilePrivacyScreenService>()) {
+    sl.registerSingleton<MobilePrivacyScreenService>(
+      mobilePrivacyScreenService ??
+          MobilePrivacyScreenService(capabilities: resolvedCapabilities),
+    );
+  }
+  if (!sl.isRegistered<WalletVault>()) {
+    sl.registerSingleton<WalletVault>(walletVault ?? DefaultWalletVault());
+  }
   sl.registerSingleton<Zenon>(Zenon());
   zenon = sl<Zenon>();
-  sl.registerSingleton<NodeSyncMonitor>(
-    NodeSyncMonitor(zenon: sl<Zenon>()),
-  );
+  sl.registerSingleton<NodeSyncMonitor>(NodeSyncMonitor(zenon: sl<Zenon>()));
   sl.registerLazySingletonAsync<SharedPrefsService>(
     () => SharedPrefsService.getInstance().then(
       (SharedPrefsService? value) => value!,
@@ -349,9 +381,7 @@ void setup() {
     ),
   );
   sl.registerLazySingleton<LegacyHtlcSwapsMigrator>(
-    () => LegacyHtlcSwapsMigrator(
-      swapRepository: sl<HtlcSwapRepository>(),
-    ),
+    () => LegacyHtlcSwapsMigrator(swapRepository: sl<HtlcSwapRepository>()),
   );
 
   // Initialize WalletConnect service
@@ -365,25 +395,17 @@ void setup() {
 
   sl
     ..registerSingleton<LatestTransactionsBloc>(
-      LatestTransactionsBloc(
-        zenon: zenon!,
-      ),
+      LatestTransactionsBloc(zenon: zenon!),
     )
     ..registerSingleton<PendingTransactionsBloc>(
-      PendingTransactionsBloc(
-        zenon: zenon!,
-      ),
+      PendingTransactionsBloc(zenon: zenon!),
     )
-    ..registerSingleton<MultipleBalanceBloc>(
-      MultipleBalanceBloc(zenon: zenon!),
-    )
+    ..registerSingleton<MultipleBalanceBloc>(MultipleBalanceBloc(zenon: zenon!))
     ..registerSingleton<AutoReceiveTxWorker>(AutoReceiveTxWorker())
     ..registerSingleton<NotificationsBloc>(NotificationsBloc());
   sl.registerSingleton<HtlcSwapUnlockService>(
     HtlcSwapUnlockService(
-      accountBlockUtils: AccountBlockUtils(
-        publishSuccessNotification: false,
-      ),
+      accountBlockUtils: AccountBlockUtils(publishSuccessNotification: false),
       zenon: sl<Zenon>(),
     ),
   );
@@ -423,32 +445,22 @@ void setup() {
 /// Builds the root [MultiBlocProvider] list for [MyApp].
 @visibleForTesting
 List<SingleChildWidget> buildMyAppBlocProviders() => <SingleChildWidget>[
-  BlocProvider<NotificationsBloc>.value(
-    value: sl.get<NotificationsBloc>(),
-  ),
+  BlocProvider<NotificationsBloc>.value(value: sl.get<NotificationsBloc>()),
   BlocProvider<LatestTransactionsBloc>.value(
     value: sl.get<LatestTransactionsBloc>(),
   ),
   BlocProvider<PendingTransactionsBloc>.value(
     value: sl.get<PendingTransactionsBloc>(),
   ),
-  BlocProvider<SendTransactionBloc>(
-    create: (_) => SendTransactionBloc(),
-  ),
-  BlocProvider<MultipleBalanceBloc>.value(
-    value: sl.get<MultipleBalanceBloc>(),
-  ),
+  BlocProvider<SendTransactionBloc>(create: (_) => SendTransactionBloc()),
+  BlocProvider<MultipleBalanceBloc>.value(value: sl.get<MultipleBalanceBloc>()),
   BlocProvider<AllTokensBloc>(
-    create: (_) => AllTokensBloc(zenon: zenon!)
-      ..add(
-        const AllTokensRequested(),
-      ),
+    create: (_) =>
+        AllTokensBloc(zenon: zenon!)..add(const AllTokensRequested()),
   ),
   BlocProvider<PlasmaStatsBloc>(
-    create: (_) => PlasmaStatsBloc(zenon: zenon!)
-      ..add(
-        const InfiniteListRequested(),
-      ),
+    create: (_) =>
+        PlasmaStatsBloc(zenon: zenon!)..add(const InfiniteListRequested()),
   ),
 ];
 
@@ -463,14 +475,47 @@ class MyApp extends StatefulWidget {
   }
 }
 
-class _MyAppState extends State<MyApp> with WindowListener {
+class _MyAppState extends State<MyApp>
+    with WindowListener, WidgetsBindingObserver {
   final FocusNode _keyboardFocusNode = FocusNode();
+  late final PlatformCapabilities _capabilities = platformCapabilities;
+  late final HostWindowService _hostWindowService = resolveHostWindowService(
+    capabilities: _capabilities,
+  );
+  late final MobilePrivacyScreenService _privacyScreenService =
+      resolveMobilePrivacyScreenService(capabilities: _capabilities);
+  AppLifecycleState _lastLifecycleState = AppLifecycleState.resumed;
+  bool _privacyCurtainVisible = false;
 
   @override
   void initState() {
-    windowManager.addListener(this);
+    WidgetsBinding.instance.addObserver(this);
+    _hostWindowService.addWindowListener(this);
+    _privacyScreenService.resumeEvaluationPending.addListener(
+      _syncPrivacyCurtain,
+    );
     unawaited(initPlatformState());
     super.initState();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lastLifecycleState = state;
+    _syncPrivacyCurtain();
+  }
+
+  void _syncPrivacyCurtain() {
+    final bool shouldObscure = shouldShowPrivacyCurtainForLifecycle(
+      state: _lastLifecycleState,
+      isMobile: _capabilities.isMobile,
+      privacyScreenEnabled: _privacyScreenService.isEnabled,
+      resumeEvaluationPending: _privacyScreenService.isResumeEvaluationPending,
+    );
+    if (shouldObscure != _privacyCurtainVisible && mounted) {
+      setState(() {
+        _privacyCurtainVisible = shouldObscure;
+      });
+    }
   }
 
   // Platform messages are asynchronous, so we initialize in an async method
@@ -536,85 +581,89 @@ class _MyAppState extends State<MyApp> with WindowListener {
               create: (_) => ReleaseUpdateService(),
             ),
           ChangeNotifierProvider<ValueNotifier<List<String>>>(
-            create: (_) => ValueNotifier<List<String>>(
-              <String>[],
-            ),
+            create: (_) => ValueNotifier<List<String>>(<String>[]),
           ),
-          BlocProvider<LockBloc>(
-            create: (_) => LockBloc(),
-          ),
+          BlocProvider<LockBloc>(create: (_) => LockBloc()),
         ],
         child: Consumer<AppThemeNotifier>(
           builder:
               (BuildContext context, AppThemeNotifier appThemeNotifier, _) {
-            final LockBloc lockBloc = context.read<LockBloc>();
-            return OverlaySupport(
-              child: Listener(
-                onPointerSignal: (PointerSignalEvent event) {
-                  if (event is PointerScrollEvent) {
-                    lockBloc.add(const LockTimerResetRequested());
-                  }
-                },
-                onPointerCancel: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                onPointerDown: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                onPointerHover: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                onPointerMove: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                onPointerUp: (_) =>
-                    lockBloc.add(const LockTimerResetRequested()),
-                child: MouseRegion(
-                  onEnter: (_) => lockBloc.add(const LockTimerResetRequested()),
-                  onExit: (_) => lockBloc.add(const LockTimerResetRequested()),
-                  child: KeyboardListener(
-                    focusNode: _keyboardFocusNode,
-                    onKeyEvent: (KeyEvent event) {
-                      lockBloc.add(const LockTimerResetRequested());
+                final LockBloc lockBloc = context.read<LockBloc>();
+                return OverlaySupport(
+                  child: Listener(
+                    onPointerSignal: (PointerSignalEvent event) {
+                      if (event is PointerScrollEvent) {
+                        lockBloc.add(const LockTimerResetRequested());
+                      }
                     },
-                    child: Layout(
-                      child: MaterialApp(
-                        title: 's y r i u s',
-                        navigatorKey: globalNavigatorKey,
-                        debugShowCheckedModeBanner: false,
-                        theme: AppTheme.lightTheme,
-                        darkTheme: AppTheme.darkTheme,
-                        themeMode: appThemeNotifier.currentThemeMode,
-                        initialRoute: SplashScreen.route,
-                        scrollBehavior: RemoveOverscrollEffect(),
-                        localizationsDelegates:
-                            AppLocalizations.localizationsDelegates,
-                        supportedLocales: AppLocalizations.supportedLocales,
-                        routes: <String, WidgetBuilder>{
-                          AccessWalletScreen.route: (BuildContext context) =>
-                              const AccessWalletScreen(),
-                          SplashScreen.route: (BuildContext context) =>
-                              const SplashScreen(),
-                          MainAppContainer.route: (BuildContext context) =>
-                              const MainAppContainer(),
-                          NodeManagementScreen.route: (_) =>
-                              const NodeManagementScreen(),
+                    onPointerCancel: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    onPointerDown: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    onPointerHover: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    onPointerMove: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    onPointerUp: (_) =>
+                        lockBloc.add(const LockTimerResetRequested()),
+                    child: MouseRegion(
+                      onEnter: (_) =>
+                          lockBloc.add(const LockTimerResetRequested()),
+                      onExit: (_) =>
+                          lockBloc.add(const LockTimerResetRequested()),
+                      child: KeyboardListener(
+                        focusNode: _keyboardFocusNode,
+                        onKeyEvent: (KeyEvent event) {
+                          lockBloc.add(const LockTimerResetRequested());
                         },
-                        onGenerateRoute: (RouteSettings settings) {
-                          if (settings.name == SyriusErrorWidget.route) {
-                            final CustomSyriusErrorWidgetArguments args =
-                                settings.arguments!
-                                    as CustomSyriusErrorWidgetArguments;
-                            return MaterialPageRoute<dynamic>(
-                              builder: (BuildContext context) =>
-                                  SyriusErrorWidget(args.errorText),
-                            );
-                          }
-                          return null;
-                        },
+                        child: MobilePrivacyCurtain(
+                          visible: _privacyCurtainVisible,
+                          child: Layout(
+                            child: MaterialApp(
+                              title: 's y r i u s',
+                              navigatorKey: globalNavigatorKey,
+                              debugShowCheckedModeBanner: false,
+                              theme: AppTheme.lightTheme,
+                              darkTheme: AppTheme.darkTheme,
+                              themeMode: appThemeNotifier.currentThemeMode,
+                              initialRoute: SplashScreen.route,
+                              scrollBehavior: RemoveOverscrollEffect(),
+                              localizationsDelegates:
+                                  AppLocalizations.localizationsDelegates,
+                              supportedLocales:
+                                  AppLocalizations.supportedLocales,
+                              routes: <String, WidgetBuilder>{
+                                AccessWalletScreen.route:
+                                    (BuildContext context) =>
+                                        const AccessWalletScreen(),
+                                SplashScreen.route: (BuildContext context) =>
+                                    const SplashScreen(),
+                                MainAppContainer.route:
+                                    (BuildContext context) =>
+                                        const MainAppContainer(),
+                                NodeManagementScreen.route: (_) =>
+                                    const NodeManagementScreen(),
+                              },
+                              onGenerateRoute: (RouteSettings settings) {
+                                if (settings.name == SyriusErrorWidget.route) {
+                                  final CustomSyriusErrorWidgetArguments args =
+                                      settings.arguments!
+                                          as CustomSyriusErrorWidgetArguments;
+                                  return MaterialPageRoute<dynamic>(
+                                    builder: (BuildContext context) =>
+                                        SyriusErrorWidget(args.errorText),
+                                  );
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-            );
-          },
+                );
+              },
         ),
       ),
     );
@@ -622,38 +671,10 @@ class _MyAppState extends State<MyApp> with WindowListener {
 
   @override
   Future<void> onWindowClose() async {
-    final bool windowMaximized = await windowManager.isMaximized();
-    await sharedPrefsService!.put(
-      kWindowMaximizedKey,
-      windowMaximized,
-    );
-
-    if (!windowMaximized) {
-      final Size windowSize = await windowManager.getSize();
-      await sharedPrefsService!.put(
-        kWindowSizeWidthKey,
-        windowSize.width,
-      );
-      await sharedPrefsService!.put(
-        kWindowSizeHeightKey,
-        windowSize.height,
-      );
-
-      final Offset windowPosition = await windowManager.getPosition();
-      await sharedPrefsService!.put(
-        kWindowPositionXKey,
-        windowPosition.dx,
-      );
-      await sharedPrefsService!.put(
-        kWindowPositionYKey,
-        windowPosition.dy,
-      );
-    }
+    await _hostWindowService.persistWindowBounds(sharedPrefsService);
 
     sl<Zenon>().wsClient.stop();
-    unawaited(
-      Future<void>.delayed(const Duration(seconds: 60), () => exit(0)),
-    );
+    unawaited(Future<void>.delayed(const Duration(seconds: 60), () => exit(0)));
     await sl<HtlcSwapSyncService>().stop();
     await sl<HtlcSwapLocalStorageApi>().close();
     if (sl.isRegistered<FiatPriceService>()) {
@@ -675,10 +696,14 @@ class _MyAppState extends State<MyApp> with WindowListener {
 
   @override
   void dispose() {
-    windowManager.removeListener(this);
+    _privacyScreenService.resumeEvaluationPending.removeListener(
+      _syncPrivacyCurtain,
+    );
+    WidgetsBinding.instance.removeObserver(this);
+    _hostWindowService
+      ..removeWindowListener(this)
+      ..dispose();
     _keyboardFocusNode.dispose();
-    _trayIcon?.dispose();
-    _trayIcon = null;
     super.dispose();
   }
 }

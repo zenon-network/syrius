@@ -258,6 +258,14 @@ const String kLocalhostDefaultNodeUrl = 'ws://127.0.0.1:$kDefaultPort';
 /// Default WebSocket RPC port for a Zenon node.
 const int kDefaultPort = 35998;
 
+/// Verified public mainnet `wss://` community nodes always offered alongside
+/// `assets/community-nodes.json`.
+const List<String> kDefaultPublicCommunityNodes = <String>[
+  'wss://my.hc1node.com:35998',
+  'wss://node.zenonhub.io:35998',
+  'wss://node.atsocy.com:35998',
+];
+
 /// Identifiers for core wallet staking and network actions.
 const List<String> kWalletActions = <String>[
   'pillar',
@@ -351,6 +359,10 @@ const double kAutoEraseNumAttemptsDefault = 3;
 /// Default inactivity timeout in minutes before auto-locking the wallet.
 const int kAutoLockWalletDefaultIntervalMinutes = 15;
 
+/// Default background/inactivity timeout in minutes before auto-locking on
+/// mobile platforms.
+const int kMobileAutoLockWalletDefaultIntervalMinutes = 2;
+
 /// Shared preferences key for the wallet auto-lock interval in minutes.
 const String kAutoLockWalletMinutesKey = 'auto_lock_interval_minutes';
 
@@ -358,6 +370,16 @@ const String kAutoLockWalletMinutesKey = 'auto_lock_interval_minutes';
 /// enabled (`false` represents "On close" without persisting `0` to the legacy
 /// numeric interval key).
 const String kAutoLockEnabledKey = 'auto_lock_enabled';
+
+/// Shared preferences key for mobile screenshot & app-switcher privacy screen.
+const String kMobilePrivacyScreenEnabledKey = 'mobile_privacy_screen_enabled';
+
+/// Default value for [kMobilePrivacyScreenEnabledKey].
+const bool kMobilePrivacyScreenDefaultValue = true;
+
+/// Secure storage key for the wrapped mobile biometric unlock credential.
+const String kMobileBiometricCredentialStorageKey =
+    'syrius_mobile_biometric_credential_v1';
 
 /// Shared preferences key for the wallet auto-erase failed attempt threshold.
 const String kAutoEraseNumAttemptsKey = 'auto_erase_num_attempts';

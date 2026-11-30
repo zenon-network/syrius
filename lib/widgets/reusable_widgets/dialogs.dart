@@ -132,3 +132,64 @@ Future<T?> showCustomDialog<T>({
         );
       },
 );
+
+/// Displays a Material dialog by pushing [DialogRoute] directly onto the
+/// [Navigator], matching Flutter's `showDialog` without routing through the
+/// experimental `showRawDialog` / `_DialogWindowRoute` windowing code path.
+///
+/// Avoiding `showDialog` in mobile-only paths prevents a Dart 3.13.x AOT
+/// snapshotter crash (`flutter/flutter#191575`) on macOS release builds where
+/// `DialogWindowControllerMacOS`'s FFI `_Rect` struct is dropped while its
+/// `NativeCallable` trampoline remains in `ffi_callback_functions`.
+Future<T?> showMaterialDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+  Color? barrierColor,
+  String? barrierLabel,
+  bool useSafeArea = true,
+  bool useRootNavigator = true,
+  RouteSettings? routeSettings,
+  Offset? anchorPoint,
+  TraversalEdgeBehavior? traversalEdgeBehavior,
+  bool fullscreenDialog = false,
+  bool? requestFocus,
+  AnimationStyle? animationStyle,
+}) {
+  assert(
+    debugCheckHasMaterialLocalizations(context),
+    'showMaterialDialog requires MaterialLocalizations in context.',
+  );
+
+  final NavigatorState navigator = Navigator.of(
+    context,
+    rootNavigator: useRootNavigator,
+  );
+  final CapturedThemes themes = InheritedTheme.capture(
+    from: context,
+    to: navigator.context,
+  );
+
+  return navigator.push<T>(
+    DialogRoute<T>(
+      context: context,
+      builder: builder,
+      barrierColor:
+          barrierColor ??
+          DialogTheme.of(context).barrierColor ??
+          Theme.of(context).dialogTheme.barrierColor ??
+          Colors.black54,
+      barrierDismissible: barrierDismissible,
+      barrierLabel: barrierLabel,
+      useSafeArea: useSafeArea,
+      settings: routeSettings,
+      themes: themes,
+      anchorPoint: anchorPoint,
+      traversalEdgeBehavior:
+          traversalEdgeBehavior ?? TraversalEdgeBehavior.closedLoop,
+      requestFocus: requestFocus,
+      animationStyle: animationStyle,
+      fullscreenDialog: fullscreenDialog,
+    ),
+  );
+}

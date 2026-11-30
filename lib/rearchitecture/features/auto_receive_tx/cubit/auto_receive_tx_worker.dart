@@ -11,7 +11,7 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/blocs.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/syrius_exception.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/sync_info_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/l10n/app_localizations_resolver.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -64,6 +64,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
 
   final Queue<Hash> _pool = Queue<Hash>();
   bool _running = false;
+  int _poolGeneration = 0;
 
   /// Read-only view of pending block hashes queued for auto-receive.
   UnmodifiableListView<Hash> get pool => UnmodifiableListView<Hash>(_pool);
@@ -81,8 +82,10 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   /// Whether a receive operation is currently in flight.
   bool get running => _running;
 
-  /// Clears all pending hashes from the auto-receive queue.
+  /// Clears all pending hashes from the auto-receive queue and invalidates any
+  /// in-flight async pool-population operations started before this clear.
   void clearPool() {
+    _poolGeneration += 1;
     _pool.clear();
     _safeEmit(
       AutoReceiveTxState(
@@ -149,7 +152,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
     try {
       while (_pool.isNotEmpty && !isClosed) {
         if (!_isAutoReceiveEnabled()) {
-          _pool.clear();
+          clearPool();
           break;
         }
         // Give HTLC auto-unlock priority to send transactions.
@@ -157,10 +160,14 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
           break;
         }
 
+        final int generation = _poolGeneration;
         final Hash currentHash = _pool.first;
         try {
           final AccountBlock? block = await _zenonProvider().ledger
               .getAccountBlockByHash(currentHash);
+          if (isClosed || generation != _poolGeneration) {
+            break;
+          }
           if (block == null) {
             throw StateError('Account block not found for hash $currentHash');
           }
@@ -174,11 +181,17 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
                 address: toAddress,
                 waitForRequiredPlasma: true,
               );
+          if (isClosed || generation != _poolGeneration) {
+            break;
+          }
           if (_pool.isNotEmpty && _pool.first == currentHash) {
             _pool.removeFirst();
           }
           _onSuccess(response, toAddress.toString());
         } on RpcException catch (e, stackTrace) {
+          if (isClosed || generation != _poolGeneration) {
+            break;
+          }
           _sendErrorNotification(e);
           Logger(
             'AutoReceiveTxWorker',
@@ -191,9 +204,20 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
           }
           break;
         } on Object catch (e, stackTrace) {
+          if (isClosed || generation != _poolGeneration) {
+            break;
+          }
           Logger(
             'AutoReceiveTxWorker',
           ).log(Level.WARNING, 'autoReceive', e, stackTrace);
+          if (e is LocalizedSyriusException &&
+              e.code == SyriusErrorCode.addressNotInWalletList) {
+            if (_pool.isNotEmpty && _pool.first == currentHash) {
+              _pool.removeFirst();
+            }
+            _emitStatus();
+            continue;
+          }
           _sendErrorNotification(e);
           break;
         }
@@ -205,10 +229,15 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   }
 
   /// Enqueues [hash] when the connected node is synced and the hash is not
-  /// already queued.
+  /// already queued, discarding stale completions if [clearPool] ran while
+  /// awaiting node sync status.
   Future<void> addHash(Hash hash) async {
+    final int generation = _poolGeneration;
     try {
       final SyncInfo syncInfo = await _zenonProvider().stats.syncInfo();
+      if (isClosed || generation != _poolGeneration) {
+        return;
+      }
       if (!_pool.contains(hash) && syncInfo.isSynced) {
         _onRefreshPendingTransactions();
         _pool.add(hash);

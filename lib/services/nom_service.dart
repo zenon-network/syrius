@@ -5,9 +5,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reown_walletkit/reown_walletkit.dart' hide Address;
-import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/block_data.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/wallet_connect_metadata_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_chain.dart';
@@ -635,9 +635,7 @@ class NoMService extends IChain {
     VerifyContext? verifyContext,
   }) async {
     _rejectIfScam(verifyContext);
-    if (!await windowManager.isFocused() || !await windowManager.isVisible()) {
-      await windowManager.show();
-    }
+    await resolveHostWindowService().showAndFocus();
     final SessionData session = _sessionByTopic(topic);
     final PairingMetadata dAppMetadata = session.peer.metadata;
     final String dAppName = _dAppName(dAppMetadata);
@@ -734,9 +732,7 @@ class NoMService extends IChain {
     VerifyContext? verifyContext,
   }) async {
     _rejectIfScam(verifyContext);
-    if (!await windowManager.isFocused() || !await windowManager.isVisible()) {
-      await windowManager.show();
-    }
+    await resolveHostWindowService().showAndFocus();
     final SessionData session = _sessionByTopic(topic);
     final PairingMetadata dAppMetadata = session.peer.metadata;
     final String dAppName = _dAppName(dAppMetadata);
@@ -859,9 +855,7 @@ class NoMService extends IChain {
     VerifyContext? verifyContext,
   }) async {
     _rejectIfScam(verifyContext);
-    if (!await windowManager.isFocused() || !await windowManager.isVisible()) {
-      await windowManager.show();
-    }
+    await resolveHostWindowService().showAndFocus();
     final SessionData session = _sessionByTopic(topic);
     final PairingMetadata dAppMetadata = session.peer.metadata;
     final String dAppName = _dAppName(dAppMetadata);

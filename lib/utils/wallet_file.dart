@@ -7,8 +7,17 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:hex/hex.dart';
 import 'package:mutex/mutex.dart';
 import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+/// Unencrypted keystore metadata key indicating the wallet was created with
+/// streamlined mobile deferred backup (recovery phrase not shown upfront).
+///
+/// Stored alongside [baseAddressKey] and [walletTypeKey] inside
+/// `EncryptedFile.metadata` (ignored by Desktop Syrius). Used as a fail-closed
+/// fallback when SharedPrefs backup status records are missing or cleared.
+const String mobileDeferredBackupKey = 'mobileDeferredBackup';
 
 /// Classifies failures raised while reading or validating a wallet file.
 enum WalletFileReadFailureReason {
@@ -23,6 +32,10 @@ enum WalletFileReadFailureReason {
 
   /// The encrypted file's wallet type metadata is unsupported.
   unsupportedWalletType,
+
+  /// A hardware wallet file (e.g. Ledger) was opened on a mobile platform
+  /// where USB-HID hardware wallets are not yet supported.
+  hardwareWalletNotSupportedOnMobile,
 }
 
 /// A typed [WalletException] thrown by [WalletFile.read] and wallet decryptors
@@ -72,6 +85,7 @@ class WalletFileMetadata {
     required this.displayName,
     required this.walletType,
     this.baseAddress,
+    this.mobileDeferredBackup = false,
   });
 
   /// Formats a raw wallet filename for display, shortening raw `z1…` address
@@ -97,6 +111,10 @@ class WalletFileMetadata {
 
   /// Base address stored in unencrypted wallet metadata, if present.
   final String? baseAddress;
+
+  /// Whether the keystore file metadata marks this wallet as created with
+  /// streamlined mobile deferred backup.
+  final bool mobileDeferredBackup;
 
   /// Whether this wallet file represents a hardware device wallet.
   bool get isHardwareWallet => walletType == ledgerWalletType;
@@ -325,6 +343,7 @@ abstract class WalletFile {
           rawBaseAddress is String && rawBaseAddress.isNotEmpty
           ? rawBaseAddress
           : null;
+      final bool mobileDeferredBackup = meta?[mobileDeferredBackupKey] == true;
       final String baseName = path.basenameWithoutExtension(walletPath);
       final String rawName = baseName.isNotEmpty
           ? baseName
@@ -334,14 +353,67 @@ abstract class WalletFile {
         displayName: WalletFileMetadata.formatDisplayName(rawName),
         walletType: walletType,
         baseAddress: baseAddress,
+        mobileDeferredBackup: mobileDeferredBackup,
       );
     } on Object catch (_) {
       return null;
     }
   }
 
+  /// Synchronously reads whether the unencrypted keystore metadata at
+  /// [walletPath] carries `mobileDeferredBackup: true`, using a bounded read
+  /// without decrypting the payload.
+  ///
+  /// Returns `false` if the file is missing, unreadable, oversized, invalid, or
+  /// does not declare the marker.
+  static bool peekMobileDeferredBackupSync(String walletPath) {
+    try {
+      final FileSystemEntityType entityType = FileSystemEntity.typeSync(
+        walletPath,
+      );
+      if (entityType != FileSystemEntityType.file) {
+        return false;
+      }
+      final RandomAccessFile reader = File(walletPath).openSync();
+      final Uint8List bytes;
+      try {
+        final BytesBuilder builder = BytesBuilder();
+        int total = 0;
+        while (total <= maxMetadataPeekBytes) {
+          final Uint8List chunk = reader.readSync(
+            maxMetadataPeekBytes + 1 - total,
+          );
+          if (chunk.isEmpty) {
+            break;
+          }
+          builder.add(chunk);
+          total += chunk.length;
+        }
+        bytes = builder.toBytes();
+      } finally {
+        reader.closeSync();
+      }
+      if (bytes.length > maxMetadataPeekBytes) {
+        return false;
+      }
+      final Object? decoded = json.decode(utf8.decode(bytes));
+      if (decoded is! Map<String, dynamic>) {
+        return false;
+      }
+      _validateEncryptedFileJson(decoded);
+      final EncryptedFile encrypted = EncryptedFile.fromJson(decoded);
+      return encrypted.metadata?[mobileDeferredBackupKey] == true;
+    } on Object {
+      return false;
+    }
+  }
+
   /// Reads and decrypts the wallet file at [walletPath] using [password].
-  static Future<WalletFile> decrypt(String walletPath, String password) async {
+  static Future<WalletFile> decrypt(
+    String walletPath,
+    String password, {
+    PlatformCapabilities? capabilities,
+  }) async {
     final EncryptedFile encrypted = await WalletFile.read(walletPath);
     final Object? walletType = encrypted.metadata != null
         ? encrypted.metadata![walletTypeKey]
@@ -349,7 +421,20 @@ abstract class WalletFile {
     if (walletType == null || walletType == keyStoreWalletType) {
       return await KeyStoreWalletFile.decrypt(walletPath, password);
     } else if (walletType == ledgerWalletType) {
-      return await LedgerWalletFile.decrypt(walletPath, password);
+      final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+      if (!caps.supportsUsbHardwareWallet) {
+        throw WalletFileReadException(
+          WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile,
+          'Hardware wallets are not yet supported on mobile.',
+          walletPath: walletPath,
+          walletType: ledgerWalletType,
+        );
+      }
+      return await LedgerWalletFile.decrypt(
+        walletPath,
+        password,
+        capabilities: caps,
+      );
     } else {
       throw WalletFileReadException(
         WalletFileReadFailureReason.unsupportedWalletType,
@@ -595,10 +680,10 @@ class KeyStoreWalletFile extends WalletFile {
   String? _walletSeed;
   KeyStore? _keyStore;
 
-  /// Shared SDK manager for persisting keystore files.
-  static final KeyStoreManager keyStoreWalletManager = KeyStoreManager(
-    walletPath: znnDefaultWalletDirectory,
-  );
+  /// Shared SDK manager for persisting keystore files in the currently
+  /// configured [znnDefaultWalletDirectory].
+  static KeyStoreManager get keyStoreWalletManager =>
+      KeyStoreManager(walletPath: znnDefaultWalletDirectory);
 
   /// Creates and saves a new encrypted keystore wallet from [mnemonic] and
   /// [password], refusing invalid or duplicate (case-insensitive) filenames.
@@ -606,6 +691,8 @@ class KeyStoreWalletFile extends WalletFile {
     String mnemonic,
     String password, {
     String? name,
+    bool mobileDeferredBackup = false,
+    Map<String, dynamic>? extraMetadata,
     @visibleForTesting Directory? walletDirectory,
   }) async {
     final Directory targetDir = walletDirectory ?? znnDefaultWalletDirectory;
@@ -653,8 +740,10 @@ class KeyStoreWalletFile extends WalletFile {
       password,
       HEX.decode(wallet.entropy),
       metadata: <String, dynamic>{
+        ...?extraMetadata,
         baseAddressKey: baseAddr.toString(),
         walletTypeKey: keyStoreWalletType,
+        if (mobileDeferredBackup) mobileDeferredBackupKey: true,
       },
     );
     return KeyStoreWalletFile._internal(walletPath, wallet.entropy);
@@ -773,8 +862,17 @@ class LedgerWalletFile extends WalletFile {
     String walletId,
     String password, {
     String? walletName,
+    PlatformCapabilities? capabilities,
     @visibleForTesting Directory? walletDirectory,
   }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (!caps.supportsUsbHardwareWallet) {
+      throw WalletFileReadException(
+        WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile,
+        'Hardware wallets are not yet supported on mobile.',
+        walletType: ledgerWalletType,
+      );
+    }
     final Directory targetDir = walletDirectory ?? znnDefaultWalletDirectory;
     final LedgerWallet wallet = await _connect(walletId);
     try {
@@ -831,8 +929,18 @@ class LedgerWalletFile extends WalletFile {
   /// Decrypts an existing Ledger wallet file at [walletPath] using [password].
   static Future<LedgerWalletFile> decrypt(
     String walletPath,
-    String password,
-  ) async {
+    String password, {
+    PlatformCapabilities? capabilities,
+  }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (!caps.supportsUsbHardwareWallet) {
+      throw WalletFileReadException(
+        WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile,
+        'Hardware wallets are not yet supported on mobile.',
+        walletPath: walletPath,
+        walletType: ledgerWalletType,
+      );
+    }
     final EncryptedFile encrypted = await WalletFile.read(walletPath);
     if (encrypted.metadata == null ||
         encrypted.metadata![walletTypeKey] != ledgerWalletType) {
