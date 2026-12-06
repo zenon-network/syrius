@@ -415,6 +415,10 @@ const bool kAutoReceiveDefaultValue = true;
 /// Shared preferences key for the configured Zenon chain identifier.
 const String kChainIdKey = 'chain_id';
 
+/// Shared preferences key storing per-Chain-ID embedded node configuration
+/// (custom `genesis.json` paths and P2P seeders).
+const String kEmbeddedNodeChainConfigsKey = 'embedded_node_chain_configs_v1';
+
 /// Default Zenon chain identifier (`1` corresponds to Alphanet).
 const int kChainIdDefaultValue = 1;
 

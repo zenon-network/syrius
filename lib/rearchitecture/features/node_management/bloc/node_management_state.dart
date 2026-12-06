@@ -84,7 +84,15 @@ class NodeManagementState extends Equatable {
     this.isConfirmingNode = false,
     this.isAddingNode = false,
     this.isConfirmingChainId = false,
+    this.isWipingEmbeddedNode = false,
+    this.isRestartingEmbeddedNode = false,
+    this.isSavingEmbeddedChainConfig = false,
     this.isDisconnected = false,
+    this.embeddedNodeDataPath = '',
+    this.embeddedChainConfig = const EmbeddedNodeChainConfig(),
+    this.effectiveEmbeddedGenesisPath,
+    this.isEmbeddedGenesisAutoDetected = false,
+    this.embeddedNodeConfigError,
     this.editingNode,
     this.editNodeError,
     this.editNodeErrorTarget,
@@ -93,6 +101,7 @@ class NodeManagementState extends Equatable {
     this.nodeAddedNonce = 0,
     this.chainIdChangedNonce = 0,
     this.nodeEditedNonce = 0,
+    this.embeddedChainConfigSavedNonce = 0,
   });
 
   /// All available node options.
@@ -122,9 +131,44 @@ class NodeManagementState extends Equatable {
   /// Whether saving a new client chain ID is in progress.
   final bool isConfirmingChainId;
 
-  /// Whether the active node connection was lost after a failed rollback or
-  /// reconnect attempt.
+  /// Whether wiping embedded node chain data and resyncing is in progress.
+  final bool isWipingEmbeddedNode;
+
+  /// Whether restarting the embedded node is in progress.
+  final bool isRestartingEmbeddedNode;
+
+  /// Whether saving per-chain embedded node configuration is in progress.
+  final bool isSavingEmbeddedChainConfig;
+
+  /// Whether any serialized node/embedded-node lifecycle operation is active.
+  bool get isNodeOperationInProgress =>
+      isConfirmingNode ||
+      isConfirmingChainId ||
+      isWipingEmbeddedNode ||
+      isRestartingEmbeddedNode ||
+      isSavingEmbeddedChainConfig;
+
+  /// Whether the active node connection was lost after a failed rollback,
+  /// reconnect attempt, or unconfigured custom chain embedded node stop.
   final bool isDisconnected;
+
+  /// Resolved embedded node data directory for [clientChainId].
+  final String embeddedNodeDataPath;
+
+  /// Saved per-chain embedded node configuration for [clientChainId].
+  final EmbeddedNodeChainConfig embeddedChainConfig;
+
+  /// Resolved `genesis.json` path (configured override or auto-detected
+  /// `<chainDataDir>/genesis.json`) for [clientChainId], if available.
+  final String? effectiveEmbeddedGenesisPath;
+
+  /// Whether [effectiveEmbeddedGenesisPath] was auto-detected from
+  /// `<chainDataDir>/genesis.json`.
+  final bool isEmbeddedGenesisAutoDetected;
+
+  /// Pre-launch configuration error for running the embedded node on
+  /// [clientChainId], or `null` when ready to launch.
+  final LocalizedSyriusException? embeddedNodeConfigError;
 
   /// Custom node currently being edited, if any.
   final String? editingNode;
@@ -138,7 +182,7 @@ class NodeManagementState extends Equatable {
   /// Pending chain ID mismatch prompt requiring user confirmation, if any.
   final NodeChainIdMismatchPrompt? pendingChainIdMismatch;
 
-  /// Incremented whenever a node switch completes successfully.
+  /// Incremented whenever a node switch, restart, or wipe-and-resync completes.
   final int nodeConfirmedNonce;
 
   /// Incremented whenever a custom node is added successfully.
@@ -149,6 +193,9 @@ class NodeManagementState extends Equatable {
 
   /// Incremented whenever a custom node edit succeeds.
   final int nodeEditedNonce;
+
+  /// Incremented whenever per-chain embedded node configuration is saved.
+  final int embeddedChainConfigSavedNonce;
 
   /// Returns a copy of this state with updated fields.
   NodeManagementState copyWith({
@@ -161,7 +208,17 @@ class NodeManagementState extends Equatable {
     bool? isConfirmingNode,
     bool? isAddingNode,
     bool? isConfirmingChainId,
+    bool? isWipingEmbeddedNode,
+    bool? isRestartingEmbeddedNode,
+    bool? isSavingEmbeddedChainConfig,
     bool? isDisconnected,
+    String? embeddedNodeDataPath,
+    EmbeddedNodeChainConfig? embeddedChainConfig,
+    String? effectiveEmbeddedGenesisPath,
+    bool clearEffectiveEmbeddedGenesisPath = false,
+    bool? isEmbeddedGenesisAutoDetected,
+    LocalizedSyriusException? embeddedNodeConfigError,
+    bool clearEmbeddedNodeConfigError = false,
     String? editingNode,
     bool clearEditingNode = false,
     String? editNodeError,
@@ -173,6 +230,7 @@ class NodeManagementState extends Equatable {
     int? nodeAddedNonce,
     int? chainIdChangedNonce,
     int? nodeEditedNonce,
+    int? embeddedChainConfigSavedNonce,
   }) {
     return NodeManagementState(
       nodes: nodes ?? this.nodes,
@@ -184,7 +242,22 @@ class NodeManagementState extends Equatable {
       isConfirmingNode: isConfirmingNode ?? this.isConfirmingNode,
       isAddingNode: isAddingNode ?? this.isAddingNode,
       isConfirmingChainId: isConfirmingChainId ?? this.isConfirmingChainId,
+      isWipingEmbeddedNode: isWipingEmbeddedNode ?? this.isWipingEmbeddedNode,
+      isRestartingEmbeddedNode:
+          isRestartingEmbeddedNode ?? this.isRestartingEmbeddedNode,
+      isSavingEmbeddedChainConfig:
+          isSavingEmbeddedChainConfig ?? this.isSavingEmbeddedChainConfig,
       isDisconnected: isDisconnected ?? this.isDisconnected,
+      embeddedNodeDataPath: embeddedNodeDataPath ?? this.embeddedNodeDataPath,
+      embeddedChainConfig: embeddedChainConfig ?? this.embeddedChainConfig,
+      effectiveEmbeddedGenesisPath: clearEffectiveEmbeddedGenesisPath
+          ? null
+          : (effectiveEmbeddedGenesisPath ?? this.effectiveEmbeddedGenesisPath),
+      isEmbeddedGenesisAutoDetected:
+          isEmbeddedGenesisAutoDetected ?? this.isEmbeddedGenesisAutoDetected,
+      embeddedNodeConfigError: clearEmbeddedNodeConfigError
+          ? null
+          : (embeddedNodeConfigError ?? this.embeddedNodeConfigError),
       editingNode: clearEditingNode ? null : (editingNode ?? this.editingNode),
       editNodeError: clearEditNodeError
           ? null
@@ -199,6 +272,8 @@ class NodeManagementState extends Equatable {
       nodeAddedNonce: nodeAddedNonce ?? this.nodeAddedNonce,
       chainIdChangedNonce: chainIdChangedNonce ?? this.chainIdChangedNonce,
       nodeEditedNonce: nodeEditedNonce ?? this.nodeEditedNonce,
+      embeddedChainConfigSavedNonce:
+          embeddedChainConfigSavedNonce ?? this.embeddedChainConfigSavedNonce,
     );
   }
 
@@ -213,7 +288,15 @@ class NodeManagementState extends Equatable {
     isConfirmingNode,
     isAddingNode,
     isConfirmingChainId,
+    isWipingEmbeddedNode,
+    isRestartingEmbeddedNode,
+    isSavingEmbeddedChainConfig,
     isDisconnected,
+    embeddedNodeDataPath,
+    embeddedChainConfig,
+    effectiveEmbeddedGenesisPath,
+    isEmbeddedGenesisAutoDetected,
+    embeddedNodeConfigError,
     editingNode,
     editNodeError,
     editNodeErrorTarget,
@@ -222,5 +305,6 @@ class NodeManagementState extends Equatable {
     nodeAddedNonce,
     chainIdChangedNonce,
     nodeEditedNonce,
+    embeddedChainConfigSavedNonce,
   ];
 }

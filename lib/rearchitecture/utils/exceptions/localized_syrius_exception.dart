@@ -82,6 +82,42 @@ enum SyriusErrorCode {
   /// Embedded full node operation was requested on a mobile platform.
   embeddedNodeNotSupportedOnMobile,
 
+  /// A custom (non-mainnet) Chain ID requires a configured or auto-detected
+  /// `genesis.json` before launching the embedded node.
+  embeddedNodeGenesisRequired,
+
+  /// The configured `genesis.json` file does not exist on disk.
+  embeddedNodeGenesisNotFound,
+
+  /// The configured `genesis.json` path is a symlink, directory, or other
+  /// non-regular filesystem entity.
+  embeddedNodeGenesisNotRegularFile,
+
+  /// The configured `genesis.json` exceeds the allowed maximum size.
+  embeddedNodeGenesisTooLarge,
+
+  /// The configured `genesis.json` could not be parsed as a JSON object.
+  embeddedNodeGenesisInvalidJson,
+
+  /// The configured `genesis.json` is missing an integer `chainIdentifier`.
+  embeddedNodeGenesisMissingChainId,
+
+  /// The configured `genesis.json` specifies a different `chainIdentifier`
+  /// than the active Chain ID.
+  embeddedNodeGenesisChainIdMismatch,
+
+  /// A custom P2P seeder URL does not match `enode://<hex>@<host>:<port>`.
+  embeddedNodeInvalidSeeder,
+
+  /// An existing `<defaultDataDir>/config.json` is not a valid JSON object.
+  embeddedNodeConfigInvalidJson,
+
+  /// A chain data path is not a regular directory (for example, a symlink).
+  embeddedNodeDataPathInvalidType,
+
+  /// The embedded node isolate is still stopping and has not yet exited.
+  embeddedNodeStillStopping,
+
   /// A hardware wallet (Ledger) operation or file was opened on mobile.
   hardwareWalletsNotSupportedOnMobile,
 }
@@ -230,6 +266,40 @@ class LocalizedSyriusException extends SyriusException {
         l10n.unableToAddDepositAddressToWallet,
       SyriusErrorCode.embeddedNodeNotSupportedOnMobile =>
         l10n.embeddedNodeNotSupportedOnMobile,
+      SyriusErrorCode.embeddedNodeGenesisRequired =>
+        l10n.genesisFileRequiredForChain(
+          _intArg(arguments, 'chainId'),
+          _stringArg(arguments, 'path'),
+        ),
+      SyriusErrorCode.embeddedNodeGenesisNotFound => l10n.genesisFileNotFound(
+        _stringArg(arguments, 'path'),
+      ),
+      SyriusErrorCode.embeddedNodeGenesisNotRegularFile =>
+        l10n.genesisFileNotRegularFile(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeGenesisTooLarge =>
+        l10n.genesisFileExceedsMaxSize(
+          _intArg(arguments, 'maxMb'),
+          _stringArg(arguments, 'path'),
+        ),
+      SyriusErrorCode.embeddedNodeGenesisInvalidJson =>
+        l10n.genesisFileInvalidJson(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeGenesisMissingChainId =>
+        l10n.genesisFileMissingChainId(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeGenesisChainIdMismatch =>
+        l10n.genesisFileChainIdMismatch(
+          _intArg(arguments, 'actualChainId'),
+          _intArg(arguments, 'expectedChainId'),
+          _stringArg(arguments, 'path'),
+        ),
+      SyriusErrorCode.embeddedNodeInvalidSeeder => l10n.invalidSeederUrl(
+        _stringArg(arguments, 'seeder'),
+      ),
+      SyriusErrorCode.embeddedNodeConfigInvalidJson =>
+        l10n.configFileInvalidJson(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeDataPathInvalidType =>
+        l10n.chainDataPathInvalidType(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeStillStopping =>
+        l10n.embeddedNodeStillStopping,
       SyriusErrorCode.hardwareWalletsNotSupportedOnMobile =>
         l10n.hardwareWalletsNotSupportedOnMobile,
     };

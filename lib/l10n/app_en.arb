@@ -110,6 +110,7 @@
   "authenticateToBackUpWallet": "Authenticate to back up your wallet",
   "authenticateToViewRecoveryPhrase": "Authenticate to view your recovery phrase",
   "auto": "Auto",
+  "autoDetected": "Auto-detected",
   "autoEraseLimitChanged": "Auto-erase attempts limit successfully changed",
   "autoEraseLimitNowAttempts": "The auto-erase limit has now {attempts} attempt(s)",
   "@autoEraseLimitNowAttempts": {
@@ -197,6 +198,7 @@
       }
     }
   },
+  "browse": "Browse",
   "budget": "Budget",
   "build": "Build",
   "burn": "Burn",
@@ -246,6 +248,7 @@
   "cannotJoinOwnSwap": "Cannot join a swap that you have started.",
   "cannotJoinSwapExpiresTooSoon": "Cannot join swap. The swap will expire too soon for a safe swap.",
   "cannotReuseAddressForSentinel": "If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.",
+  "chain": "Chain",
   "chainAndClientNumber": "Chain {nodeChainId} · Client {clientChainId}",
   "@chainAndClientNumber": {
     "placeholders": {
@@ -271,6 +274,46 @@
     }
   },
   "chainIdentifierPreventsReplayAttacks": "The chain identifier is used in transaction signing to prevent replay attacks",
+  "chainConfigSaved": "Saved embedded node configuration for Chain {chainId}",
+  "@chainConfigSaved": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
+  "chainConfigSavedDetails": "Updated genesis and P2P seeder settings for Chain {chainId}.",
+  "@chainConfigSavedDetails": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
+  "chainDataPathInvalidType": "Chain data path is not a regular directory: {path}",
+  "@chainDataPathInvalidType": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "chainDataWipedAndResyncing": "Chain {chainId} data wiped; resyncing from genesis",
+  "@chainDataWipedAndResyncing": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
+  "chainDataWipedDetails": "Cleared sync databases for Chain {chainId} while preserving wallet files and other chains.",
+  "@chainDataWipedDetails": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
   "chainNumber": "Chain {id}",
   "@chainNumber": {
     "placeholders": {
@@ -375,6 +418,23 @@
   "community": "Community",
   "communityNode": "Community Node",
   "completed": "Completed",
+  "configFileInvalidJson": "Config file is not a valid JSON object: {path}",
+  "@configFileInvalidJson": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "configureChain": "Configure chain",
+  "configureChainNumber": "Configure Chain {chainId}",
+  "@configureChainNumber": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
   "confirm": "Confirm",
   "confirmAddressAccountIndex": "Confirm address for account index: {index}",
   "@confirmAddressAccountIndex": {
@@ -543,6 +603,14 @@
   "currentPassword": "Current password",
   "currentPillarSlotFee": "Current Pillar Slot fee\n{coins} {kQsrCoinSymbol}",
   "currentSentinelSlotFee": "Current Sentinel Slot fee\n{coins} {kQsrCoinSymbol}",
+  "customGenesisAndSeedersHint": "Leave Genesis empty to auto-detect {defaultGenesisPath}. Enter one enode:// URL per line for optional custom P2P seeders.",
+  "@customGenesisAndSeedersHint": {
+    "placeholders": {
+      "defaultGenesisPath": {
+        "type": "String"
+      }
+    }
+  },
   "customId": "Custom ID",
   "dark": "Dark",
   "data": "Data",
@@ -726,6 +794,16 @@
   "embeddedNode": "Embedded node",
   "embeddedNodeIsStopping": "The Embedded Node is stopping",
   "embeddedNodeNotSupportedOnMobile": "Embedded node is not supported on mobile",
+  "embeddedNodeRestarted": "Embedded node restarted",
+  "embeddedNodeRestartedForChain": "Embedded node restarted on Chain {chainId}.",
+  "@embeddedNodeRestartedForChain": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
+  "embeddedNodeStillStopping": "The embedded node is still stopping. Wait for it to stop and try again.",
   "embeddedNodeSyncExplanation": "By default Syrius connects to its own built-in full node, which is called the Embedded Node. It may take up to 24 hours to fully sync the network via the embedded node. During this time, you cannot send or receive transactions.\n\nIf you want to get started right away, please connect to a community node.",
   "embeddedNodeValidatesTransactions": "The Embedded Node validates all network transactions\nIt may take several hours to fully sync with the network",
   "empty": "Empty",
@@ -807,6 +885,8 @@
   "errorReclaimingDeposit": "Error while reclaiming deposit",
   "errorRemovingTokenFromFavorites": "Error removing {name} token from favorites",
   "errorRemovingWalletFile": "Error removing wallet file",
+  "errorRestartingEmbeddedNode": "Error restarting embedded node",
+  "errorSavingChainConfiguration": "Error saving chain configuration",
   "errorSettingAutoReceivePreference": "Something went wrong while setting automatic receive preference",
   "errorSettingClientChainIdentifier": "Error while setting the new client chain identifier",
   "errorSettingDesktopNotifications": "Something went wrong while setting desktop notifications preference",
@@ -831,6 +911,7 @@
   "errorWhileGeneratingNewAddress": "Error while generating new address",
   "errorWhileGeneratingStake": "Error while generating stake",
   "errorWhileWithdrawing": "Error while withdrawing {kQsrCoinSymbol}",
+  "errorWipingChainData": "Error wiping chain data",
   "errorWithMessage": "Error: {message}",
   "@errorWithMessage": {
     "description": "Displays a generic error prefix followed by the error message.",
@@ -955,6 +1036,76 @@
   "general": "General",
   "generatingPlasma": "Generating Plasma",
   "genericWalletAndNetworkInfo": "Generic wallet & network information",
+  "genesis": "Genesis",
+  "genesisFileChainIdMismatch": "Genesis file chainIdentifier ({actualChainId}) does not match Chain {expectedChainId}: {path}",
+  "@genesisFileChainIdMismatch": {
+    "placeholders": {
+      "actualChainId": {
+        "type": "int"
+      },
+      "expectedChainId": {
+        "type": "int"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "genesisFileExceedsMaxSize": "Genesis file exceeds maximum size of {maxMb} MB: {path}",
+  "@genesisFileExceedsMaxSize": {
+    "placeholders": {
+      "maxMb": {
+        "type": "int"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "genesisFileInvalidJson": "Genesis file must be a valid JSON object: {path}",
+  "@genesisFileInvalidJson": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "genesisFileMissingChainId": "Genesis file is missing an integer chainIdentifier: {path}",
+  "@genesisFileMissingChainId": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "genesisFileNotFound": "Genesis file not found: {path}",
+  "@genesisFileNotFound": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "genesisFileNotRegularFile": "Genesis path must be a regular file (symlinks and directories are not allowed): {path}",
+  "@genesisFileNotRegularFile": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "genesisFilePath": "Genesis file path",
+  "genesisFileRequiredForChain": "A genesis.json file is required to run the embedded node on Chain {chainId}. Configure one in Settings or place it at {path}.",
+  "@genesisFileRequiredForChain": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "getStartedInSecondsBackUpAnytime": "Get started in seconds · Back up anytime",
   "globeAnimation": "Globe",
   "goBack": "Go back",
@@ -1073,6 +1224,14 @@
   "invalidQrCode": "Invalid QR code",
   "invalidQrCodeException": "Invalid QR code exception",
   "invalidSecret": "Invalid secret",
+  "invalidSeederUrl": "Invalid P2P seeder URL (expected enode://<hex>@<host>:<port>): {seeder}",
+  "@invalidSeederUrl": {
+    "placeholders": {
+      "seeder": {
+        "type": "String"
+      }
+    }
+  },
   "invalidSwap": "Invalid swap",
   "invalidSwapSecret": "Invalid swap secret.",
   "invalidUrl": "Invalid URL",
@@ -1435,6 +1594,7 @@
   "noneYet": "None yet",
   "normal": "Normal",
   "notAValidKeystoreFile": "Not a valid keystore file",
+  "notConfigured": "Not configured",
   "notConnectedToNetwork": "Not connected to the network",
   "notEnoughMomentums": "Not enough momentums",
   "notEnoughYesVotes": "Not enough yes votes",
@@ -1502,6 +1662,7 @@
       }
     }
   },
+  "p2pSeedersOptional": "P2P seeders (optional)",
   "p2pSwapCounterpartyAddressDescription": "The address of the trading partner for the swap.",
   "p2pSwapFillDetails": "Fill in the swap details",
   "p2pSwapGeneratingPlasma": "Please wait while Plasma is generated",
@@ -1747,6 +1908,15 @@
   "requiredForSentinelNode": "{coins} {kQsrCoinSymbol} required for a Sentinel Node",
   "reset": "Reset",
   "resetWallet": "Reset wallet",
+  "restartNode": "Restart node",
+  "restartingEmbeddedNodeForChain": "Restarting embedded node for Chain {chainId}…",
+  "@restartingEmbeddedNodeForChain": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
   "resolvingAddressConfirmOnDevice": "Resolving address, please confirm the address on your hardware device",
   "retry": "Retry",
   "returnToProjectList": "Return to project list",
@@ -1804,6 +1974,15 @@
   "security": "Security",
   "seeMore": "See more",
   "seed": "Seed",
+  "seeders": "Seeders",
+  "seedersCount": "{count, plural, =0{None} =1{1 seeder} other{{count} seeders}}",
+  "@seedersCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "seedOrFile": "Seed or file",
   "seedOrWalletFileDroppedHere": "A seed, or a wallet file dropped here",
   "seedPhrase": "Seed phrase",
@@ -2460,6 +2639,34 @@
   "whatChanged": "What changed",
   "whereTheTokenIsDescribed": "Where the token is described.",
   "willSecurelyStoreSeedVault": "I will securely store the Seed Vault & Seed Vault Key",
+  "wipeAndResync": "Wipe & resync",
+  "wipeChainDataAndResyncTitle": "Wipe Chain {chainId} data & resync",
+  "@wipeChainDataAndResyncTitle": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
+  "wipeChainDataConfirmation": "This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains' data will be preserved. The embedded node will then resync Chain {chainId} from genesis.",
+  "@wipeChainDataConfirmation": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      },
+      "dataPath": {
+        "type": "String"
+      }
+    }
+  },
+  "wipingChainDataAndResyncing": "Wiping Chain {chainId} data and resyncing…",
+  "@wipingChainDataAndResyncing": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
   "withdraw": "Withdraw",
   "withdrawQsr": "Withdraw QSR",
   "wordDoesNotMatchTryAgain": "That word does not match. Try again.",

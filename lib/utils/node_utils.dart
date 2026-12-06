@@ -11,6 +11,7 @@ import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node.dart';
+import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
@@ -645,6 +646,7 @@ class NodeUtils {
 
   static void _completePendingEmbeddedNodeStop(Completer<void> completer) {
     kEmbeddedNodeRunning = false;
+    kEmbeddedNodeChainId = null;
     if (!completer.isCompleted) {
       completer.complete();
     }
@@ -700,6 +702,7 @@ class NodeUtils {
         _completePendingEmbeddedNodeStop(pending);
       } else {
         kEmbeddedNodeRunning = false;
+        kEmbeddedNodeChainId = null;
       }
       return;
     }
@@ -1449,6 +1452,13 @@ class NodeUtils {
     PlatformCapabilities? capabilities,
     List<String>? communityNodes,
     Random? random,
+    @visibleForTesting Directory? embeddedRootDir,
+    @visibleForTesting Future<void> Function(int chainId)? prepareConfig,
+    @visibleForTesting Future<bool> Function(String url)? establishConnection,
+    @visibleForTesting Future<void> Function()? spawnEmbeddedNode,
+    @visibleForTesting Future<bool> Function()? isWakelockEnabled,
+    @visibleForTesting Future<void> Function()? enableWakelock,
+    @visibleForTesting Duration? embeddedStopWaitTimeout,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     final String? savedNode = sharedPrefsService!.get(kSelectedNodeKey);
@@ -1476,31 +1486,85 @@ class NodeUtils {
 
     if (savedNode == kEmbeddedNode) {
       if (isEmbeddedNodeStopPending) {
-        final bool previousStopFinished =
-            await waitForPendingEmbeddedNodeStop();
+        final bool previousStopFinished = embeddedStopWaitTimeout != null
+            ? await waitForPendingEmbeddedNodeStop(
+                timeout: embeddedStopWaitTimeout,
+              )
+            : await waitForPendingEmbeddedNodeStop();
         if (!previousStopFinished) {
           return;
         }
       }
       if (!kEmbeddedNodeRunning) {
-        // First we need to check if the node is not already running
+        final Object? rawChainId = sharedPrefsService?.get(
+          kChainIdKey,
+          defaultValue: kChainIdDefaultValue,
+        );
+        final int targetChainId = rawChainId is int && rawChainId > 0
+            ? rawChainId
+            : getChainIdentifier();
+
+        // First we need to check if a local node is already running
         final bool isConnectionEstablished =
-            await NodeUtils.establishConnectionToNode(kLocalhostDefaultNodeUrl);
+            await (establishConnection ?? NodeUtils.establishConnectionToNode)(
+              kLocalhostDefaultNodeUrl,
+            );
         if (!isConnectionEstablished) {
-          // Acquire WakeLock
-          if (!await WakelockPlus.enabled) {
-            unawaited(WakelockPlus.enable());
+          try {
+            if (prepareConfig != null) {
+              await prepareConfig(targetChainId);
+            } else {
+              await EmbeddedNodeStorage.prepareConfigForChain(
+                targetChainId,
+                prefs: sharedPrefsService,
+                rootDir: embeddedRootDir,
+              );
+            }
+          } on Object catch (error, stackTrace) {
+            Logger('NodeUtils').log(
+              Level.WARNING,
+              'setNode: skipping embedded node launch for Chain $targetChainId '
+              'because embedded node config is missing or invalid',
+              error,
+              stackTrace,
+            );
+            kEmbeddedNodeRunning = false;
+            kEmbeddedNodeChainId = null;
+            return;
           }
+
+          // Acquire WakeLock
+          try {
+            final bool wakelockOn = await (isWakelockEnabled ??
+                () => WakelockPlus.enabled)();
+            if (!wakelockOn) {
+              unawaited((enableWakelock ?? WakelockPlus.enable)());
+            }
+          } on Object catch (error, stackTrace) {
+            Logger('NodeUtils').log(
+              Level.WARNING,
+              'setNode: wakelock enable failed',
+              error,
+              stackTrace,
+            );
+          }
+
           // Initialize local full node
-          await Isolate.spawn(
-            EmbeddedNode.runNode,
-            <String>[''],
-            onExit: sl<ReceivePort>(
-              instanceName: 'embeddedStoppedPort',
-            ).sendPort,
-          );
+          if (spawnEmbeddedNode != null) {
+            await spawnEmbeddedNode();
+          } else {
+            await Isolate.spawn(
+              EmbeddedNode.runNode,
+              <String>[''],
+              onExit: sl<ReceivePort>(
+                instanceName: 'embeddedStoppedPort',
+              ).sendPort,
+              debugName: 'EmbeddedNodeIsolate',
+            );
+          }
 
           kEmbeddedNodeRunning = true;
+          kEmbeddedNodeChainId = targetChainId;
         }
       }
     }

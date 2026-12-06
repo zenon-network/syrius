@@ -935,7 +935,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     }
     try {
       final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
-      if (!bloc.state.isConfirmingNode &&
+      if (!bloc.state.isNodeOperationInProgress &&
           bloc.state.connectedNodeChainId != liveNodeChainId) {
         bloc.add(
           NodeManagementConnectedChainIdSynced(chainId: liveNodeChainId),
@@ -1228,6 +1228,84 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
           nextId,
         ),
         errorTitle: context.l10n.errorSettingClientChainIdentifier,
+        connectionUnavailableMessage: context.l10n
+            .connectionCouldNotBeEstablished(kEmbeddedNode),
+      ),
+    );
+  }
+
+  Future<void> _openEmbeddedDataPath(String dataPath) async {
+    try {
+      final Directory dir = Directory(dataPath);
+      if (!dir.existsSync()) {
+        await dir.create(recursive: true);
+      }
+      await OpenFilex.open(dir.path);
+    } on Object catch (_) {
+      final Directory parent = Directory(dataPath).parent;
+      if (parent.existsSync()) {
+        await OpenFilex.open(parent.path);
+      }
+    }
+  }
+
+  Future<void> _showEmbeddedChainConfigDialog(
+    BuildContext context,
+    NodeManagementBloc bloc,
+    NodeManagementState nodeState,
+    String dataPath,
+  ) async {
+    await showSyriusBlurredDialog<void>(
+      context: context,
+      builder: (_) => _EmbeddedChainConfigDialog(
+        bloc: bloc,
+        chainId: nodeState.clientChainId,
+        dataPath: dataPath,
+        initialConfig: nodeState.embeddedChainConfig,
+      ),
+    );
+  }
+
+  Future<void> _confirmWipeAndResync(
+    BuildContext context,
+    NodeManagementBloc bloc,
+    NodeManagementState nodeState,
+    String dataPath,
+  ) async {
+    final int chainId = nodeState.clientChainId;
+    final bool confirmed = await showWarningDialog(
+      context: context,
+      title: context.l10n.wipeChainDataAndResyncTitle(chainId),
+      buttonText: context.l10n.wipeAndResync,
+      description: context.l10n.wipeChainDataConfirmation(chainId, dataPath),
+    );
+    if (!confirmed || !context.mounted) {
+      return;
+    }
+    bloc.add(
+      NodeManagementWipeEmbeddedNodeRequested(
+        successTitle: context.l10n.chainDataWipedAndResyncing(chainId),
+        successDetails: context.l10n.chainDataWipedDetails(chainId),
+        connectionUnavailableMessage: context.l10n
+            .connectionCouldNotBeEstablished(kEmbeddedNode),
+        errorTitle: context.l10n.errorWipingChainData,
+      ),
+    );
+  }
+
+  void _restartEmbeddedNode(
+    BuildContext context,
+    NodeManagementBloc bloc,
+    NodeManagementState nodeState,
+  ) {
+    final int chainId = nodeState.clientChainId;
+    bloc.add(
+      NodeManagementRestartEmbeddedNodeRequested(
+        successTitle: context.l10n.embeddedNodeRestarted,
+        successDetails: context.l10n.embeddedNodeRestartedForChain(chainId),
+        connectionUnavailableMessage: context.l10n
+            .connectionCouldNotBeEstablished(kEmbeddedNode),
+        errorTitle: context.l10n.errorRestartingEmbeddedNode,
       ),
     );
   }
@@ -1325,6 +1403,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                 context,
                 tokens,
                 bloc: bloc,
+                nodeState: nodeState,
                 isUsingEmbeddedNode:
                     nodeState.confirmedNode == kEmbeddedNode &&
                     !isNodeDisconnected,
@@ -1582,8 +1661,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     required NodeManagementState nodeState,
     required NodeChainIdMismatchPrompt mismatch,
   }) {
-    final bool busy =
-        nodeState.isConfirmingNode || nodeState.isConfirmingChainId;
+    final bool busy = nodeState.isNodeOperationInProgress;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       decoration: BoxDecoration(
@@ -1650,7 +1728,8 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     final String? subtitleUrl = node == kEmbeddedNode
         ? kLocalhostDefaultNodeUrl
         : null;
-    final bool canTapConnect = !isConnected && !nodeState.isConfirmingNode;
+    final bool canTapConnect =
+        !isConnected && !nodeState.isNodeOperationInProgress;
 
     return InkWell(
       onTap: canTapConnect ? () => _connectNode(context, bloc, node) : null,
@@ -1783,9 +1862,20 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     BuildContext context,
     SyriusThemeTokens tokens, {
     required NodeManagementBloc bloc,
+    required NodeManagementState nodeState,
     required bool isUsingEmbeddedNode,
     required ReleaseUpdateService? releaseUpdates,
   }) {
+    final bool supportsEmbedded = platformCapabilities.supportsEmbeddedNode;
+    final bool isCustomChain = nodeState.clientChainId != kChainIdDefaultValue;
+    final bool isBusy = nodeState.isNodeOperationInProgress;
+    final String dataPath = nodeState.embeddedNodeDataPath.isNotEmpty
+        ? nodeState.embeddedNodeDataPath
+        : EmbeddedNodeStorage.dataPathForChainId(nodeState.clientChainId);
+    final String? effectiveGenesisPath = nodeState.effectiveEmbeddedGenesisPath;
+    final LocalizedSyriusException? configError =
+        nodeState.embeddedNodeConfigError;
+
     return BlocBuilder<AboutBloc, AboutState>(
       builder: (_, AboutState aboutState) {
         final String? detectedVer =
@@ -1800,7 +1890,6 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
           });
         }
         final String nodeVer = detectedVer ?? '—';
-        final String dataPath = znnDefaultPaths.main.absolute.path;
         final ReleaseInfo? nodeRel = releaseUpdates?.embeddedNodeRelease;
         final bool hasNodeUpdate =
             (releaseUpdates?.hasEmbeddedNodeUpdate ?? false) && nodeRel != null;
@@ -1876,11 +1965,25 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                                 ),
                               ),
                               SyriusKeyValueRow(
+                                label: context.l10n.chain,
+                                labelWidth: 84,
+                                value: Text(
+                                  '${nodeState.clientChainId}',
+                                  key: const Key('embedded_node_chain_id'),
+                                  style: tokens.monoStyle(
+                                    fontSize: 12.5,
+                                    color: tokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              SyriusKeyValueRow(
                                 label: context.l10n.data,
                                 labelWidth: 84,
                                 value: InkWell(
-                                  onTap: () =>
-                                      unawaited(OpenFilex.open(dataPath)),
+                                  key: const Key('embedded_node_data_path'),
+                                  onTap: () => unawaited(
+                                    _openEmbeddedDataPath(dataPath),
+                                  ),
                                   child: Row(
                                     children: <Widget>[
                                       Flexible(
@@ -1935,11 +2038,133 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                                   ),
                                 ),
                               ),
+                              if (supportsEmbedded && isCustomChain)
+                                SyriusKeyValueRow(
+                                  label: context.l10n.seeders,
+                                  labelWidth: 84,
+                                  value: Text(
+                                    context.l10n.seedersCount(
+                                      nodeState
+                                          .embeddedChainConfig
+                                          .seeders
+                                          .length,
+                                    ),
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: tokens.textSecondary,
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
                         ),
                       ],
                     ),
+                    if (supportsEmbedded && isCustomChain) ...<Widget>[
+                      SyriusKeyValueRow(
+                        label: context.l10n.genesis,
+                        labelWidth: 84,
+                        value: Row(
+                          children: <Widget>[
+                            Flexible(
+                              child: Text(
+                                effectiveGenesisPath ??
+                                    context.l10n.notConfigured,
+                                key: const Key('embedded_node_genesis_status'),
+                                overflow: TextOverflow.ellipsis,
+                                style: effectiveGenesisPath != null
+                                    ? tokens.monoStyle(
+                                        fontSize: 12,
+                                        color: configError != null
+                                            ? tokens.warning
+                                            : tokens.textSecondary,
+                                      )
+                                    : TextStyle(
+                                        fontSize: 12.5,
+                                        color: tokens.warning,
+                                      ),
+                              ),
+                            ),
+                            if (effectiveGenesisPath != null &&
+                                nodeState
+                                    .isEmbeddedGenesisAutoDetected) ...<Widget>[
+                              const SizedBox(width: 8),
+                              SyriusStatusBadge(
+                                label: context.l10n.autoDetected,
+                                tone: SyriusBadgeTone.info,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (configError != null) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Container(
+                          key: const Key('embedded_node_genesis_warning'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.warningSurface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: tokens.warningBorder),
+                          ),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(
+                                Icons.warning_amber_rounded,
+                                size: 15,
+                                color: tokens.warning,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  configError.localizedMessage(context.l10n),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: tokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                    if (nodeState.isWipingEmbeddedNode ||
+                        nodeState.isRestartingEmbeddedNode) ...<Widget>[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: <Widget>[
+                          SizedBox.square(
+                            dimension: 13,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                tokens.znnInk,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              nodeState.isWipingEmbeddedNode
+                                  ? context.l10n.wipingChainDataAndResyncing(
+                                      nodeState.clientChainId,
+                                    )
+                                  : context.l10n.restartingEmbeddedNodeForChain(
+                                      nodeState.clientChainId,
+                                    ),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: tokens.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     if (hasNodeUpdate) ...<Widget>[
                       const SizedBox(height: 12),
                       Container(
@@ -1993,16 +2218,19 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                                 ),
                                 SyriusGhostButton(
                                   label: context.l10n.useBundledNode,
-                                  onPressed: () => _connectNode(
-                                    context,
-                                    bloc,
-                                    kEmbeddedNode,
-                                  ),
+                                  onPressed: isBusy
+                                      ? null
+                                      : () => _connectNode(
+                                          context,
+                                          bloc,
+                                          kEmbeddedNode,
+                                        ),
                                 ),
                                 SyriusGhostButton(
                                   label: context.l10n.openDataFolder,
-                                  onPressed: () =>
-                                      unawaited(OpenFilex.open(dataPath)),
+                                  onPressed: () => unawaited(
+                                    _openEmbeddedDataPath(dataPath),
+                                  ),
                                 ),
                               ],
                             ),
@@ -2013,6 +2241,74 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                   ],
                 ),
               ),
+              if (supportsEmbedded) ...<Widget>[
+                Divider(height: 1, color: tokens.border),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 12,
+                  ),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      SyriusPillButton(
+                        key: const Key('embedded_node_restart_button'),
+                        label: context.l10n.restartNode,
+                        icon: Icons.restart_alt_rounded,
+                        compact: true,
+                        isLoading: nodeState.isRestartingEmbeddedNode,
+                        onPressed: isBusy
+                            ? null
+                            : () => _restartEmbeddedNode(
+                                context,
+                                bloc,
+                                nodeState,
+                              ),
+                      ),
+                      SyriusPillButton(
+                        key: const Key('embedded_node_wipe_resync_button'),
+                        label: context.l10n.wipeAndResync,
+                        icon: Icons.delete_sweep_outlined,
+                        compact: true,
+                        destructive: true,
+                        isLoading: nodeState.isWipingEmbeddedNode,
+                        onPressed: isBusy
+                            ? null
+                            : () => unawaited(
+                                _confirmWipeAndResync(
+                                  context,
+                                  bloc,
+                                  nodeState,
+                                  dataPath,
+                                ),
+                              ),
+                      ),
+                      if (isCustomChain)
+                        SyriusPillButton(
+                          key: const Key(
+                            'embedded_node_configure_chain_button',
+                          ),
+                          label: context.l10n.configureChain,
+                          icon: Icons.tune_rounded,
+                          compact: true,
+                          isLoading: nodeState.isSavingEmbeddedChainConfig,
+                          onPressed: isBusy
+                              ? null
+                              : () => unawaited(
+                                  _showEmbeddedChainConfigDialog(
+                                    context,
+                                    bloc,
+                                    nodeState,
+                                    dataPath,
+                                  ),
+                                ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         );
@@ -2080,7 +2376,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                 ),
                 compact: true,
                 highlighted: followsNode,
-                onPressed: nodeState.isConfirmingChainId || followsNode
+                onPressed: nodeState.isNodeOperationInProgress || followsNode
                     ? null
                     : () => _applyChainId(
                         context,
@@ -2094,7 +2390,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                 compact: true,
                 highlighted: nodeState.clientChainId == 1,
                 onPressed:
-                    nodeState.isConfirmingChainId ||
+                    nodeState.isNodeOperationInProgress ||
                         nodeState.clientChainId == 1
                     ? null
                     : () => _applyChainId(context, bloc, nodeState, 1),
@@ -2104,7 +2400,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                 compact: true,
                 highlighted: nodeState.clientChainId == 3,
                 onPressed:
-                    nodeState.isConfirmingChainId ||
+                    nodeState.isNodeOperationInProgress ||
                         nodeState.clientChainId == 3
                     ? null
                     : () => _applyChainId(context, bloc, nodeState, 3),
@@ -2114,7 +2410,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                 height: 32,
                 child: TextField(
                   controller: _chainIdController,
-                  enabled: !nodeState.isConfirmingChainId,
+                  enabled: !nodeState.isNodeOperationInProgress,
                   inputFormatters: <TextInputFormatter>[
                     FilteringTextInputFormatter.digitsOnly,
                   ],
@@ -5169,6 +5465,215 @@ class _EditNodeDialogState extends State<_EditNodeDialog> {
           hintText: context.l10n.nodeAddressWithPort,
           errorText: err,
         ),
+      ),
+    );
+  }
+}
+
+class _EmbeddedChainConfigDialog extends StatefulWidget {
+  const _EmbeddedChainConfigDialog({
+    required this.bloc,
+    required this.chainId,
+    required this.dataPath,
+    required this.initialConfig,
+  });
+
+  final NodeManagementBloc bloc;
+  final int chainId;
+  final String dataPath;
+  final EmbeddedNodeChainConfig initialConfig;
+
+  @override
+  State<_EmbeddedChainConfigDialog> createState() =>
+      _EmbeddedChainConfigDialogState();
+}
+
+class _EmbeddedChainConfigDialogState
+    extends State<_EmbeddedChainConfigDialog> {
+  late final TextEditingController _genesisCtrl;
+  late final TextEditingController _seedersCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _genesisCtrl = TextEditingController(
+      text: widget.initialConfig.genesisFilePath ?? '',
+    );
+    _seedersCtrl = TextEditingController(
+      text: widget.initialConfig.seeders.join('\n'),
+    );
+  }
+
+  @override
+  void dispose() {
+    _genesisCtrl.dispose();
+    _seedersCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _browseGenesisFile() async {
+    try {
+      final XFile? file = await openFile(
+        acceptedTypeGroups: const <XTypeGroup>[
+          XTypeGroup(label: 'JSON', extensions: <String>['json']),
+        ],
+        initialDirectory: Directory(widget.dataPath).existsSync()
+            ? widget.dataPath
+            : null,
+      );
+      if (file != null && file.path.isNotEmpty && mounted) {
+        setState(() {
+          _genesisCtrl.text = file.path;
+        });
+      }
+    } on Object catch (_) {}
+  }
+
+  String? _validateGenesis(BuildContext context) {
+    final String trimmed = _genesisCtrl.text.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    try {
+      EmbeddedNodeStorage.validateGenesisFile(
+        trimmed,
+        expectedChainId: widget.chainId,
+      );
+      return null;
+    } on LocalizedSyriusException catch (error) {
+      return error.localizedMessage(context.l10n);
+    } on Object catch (error) {
+      return error.toString();
+    }
+  }
+
+  String? _validateSeeders(BuildContext context) {
+    final List<String> lines = _seedersCtrl.text.split(RegExp(r'\r?\n'));
+    try {
+      EmbeddedNodeStorage.parseAndValidateSeeders(lines);
+      return null;
+    } on LocalizedSyriusException catch (error) {
+      return error.localizedMessage(context.l10n);
+    } on Object catch (error) {
+      return error.toString();
+    }
+  }
+
+  void _submit(BuildContext context) {
+    final String trimmedGenesis = _genesisCtrl.text.trim();
+    final List<String> parsedSeeders =
+        EmbeddedNodeStorage.parseAndValidateSeeders(
+          _seedersCtrl.text.split(RegExp(r'\r?\n')),
+        );
+    widget.bloc.add(
+      NodeManagementEmbeddedChainConfigSaved(
+        chainId: widget.chainId,
+        config: EmbeddedNodeChainConfig(
+          genesisFilePath: trimmedGenesis.isEmpty ? null : trimmedGenesis,
+          seeders: parsedSeeders,
+        ),
+        successTitle: context.l10n.chainConfigSaved(widget.chainId),
+        successDetails: context.l10n.chainConfigSavedDetails(widget.chainId),
+        connectionUnavailableMessage: context.l10n
+            .connectionCouldNotBeEstablished(kEmbeddedNode),
+        errorTitle: context.l10n.errorSavingChainConfiguration,
+      ),
+    );
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final String defaultGenesisPath = p.join(widget.dataPath, 'genesis.json');
+    final String? genesisError = _validateGenesis(context);
+    final String? seedersError = _validateSeeders(context);
+    final bool canSave = genesisError == null && seedersError == null;
+
+    return SyriusModalShell(
+      title: context.l10n.configureChainNumber(widget.chainId),
+      actions: <Widget>[
+        SyriusPillButton(
+          label: context.l10n.cancel,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        SyriusGradientButton(
+          key: const Key('embedded_chain_config_save_button'),
+          label: context.l10n.save,
+          height: 36,
+          onPressed: canSave ? () => _submit(context) : null,
+        ),
+      ],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            context.l10n.customGenesisAndSeedersHint(defaultGenesisPath),
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.4,
+              color: tokens.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            context.l10n.genesisFilePath.toUpperCase(),
+            style: tokens.microLabelStyle(),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  key: const Key('embedded_chain_genesis_input'),
+                  controller: _genesisCtrl,
+                  style: tokens.monoStyle(fontSize: 12.5),
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: defaultGenesisPath,
+                    errorText: genesisError,
+                    errorMaxLines: 3,
+                    suffixIcon: _genesisCtrl.text.isNotEmpty
+                        ? IconButton(
+                            tooltip: context.l10n.clear,
+                            icon: const Icon(Icons.close, size: 16),
+                            onPressed: () => setState(_genesisCtrl.clear),
+                          )
+                        : null,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SyriusPillButton(
+                label: context.l10n.browse,
+                compact: true,
+                height: 40,
+                onPressed: () => unawaited(_browseGenesisFile()),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Text(
+            context.l10n.p2pSeedersOptional.toUpperCase(),
+            style: tokens.microLabelStyle(),
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            key: const Key('embedded_chain_seeders_input'),
+            controller: _seedersCtrl,
+            minLines: 3,
+            maxLines: 5,
+            style: tokens.monoStyle(fontSize: 12),
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: 'enode://<id>@<host>:<port>',
+              errorText: seedersError,
+              errorMaxLines: 3,
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -4,12 +4,28 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
+  final Map<String, dynamic> store = <String, dynamic>{};
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) =>
+      store.containsKey(key) ? store[key] : defaultValue;
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    store[key] = value;
+  }
+}
 
 class _MockZenon extends Mock implements Zenon {}
 
@@ -71,9 +87,9 @@ void main() {
       when(mockWs.stop).thenReturn(null);
       when(mockWs.status).thenReturn(WebsocketStatus.stopped);
       when(mockWs.isClosed).thenReturn(true);
-      when(
-        () => mockWs.initialize(any(), retry: false),
-      ).thenAnswer((Invocation inv) async {
+      when(() => mockWs.initialize(any(), retry: false)).thenAnswer((
+        Invocation inv,
+      ) async {
         retryFalseUrls.add(inv.positionalArguments.first as String);
         return false;
       });
@@ -471,50 +487,48 @@ void main() {
       expect(recorded.length, 1);
       expect(recorded.single.title, 'Waiting for Embedded Node to stop');
       expect(recorded.single.details, 'The Embedded Node is stopping');
-      expect(
-        recorded.single.details,
-        isNot(contains('app will close')),
-      );
+      expect(recorded.single.details, isNot(contains('app will close')));
     });
 
     test(
       'uses app-shutdown notification copy when isAppShutdown is true',
       () async {
-      final _MockNotificationsBloc notifications = _MockNotificationsBloc();
-      final List<WalletNotification> recorded = <WalletNotification>[];
-      when(() => notifications.addNotification(any())).thenAnswer((
-        Invocation inv,
-      ) async {
-        recorded.add(inv.positionalArguments.first as WalletNotification);
-      });
-      sl.registerSingleton<NotificationsBloc>(notifications);
+        final _MockNotificationsBloc notifications = _MockNotificationsBloc();
+        final List<WalletNotification> recorded = <WalletNotification>[];
+        when(() => notifications.addNotification(any())).thenAnswer((
+          Invocation inv,
+        ) async {
+          recorded.add(inv.positionalArguments.first as WalletNotification);
+        });
+        sl.registerSingleton<NotificationsBloc>(notifications);
 
-      final StreamController<dynamic> stoppedController =
-          StreamController<dynamic>.broadcast();
-      addTearDown(stoppedController.close);
+        final StreamController<dynamic> stoppedController =
+            StreamController<dynamic>.broadcast();
+        addTearDown(stoppedController.close);
 
-      kCurrentNode = kEmbeddedNode;
-      kEmbeddedNodeRunning = true;
+        kCurrentNode = kEmbeddedNode;
+        kEmbeddedNodeRunning = true;
 
-      await NodeUtils.closeEmbeddedNode(
-        capabilities: const RuntimePlatformCapabilities.macOS(),
-        isAppShutdown: true,
-        isWakelockEnabled: () async => false,
-        disableWakelock: () async {},
-        embeddedStoppedStream: stoppedController.stream,
-        stopNode: () {
-          scheduleMicrotask(() => stoppedController.add(null));
-          return true;
-        },
-      );
+        await NodeUtils.closeEmbeddedNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          isAppShutdown: true,
+          isWakelockEnabled: () async => false,
+          disableWakelock: () async {},
+          embeddedStoppedStream: stoppedController.stream,
+          stopNode: () {
+            scheduleMicrotask(() => stoppedController.add(null));
+            return true;
+          },
+        );
 
-      expect(kEmbeddedNodeRunning, isFalse);
-      expect(recorded.length, 1);
-      expect(
-        recorded.single.details,
-        'The app will close after the Embedded Node has been stopped',
-      );
-    });
+        expect(kEmbeddedNodeRunning, isFalse);
+        expect(recorded.length, 1);
+        expect(
+          recorded.single.details,
+          'The app will close after the Embedded Node has been stopped',
+        );
+      },
+    );
 
     test('cancels broadcast stream subscription so stopping twice never '
         'throws StateError or leaks listeners', () async {
@@ -832,33 +846,34 @@ void main() {
     test(
       'returns probed chainIdentifier from loopback JSON-RPC server',
       () async {
-      final HttpServer server = await HttpServer.bind(
-        InternetAddress.loopbackIPv4,
-        0,
-      );
-      addTearDown(() => server.close(force: true));
+        final HttpServer server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => server.close(force: true));
 
-      server.listen((HttpRequest request) async {
-        final WebSocket ws = await WebSocketTransformer.upgrade(request);
-        ws.listen((dynamic raw) {
-          final Map<String, dynamic> req =
-              json.decode(raw.toString()) as Map<String, dynamic>;
-          ws.add(
-            json.encode(<String, Object>{
-              'jsonrpc': '2.0',
-              'id': req['id'] as Object,
-              'result': <String, Object>{'chainIdentifier': 3},
-            }),
-          );
+        server.listen((HttpRequest request) async {
+          final WebSocket ws = await WebSocketTransformer.upgrade(request);
+          ws.listen((dynamic raw) {
+            final Map<String, dynamic> req =
+                json.decode(raw.toString()) as Map<String, dynamic>;
+            ws.add(
+              json.encode(<String, Object>{
+                'jsonrpc': '2.0',
+                'id': req['id'] as Object,
+                'result': <String, Object>{'chainIdentifier': 3},
+              }),
+            );
+          });
         });
-      });
 
-      final NodeChainProbeResult result =
-          await NodeUtils.probeNodeChainIdentifier(
-            'ws://127.0.0.1:${server.port}',
-          );
-      expect(result, const NodeChainProbeResult.probed(3));
-    });
+        final NodeChainProbeResult result =
+            await NodeUtils.probeNodeChainIdentifier(
+              'ws://127.0.0.1:${server.port}',
+            );
+        expect(result, const NodeChainProbeResult.probed(3));
+      },
+    );
 
     test('returns unreachable for invalid URL scheme', () async {
       final NodeChainProbeResult result =
@@ -937,5 +952,227 @@ void main() {
       await lateSocketClosed.future.timeout(const Duration(seconds: 5));
       verify(() => lateSocket.close(any(), any())).called(1);
     });
+  });
+
+  group('NodeUtils.setNode per-chain config & startup safety', () {
+    late SharedPrefsService? originalSharedPrefs;
+    late String? originalCurrentNode;
+    late bool originalEmbeddedNodeRunning;
+    late int? originalEmbeddedNodeChainId;
+    late int originalClientChainId;
+    late Directory tempRoot;
+
+    setUp(() async {
+      originalSharedPrefs = sharedPrefsService;
+      originalCurrentNode = kCurrentNode;
+      originalEmbeddedNodeRunning = kEmbeddedNodeRunning;
+      originalEmbeddedNodeChainId = kEmbeddedNodeChainId;
+      originalClientChainId = getChainIdentifier();
+      tempRoot = await Directory.systemTemp.createTemp(
+        'syrius_node_utils_set_node_',
+      );
+      kEmbeddedNodeRunning = false;
+      kEmbeddedNodeChainId = null;
+      NodeUtils.resetWebSocketCallbackStateForTesting();
+    });
+
+    tearDown(() async {
+      NodeUtils.resetWebSocketCallbackStateForTesting();
+      sharedPrefsService = originalSharedPrefs;
+      kCurrentNode = originalCurrentNode;
+      kEmbeddedNodeRunning = originalEmbeddedNodeRunning;
+      kEmbeddedNodeChainId = originalEmbeddedNodeChainId;
+      setChainIdentifier(chainIdentifier: originalClientChainId);
+      NodeUtils.notifyNodeStateChanged();
+      if (tempRoot.existsSync()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('prepares config.json for Chain 1 before spawning embedded node and '
+        'records kEmbeddedNodeChainId', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+      prefs.store[kChainIdKey] = 1;
+      sharedPrefsService = prefs;
+
+      int spawns = 0;
+      await NodeUtils.setNode(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        embeddedRootDir: tempRoot,
+        establishConnection: (_) async => false,
+        isWakelockEnabled: () async => true,
+        enableWakelock: () async {},
+        spawnEmbeddedNode: () async {
+          spawns += 1;
+        },
+      );
+
+      expect(spawns, 1);
+      expect(kEmbeddedNodeRunning, isTrue);
+      expect(kEmbeddedNodeChainId, 1);
+      final File configFile = File(path.join(tempRoot.path, 'config.json'));
+      expect(configFile.existsSync(), isTrue);
+      final Map<String, dynamic> decoded =
+          json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+      expect(decoded['DataPath'], path.normalize(tempRoot.absolute.path));
+      expect(decoded['GenesisFile'], '');
+
+      // Closing embedded node clears kEmbeddedNodeChainId.
+      await NodeUtils.closeEmbeddedNode(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        isWakelockEnabled: () async => false,
+        disableWakelock: () async {},
+        stopNode: () => false,
+      );
+      expect(kEmbeddedNodeRunning, isFalse);
+      expect(kEmbeddedNodeChainId, isNull);
+    });
+
+    test('skips launching embedded node without crashing when custom chain has '
+        'no genesis.json', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+      prefs.store[kChainIdKey] = 73404;
+      sharedPrefsService = prefs;
+
+      int spawns = 0;
+      await NodeUtils.setNode(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        embeddedRootDir: tempRoot,
+        establishConnection: (_) async => false,
+        isWakelockEnabled: () async => true,
+        enableWakelock: () async {},
+        spawnEmbeddedNode: () async {
+          spawns += 1;
+        },
+      );
+
+      expect(spawns, 0);
+      expect(kEmbeddedNodeRunning, isFalse);
+      expect(kEmbeddedNodeChainId, isNull);
+      expect(
+        File(path.join(tempRoot.path, 'config.json')).existsSync(),
+        isFalse,
+      );
+    });
+
+    test('prepares custom chain config.json and launches when valid genesis '
+        'exists on disk', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+      prefs.store[kChainIdKey] = 73404;
+      sharedPrefsService = prefs;
+
+      final String genesisPath =
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            73404,
+            rootDir: tempRoot,
+          );
+      File(genesisPath)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(
+          json.encode(<String, dynamic>{'ChainIdentifier': 73404}),
+        );
+
+      int spawns = 0;
+      await NodeUtils.setNode(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        embeddedRootDir: tempRoot,
+        establishConnection: (_) async => false,
+        isWakelockEnabled: () async => true,
+        enableWakelock: () async {},
+        spawnEmbeddedNode: () async {
+          spawns += 1;
+        },
+      );
+
+      expect(spawns, 1);
+      expect(kEmbeddedNodeRunning, isTrue);
+      expect(kEmbeddedNodeChainId, 73404);
+      final Map<String, dynamic> decoded =
+          json.decode(
+                File(
+                  path.join(tempRoot.path, 'config.json'),
+                ).readAsStringSync(),
+              )
+              as Map<String, dynamic>;
+      expect(
+        decoded['DataPath'],
+        EmbeddedNodeStorage.dataPathForChainId(73404, rootDir: tempRoot),
+      );
+      expect(
+        decoded['GenesisFile'],
+        path.normalize(File(genesisPath).absolute.path),
+      );
+    });
+
+    test(
+      'waits for pending embedded node stop before preparing config or '
+      'spawning, and clears kEmbeddedNodeChainId only when isolate exits',
+      () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+        prefs.store[kChainIdKey] = 1;
+        sharedPrefsService = prefs;
+
+        final StreamController<dynamic> stoppedController =
+            StreamController<dynamic>.broadcast();
+        addTearDown(stoppedController.close);
+
+        kEmbeddedNodeRunning = true;
+        kEmbeddedNodeChainId = 73404;
+        await NodeUtils.closeEmbeddedNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          isWakelockEnabled: () async => false,
+          disableWakelock: () async {},
+          embeddedStoppedStream: stoppedController.stream,
+          stopNode: () => true,
+          stopTimeout: const Duration(milliseconds: 15),
+        );
+        expect(NodeUtils.isEmbeddedNodeStopPending, isTrue);
+        expect(kEmbeddedNodeRunning, isTrue);
+        expect(kEmbeddedNodeChainId, 73404);
+
+        int prepareCalls = 0;
+        int spawns = 0;
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          embeddedStopWaitTimeout: const Duration(milliseconds: 20),
+          prepareConfig: (_) async => prepareCalls += 1,
+          establishConnection: (_) async => false,
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async => spawns += 1,
+        );
+        expect(prepareCalls, 0);
+        expect(spawns, 0);
+        expect(kEmbeddedNodeChainId, 73404);
+
+        // Once isolate exit arrives, kEmbeddedNodeChainId clears and setNode
+        // launches Chain 1 cleanly.
+        stoppedController.add(null);
+        await Future<void>.delayed(Duration.zero);
+        expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
+        expect(kEmbeddedNodeRunning, isFalse);
+        expect(kEmbeddedNodeChainId, isNull);
+
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          embeddedStopWaitTimeout: const Duration(milliseconds: 20),
+          prepareConfig: (_) async => prepareCalls += 1,
+          establishConnection: (_) async => false,
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async => spawns += 1,
+        );
+        expect(prepareCalls, 1);
+        expect(spawns, 1);
+        expect(kEmbeddedNodeRunning, isTrue);
+        expect(kEmbeddedNodeChainId, 1);
+      },
+    );
   });
 }

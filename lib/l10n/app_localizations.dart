@@ -478,6 +478,12 @@ abstract class AppLocalizations {
   /// **'Auto'**
   String get auto;
 
+  /// No description provided for @autoDetected.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-detected'**
+  String get autoDetected;
+
   /// No description provided for @autoEraseLimitChanged.
   ///
   /// In en, this message translates to:
@@ -730,6 +736,12 @@ abstract class AppLocalizations {
   /// **'{count} blocks'**
   String blocksCount(int count);
 
+  /// No description provided for @browse.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse'**
+  String get browse;
+
   /// No description provided for @budget.
   ///
   /// In en, this message translates to:
@@ -862,6 +874,12 @@ abstract class AppLocalizations {
   /// **'If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.'**
   String get cannotReuseAddressForSentinel;
 
+  /// No description provided for @chain.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain'**
+  String get chain;
+
   /// No description provided for @chainAndClientNumber.
   ///
   /// In en, this message translates to:
@@ -891,6 +909,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The chain identifier is used in transaction signing to prevent replay attacks'**
   String get chainIdentifierPreventsReplayAttacks;
+
+  /// No description provided for @chainConfigSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved embedded node configuration for Chain {chainId}'**
+  String chainConfigSaved(int chainId);
+
+  /// No description provided for @chainConfigSavedDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated genesis and P2P seeder settings for Chain {chainId}.'**
+  String chainConfigSavedDetails(int chainId);
+
+  /// No description provided for @chainDataPathInvalidType.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain data path is not a regular directory: {path}'**
+  String chainDataPathInvalidType(String path);
+
+  /// No description provided for @chainDataWipedAndResyncing.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain {chainId} data wiped; resyncing from genesis'**
+  String chainDataWipedAndResyncing(int chainId);
+
+  /// No description provided for @chainDataWipedDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleared sync databases for Chain {chainId} while preserving wallet files and other chains.'**
+  String chainDataWipedDetails(int chainId);
 
   /// No description provided for @chainNumber.
   ///
@@ -1167,6 +1215,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Completed'**
   String get completed;
+
+  /// No description provided for @configFileInvalidJson.
+  ///
+  /// In en, this message translates to:
+  /// **'Config file is not a valid JSON object: {path}'**
+  String configFileInvalidJson(String path);
+
+  /// No description provided for @configureChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure chain'**
+  String get configureChain;
+
+  /// No description provided for @configureChainNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure Chain {chainId}'**
+  String configureChainNumber(int chainId);
 
   /// No description provided for @confirm.
   ///
@@ -1599,6 +1665,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Current Sentinel Slot fee\n{coins} {kQsrCoinSymbol}'**
   String currentSentinelSlotFee(Object coins, Object kQsrCoinSymbol);
+
+  /// No description provided for @customGenesisAndSeedersHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave Genesis empty to auto-detect {defaultGenesisPath}. Enter one enode:// URL per line for optional custom P2P seeders.'**
+  String customGenesisAndSeedersHint(String defaultGenesisPath);
 
   /// No description provided for @customId.
   ///
@@ -2236,6 +2308,24 @@ abstract class AppLocalizations {
   /// **'Embedded node is not supported on mobile'**
   String get embeddedNodeNotSupportedOnMobile;
 
+  /// No description provided for @embeddedNodeRestarted.
+  ///
+  /// In en, this message translates to:
+  /// **'Embedded node restarted'**
+  String get embeddedNodeRestarted;
+
+  /// No description provided for @embeddedNodeRestartedForChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Embedded node restarted on Chain {chainId}.'**
+  String embeddedNodeRestartedForChain(int chainId);
+
+  /// No description provided for @embeddedNodeStillStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'The embedded node is still stopping. Wait for it to stop and try again.'**
+  String get embeddedNodeStillStopping;
+
   /// No description provided for @embeddedNodeSyncExplanation.
   ///
   /// In en, this message translates to:
@@ -2638,6 +2728,18 @@ abstract class AppLocalizations {
   /// **'Error removing wallet file'**
   String get errorRemovingWalletFile;
 
+  /// No description provided for @errorRestartingEmbeddedNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Error restarting embedded node'**
+  String get errorRestartingEmbeddedNode;
+
+  /// No description provided for @errorSavingChainConfiguration.
+  ///
+  /// In en, this message translates to:
+  /// **'Error saving chain configuration'**
+  String get errorSavingChainConfiguration;
+
   /// No description provided for @errorSettingAutoReceivePreference.
   ///
   /// In en, this message translates to:
@@ -2781,6 +2883,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Error while withdrawing {kQsrCoinSymbol}'**
   String errorWhileWithdrawing(Object kQsrCoinSymbol);
+
+  /// No description provided for @errorWipingChainData.
+  ///
+  /// In en, this message translates to:
+  /// **'Error wiping chain data'**
+  String get errorWipingChainData;
 
   /// Displays a generic error prefix followed by the error message.
   ///
@@ -3069,6 +3177,64 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Generic wallet & network information'**
   String get genericWalletAndNetworkInfo;
+
+  /// No description provided for @genesis.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis'**
+  String get genesis;
+
+  /// No description provided for @genesisFileChainIdMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file chainIdentifier ({actualChainId}) does not match Chain {expectedChainId}: {path}'**
+  String genesisFileChainIdMismatch(
+    int actualChainId,
+    int expectedChainId,
+    String path,
+  );
+
+  /// No description provided for @genesisFileExceedsMaxSize.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file exceeds maximum size of {maxMb} MB: {path}'**
+  String genesisFileExceedsMaxSize(int maxMb, String path);
+
+  /// No description provided for @genesisFileInvalidJson.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file must be a valid JSON object: {path}'**
+  String genesisFileInvalidJson(String path);
+
+  /// No description provided for @genesisFileMissingChainId.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file is missing an integer chainIdentifier: {path}'**
+  String genesisFileMissingChainId(String path);
+
+  /// No description provided for @genesisFileNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file not found: {path}'**
+  String genesisFileNotFound(String path);
+
+  /// No description provided for @genesisFileNotRegularFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis path must be a regular file (symlinks and directories are not allowed): {path}'**
+  String genesisFileNotRegularFile(String path);
+
+  /// No description provided for @genesisFilePath.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file path'**
+  String get genesisFilePath;
+
+  /// No description provided for @genesisFileRequiredForChain.
+  ///
+  /// In en, this message translates to:
+  /// **'A genesis.json file is required to run the embedded node on Chain {chainId}. Configure one in Settings or place it at {path}.'**
+  String genesisFileRequiredForChain(int chainId, String path);
 
   /// No description provided for @getStartedInSecondsBackUpAnytime.
   ///
@@ -3405,6 +3571,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Invalid secret'**
   String get invalidSecret;
+
+  /// No description provided for @invalidSeederUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid P2P seeder URL (expected enode://<hex>@<host>:<port>): {seeder}'**
+  String invalidSeederUrl(String seeder);
 
   /// No description provided for @invalidSwap.
   ///
@@ -4430,6 +4602,12 @@ abstract class AppLocalizations {
   /// **'Not a valid keystore file'**
   String get notAValidKeystoreFile;
 
+  /// No description provided for @notConfigured.
+  ///
+  /// In en, this message translates to:
+  /// **'Not configured'**
+  String get notConfigured;
+
   /// No description provided for @notConnectedToNetwork.
   ///
   /// In en, this message translates to:
@@ -4645,6 +4823,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Owner {address}'**
   String ownerWithAddress(String address);
+
+  /// No description provided for @p2pSeedersOptional.
+  ///
+  /// In en, this message translates to:
+  /// **'P2P seeders (optional)'**
+  String get p2pSeedersOptional;
 
   /// No description provided for @p2pSwapCounterpartyAddressDescription.
   ///
@@ -5729,6 +5913,18 @@ abstract class AppLocalizations {
   /// **'Reset wallet'**
   String get resetWallet;
 
+  /// No description provided for @restartNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart node'**
+  String get restartNode;
+
+  /// No description provided for @restartingEmbeddedNodeForChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Restarting embedded node for Chain {chainId}…'**
+  String restartingEmbeddedNodeForChain(int chainId);
+
   /// No description provided for @resolvingAddressConfirmOnDevice.
   ///
   /// In en, this message translates to:
@@ -5944,6 +6140,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Seed'**
   String get seed;
+
+  /// No description provided for @seeders.
+  ///
+  /// In en, this message translates to:
+  /// **'Seeders'**
+  String get seeders;
+
+  /// No description provided for @seedersCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{None} =1{1 seeder} other{{count} seeders}}'**
+  String seedersCount(int count);
 
   /// No description provided for @seedOrFile.
   ///
@@ -8126,6 +8334,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'I will securely store the Seed Vault & Seed Vault Key'**
   String get willSecurelyStoreSeedVault;
+
+  /// No description provided for @wipeAndResync.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe & resync'**
+  String get wipeAndResync;
+
+  /// No description provided for @wipeChainDataAndResyncTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe Chain {chainId} data & resync'**
+  String wipeChainDataAndResyncTitle(int chainId);
+
+  /// No description provided for @wipeChainDataConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. The embedded node will then resync Chain {chainId} from genesis.'**
+  String wipeChainDataConfirmation(int chainId, String dataPath);
+
+  /// No description provided for @wipingChainDataAndResyncing.
+  ///
+  /// In en, this message translates to:
+  /// **'Wiping Chain {chainId} data and resyncing…'**
+  String wipingChainDataAndResyncing(int chainId);
 
   /// No description provided for @withdraw.
   ///

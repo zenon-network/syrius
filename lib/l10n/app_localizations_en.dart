@@ -234,6 +234,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get auto => 'Auto';
 
   @override
+  String get autoDetected => 'Auto-detected';
+
+  @override
   String get autoEraseLimitChanged =>
       'Auto-erase attempts limit successfully changed';
 
@@ -384,6 +387,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get browse => 'Browse';
+
+  @override
   String get budget => 'Budget';
 
   @override
@@ -475,6 +481,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.';
 
   @override
+  String get chain => 'Chain';
+
+  @override
   String chainAndClientNumber(int nodeChainId, int clientChainId) {
     return 'Chain $nodeChainId · Client $clientChainId';
   }
@@ -493,6 +502,31 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get chainIdentifierPreventsReplayAttacks =>
       'The chain identifier is used in transaction signing to prevent replay attacks';
+
+  @override
+  String chainConfigSaved(int chainId) {
+    return 'Saved embedded node configuration for Chain $chainId';
+  }
+
+  @override
+  String chainConfigSavedDetails(int chainId) {
+    return 'Updated genesis and P2P seeder settings for Chain $chainId.';
+  }
+
+  @override
+  String chainDataPathInvalidType(String path) {
+    return 'Chain data path is not a regular directory: $path';
+  }
+
+  @override
+  String chainDataWipedAndResyncing(int chainId) {
+    return 'Chain $chainId data wiped; resyncing from genesis';
+  }
+
+  @override
+  String chainDataWipedDetails(int chainId) {
+    return 'Cleared sync databases for Chain $chainId while preserving wallet files and other chains.';
+  }
 
   @override
   String chainNumber(int id) {
@@ -652,6 +686,19 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get completed => 'Completed';
+
+  @override
+  String configFileInvalidJson(String path) {
+    return 'Config file is not a valid JSON object: $path';
+  }
+
+  @override
+  String get configureChain => 'Configure chain';
+
+  @override
+  String configureChainNumber(int chainId) {
+    return 'Configure Chain $chainId';
+  }
 
   @override
   String get confirm => 'Confirm';
@@ -912,6 +959,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String currentSentinelSlotFee(Object coins, Object kQsrCoinSymbol) {
     return 'Current Sentinel Slot fee\n$coins $kQsrCoinSymbol';
+  }
+
+  @override
+  String customGenesisAndSeedersHint(String defaultGenesisPath) {
+    return 'Leave Genesis empty to auto-detect $defaultGenesisPath. Enter one enode:// URL per line for optional custom P2P seeders.';
   }
 
   @override
@@ -1300,6 +1352,18 @@ class AppLocalizationsEn extends AppLocalizations {
       'Embedded node is not supported on mobile';
 
   @override
+  String get embeddedNodeRestarted => 'Embedded node restarted';
+
+  @override
+  String embeddedNodeRestartedForChain(int chainId) {
+    return 'Embedded node restarted on Chain $chainId.';
+  }
+
+  @override
+  String get embeddedNodeStillStopping =>
+      'The embedded node is still stopping. Wait for it to stop and try again.';
+
+  @override
   String get embeddedNodeSyncExplanation =>
       'By default Syrius connects to its own built-in full node, which is called the Embedded Node. It may take up to 24 hours to fully sync the network via the embedded node. During this time, you cannot send or receive transactions.\n\nIf you want to get started right away, please connect to a community node.';
 
@@ -1537,6 +1601,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorRemovingWalletFile => 'Error removing wallet file';
 
   @override
+  String get errorRestartingEmbeddedNode => 'Error restarting embedded node';
+
+  @override
+  String get errorSavingChainConfiguration =>
+      'Error saving chain configuration';
+
+  @override
   String get errorSettingAutoReceivePreference =>
       'Something went wrong while setting automatic receive preference';
 
@@ -1619,6 +1690,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String errorWhileWithdrawing(Object kQsrCoinSymbol) {
     return 'Error while withdrawing $kQsrCoinSymbol';
   }
+
+  @override
+  String get errorWipingChainData => 'Error wiping chain data';
 
   @override
   String errorWithMessage(String message) {
@@ -1795,6 +1869,51 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get genericWalletAndNetworkInfo =>
       'Generic wallet & network information';
+
+  @override
+  String get genesis => 'Genesis';
+
+  @override
+  String genesisFileChainIdMismatch(
+    int actualChainId,
+    int expectedChainId,
+    String path,
+  ) {
+    return 'Genesis file chainIdentifier ($actualChainId) does not match Chain $expectedChainId: $path';
+  }
+
+  @override
+  String genesisFileExceedsMaxSize(int maxMb, String path) {
+    return 'Genesis file exceeds maximum size of $maxMb MB: $path';
+  }
+
+  @override
+  String genesisFileInvalidJson(String path) {
+    return 'Genesis file must be a valid JSON object: $path';
+  }
+
+  @override
+  String genesisFileMissingChainId(String path) {
+    return 'Genesis file is missing an integer chainIdentifier: $path';
+  }
+
+  @override
+  String genesisFileNotFound(String path) {
+    return 'Genesis file not found: $path';
+  }
+
+  @override
+  String genesisFileNotRegularFile(String path) {
+    return 'Genesis path must be a regular file (symlinks and directories are not allowed): $path';
+  }
+
+  @override
+  String get genesisFilePath => 'Genesis file path';
+
+  @override
+  String genesisFileRequiredForChain(int chainId, String path) {
+    return 'A genesis.json file is required to run the embedded node on Chain $chainId. Configure one in Settings or place it at $path.';
+  }
 
   @override
   String get getStartedInSecondsBackUpAnytime =>
@@ -2003,6 +2122,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get invalidSecret => 'Invalid secret';
+
+  @override
+  String invalidSeederUrl(String seeder) {
+    return 'Invalid P2P seeder URL (expected enode://<hex>@<host>:<port>): $seeder';
+  }
 
   @override
   String get invalidSwap => 'Invalid swap';
@@ -2607,6 +2731,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get notAValidKeystoreFile => 'Not a valid keystore file';
 
   @override
+  String get notConfigured => 'Not configured';
+
+  @override
   String get notConnectedToNetwork => 'Not connected to the network';
 
   @override
@@ -2728,6 +2855,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String ownerWithAddress(String address) {
     return 'Owner $address';
   }
+
+  @override
+  String get p2pSeedersOptional => 'P2P seeders (optional)';
 
   @override
   String get p2pSwapCounterpartyAddressDescription =>
@@ -3342,6 +3472,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get resetWallet => 'Reset wallet';
 
   @override
+  String get restartNode => 'Restart node';
+
+  @override
+  String restartingEmbeddedNodeForChain(int chainId) {
+    return 'Restarting embedded node for Chain $chainId…';
+  }
+
+  @override
   String get resolvingAddressConfirmOnDevice =>
       'Resolving address, please confirm the address on your hardware device';
 
@@ -3465,6 +3603,21 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get seed => 'Seed';
+
+  @override
+  String get seeders => 'Seeders';
+
+  @override
+  String seedersCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count seeders',
+      one: '1 seeder',
+      zero: 'None',
+    );
+    return '$_temp0';
+  }
 
   @override
   String get seedOrFile => 'Seed or file';
@@ -4764,6 +4917,24 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get willSecurelyStoreSeedVault =>
       'I will securely store the Seed Vault & Seed Vault Key';
+
+  @override
+  String get wipeAndResync => 'Wipe & resync';
+
+  @override
+  String wipeChainDataAndResyncTitle(int chainId) {
+    return 'Wipe Chain $chainId data & resync';
+  }
+
+  @override
+  String wipeChainDataConfirmation(int chainId, String dataPath) {
+    return 'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain $chainId inside:\n\n$dataPath\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. The embedded node will then resync Chain $chainId from genesis.';
+  }
+
+  @override
+  String wipingChainDataAndResyncing(int chainId) {
+    return 'Wiping Chain $chainId data and resyncing…';
+  }
 
   @override
   String get withdraw => 'Withdraw';

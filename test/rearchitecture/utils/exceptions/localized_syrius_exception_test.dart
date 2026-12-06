@@ -101,6 +101,51 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
       '[L10N] embeddedNodeNotSupportedOnMobile';
 
   @override
+  String genesisFileRequiredForChain(int chainId, String path) =>
+      '[L10N] genesisFileRequiredForChain:$chainId:$path';
+
+  @override
+  String genesisFileNotFound(String path) => '[L10N] genesisFileNotFound:$path';
+
+  @override
+  String genesisFileNotRegularFile(String path) =>
+      '[L10N] genesisFileNotRegularFile:$path';
+
+  @override
+  String genesisFileExceedsMaxSize(int maxMb, String path) =>
+      '[L10N] genesisFileExceedsMaxSize:$maxMb:$path';
+
+  @override
+  String genesisFileInvalidJson(String path) =>
+      '[L10N] genesisFileInvalidJson:$path';
+
+  @override
+  String genesisFileMissingChainId(String path) =>
+      '[L10N] genesisFileMissingChainId:$path';
+
+  @override
+  String genesisFileChainIdMismatch(
+    int actualChainId,
+    int expectedChainId,
+    String path,
+  ) =>
+      '[L10N] genesisFileChainIdMismatch:$actualChainId:$expectedChainId:$path';
+
+  @override
+  String invalidSeederUrl(String seeder) => '[L10N] invalidSeederUrl:$seeder';
+
+  @override
+  String configFileInvalidJson(String path) =>
+      '[L10N] configFileInvalidJson:$path';
+
+  @override
+  String chainDataPathInvalidType(String path) =>
+      '[L10N] chainDataPathInvalidType:$path';
+
+  @override
+  String get embeddedNodeStillStopping => '[L10N] embeddedNodeStillStopping';
+
+  @override
   String get hardwareWalletsNotSupportedOnMobile =>
       '[L10N] hardwareWalletsNotSupportedOnMobile';
 
@@ -186,6 +231,45 @@ void main() {
           SyriusErrorCode.depositLockedUntil =>
             LocalizedSyriusException.depositLockedUntil(
               expirationDate: '2026-01-01 12:00',
+            ),
+          SyriusErrorCode.embeddedNodeGenesisRequired =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{
+                'chainId': 73404,
+                'path': '/znn/chains/chain-73404/genesis.json',
+              },
+            ),
+          SyriusErrorCode.embeddedNodeGenesisTooLarge =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{
+                'maxMb': 10,
+                'path': '/znn/genesis.json',
+              },
+            ),
+          SyriusErrorCode.embeddedNodeGenesisChainIdMismatch =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{
+                'actualChainId': 1,
+                'expectedChainId': 73404,
+                'path': '/znn/genesis.json',
+              },
+            ),
+          SyriusErrorCode.embeddedNodeInvalidSeeder => LocalizedSyriusException(
+            code,
+            arguments: const <String, Object>{'seeder': 'bad://url'},
+          ),
+          SyriusErrorCode.embeddedNodeGenesisNotFound ||
+          SyriusErrorCode.embeddedNodeGenesisNotRegularFile ||
+          SyriusErrorCode.embeddedNodeGenesisInvalidJson ||
+          SyriusErrorCode.embeddedNodeGenesisMissingChainId ||
+          SyriusErrorCode.embeddedNodeConfigInvalidJson ||
+          SyriusErrorCode.embeddedNodeDataPathInvalidType =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{'path': '/znn/test'},
             ),
           _ => LocalizedSyriusException(code),
         };
