@@ -935,8 +935,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     }
     try {
       final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
-      if (!bloc.state.isNodeOperationInProgress &&
-          bloc.state.connectedNodeChainId != liveNodeChainId) {
+      if (bloc.state.connectedNodeChainId != liveNodeChainId) {
         bloc.add(
           NodeManagementConnectedChainIdSynced(chainId: liveNodeChainId),
         );
@@ -1273,19 +1272,41 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     String dataPath,
   ) async {
     final int chainId = nodeState.clientChainId;
+    final bool isOnEmbeddedNode = nodeState.confirmedNode == kEmbeddedNode;
+    final bool canStartEmbedded = nodeState.embeddedNodeConfigError == null;
+    final bool willResyncImmediately = isOnEmbeddedNode && canStartEmbedded;
+
+    final String dialogTitle = willResyncImmediately
+        ? context.l10n.wipeChainDataAndResyncTitle(chainId)
+        : context.l10n.wipeChainSyncData(chainId);
+    final String confirmButtonText = willResyncImmediately
+        ? context.l10n.wipeAndResync
+        : context.l10n.wipeData;
+    final String description = willResyncImmediately
+        ? context.l10n.wipeChainDataConfirmation(chainId, dataPath)
+        : !isOnEmbeddedNode
+        ? context.l10n.deleteLocalSyncDatabasesKeepRemote(chainId, dataPath)
+        : context.l10n.stopAndDeleteSyncDatabasesUntilGenesis(
+            chainId,
+            dataPath,
+          );
+
     final bool confirmed = await showWarningDialog(
       context: context,
-      title: context.l10n.wipeChainDataAndResyncTitle(chainId),
-      buttonText: context.l10n.wipeAndResync,
-      description: context.l10n.wipeChainDataConfirmation(chainId, dataPath),
+      title: dialogTitle,
+      buttonText: confirmButtonText,
+      description: description,
     );
     if (!confirmed || !context.mounted) {
       return;
     }
     bloc.add(
       NodeManagementWipeEmbeddedNodeRequested(
+        chainId: chainId,
         successTitle: context.l10n.chainDataWipedAndResyncing(chainId),
         successDetails: context.l10n.chainDataWipedDetails(chainId),
+        wipedOnlySuccessTitle: context.l10n.chainSyncDataWiped(chainId),
+        wipedOnlySuccessDetails: context.l10n.chainDataWipedDetails(chainId),
         connectionUnavailableMessage: context.l10n
             .connectionCouldNotBeEstablished(kEmbeddedNode),
         errorTitle: context.l10n.errorWipingChainData,
@@ -1293,12 +1314,21 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     );
   }
 
-  void _restartEmbeddedNode(
+  Future<void> _confirmRestartEmbeddedNode(
     BuildContext context,
     NodeManagementBloc bloc,
     NodeManagementState nodeState,
-  ) {
+  ) async {
     final int chainId = nodeState.clientChainId;
+    final bool confirmed = await showWarningDialog(
+      context: context,
+      title: context.l10n.restartEmbeddedNode,
+      buttonText: context.l10n.restartNode,
+      description: context.l10n.stopAndRestartEmbeddedNodeForChain(chainId),
+    );
+    if (!confirmed || !context.mounted) {
+      return;
+    }
     bloc.add(
       NodeManagementRestartEmbeddedNodeRequested(
         successTitle: context.l10n.embeddedNodeRestarted,
@@ -2150,9 +2180,16 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                           Expanded(
                             child: Text(
                               nodeState.isWipingEmbeddedNode
-                                  ? context.l10n.wipingChainDataAndResyncing(
-                                      nodeState.clientChainId,
-                                    )
+                                  ? (nodeState.confirmedNode == kEmbeddedNode &&
+                                            nodeState.embeddedNodeConfigError ==
+                                                null
+                                        ? context.l10n
+                                              .wipingChainDataAndResyncing(
+                                                nodeState.clientChainId,
+                                              )
+                                        : context.l10n.wipingChainSyncData(
+                                            nodeState.clientChainId,
+                                          ))
                                   : context.l10n.restartingEmbeddedNodeForChain(
                                       nodeState.clientChainId,
                                     ),
@@ -2261,10 +2298,12 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                         isLoading: nodeState.isRestartingEmbeddedNode,
                         onPressed: isBusy
                             ? null
-                            : () => _restartEmbeddedNode(
-                                context,
-                                bloc,
-                                nodeState,
+                            : () => unawaited(
+                                _confirmRestartEmbeddedNode(
+                                  context,
+                                  bloc,
+                                  nodeState,
+                                ),
                               ),
                       ),
                       SyriusPillButton(
@@ -5538,6 +5577,7 @@ class _EmbeddedChainConfigDialogState
       EmbeddedNodeStorage.validateGenesisFile(
         trimmed,
         expectedChainId: widget.chainId,
+        chainDataPath: widget.dataPath,
       );
       return null;
     } on LocalizedSyriusException catch (error) {
@@ -5668,7 +5708,7 @@ class _EmbeddedChainConfigDialogState
             style: tokens.monoStyle(fontSize: 12),
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
-              hintText: 'enode://<id>@<host>:<port>',
+              hintText: 'enode://<128-hex-id>@<ip>:<port>',
               errorText: seedersError,
               errorMaxLines: 3,
             ),

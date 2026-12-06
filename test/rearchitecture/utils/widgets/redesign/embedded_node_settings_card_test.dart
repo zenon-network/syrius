@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
@@ -22,6 +21,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+import '../../../../helpers/embedded_node_genesis_helper.dart';
 import '../../../../helpers/hydrated_bloc.dart';
 
 class _MockNodeSyncStatusCubit extends MockCubit<NodeSyncStatusState>
@@ -113,6 +113,7 @@ void main() {
       required int clientChainId,
       required EmbeddedNodeChainStatus chainStatus,
       int connectedChainId = 1,
+      String activeNode = kEmbeddedNode,
     }) async {
       tester.view.physicalSize = const Size(1400, 1000);
       tester.view.devicePixelRatio = 1.0;
@@ -183,34 +184,46 @@ void main() {
 
       zenon = mockZenon;
       setChainIdentifier(chainIdentifier: clientChainId);
-      NodeUtils.setCurrentNode(kEmbeddedNode);
+      NodeUtils.setCurrentNode(activeNode);
       NodeUtils.setConnectedNodeChainId(connectedChainId);
 
       final _MockNodeManagementRepository repo =
           _MockNodeManagementRepository();
       EmbeddedNodeChainStatus liveStatus = chainStatus;
       when(repo.shuffleCommunityNodes).thenReturn(null);
-      when(repo.getAvailableNodes).thenReturn(<String>[kEmbeddedNode]);
+      when(repo.getAvailableNodes).thenReturn(<String>[
+        kEmbeddedNode,
+        if (activeNode != kEmbeddedNode) activeNode,
+      ]);
       when(
         () => repo.getCurrentNode(fallback: any(named: 'fallback')),
-      ).thenReturn(kEmbeddedNode);
+      ).thenReturn(activeNode);
       when(repo.getClientChainId).thenReturn(clientChainId);
       when(repo.getNodeChainId).thenAnswer((_) async => connectedChainId);
       when(repo.getFrontierChainId).thenAnswer((_) async => connectedChainId);
       when(() => repo.isConnectedToNode(any())).thenReturn(true);
       when(repo.getAutoReceive).thenReturn(true);
-      when(repo.isEmbeddedNodeRunning).thenReturn(true);
+      when(repo.isEmbeddedNodeRunning).thenReturn(activeNode == kEmbeddedNode);
       when(() => repo.isDefaultNode(kEmbeddedNode)).thenReturn(true);
+      when(() => repo.isDefaultNode(activeNode)).thenReturn(
+        activeNode == kEmbeddedNode,
+      );
       when(() => repo.isCommunityNode(any())).thenReturn(false);
       when(
         () => repo.getEmbeddedNodeChainStatus(any()),
       ).thenAnswer((_) => liveStatus);
       when(repo.disconnectFromNode).thenReturn(null);
       when(repo.stopEmbeddedNode).thenAnswer((_) async {});
+      when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
       when(
         () => repo.connectToNode(kEmbeddedNode),
       ).thenAnswer((_) async => true);
-      when(() => repo.saveSelectedNode(any())).thenAnswer((_) async {});
+      when(
+        () => repo.saveSelectedNode(
+          any(),
+          verifiedChainId: any(named: 'verifiedChainId'),
+        ),
+      ).thenAnswer((_) async {});
       when(
         () => repo.resetLastCheckedHtlcBlockHeight(
           chainId: any(named: 'chainId'),
@@ -411,15 +424,85 @@ void main() {
         verify(harness.syncCubit.resetForNodeSwitch).called(1);
         verify(harness.mockStats.networkInfo).called(greaterThanOrEqualTo(1));
 
-        // Restart node button restarts without wiping.
+        // Restart node button opens confirmation dialog; cancel does not
+        // dispatch restart, confirm restarts without wiping.
         await tester.tap(find.byKey(const Key('embedded_node_restart_button')));
         await tester.pumpAndSettle();
+
+        expect(find.text('Restart embedded node'), findsOneWidget);
+        expect(
+          find.textContaining('briefly interrupting the local RPC connection'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('dialog_cancel_button')));
+        await tester.pumpAndSettle();
+        verifyNever(() => harness.repo.connectToNode(kEmbeddedNode));
+
+        await tester.tap(find.byKey(const Key('embedded_node_restart_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('dialog_confirm_button')));
+        await tester.pumpAndSettle();
+
         verify(() => harness.repo.connectToNode(kEmbeddedNode)).called(1);
         verifyNever(
           () => harness.repo.wipeEmbeddedNodeChainData(
             chainId: any(named: 'chainId'),
           ),
         );
+      },
+    );
+
+    testWidgets(
+      'shows remote-node wipe copy without claiming resync when connected to '
+      'a remote node',
+      (WidgetTester tester) async {
+        const String chain1DataPath = '/custom/znn';
+        final ({
+          _MockStatsApi mockStats,
+          _MockNodeManagementRepository repo,
+          _MockNodeSyncStatusCubit syncCubit,
+        })
+        harness = await pumpSettingsNodePane(
+          tester,
+          clientChainId: 1,
+          activeNode: 'wss://remote.example:35998',
+          chainStatus: const EmbeddedNodeChainStatus(
+            chainId: 1,
+            dataPath: chain1DataPath,
+          ),
+        );
+
+        await tester.tap(
+          find.byKey(const Key('embedded_node_wipe_resync_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Wipe Chain 1 sync data'), findsOneWidget);
+        expect(
+          find.textContaining(
+            'Your current remote node connection will remain',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('resync Chain 1 from genesis'),
+          findsNothing,
+        );
+
+        await tester.tap(find.byKey(const Key('dialog_confirm_button')));
+        await tester.pumpAndSettle();
+
+        verify(
+          () => harness.repo.wipeEmbeddedNodeChainData(chainId: 1),
+        ).called(1);
+        verifyNever(() => harness.repo.connectToNode(kEmbeddedNode));
+        final VerificationResult notifyCall = verify(
+          () => harness.repo.addNotification(captureAny()),
+        )..called(1);
+        final WalletNotification notification =
+            notifyCall.captured.single as WalletNotification;
+        expect(notification.title, 'Chain 1 sync data wiped');
       },
     );
 
@@ -436,14 +519,14 @@ void main() {
           chain73404Path,
           'genesis.json',
         );
-        final File validGenesis = File(path.join(tempDir.path, 'testnet.json'))
-          ..writeAsStringSync(
-            json.encode(<String, dynamic>{'ChainIdentifier': 73404}),
-          );
-        final File wrongGenesis = File(path.join(tempDir.path, 'mainnet.json'))
-          ..writeAsStringSync(
-            json.encode(<String, dynamic>{'ChainIdentifier': 1}),
-          );
+        final File validGenesis = writeValidGoZenonGenesisFile(
+          path.join(tempDir.path, 'testnet.json'),
+          chainId: 73404,
+        );
+        final File wrongGenesis = writeValidGoZenonGenesisFile(
+          path.join(tempDir.path, 'mainnet.json'),
+          chainId: 1,
+        );
 
         final ({
           _MockStatsApi mockStats,
@@ -500,13 +583,15 @@ void main() {
         );
         await tester.enterText(
           find.byKey(const Key('embedded_chain_seeders_input')),
-          'http://invalid-seeder',
+          'enode://$kTestValidEnodeIdA@seed.example.com:35995',
         );
         await tester.pump();
         expect(find.textContaining('Invalid P2P seeder URL'), findsOneWidget);
 
-        // Valid genesis + valid enode seeder enables Save and dispatches event.
-        const String validSeeder = 'enode://abcdef123456@192.0.2.5:35995';
+        // Valid genesis + valid 128-hex IP enode seeder enables Save and
+        // dispatches event.
+        const String validSeeder =
+            'enode://$kTestValidEnodeIdA@192.0.2.5:35995';
         await tester.enterText(
           find.byKey(const Key('embedded_chain_seeders_input')),
           validSeeder,

@@ -440,7 +440,12 @@ final class DefaultNodeManagementRepository
     required int chainId,
     required EmbeddedNodeChainConfig config,
   }) async {
-    await EmbeddedNodeStorage.saveChainConfig(chainId, config, prefs: _prefs);
+    await EmbeddedNodeStorage.saveChainConfig(
+      chainId,
+      config,
+      prefs: _prefs,
+      rootDir: _embeddedRootDir,
+    );
   }
 
   @override
@@ -455,11 +460,7 @@ final class DefaultNodeManagementRepository
       await NodeUtils.resetWebSocketSession();
     }
     if (NodeUtils.isEmbeddedNodeStopPending) {
-      final bool previousStopFinished = _embeddedStopWaitTimeout != null
-          ? await NodeUtils.waitForPendingEmbeddedNodeStop(
-              timeout: _embeddedStopWaitTimeout,
-            )
-          : await NodeUtils.waitForPendingEmbeddedNodeStop();
+      final bool previousStopFinished = await waitForPendingEmbeddedStop();
       if (!previousStopFinished) {
         throw LocalizedSyriusException(
           SyriusErrorCode.embeddedNodeStillStopping,

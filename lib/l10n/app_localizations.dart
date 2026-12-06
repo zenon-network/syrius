@@ -214,6 +214,12 @@ abstract class AppLocalizations {
   /// **'Active'**
   String get active;
 
+  /// No description provided for @activeChainChangedBeforeWipe.
+  ///
+  /// In en, this message translates to:
+  /// **'Active chain changed from Chain {expectedChainId} to Chain {actualChainId} before wipe started. Please confirm again.'**
+  String activeChainChangedBeforeWipe(int expectedChainId, int actualChainId);
+
   /// No description provided for @activePillars.
   ///
   /// In en, this message translates to:
@@ -922,6 +928,12 @@ abstract class AppLocalizations {
   /// **'Updated genesis and P2P seeder settings for Chain {chainId}.'**
   String chainConfigSavedDetails(int chainId);
 
+  /// No description provided for @chainDataInUseByAnotherNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot wipe chain data while another Zenon node process is using {path}. Stop the external node and try again.'**
+  String chainDataInUseByAnotherNode(String path);
+
   /// No description provided for @chainDataPathInvalidType.
   ///
   /// In en, this message translates to:
@@ -945,6 +957,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Chain {id}'**
   String chainNumber(int id);
+
+  /// No description provided for @chainSyncDataWiped.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain {chainId} sync data wiped'**
+  String chainSyncDataWiped(int chainId);
 
   /// No description provided for @change.
   ///
@@ -1815,6 +1833,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Delete cache'**
   String get deleteCache;
+
+  /// No description provided for @deleteLocalSyncDatabasesKeepRemote.
+  ///
+  /// In en, this message translates to:
+  /// **'This will delete only the local embedded node sync databases (nom, consensus, network, log, network-private-key, LOCK, .lock) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. Your current remote node connection will remain active; the embedded node will not start until you switch to it.'**
+  String deleteLocalSyncDatabasesKeepRemote(int chainId, String dataPath);
 
   /// No description provided for @deleteNode.
   ///
@@ -3200,6 +3224,18 @@ abstract class AppLocalizations {
   /// **'Genesis file exceeds maximum size of {maxMb} MB: {path}'**
   String genesisFileExceedsMaxSize(int maxMb, String path);
 
+  /// No description provided for @genesisFileFailedValidation.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file failed validation ({reason}): {path}'**
+  String genesisFileFailedValidation(String reason, String path);
+
+  /// No description provided for @genesisFileInsideSyncDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file cannot be placed inside a wiped sync directory (nom, consensus, network, log): {path}'**
+  String genesisFileInsideSyncDirectory(String path);
+
   /// No description provided for @genesisFileInvalidJson.
   ///
   /// In en, this message translates to:
@@ -3575,7 +3611,7 @@ abstract class AppLocalizations {
   /// No description provided for @invalidSeederUrl.
   ///
   /// In en, this message translates to:
-  /// **'Invalid P2P seeder URL (expected enode://<hex>@<host>:<port>): {seeder}'**
+  /// **'Invalid P2P seeder URL (expected enode://<128-char hex>@<ip>:<port>): {seeder}'**
   String invalidSeederUrl(String seeder);
 
   /// No description provided for @invalidSwap.
@@ -3859,6 +3895,15 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Listens to the values passed to the clipboard and sends a notification when a WalletConnect URI has been copied'**
   String get listensClipboardForWalletConnectUri;
+
+  /// No description provided for @localNodeReportedUnexpectedChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Local node reported Chain {actualChainId} instead of expected Chain {expectedChainId}. Another node may already be running on this port.'**
+  String localNodeReportedUnexpectedChain(
+    int actualChainId,
+    int expectedChainId,
+  );
 
   /// No description provided for @localTimeDiscrepancyDetected.
   ///
@@ -5913,6 +5958,12 @@ abstract class AppLocalizations {
   /// **'Reset wallet'**
   String get resetWallet;
 
+  /// No description provided for @restartEmbeddedNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart embedded node'**
+  String get restartEmbeddedNode;
+
   /// No description provided for @restartNode.
   ///
   /// In en, this message translates to:
@@ -6780,6 +6831,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Status'**
   String get status;
+
+  /// No description provided for @stopAndDeleteSyncDatabasesUntilGenesis.
+  ///
+  /// In en, this message translates to:
+  /// **'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK, .lock) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. Because no valid genesis.json is configured for Chain {chainId}, the embedded node will remain stopped until you configure one.'**
+  String stopAndDeleteSyncDatabasesUntilGenesis(int chainId, String dataPath);
+
+  /// No description provided for @stopAndRestartEmbeddedNodeForChain.
+  ///
+  /// In en, this message translates to:
+  /// **'This will stop and restart the embedded node for Chain {chainId}, briefly interrupting the local RPC connection while it reconnects.'**
+  String stopAndRestartEmbeddedNodeForChain(int chainId);
 
   /// No description provided for @stopDelegatingToPillar.
   ///
@@ -8350,14 +8413,32 @@ abstract class AppLocalizations {
   /// No description provided for @wipeChainDataConfirmation.
   ///
   /// In en, this message translates to:
-  /// **'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. The embedded node will then resync Chain {chainId} from genesis.'**
+  /// **'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK, .lock) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. The embedded node will then resync Chain {chainId} from genesis.'**
   String wipeChainDataConfirmation(int chainId, String dataPath);
+
+  /// No description provided for @wipeChainSyncData.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe Chain {chainId} sync data'**
+  String wipeChainSyncData(int chainId);
+
+  /// No description provided for @wipeData.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe data'**
+  String get wipeData;
 
   /// No description provided for @wipingChainDataAndResyncing.
   ///
   /// In en, this message translates to:
   /// **'Wiping Chain {chainId} data and resyncing…'**
   String wipingChainDataAndResyncing(int chainId);
+
+  /// No description provided for @wipingChainSyncData.
+  ///
+  /// In en, this message translates to:
+  /// **'Wiping Chain {chainId} sync data…'**
+  String wipingChainSyncData(int chainId);
 
   /// No description provided for @withdraw.
   ///

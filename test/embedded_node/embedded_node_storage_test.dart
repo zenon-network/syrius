@@ -1,12 +1,70 @@
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 
+import 'package:ffi/ffi.dart' as pkg_ffi;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/localized_syrius_exception.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+import '../helpers/embedded_node_genesis_helper.dart';
+
+typedef _TestPosixOpenNative =
+    ffi.Int32 Function(ffi.Pointer<pkg_ffi.Utf8>, ffi.Int32, ffi.VarArgs<()>);
+typedef _TestPosixOpenDart = int Function(ffi.Pointer<pkg_ffi.Utf8>, int);
+typedef _TestPosixFlockNative = ffi.Int32 Function(ffi.Int32, ffi.Int32);
+typedef _TestPosixFlockDart = int Function(int, int);
+typedef _TestPosixCloseNative = ffi.Int32 Function(ffi.Int32);
+typedef _TestPosixCloseDart = int Function(int);
+
+class _TestPosixFlockHolder {
+  factory _TestPosixFlockHolder.acquire(String filePath) {
+    final ffi.DynamicLibrary lib = ffi.DynamicLibrary.process();
+    final _TestPosixOpenDart open = lib
+        .lookupFunction<_TestPosixOpenNative, _TestPosixOpenDart>('open');
+    final _TestPosixFlockDart flock = lib
+        .lookupFunction<_TestPosixFlockNative, _TestPosixFlockDart>('flock');
+    final _TestPosixCloseDart close = lib
+        .lookupFunction<_TestPosixCloseNative, _TestPosixCloseDart>('close');
+
+    final ffi.Pointer<pkg_ffi.Utf8> cPath = filePath.toNativeUtf8();
+    try {
+      const int oRdwr = 2;
+      const int lockExNb = 2 | 4;
+      final int fd = open(cPath, oRdwr);
+      if (fd < 0) {
+        throw StateError('Failed to open $filePath for flock test');
+      }
+      final int rc = flock(fd, lockExNb);
+      if (rc != 0) {
+        close(fd);
+        throw StateError('Failed to acquire flock on $filePath (rc=$rc)');
+      }
+      return _TestPosixFlockHolder._(fd, flock, close);
+    } finally {
+      pkg_ffi.calloc.free(cPath);
+    }
+  }
+
+  _TestPosixFlockHolder._(this._fd, this._flock, this._close);
+
+  int _fd;
+  final _TestPosixFlockDart _flock;
+  final _TestPosixCloseDart _close;
+
+  void release() {
+    if (_fd >= 0) {
+      const int lockUn = 8;
+      _flock(_fd, lockUn);
+      _close(_fd);
+      _fd = -1;
+    }
+  }
+}
 
 class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
@@ -85,71 +143,95 @@ void main() {
   });
 
   group('EmbeddedNodeStorage seeder validation', () {
-    test('accepts valid enode:// URLs (IPv4, hostname, IPv6, discport)', () {
-      const String realHex =
-          '2155ec9ee05593174451fa0109224f590b039811748274ea754eff2d541c6831'
-          'cec4c4ab33184e0482e249c245707f88c2588722ca329556f19bfbaf8560be72';
-      expect(
-        EmbeddedNodeStorage.isValidSeederUrl(
-          'enode://$realHex@5.9.153.75:35995',
-        ),
-        isTrue,
-      );
-      expect(
-        EmbeddedNodeStorage.isValidSeederUrl(
-          'enode://abcdef1234@seed.testnet.zenon.info:35995',
-        ),
-        isTrue,
-      );
-      expect(
-        EmbeddedNodeStorage.isValidSeederUrl(
-          'enode://abcdef1234@[::1]:35995?discport=35996',
-        ),
-        isTrue,
-      );
-    });
-
-    test('rejects malformed seeder URLs', () {
-      const List<String> invalid = <String>[
-        '',
-        'http://127.0.0.1:35995',
-        'enode://@127.0.0.1:35995',
-        'enode://not-hex!@127.0.0.1:35995',
-        'enode://abcdef@127.0.0.1',
-        'enode://abcdef@127.0.0.1:0',
-        'enode://abcdef@127.0.0.1:70000',
-        'enode://abcdef@:35995',
-        'enode://abcdef@bad..host:35995',
-        'enode://abcdef@[not-ipv6]:35995',
-      ];
-      for (final String url in invalid) {
+    test(
+      'accepts valid enode:// URLs with 128-hex-char ID and IPv4 or bracketed '
+      'IPv6 literals (with optional discport)',
+      () {
         expect(
-          EmbeddedNodeStorage.isValidSeederUrl(url),
-          isFalse,
-          reason: 'Expected invalid: $url',
+          EmbeddedNodeStorage.isValidSeederUrl(
+            'enode://$kTestValidEnodeIdA@5.9.153.75:35995',
+          ),
+          isTrue,
         );
-      }
-    });
+        expect(
+          EmbeddedNodeStorage.isValidSeederUrl(
+            'enode://${kTestValidEnodeIdA.toUpperCase()}@192.0.2.10:35995?discport=35996',
+          ),
+          isTrue,
+        );
+        expect(
+          EmbeddedNodeStorage.isValidSeederUrl(
+            'enode://$kTestValidEnodeIdB@[::1]:35995?discport=35996',
+          ),
+          isTrue,
+        );
+        expect(
+          EmbeddedNodeStorage.isValidSeederUrl(
+            'enode://$kTestValidEnodeIdB@[2001:db8::1]:35995',
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'rejects short/wrong-length hex IDs, hostnames, bare IPv6, and invalid '
+      'ports',
+      () {
+        final String shortHex127 = kTestValidEnodeIdA.substring(0, 127);
+        const String longHex129 = '${kTestValidEnodeIdA}0';
+        final List<String> invalid = <String>[
+          '',
+          'http://127.0.0.1:35995',
+          'enode://@127.0.0.1:35995',
+          'enode://abcdef1234@127.0.0.1:35995',
+          'enode://$shortHex127@127.0.0.1:35995',
+          'enode://$longHex129@127.0.0.1:35995',
+          'enode://${kTestValidEnodeIdA.substring(0, 127)}g@127.0.0.1:35995',
+          // Hostnames are rejected by go-zenon net.ParseIP
+          'enode://$kTestValidEnodeIdA@seed.example.com:35995',
+          'enode://$kTestValidEnodeIdA@localhost:35995',
+          // Bare IPv6 without brackets & bracketed IPv4 are rejected
+          'enode://$kTestValidEnodeIdA@::1:35995',
+          'enode://$kTestValidEnodeIdA@[127.0.0.1]:35995',
+          'enode://$kTestValidEnodeIdA@[not-ipv6]:35995',
+          // Invalid IPv4 / ports / discport
+          'enode://$kTestValidEnodeIdA@999.0.0.1:35995',
+          'enode://$kTestValidEnodeIdA@127.0.0.1',
+          'enode://$kTestValidEnodeIdA@127.0.0.1:0',
+          'enode://$kTestValidEnodeIdA@127.0.0.1:70000',
+          'enode://$kTestValidEnodeIdA@127.0.0.1:35995?discport=0',
+          'enode://$kTestValidEnodeIdA@127.0.0.1:35995?discport=70000',
+          'enode://$kTestValidEnodeIdA@:35995',
+        ];
+        for (final String url in invalid) {
+          expect(
+            EmbeddedNodeStorage.isValidSeederUrl(url),
+            isFalse,
+            reason: 'Expected invalid: $url',
+          );
+        }
+      },
+    );
 
     test(
       'parseAndValidateSeeders trims, deduplicates, and rejects bad URL',
       () {
+        const String seederA = 'enode://$kTestValidEnodeIdA@127.0.0.1:35995';
+        const String seederB = 'enode://$kTestValidEnodeIdB@[::1]:35995';
         final List<String> parsed =
             EmbeddedNodeStorage.parseAndValidateSeeders(<String>[
-              '  enode://abcd@127.0.0.1:35995  ',
+              '  $seederA  ',
               '',
-              'enode://abcd@127.0.0.1:35995',
-              'enode://1234@node.example.com:35995',
+              seederA,
+              seederB,
             ]);
-        expect(parsed, <String>[
-          'enode://abcd@127.0.0.1:35995',
-          'enode://1234@node.example.com:35995',
-        ]);
+        expect(parsed, <String>[seederA, seederB]);
 
         expect(
           () => EmbeddedNodeStorage.parseAndValidateSeeders(<String>[
-            'enode://abcd@127.0.0.1:35995',
-            'ws://not-an-enode:35998',
+            seederA,
+            'enode://$kTestValidEnodeIdA@seed.example.com:35995',
           ]),
           throwsA(
             isA<LocalizedSyriusException>().having(
@@ -164,37 +246,46 @@ void main() {
   });
 
   group('EmbeddedNodeStorage.validateGenesisFile', () {
-    test('accepts both ChainIdentifier and chainIdentifier keys', () {
-      final File pascalFile = writeGenesisFile(
-        path.join(tempRoot.path, 'genesis_pascal.json'),
-        contents: <String, dynamic>{'ChainIdentifier': 73404},
-      );
-      final File camelFile = writeGenesisFile(
-        path.join(tempRoot.path, 'genesis_camel.json'),
-        contents: <String, dynamic>{'chainIdentifier': 73404},
-      );
+    test(
+      'accepts complete go-zenon genesis files with PascalCase or camelCase '
+      'keys and int or decimal-string BigInt values',
+      () {
+        final File pascalFile = writeValidGoZenonGenesisFile(
+          path.join(tempRoot.path, 'genesis_pascal.json'),
+          chainId: 73404,
+        );
+        final File camelStringFile = writeValidGoZenonGenesisFile(
+          path.join(tempRoot.path, 'genesis_camel.json'),
+          chainId: 73404,
+          camelCaseKeys: true,
+          stringBigInts: true,
+        );
 
-      expect(
-        EmbeddedNodeStorage.validateGenesisFile(
-          pascalFile.path,
-          expectedChainId: 73404,
-        ),
-        73404,
-      );
-      expect(
-        EmbeddedNodeStorage.validateGenesisFile(
-          camelFile.path,
-          expectedChainId: 73404,
-        ),
-        73404,
-      );
-    });
+        expect(
+          EmbeddedNodeStorage.validateGenesisFile(
+            pascalFile.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          73404,
+        );
+        expect(
+          EmbeddedNodeStorage.validateGenesisFile(
+            camelStringFile.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          73404,
+        );
+      },
+    );
 
     test('rejects missing genesis file', () {
       expect(
         () => EmbeddedNodeStorage.validateGenesisFile(
           path.join(tempRoot.path, 'does_not_exist.json'),
           expectedChainId: 73404,
+          rootDir: tempRoot,
         ),
         throwsA(
           isA<LocalizedSyriusException>().having(
@@ -207,9 +298,9 @@ void main() {
     });
 
     test('rejects symlink and directory paths', () {
-      final File realGenesis = writeGenesisFile(
+      final File realGenesis = writeValidGoZenonGenesisFile(
         path.join(tempRoot.path, 'real.json'),
-        contents: <String, dynamic>{'ChainIdentifier': 73404},
+        chainId: 73404,
       );
       final Link symlink = Link(path.join(tempRoot.path, 'link_genesis.json'))
         ..createSync(realGenesis.path);
@@ -220,6 +311,7 @@ void main() {
         () => EmbeddedNodeStorage.validateGenesisFile(
           symlink.path,
           expectedChainId: 73404,
+          rootDir: tempRoot,
         ),
         throwsA(
           isA<LocalizedSyriusException>().having(
@@ -233,6 +325,7 @@ void main() {
         () => EmbeddedNodeStorage.validateGenesisFile(
           dir.path,
           expectedChainId: 73404,
+          rootDir: tempRoot,
         ),
         throwsA(
           isA<LocalizedSyriusException>().having(
@@ -259,6 +352,7 @@ void main() {
         () => EmbeddedNodeStorage.validateGenesisFile(
           oversized.path,
           expectedChainId: 73404,
+          rootDir: tempRoot,
         ),
         throwsA(
           isA<LocalizedSyriusException>().having(
@@ -281,6 +375,7 @@ void main() {
           () => EmbeddedNodeStorage.validateGenesisFile(
             file.path,
             expectedChainId: 73404,
+            rootDir: tempRoot,
           ),
           throwsA(
             isA<LocalizedSyriusException>().having(
@@ -302,15 +397,16 @@ void main() {
         path.join(tempRoot.path, 'string_key.json'),
         contents: <String, dynamic>{'ChainIdentifier': '73404'},
       );
-      final File wrongId = writeGenesisFile(
+      final File wrongId = writeValidGoZenonGenesisFile(
         path.join(tempRoot.path, 'wrong_id.json'),
-        contents: <String, dynamic>{'ChainIdentifier': 1},
+        chainId: 1,
       );
 
       expect(
         () => EmbeddedNodeStorage.validateGenesisFile(
           missingKey.path,
           expectedChainId: 73404,
+          rootDir: tempRoot,
         ),
         throwsA(
           isA<LocalizedSyriusException>().having(
@@ -324,6 +420,7 @@ void main() {
         () => EmbeddedNodeStorage.validateGenesisFile(
           stringKey.path,
           expectedChainId: 73404,
+          rootDir: tempRoot,
         ),
         throwsA(
           isA<LocalizedSyriusException>().having(
@@ -337,6 +434,7 @@ void main() {
         () => EmbeddedNodeStorage.validateGenesisFile(
           wrongId.path,
           expectedChainId: 73404,
+          rootDir: tempRoot,
         ),
         throwsA(
           isA<LocalizedSyriusException>().having(
@@ -347,6 +445,289 @@ void main() {
         ),
       );
     });
+
+    test(
+      'rejects minimal genesis, missing required sections, and invalid '
+      'SporkAddress',
+      () {
+        final Matcher invalidConfigMatcher = throwsA(
+          isA<LocalizedSyriusException>().having(
+            (LocalizedSyriusException e) => e.code,
+            'code',
+            SyriusErrorCode.embeddedNodeGenesisInvalidConfig,
+          ),
+        );
+
+        final File minimal = writeGenesisFile(
+          path.join(tempRoot.path, 'minimal.json'),
+          contents: <String, dynamic>{'ChainIdentifier': 73404},
+        );
+        expect(
+          () => EmbeddedNodeStorage.validateGenesisFile(
+            minimal.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          invalidConfigMatcher,
+        );
+
+        for (final String section in const <String>[
+          'SporkAddress',
+          'GenesisBlocks',
+          'TokenConfig',
+          'PillarConfig',
+          'PlasmaConfig',
+          'SwapConfig',
+        ]) {
+          final Map<String, dynamic> missingSection =
+              buildValidGoZenonGenesisJson(chainId: 73404)..remove(section);
+          final File file = writeGenesisFile(
+            path.join(tempRoot.path, 'missing_$section.json'),
+            contents: missingSection,
+          );
+          expect(
+            () => EmbeddedNodeStorage.validateGenesisFile(
+              file.path,
+              expectedChainId: 73404,
+              rootDir: tempRoot,
+            ),
+            invalidConfigMatcher,
+            reason: 'Expected rejection when $section is missing',
+          );
+        }
+
+        final Map<String, dynamic> badSpork = buildValidGoZenonGenesisJson(
+          chainId: 73404,
+        )..['SporkAddress'] = 'not-a-zenon-address';
+        final File badSporkFile = writeGenesisFile(
+          path.join(tempRoot.path, 'bad_spork.json'),
+          contents: badSpork,
+        );
+        expect(
+          () => EmbeddedNodeStorage.validateGenesisFile(
+            badSporkFile.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          invalidConfigMatcher,
+        );
+      },
+    );
+
+    test(
+      'enforces CheckPlasmaInfo, CheckSwapAccount, CheckPillarBalance, and '
+      'CheckTokenTotalSupply invariants',
+      () {
+        final Matcher invalidConfigMatcher = throwsA(
+          isA<LocalizedSyriusException>().having(
+            (LocalizedSyriusException e) => e.code,
+            'code',
+            SyriusErrorCode.embeddedNodeGenesisInvalidConfig,
+          ),
+        );
+
+        // 1. Plasma fusion sum mismatch
+        final Map<String, dynamic> badPlasma = buildValidGoZenonGenesisJson(
+          chainId: 73404,
+        );
+        ((badPlasma['PlasmaConfig'] as Map<String, dynamic>)['Fusions']
+                as List<dynamic>)
+            .add(<String, dynamic>{
+              'Address': kTestGenesisUserAddress,
+              'Amount': 123,
+            });
+        final File badPlasmaFile = writeGenesisFile(
+          path.join(tempRoot.path, 'bad_plasma.json'),
+          contents: badPlasma,
+        );
+        expect(
+          () => EmbeddedNodeStorage.validateGenesisFile(
+            badPlasmaFile.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          invalidConfigMatcher,
+        );
+
+        // 2. Pillar balance mismatch
+        final Map<String, dynamic> badPillar = buildValidGoZenonGenesisJson(
+          chainId: 73404,
+        );
+        ((badPillar['PillarConfig'] as Map<String, dynamic>)['Pillars']
+                as List<dynamic>)
+            .add(<String, dynamic>{'Name': 'P2', 'Amount': 999});
+        final File badPillarFile = writeGenesisFile(
+          path.join(tempRoot.path, 'bad_pillar.json'),
+          contents: badPillar,
+        );
+        expect(
+          () => EmbeddedNodeStorage.validateGenesisFile(
+            badPillarFile.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          invalidConfigMatcher,
+        );
+
+        // 3. SwapContract non-zero balance
+        final Map<String, dynamic> badSwap = buildValidGoZenonGenesisJson(
+          chainId: 73404,
+        );
+        final List<dynamic> swapBlocks =
+            (badSwap['GenesisBlocks'] as Map<String, dynamic>)['Blocks']
+                as List<dynamic>;
+        for (final Object? rawBlock in swapBlocks) {
+          final Map<String, dynamic> block = rawBlock! as Map<String, dynamic>;
+          if (block['Address'] == swapAddress.toString()) {
+            (block['BalanceList'] as Map<String, dynamic>)[znnTokenStandard] =
+                100;
+          }
+        }
+        final File badSwapFile = writeGenesisFile(
+          path.join(tempRoot.path, 'bad_swap.json'),
+          contents: badSwap,
+        );
+        expect(
+          () => EmbeddedNodeStorage.validateGenesisFile(
+            badSwapFile.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          invalidConfigMatcher,
+        );
+
+        // 4. Token TotalSupply mismatch
+        final Map<String, dynamic> badSupply = buildValidGoZenonGenesisJson(
+          chainId: 73404,
+        );
+        (((badSupply['TokenConfig'] as Map<String, dynamic>)['Tokens']
+                    as List<dynamic>)
+                .first
+            as Map<String, dynamic>)['TotalSupply'] = 999999;
+        final File badSupplyFile = writeGenesisFile(
+          path.join(tempRoot.path, 'bad_supply.json'),
+          contents: badSupply,
+        );
+        expect(
+          () => EmbeddedNodeStorage.validateGenesisFile(
+            badSupplyFile.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          invalidConfigMatcher,
+        );
+
+        // 5. Undeclared token in GenesisBlocks
+        final Map<String, dynamic> undeclaredToken =
+            buildValidGoZenonGenesisJson(chainId: 73404);
+        final List<dynamic> undeclaredBlocks =
+            (undeclaredToken['GenesisBlocks'] as Map<String, dynamic>)['Blocks']
+                as List<dynamic>;
+        final Map<String, dynamic> userBlock =
+            undeclaredBlocks.last as Map<String, dynamic>;
+        (userBlock['BalanceList'] as Map<String, dynamic>)[emptyTokenStandard] =
+            42;
+        final File undeclaredTokenFile = writeGenesisFile(
+          path.join(tempRoot.path, 'undeclared_token.json'),
+          contents: undeclaredToken,
+        );
+        expect(
+          () => EmbeddedNodeStorage.validateGenesisFile(
+            undeclaredTokenFile.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          invalidConfigMatcher,
+        );
+      },
+    );
+
+    test(
+      'rejects custom genesisFilePath inside wiped sync directories while '
+      'accepting chain-root genesis.json and external paths',
+      () async {
+        final String chainDir = EmbeddedNodeStorage.dataPathForChainId(
+          73404,
+          rootDir: tempRoot,
+        );
+        final File chainRootGenesis = writeValidGoZenonGenesisFile(
+          path.join(chainDir, 'genesis.json'),
+          chainId: 73404,
+        );
+        final File insideNomGenesis = writeValidGoZenonGenesisFile(
+          path.join(chainDir, 'nom', 'genesis.json'),
+          chainId: 73404,
+        );
+        final File insideLogGenesis = writeValidGoZenonGenesisFile(
+          path.join(chainDir, 'log', 'nested', 'genesis.json'),
+          chainId: 73404,
+        );
+        final File insideChain1NomGenesis = writeValidGoZenonGenesisFile(
+          path.join(tempRoot.path, 'nom', 'genesis.json'),
+          chainId: 1,
+        );
+
+        // Chain-root <chainDataDir>/genesis.json is accepted.
+        expect(
+          EmbeddedNodeStorage.validateGenesisFile(
+            chainRootGenesis.path,
+            expectedChainId: 73404,
+            rootDir: tempRoot,
+          ),
+          73404,
+        );
+
+        // Paths inside wiped sync dirs are rejected in validateGenesisFile and
+        // saveChainConfig.
+        for (final File badFile in <File>[insideNomGenesis, insideLogGenesis]) {
+          expect(
+            () => EmbeddedNodeStorage.validateGenesisFile(
+              badFile.path,
+              expectedChainId: 73404,
+              rootDir: tempRoot,
+            ),
+            throwsA(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodeGenesisInsideWipedDir,
+              ),
+            ),
+          );
+          await expectLater(
+            () => EmbeddedNodeStorage.saveChainConfig(
+              73404,
+              EmbeddedNodeChainConfig(genesisFilePath: badFile.path),
+              prefs: prefs,
+              rootDir: tempRoot,
+            ),
+            throwsA(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodeGenesisInsideWipedDir,
+              ),
+            ),
+          );
+        }
+
+        // Chain 1 rootDir/nom/genesis.json is also rejected.
+        expect(
+          () => EmbeddedNodeStorage.validateGenesisFile(
+            insideChain1NomGenesis.path,
+            expectedChainId: 1,
+            rootDir: tempRoot,
+          ),
+          throwsA(
+            isA<LocalizedSyriusException>().having(
+              (LocalizedSyriusException e) => e.code,
+              'code',
+              SyriusErrorCode.embeddedNodeGenesisInsideWipedDir,
+            ),
+          ),
+        );
+      },
+    );
   });
 
   group('EmbeddedNodeStorage.prepareConfigForChain & persistence', () {
@@ -367,11 +748,11 @@ void main() {
         );
       expect(existingConfig.existsSync(), isTrue);
 
-      final File customGenesis = writeGenesisFile(
+      final File customGenesis = writeValidGoZenonGenesisFile(
         path.join(tempRoot.path, 'custom-73404-genesis.json'),
-        contents: <String, dynamic>{'ChainIdentifier': 73404},
+        chainId: 73404,
       );
-      const String seeder = 'enode://abcdef123456@192.0.2.10:35995';
+      const String seeder = 'enode://$kTestValidEnodeIdA@192.0.2.10:35995';
       await EmbeddedNodeStorage.saveChainConfig(
         73404,
         EmbeddedNodeChainConfig(
@@ -379,6 +760,7 @@ void main() {
           seeders: const <String>[seeder],
         ),
         prefs: prefs,
+        rootDir: tempRoot,
       );
 
       // Prepare for Chain 73404
@@ -460,9 +842,10 @@ void main() {
             73404,
             rootDir: tempRoot,
           );
-      writeGenesisFile(
+      writeValidGoZenonGenesisFile(
         autoGenesisPath,
-        contents: <String, dynamic>{'chainIdentifier': 73404},
+        chainId: 73404,
+        camelCaseKeys: true,
       );
 
       // Verify auto-detection picks up <chainDataDir>/genesis.json.
@@ -513,9 +896,9 @@ void main() {
     test(
       'ignores symlinked <chainDataDir>/genesis.json during auto-detection',
       () {
-        final File outsideGenesis = writeGenesisFile(
+        final File outsideGenesis = writeValidGoZenonGenesisFile(
           path.join(tempRoot.path, 'outside.json'),
-          contents: <String, dynamic>{'ChainIdentifier': 73404},
+          chainId: 73404,
         );
         final String chainDir = EmbeddedNodeStorage.dataPathForChainId(
           73404,
@@ -585,19 +968,22 @@ void main() {
             ..writeAsStringSync('swaps-db');
       final File configFile = File(path.join(tempRoot.path, 'config.json'))
         ..writeAsStringSync('{"DataPath":"..."}');
-      final File genesisFile = File(path.join(tempRoot.path, 'genesis.json'))
-        ..writeAsStringSync('{"ChainIdentifier":1}');
+      final File genesisFile = writeValidGoZenonGenesisFile(
+        path.join(tempRoot.path, 'genesis.json'),
+        chainId: 1,
+      );
       final File userExtra = File(path.join(tempRoot.path, 'notes.txt'))
         ..writeAsStringSync('keep-me');
 
       expect(
         EmbeddedNodeStorage.calculateChainDataSizeBytes(1, rootDir: tempRoot),
-        4 * 64 + 2 * 16,
+        EmbeddedNodeStorage.wipeableDirectories.length * 64 +
+            EmbeddedNodeStorage.wipeableFiles.length * 16,
       );
 
       await EmbeddedNodeStorage.wipeChainData(1, rootDir: tempRoot);
 
-      // All Chain 1 allowlisted sync artifacts are removed.
+      // All Chain 1 allowlisted sync artifacts (including .lock) are removed.
       for (final String dirName in EmbeddedNodeStorage.wipeableDirectories) {
         expect(Directory(path.join(chain1Dir, dirName)).existsSync(), isFalse);
       }
@@ -646,9 +1032,9 @@ void main() {
             ..writeAsStringSync('prefs');
       final File configFile = File(path.join(tempRoot.path, 'config.json'))
         ..writeAsStringSync('{"DataPath":"..."}');
-      final File chainGenesis = writeGenesisFile(
+      final File chainGenesis = writeValidGoZenonGenesisFile(
         path.join(chain73404Dir, 'genesis.json'),
-        contents: <String, dynamic>{'ChainIdentifier': 73404},
+        chainId: 73404,
       );
 
       await EmbeddedNodeStorage.wipeChainData(73404, rootDir: tempRoot);
@@ -675,6 +1061,108 @@ void main() {
       expect(cacheFile.existsSync(), isTrue);
       expect(configFile.existsSync(), isTrue);
     });
+
+    test(
+      'detects real OS-level BSD flock on .lock and nom/LOCK and deletes ZERO '
+      'files until the external lock is released',
+      () async {
+        final String chainDir = EmbeddedNodeStorage.dataPathForChainId(
+          73404,
+          rootDir: tempRoot,
+        );
+        populateSyncArtifacts(chainDir);
+        final File nomLock = File(path.join(chainDir, 'nom', 'LOCK'))
+          ..writeAsStringSync('');
+        final File rootDotLock = File(path.join(chainDir, '.lock'));
+
+        void expectAllArtifactsIntact() {
+          for (final String dirName
+              in EmbeddedNodeStorage.wipeableDirectories) {
+            expect(
+              File(path.join(chainDir, dirName, 'data.bin')).existsSync(),
+              isTrue,
+              reason: '$dirName/data.bin must remain untouched when locked',
+            );
+          }
+          for (final String fileName in EmbeddedNodeStorage.wipeableFiles) {
+            expect(
+              File(path.join(chainDir, fileName)).existsSync(),
+              isTrue,
+              reason: '$fileName must remain untouched when locked',
+            );
+          }
+          expect(nomLock.existsSync(), isTrue);
+        }
+
+        if (Platform.isMacOS || Platform.isLinux) {
+          // 1. Hold real OS flock(LOCK_EX | LOCK_NB) on <chainDir>/.lock
+          final _TestPosixFlockHolder rootLockHolder =
+              _TestPosixFlockHolder.acquire(rootDotLock.path);
+          addTearDown(rootLockHolder.release);
+
+          await expectLater(
+            () => EmbeddedNodeStorage.wipeChainData(73404, rootDir: tempRoot),
+            throwsA(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodeDataInUse,
+              ),
+            ),
+          );
+          expectAllArtifactsIntact();
+          rootLockHolder.release();
+
+          // 2. Hold real OS flock(LOCK_EX | LOCK_NB) on <chainDir>/nom/LOCK
+          final _TestPosixFlockHolder nomLockHolder =
+              _TestPosixFlockHolder.acquire(nomLock.path);
+          addTearDown(nomLockHolder.release);
+
+          await expectLater(
+            () => EmbeddedNodeStorage.wipeChainData(73404, rootDir: tempRoot),
+            throwsA(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodeDataInUse,
+              ),
+            ),
+          );
+          expectAllArtifactsIntact();
+          nomLockHolder.release();
+
+          // 3. Once locks are released, wipe removes every allowlisted artifact
+          await EmbeddedNodeStorage.wipeChainData(73404, rootDir: tempRoot);
+          for (final String dirName
+              in EmbeddedNodeStorage.wipeableDirectories) {
+            expect(
+              Directory(path.join(chainDir, dirName)).existsSync(),
+              isFalse,
+            );
+          }
+          for (final String fileName in EmbeddedNodeStorage.wipeableFiles) {
+            expect(File(path.join(chainDir, fileName)).existsSync(), isFalse);
+          }
+        } else {
+          // Cross-platform fallback probe verification on non-POSIX hosts.
+          await expectLater(
+            () => EmbeddedNodeStorage.wipeChainData(
+              73404,
+              rootDir: tempRoot,
+              lockProbe: (String lockPath) => lockPath == nomLock.path,
+            ),
+            throwsA(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodeDataInUse,
+              ),
+            ),
+          );
+          expectAllArtifactsIntact();
+        }
+      },
+    );
 
     test(
       'never follows top-level or nested symlinks inside allowlisted paths',

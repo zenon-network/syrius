@@ -234,28 +234,46 @@ final class NodeManagementChainIdChanged extends NodeManagementEvent {
   ];
 }
 
-/// Wipes allowlisted sync databases for the active Chain ID and optionally
+/// Wipes allowlisted sync databases for the confirmed [chainId] and optionally
 /// restarts the embedded node to resync cleanly from genesis.
 final class NodeManagementWipeEmbeddedNodeRequested
     extends NodeManagementEvent {
   /// Creates a [NodeManagementWipeEmbeddedNodeRequested] event.
   const NodeManagementWipeEmbeddedNodeRequested({
+    required this.chainId,
     required this.successTitle,
     required this.successDetails,
     required this.connectionUnavailableMessage,
     required this.errorTitle,
+    this.wipedOnlySuccessTitle,
+    this.wipedOnlySuccessDetails,
     this.restartAfterWipe = false,
   });
+
+  /// Chain identifier confirmed by the user for wiping; aborted if the active
+  /// client chain changed before execution.
+  final int chainId;
 
   /// Whether to start and connect to the embedded node after wiping even if
   /// another node was previously active.
   final bool restartAfterWipe;
 
-  /// Localized notification title on success.
+  /// Localized notification title when wipe succeeded and embedded resync
+  /// restarted.
   final String successTitle;
 
-  /// Localized notification details on success.
+  /// Localized notification details when wipe succeeded and embedded resync
+  /// restarted.
   final String successDetails;
+
+  /// Optional localized notification title when sync data was wiped without
+  /// starting/restarting the embedded node (for example, while staying on a
+  /// remote node or when custom-chain genesis is missing).
+  final String? wipedOnlySuccessTitle;
+
+  /// Optional localized notification details when sync data was wiped without
+  /// starting/restarting the embedded node.
+  final String? wipedOnlySuccessDetails;
 
   /// Localized error message if reconnecting to the restarted embedded node
   /// fails.
@@ -266,9 +284,12 @@ final class NodeManagementWipeEmbeddedNodeRequested
 
   @override
   List<Object?> get props => <Object?>[
+    chainId,
     restartAfterWipe,
     successTitle,
     successDetails,
+    wipedOnlySuccessTitle,
+    wipedOnlySuccessDetails,
     connectionUnavailableMessage,
     errorTitle,
   ];

@@ -21,6 +21,8 @@ import 'package:zenon_syrius_wallet_flutter/utils/input_validators.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+import '../../helpers/embedded_node_genesis_helper.dart';
+
 class MockNodeManagementRepository extends Mock
     implements NodeManagementRepository {}
 
@@ -3127,15 +3129,21 @@ void main() {
         when(() => repository.stopEmbeddedNode()).thenAnswer((_) async {
           embeddedRunning = false;
         });
+        when(
+          () => repository.waitForPendingEmbeddedStop(),
+        ).thenAnswer((_) async => true);
         when(() => repository.connectToNode(kEmbeddedNode)).thenAnswer((
           _,
         ) async {
           embeddedRunning = true;
           return true;
         });
-        when(() => repository.saveSelectedNode(any())).thenAnswer((
-          Invocation inv,
-        ) async {
+        when(
+          () => repository.saveSelectedNode(
+            any(),
+            verifiedChainId: any(named: 'verifiedChainId'),
+          ),
+        ).thenAnswer((Invocation inv) async {
           currentNode = inv.positionalArguments.first as String;
         });
         when(
@@ -3222,8 +3230,10 @@ void main() {
 
           bloc.add(
             const NodeManagementWipeEmbeddedNodeRequested(
+              chainId: 1,
               successTitle: 'Wiped',
               successDetails: 'Resyncing',
+              wipedOnlySuccessTitle: 'Wiped only',
               connectionUnavailableMessage: 'Unavailable',
               errorTitle: 'Wipe failed',
             ),
@@ -3234,7 +3244,12 @@ void main() {
           expect(bloc.state.isWipingEmbeddedNode, isFalse);
           expect(bloc.state.isDisconnected, isFalse);
           expect(bloc.state.nodeConfirmedNonce, 1);
-          verify(() => repository.saveSelectedNode(kEmbeddedNode)).called(1);
+          verify(
+            () => repository.saveSelectedNode(
+              kEmbeddedNode,
+              verifiedChainId: 1,
+            ),
+          ).called(1);
           verify(() => repository.addNotification(any())).called(1);
           verifyNever(() => repository.reportError(any(), any()));
         },
@@ -3257,6 +3272,7 @@ void main() {
         bloc
           ..add(
             const NodeManagementWipeEmbeddedNodeRequested(
+              chainId: 1,
               successTitle: 'Wiped',
               successDetails: 'Resyncing',
               connectionUnavailableMessage: 'Unavailable',
@@ -3422,7 +3438,7 @@ void main() {
 
         const EmbeddedNodeChainConfig newConfig = EmbeddedNodeChainConfig(
           genesisFilePath: '/custom/testnet-genesis.json',
-          seeders: <String>['enode://abcdef1234@192.0.2.1:35995'],
+          seeders: <String>['enode://$kTestValidEnodeIdA@192.0.2.1:35995'],
         );
         bloc.add(
           const NodeManagementEmbeddedChainConfigSaved(
@@ -3486,6 +3502,7 @@ void main() {
 
           bloc.add(
             const NodeManagementWipeEmbeddedNodeRequested(
+              chainId: 1,
               successTitle: 'Wiped',
               successDetails: 'Resyncing',
               connectionUnavailableMessage: 'Unavailable',
@@ -3578,8 +3595,10 @@ void main() {
           // Trigger wipe while post-commit embedded stop is still running.
           bloc.add(
             const NodeManagementWipeEmbeddedNodeRequested(
+              chainId: 1,
               successTitle: 'Wiped',
               successDetails: 'Cleared',
+              wipedOnlySuccessTitle: 'Chain 1 sync data wiped',
               connectionUnavailableMessage: 'Unavailable',
               errorTitle: 'Wipe failed',
             ),
@@ -3678,6 +3697,395 @@ void main() {
           ).called(1);
         },
       );
+
+      test(
+        'reconciles deferred NodeManagementConnectedChainIdSynced arriving '
+        'during a non-restarting embedded chain config save',
+        () async {
+          currentNode = kLocalhostDefaultNodeUrl;
+          embeddedRunning = false;
+          final Completer<void> saveCompleter = Completer<void>();
+          when(
+            () => repository.saveEmbeddedNodeChainConfig(
+              chainId: 73404,
+              config: any(named: 'config'),
+            ),
+          ).thenAnswer((_) => saveCompleter.future);
+
+          final NodeManagementBloc bloc = buildBloc();
+          addTearDown(bloc.close);
+
+          bloc.add(
+            const NodeManagementEmbeddedChainConfigSaved(
+              chainId: 73404,
+              config: EmbeddedNodeChainConfig(
+                genesisFilePath: '/custom/testnet-genesis.json',
+              ),
+              successTitle: 'Saved',
+              successDetails: 'Saved for 73404',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Save failed',
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+          expect(bloc.state.isSavingEmbeddedChainConfig, isTrue);
+
+          // Live connected chain ID update arrives while config save is busy.
+          bloc.add(const NodeManagementConnectedChainIdSynced(chainId: 42));
+          await Future<void>.delayed(Duration.zero);
+
+          saveCompleter.complete();
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(bloc.state.isSavingEmbeddedChainConfig, isFalse);
+          expect(bloc.state.connectedNodeChainId, 42);
+        },
+      );
+
+      test(
+        'rejects mismatching localhost frontier chain ID before committing '
+        'across chain-change, wipe, restart, and config-save handlers',
+        () async {
+          // 1. Chain change to 73404 when localhost answers with Chain 1
+          chainStatuses[73404] = const EmbeddedNodeChainStatus(
+            chainId: 73404,
+            dataPath: '/znn/chains/chain-73404',
+            effectiveGenesisFilePath: '/znn/chains/chain-73404/genesis.json',
+          );
+          frontierChainId = 1;
+
+          final NodeManagementBloc chainChangeBloc = buildBloc();
+          addTearDown(chainChangeBloc.close);
+
+          chainChangeBloc.add(
+            const NodeManagementChainIdChanged(
+              newChainId: 73404,
+              successTitle: 'Changed',
+              successDetails: '1 -> 73404',
+              errorTitle: 'Chain error',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(chainChangeBloc.state.isDisconnected, isTrue);
+          verify(
+            () => repository.disconnectFromNode(),
+          ).called(greaterThanOrEqualTo(2));
+          verifyNever(
+            () => repository.saveSelectedNode(
+              any(),
+              verifiedChainId: any(named: 'verifiedChainId'),
+            ),
+          );
+          verifyNever(
+            () => repository.resetLastCheckedHtlcBlockHeight(chainId: 73404),
+          );
+          verify(
+            () => repository.reportError(
+              isA<LocalizedSyriusException>()
+                  .having(
+                    (LocalizedSyriusException e) => e.code,
+                    'code',
+                    SyriusErrorCode.embeddedNodeChainIdMismatch,
+                  )
+                  .having(
+                    (LocalizedSyriusException e) => e.arguments,
+                    'arguments',
+                    const <String, Object>{
+                      'actualChainId': 1,
+                      'expectedChainId': 73404,
+                    },
+                  ),
+              'Chain error',
+            ),
+          ).called(1);
+
+          // 2. Wipe & resync on Chain 73404 when localhost answers with Chain 1
+          clearInteractions(repository);
+          clientChainId = 73404;
+          frontierChainId = 1;
+          final NodeManagementBloc wipeBloc = buildBloc();
+          addTearDown(wipeBloc.close);
+
+          wipeBloc.add(
+            const NodeManagementWipeEmbeddedNodeRequested(
+              chainId: 73404,
+              successTitle: 'Wiped',
+              successDetails: 'Resyncing',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Wipe failed',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(wipeBloc.state.isDisconnected, isTrue);
+          verifyNever(
+            () => repository.saveSelectedNode(
+              any(),
+              verifiedChainId: any(named: 'verifiedChainId'),
+            ),
+          );
+          verifyNever(() => repository.addNotification(any()));
+          verify(
+            () => repository.reportError(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodeChainIdMismatch,
+              ),
+              'Wipe failed',
+            ),
+          ).called(1);
+
+          // 3. Restart on Chain 73404 when localhost answers with Chain 1
+          clearInteractions(repository);
+          final NodeManagementBloc restartBloc = buildBloc();
+          addTearDown(restartBloc.close);
+
+          restartBloc.add(
+            const NodeManagementRestartEmbeddedNodeRequested(
+              successTitle: 'Restarted',
+              successDetails: 'Chain 73404',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Restart failed',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(restartBloc.state.isDisconnected, isTrue);
+          verifyNever(
+            () => repository.saveSelectedNode(
+              any(),
+              verifiedChainId: any(named: 'verifiedChainId'),
+            ),
+          );
+          verifyNever(() => repository.addNotification(any()));
+          verify(
+            () => repository.reportError(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodeChainIdMismatch,
+              ),
+              'Restart failed',
+            ),
+          ).called(1);
+
+          // 4. Config save on active Chain 73404 when localhost answers with
+          //    Chain 1
+          clearInteractions(repository);
+          final NodeManagementBloc saveBloc = buildBloc();
+          addTearDown(saveBloc.close);
+
+          saveBloc.add(
+            const NodeManagementEmbeddedChainConfigSaved(
+              chainId: 73404,
+              config: EmbeddedNodeChainConfig(
+                genesisFilePath: '/custom/testnet-genesis.json',
+              ),
+              successTitle: 'Saved',
+              successDetails: 'Saved',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Save failed',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(saveBloc.state.isDisconnected, isTrue);
+          expect(saveBloc.state.embeddedChainConfigSavedNonce, 1);
+          verifyNever(
+            () => repository.saveSelectedNode(
+              any(),
+              verifiedChainId: any(named: 'verifiedChainId'),
+            ),
+          );
+          verifyNever(
+            () => repository.resetLastCheckedHtlcBlockHeight(chainId: 73404),
+          );
+          verifyNever(() => repository.addNotification(any()));
+          verify(
+            () => repository.reportError(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodeChainIdMismatch,
+              ),
+              'Save failed',
+            ),
+          ).called(1);
+        },
+      );
+
+      test(
+        'wipe on remote node with restartAfterWipe=true and missing custom '
+        'genesis keeps remote connection healthy and posts wiped-only notice',
+        () async {
+          currentNode = kLocalhostDefaultNodeUrl;
+          clientChainId = 73404;
+          frontierChainId = 73404;
+          embeddedRunning = false;
+
+          final NodeManagementBloc bloc = buildBloc();
+          addTearDown(bloc.close);
+
+          bloc.add(
+            const NodeManagementWipeEmbeddedNodeRequested(
+              chainId: 73404,
+              restartAfterWipe: true,
+              successTitle: 'Chain 73404 data wiped; resyncing from genesis',
+              successDetails: 'Cleared',
+              wipedOnlySuccessTitle: 'Chain 73404 sync data wiped',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Wipe failed',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(bloc.state.isWipingEmbeddedNode, isFalse);
+          expect(bloc.state.isDisconnected, isFalse);
+          expect(bloc.state.confirmedNode, kLocalhostDefaultNodeUrl);
+          verifyNever(() => repository.disconnectFromNode());
+          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          verify(
+            () => repository.wipeEmbeddedNodeChainData(chainId: 73404),
+          ).called(1);
+          final VerificationResult notifyCall = verify(
+            () => repository.addNotification(captureAny()),
+          )..called(1);
+          expect(
+            (notifyCall.captured.single as WalletNotification).title,
+            'Chain 73404 sync data wiped',
+          );
+          verify(
+            () => repository.reportError(
+              isA<EmbeddedNodeGenesisRequiredException>(),
+              'Wipe failed',
+            ),
+          ).called(1);
+        },
+      );
+
+      test(
+        'wipe on active embedded node with missing custom genesis posts '
+        'wiped-only notification instead of claiming resync started',
+        () async {
+          clientChainId = 73404;
+          frontierChainId = 73404;
+
+          final NodeManagementBloc bloc = buildBloc();
+          addTearDown(bloc.close);
+
+          bloc.add(
+            const NodeManagementWipeEmbeddedNodeRequested(
+              chainId: 73404,
+              successTitle: 'Chain 73404 data wiped; resyncing from genesis',
+              successDetails: 'Cleared',
+              wipedOnlySuccessTitle: 'Chain 73404 sync data wiped',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Wipe failed',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(bloc.state.isWipingEmbeddedNode, isFalse);
+          expect(bloc.state.isDisconnected, isTrue);
+          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          final VerificationResult notifyCall = verify(
+            () => repository.addNotification(captureAny()),
+          )..called(1);
+          expect(
+            (notifyCall.captured.single as WalletNotification).title,
+            'Chain 73404 sync data wiped',
+          );
+          verifyNever(() => repository.reportError(any(), any()));
+        },
+      );
+
+      test(
+        'config save on active Chain 1 uses strict stop path and does not '
+        'connectToNode or report false success when stopping fails',
+        () async {
+          when(() => repository.stopEmbeddedNode()).thenThrow(
+            StateError('stop failed'),
+          );
+
+          final NodeManagementBloc bloc = buildBloc();
+          addTearDown(bloc.close);
+
+          const EmbeddedNodeChainConfig updatedConfig = EmbeddedNodeChainConfig(
+            seeders: <String>['enode://$kTestValidEnodeIdA@192.0.2.10:35995'],
+          );
+          bloc.add(
+            const NodeManagementEmbeddedChainConfigSaved(
+              chainId: 1,
+              config: updatedConfig,
+              successTitle: 'Saved',
+              successDetails: 'Saved for 1',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Save failed',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(bloc.state.isSavingEmbeddedChainConfig, isFalse);
+          expect(bloc.state.embeddedChainConfig, updatedConfig);
+          expect(bloc.state.embeddedChainConfigSavedNonce, 1);
+          expect(bloc.state.isDisconnected, isTrue);
+          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          verifyNever(() => repository.addNotification(any()));
+          verify(
+            () => repository.reportError(isA<StateError>(), 'Save failed'),
+          ).called(1);
+        },
+      );
+
+      test(
+        'wipe rejects stale chainId before stopping or deleting any chain data',
+        () async {
+          clientChainId = 73404;
+          final NodeManagementBloc bloc = buildBloc();
+          addTearDown(bloc.close);
+
+          bloc.add(
+            const NodeManagementWipeEmbeddedNodeRequested(
+              chainId: 1,
+              successTitle: 'Wiped',
+              successDetails: 'Resyncing',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Wipe failed',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(bloc.state.isWipingEmbeddedNode, isFalse);
+          verifyNever(() => repository.disconnectFromNode());
+          verifyNever(() => repository.stopEmbeddedNode());
+          verifyNever(
+            () => repository.wipeEmbeddedNodeChainData(
+              chainId: any(named: 'chainId'),
+            ),
+          );
+          verify(
+            () => repository.reportError(
+              isA<LocalizedSyriusException>()
+                  .having(
+                    (LocalizedSyriusException e) => e.code,
+                    'code',
+                    SyriusErrorCode.embeddedNodeWipeChainMismatch,
+                  )
+                  .having(
+                    (LocalizedSyriusException e) => e.arguments,
+                    'arguments',
+                    const <String, Object>{
+                      'expectedChainId': 1,
+                      'actualChainId': 73404,
+                    },
+                  ),
+              'Wipe failed',
+            ),
+          ).called(1);
+        },
+      );
     },
   );
 
@@ -3725,11 +4133,7 @@ void main() {
                 73404,
                 rootDir: tempRoot,
               );
-          File(genesisPath)
-            ..parent.createSync(recursive: true)
-            ..writeAsStringSync(
-              json.encode(<String, dynamic>{'ChainIdentifier': 73404}),
-            );
+          writeValidGoZenonGenesisFile(genesisPath, chainId: 73404);
 
           // Simulate embedded node previously running on Chain 1.
           kEmbeddedNodeRunning = true;
@@ -3927,11 +4331,7 @@ void main() {
                 73404,
                 rootDir: tempRoot,
               );
-          File(genesisPath)
-            ..parent.createSync(recursive: true)
-            ..writeAsStringSync(
-              json.encode(<String, dynamic>{'ChainIdentifier': 73404}),
-            );
+          writeValidGoZenonGenesisFile(genesisPath, chainId: 73404);
 
           final StreamController<dynamic> stoppedController =
               StreamController<dynamic>.broadcast();

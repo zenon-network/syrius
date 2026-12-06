@@ -103,6 +103,7 @@ class NodeManagementBloc
   int _nextNodeConnectionOperationId = 0;
   int _nodeConnectionEpoch = 0;
   bool _nodeSwitchInFlight = false;
+  int? _deferredConnectedChainId;
   Future<void>? _pendingEmbeddedStop;
 
   int? _tryAcquireNodeConnectionOperation({bool isNodeSwitch = false}) {
@@ -114,8 +115,17 @@ class NodeManagementBloc
     if (isNodeSwitch) {
       _nodeConnectionEpoch += 1;
       _nodeSwitchInFlight = true;
+      _deferredConnectedChainId = null;
     }
     return operationId;
+  }
+
+  void _promoteToNodeSwitch() {
+    if (!_nodeSwitchInFlight) {
+      _nodeConnectionEpoch += 1;
+      _nodeSwitchInFlight = true;
+      _deferredConnectedChainId = null;
+    }
   }
 
   void _releaseNodeConnectionOperation(int operationId) {
@@ -123,6 +133,37 @@ class NodeManagementBloc
       _activeNodeConnectionOperationId = null;
       _nodeSwitchInFlight = false;
     }
+  }
+
+  int _reconcileDeferredConnectedChainId({
+    required int? liveAtStart,
+    required int fallback,
+  }) {
+    final int? deferred = _deferredConnectedChainId;
+    _deferredConnectedChainId = null;
+    if (deferred != null) {
+      return deferred;
+    }
+    final int? liveNow =
+        NodeUtils.connectionStateListenable.value.connectedNodeChainId;
+    if (liveNow != null && liveNow != liveAtStart) {
+      return liveNow;
+    }
+    return fallback;
+  }
+
+  Future<int> _verifyEmbeddedLiveChainId({required int expectedChainId}) async {
+    final int liveChainId = await _repository.getFrontierChainId();
+    if (liveChainId != expectedChainId) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeChainIdMismatch,
+        arguments: <String, Object>{
+          'actualChainId': liveChainId,
+          'expectedChainId': expectedChainId,
+        },
+      );
+    }
+    return liveChainId;
   }
 
   Future<void> _safeReportError(Object error, String title) async {
@@ -260,9 +301,15 @@ class NodeManagementBloc
     NodeManagementConnectedChainIdSynced event,
     Emitter<NodeManagementState> emit,
   ) {
-    if (state.isNodeOperationInProgress ||
-        _nodeSwitchInFlight ||
-        state.connectedNodeChainId == event.chainId) {
+    if (_nodeSwitchInFlight) {
+      return;
+    }
+    if (state.isNodeOperationInProgress) {
+      _deferredConnectedChainId = event.chainId;
+      return;
+    }
+    _deferredConnectedChainId = null;
+    if (state.connectedNodeChainId == event.chainId) {
       return;
     }
     emit(state.copyWith(connectedNodeChainId: event.chainId));
@@ -808,13 +855,26 @@ class NodeManagementBloc
     if (operationId == null) {
       return;
     }
+    final int? liveChainIdAtStart =
+        NodeUtils.connectionStateListenable.value.connectedNodeChainId;
     emit(state.copyWith(isConfirmingChainId: true));
     try {
       try {
         await _repository.saveClientChainId(event.newChainId);
       } on Object catch (error, stackTrace) {
         addError(error, stackTrace);
-        emit(state.copyWith(isConfirmingChainId: false));
+        final int reconciledChainId = touchesEmbeddedConnection
+            ? state.connectedNodeChainId
+            : _reconcileDeferredConnectedChainId(
+                liveAtStart: liveChainIdAtStart,
+                fallback: state.connectedNodeChainId,
+              );
+        emit(
+          state.copyWith(
+            isConfirmingChainId: false,
+            connectedNodeChainId: reconciledChainId,
+          ),
+        );
         _releaseNodeConnectionOperation(operationId);
         await _safeReportError(error, event.errorTitle);
         return;
@@ -839,60 +899,80 @@ class NodeManagementBloc
         if (wasOnEmbeddedNode) {
           _repository.disconnectFromNode();
         }
-        await _safeStopEmbeddedNode();
-
+        bool stoppedCleanly = false;
         if (wasOnEmbeddedNode) {
+          try {
+            await _stopEmbeddedNodeStrictly();
+            if (NodeUtils.isEmbeddedNodeStopPending) {
+              throw LocalizedSyriusException(
+                SyriusErrorCode.embeddedNodeStillStopping,
+              );
+            }
+            stoppedCleanly = true;
+          } on Object catch (error, stackTrace) {
+            addError(error, stackTrace);
+            nextDisconnected = true;
+            bumpConfirmedNonce = true;
+            embeddedRestartError = error;
+          }
+        } else {
+          await _safeStopEmbeddedNode();
+          stoppedCleanly = !NodeUtils.isEmbeddedNodeStopPending;
+        }
+
+        if (wasOnEmbeddedNode && stoppedCleanly) {
           final bool readyToLaunch = nextStatus != null
               ? nextStatus.isReadyToLaunch
               : savedChainId == kChainIdDefaultValue;
           if (readyToLaunch) {
-            if (NodeUtils.isEmbeddedNodeStopPending) {
+            bool connectedToEmbedded = false;
+            try {
+              final bool connected = await _repository.connectToNode(
+                kEmbeddedNode,
+              );
+              if (!connected) {
+                nextDisconnected = true;
+                embeddedRestartError = SyriusException(
+                  event.connectionUnavailableMessage ?? event.errorTitle,
+                );
+              } else {
+                connectedToEmbedded = true;
+                final int liveChainId = await _verifyEmbeddedLiveChainId(
+                  expectedChainId: savedChainId,
+                );
+                if (_resetHtlcBlockHeightOnChange) {
+                  await _repository.resetLastCheckedHtlcBlockHeight(
+                    chainId: savedChainId,
+                  );
+                }
+                await _repository.saveSelectedNode(
+                  kEmbeddedNode,
+                  verifiedChainId: liveChainId,
+                );
+                nextConnectedNodeChainId = liveChainId;
+                nextDisconnected = false;
+                NodeUtils.setConnectedNodeChainId(liveChainId);
+              }
+              bumpConfirmedNonce = true;
+            } on Object catch (error, stackTrace) {
+              addError(error, stackTrace);
+              if (connectedToEmbedded) {
+                _repository.disconnectFromNode();
+              }
               nextDisconnected = true;
               bumpConfirmedNonce = true;
-              embeddedRestartError = LocalizedSyriusException(
-                SyriusErrorCode.embeddedNodeStillStopping,
-              );
-            } else {
-              bool connectedToEmbedded = false;
-              try {
-                final bool connected = await _repository.connectToNode(
-                  kEmbeddedNode,
-                );
-                if (!connected) {
-                  nextDisconnected = true;
-                  embeddedRestartError = SyriusException(
-                    event.connectionUnavailableMessage ?? event.errorTitle,
-                  );
-                } else {
-                  connectedToEmbedded = true;
-                  final int liveChainId =
-                      await _repository.getFrontierChainId();
-                  if (_resetHtlcBlockHeightOnChange) {
-                    await _repository.resetLastCheckedHtlcBlockHeight(
-                      chainId: savedChainId,
-                    );
-                  }
-                  await _repository.saveSelectedNode(kEmbeddedNode);
-                  nextConnectedNodeChainId = liveChainId;
-                  nextDisconnected = false;
-                  NodeUtils.setConnectedNodeChainId(liveChainId);
-                }
-                bumpConfirmedNonce = true;
-              } on Object catch (error, stackTrace) {
-                addError(error, stackTrace);
-                if (connectedToEmbedded) {
-                  _repository.disconnectFromNode();
-                }
-                nextDisconnected = true;
-                bumpConfirmedNonce = true;
-                embeddedRestartError = error;
-              }
+              embeddedRestartError = error;
             }
           } else {
             nextDisconnected = true;
             bumpConfirmedNonce = true;
           }
         }
+      } else {
+        nextConnectedNodeChainId = _reconcileDeferredConnectedChainId(
+          liveAtStart: liveChainIdAtStart,
+          fallback: state.connectedNodeChainId,
+        );
       }
 
       emit(
@@ -944,21 +1024,53 @@ class NodeManagementBloc
     NodeManagementWipeEmbeddedNodeRequested event,
     Emitter<NodeManagementState> emit,
   ) async {
-    final int? operationId = _tryAcquireNodeConnectionOperation(
-      isNodeSwitch: true,
-    );
+    final int? operationId = _tryAcquireNodeConnectionOperation();
     if (operationId == null) {
       return;
     }
     final int chainId = state.clientChainId;
+    if (event.chainId != chainId) {
+      _releaseNodeConnectionOperation(operationId);
+      await _safeReportError(
+        LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeWipeChainMismatch,
+          arguments: <String, Object>{
+            'expectedChainId': event.chainId,
+            'actualChainId': chainId,
+          },
+        ),
+        event.errorTitle,
+      );
+      return;
+    }
+
+    final int? liveChainIdAtStart =
+        NodeUtils.connectionStateListenable.value.connectedNodeChainId;
     final bool wasOnEmbeddedNode = state.confirmedNode == kEmbeddedNode;
-    final bool shouldRestart = wasOnEmbeddedNode || event.restartAfterWipe;
+    final EmbeddedNodeChainStatus? preWipeStatus = _safeGetEmbeddedChainStatus(
+      chainId,
+    );
+    final bool canStartEmbeddedBeforeWipe = preWipeStatus != null
+        ? preWipeStatus.isReadyToLaunch
+        : chainId == kChainIdDefaultValue;
+    final bool shouldRestartEmbedded =
+        wasOnEmbeddedNode ||
+        (event.restartAfterWipe && canStartEmbeddedBeforeWipe);
+    final bool blockedRestartOnRemote =
+        !wasOnEmbeddedNode &&
+        event.restartAfterWipe &&
+        !canStartEmbeddedBeforeWipe;
+
+    if (wasOnEmbeddedNode || shouldRestartEmbedded) {
+      _promoteToNodeSwitch();
+    }
+
     bool connectionTornDown = false;
     bool connectedToEmbedded = false;
 
     emit(state.copyWith(isWipingEmbeddedNode: true));
     try {
-      if (wasOnEmbeddedNode || shouldRestart) {
+      if (wasOnEmbeddedNode || shouldRestartEmbedded) {
         connectionTornDown = true;
         _repository.disconnectFromNode();
       }
@@ -983,24 +1095,56 @@ class NodeManagementBloc
       String nextConfirmedNode = state.confirmedNode;
       String nextSelectedNode = state.selectedNode;
       bool bumpConfirmedNonce = wasOnEmbeddedNode;
+      bool restartedEmbedded = false;
+      Object? blockedRestartError;
 
-      if (shouldRestart && canStartEmbedded) {
+      if (shouldRestartEmbedded && canStartEmbedded) {
         final bool connected = await _repository.connectToNode(kEmbeddedNode);
         if (!connected) {
           throw SyriusException(event.connectionUnavailableMessage);
         }
         connectedToEmbedded = true;
-        final int liveChainId = await _repository.getFrontierChainId();
-        await _repository.saveSelectedNode(kEmbeddedNode);
+        final int liveChainId = await _verifyEmbeddedLiveChainId(
+          expectedChainId: chainId,
+        );
+        await _repository.saveSelectedNode(
+          kEmbeddedNode,
+          verifiedChainId: liveChainId,
+        );
         nextConnectedNodeChainId = liveChainId;
         nextDisconnected = false;
         nextConfirmedNode = kEmbeddedNode;
         nextSelectedNode = kEmbeddedNode;
         bumpConfirmedNonce = true;
+        restartedEmbedded = true;
         NodeUtils.setConnectedNodeChainId(liveChainId);
-      } else if (wasOnEmbeddedNode) {
+      } else if (shouldRestartEmbedded && !canStartEmbedded) {
         nextDisconnected = true;
         bumpConfirmedNonce = true;
+        if (!wasOnEmbeddedNode) {
+          blockedRestartError =
+              status?.configError ??
+              EmbeddedNodeGenesisRequiredException(
+                chainId: chainId,
+                defaultGenesisPath:
+                    EmbeddedNodeStorage.defaultGenesisPathForChainId(chainId),
+              );
+        }
+      } else {
+        nextConnectedNodeChainId = _reconcileDeferredConnectedChainId(
+          liveAtStart: liveChainIdAtStart,
+          fallback: state.connectedNodeChainId,
+        );
+        if (blockedRestartOnRemote) {
+          blockedRestartError =
+              status?.configError ??
+              preWipeStatus?.configError ??
+              EmbeddedNodeGenesisRequiredException(
+                chainId: chainId,
+                defaultGenesisPath:
+                    EmbeddedNodeStorage.defaultGenesisPathForChainId(chainId),
+              );
+        }
       }
 
       emit(
@@ -1022,18 +1166,30 @@ class NodeManagementBloc
       NodeUtils.notifyNodeStateChanged();
       _releaseNodeConnectionOperation(operationId);
 
+      final String notificationTitle = restartedEmbedded
+          ? event.successTitle
+          : (event.wipedOnlySuccessTitle ??
+                resolveAppLocalizations().chainSyncDataWiped(chainId));
+      final String notificationDetails = restartedEmbedded
+          ? event.successDetails
+          : (event.wipedOnlySuccessDetails ?? event.successDetails);
+
       try {
         await _repository.addNotification(
           WalletNotification(
-            title: event.successTitle,
+            title: notificationTitle,
             timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: event.successDetails,
+            details: notificationDetails,
             type: NotificationType.changedNode,
           ),
         );
       } on Object catch (notifyError, notifyStackTrace) {
         addError(notifyError, notifyStackTrace);
         await _safeReportError(notifyError, event.errorTitle);
+      }
+
+      if (blockedRestartError != null) {
+        await _safeReportError(blockedRestartError, event.errorTitle);
       }
     } on Object catch (error, stackTrace) {
       addError(error, stackTrace);
@@ -1043,11 +1199,18 @@ class NodeManagementBloc
       final EmbeddedNodeChainStatus? status = _safeGetEmbeddedChainStatus(
         chainId,
       );
+      final int reconciledChainId = connectionTornDown
+          ? state.connectedNodeChainId
+          : _reconcileDeferredConnectedChainId(
+              liveAtStart: liveChainIdAtStart,
+              fallback: state.connectedNodeChainId,
+            );
       emit(
         _applyEmbeddedStatus(
           state.copyWith(
             isWipingEmbeddedNode: false,
             isDisconnected: connectionTornDown || state.isDisconnected,
+            connectedNodeChainId: reconciledChainId,
             nodeConfirmedNonce: connectionTornDown
                 ? state.nodeConfirmedNonce + 1
                 : state.nodeConfirmedNonce,
@@ -1103,8 +1266,13 @@ class NodeManagementBloc
         throw SyriusException(event.connectionUnavailableMessage);
       }
       connectedToEmbedded = true;
-      final int liveChainId = await _repository.getFrontierChainId();
-      await _repository.saveSelectedNode(kEmbeddedNode);
+      final int liveChainId = await _verifyEmbeddedLiveChainId(
+        expectedChainId: chainId,
+      );
+      await _repository.saveSelectedNode(
+        kEmbeddedNode,
+        verifiedChainId: liveChainId,
+      );
       NodeUtils.setConnectedNodeChainId(liveChainId);
 
       emit(
@@ -1150,6 +1318,9 @@ class NodeManagementBloc
           state.copyWith(
             isRestartingEmbeddedNode: false,
             isDisconnected: connectionTornDown || state.isDisconnected,
+            nodeConfirmedNonce: connectionTornDown
+                ? state.nodeConfirmedNonce + 1
+                : state.nodeConfirmedNonce,
           ),
           chainId: chainId,
           status: status,
@@ -1179,6 +1350,8 @@ class NodeManagementBloc
     if (operationId == null) {
       return;
     }
+    final int? liveChainIdAtStart =
+        NodeUtils.connectionStateListenable.value.connectedNodeChainId;
 
     emit(state.copyWith(isSavingEmbeddedChainConfig: true));
     try {
@@ -1197,22 +1370,29 @@ class NodeManagementBloc
       bool bumpConfirmedNonce = false;
       Object? restartError;
 
-      if (event.restartIfActive &&
-          event.chainId == activeChainId &&
-          state.confirmedNode == kEmbeddedNode) {
+      if (willRestartActiveEmbedded) {
         _repository.disconnectFromNode();
-        await _safeStopEmbeddedNode();
-        final bool readyToLaunch = status != null
-            ? status.isReadyToLaunch
-            : activeChainId == kChainIdDefaultValue;
-        if (readyToLaunch) {
+        bool stoppedCleanly = false;
+        try {
+          await _stopEmbeddedNodeStrictly();
           if (NodeUtils.isEmbeddedNodeStopPending) {
-            nextDisconnected = true;
-            bumpConfirmedNonce = true;
-            restartError = LocalizedSyriusException(
+            throw LocalizedSyriusException(
               SyriusErrorCode.embeddedNodeStillStopping,
             );
-          } else {
+          }
+          stoppedCleanly = true;
+        } on Object catch (error, stackTrace) {
+          addError(error, stackTrace);
+          nextDisconnected = true;
+          bumpConfirmedNonce = true;
+          restartError = error;
+        }
+
+        if (stoppedCleanly) {
+          final bool readyToLaunch = status != null
+              ? status.isReadyToLaunch
+              : activeChainId == kChainIdDefaultValue;
+          if (readyToLaunch) {
             bool connectedToEmbedded = false;
             try {
               final bool connected = await _repository.connectToNode(
@@ -1225,13 +1405,18 @@ class NodeManagementBloc
                 );
               } else {
                 connectedToEmbedded = true;
-                final int liveChainId = await _repository.getFrontierChainId();
+                final int liveChainId = await _verifyEmbeddedLiveChainId(
+                  expectedChainId: activeChainId,
+                );
                 if (_resetHtlcBlockHeightOnChange) {
                   await _repository.resetLastCheckedHtlcBlockHeight(
                     chainId: activeChainId,
                   );
                 }
-                await _repository.saveSelectedNode(kEmbeddedNode);
+                await _repository.saveSelectedNode(
+                  kEmbeddedNode,
+                  verifiedChainId: liveChainId,
+                );
                 nextConnectedNodeChainId = liveChainId;
                 nextDisconnected = false;
                 NodeUtils.setConnectedNodeChainId(liveChainId);
@@ -1246,11 +1431,16 @@ class NodeManagementBloc
               bumpConfirmedNonce = true;
               restartError = error;
             }
+          } else {
+            nextDisconnected = true;
+            bumpConfirmedNonce = true;
           }
-        } else {
-          nextDisconnected = true;
-          bumpConfirmedNonce = true;
         }
+      } else {
+        nextConnectedNodeChainId = _reconcileDeferredConnectedChainId(
+          liveAtStart: liveChainIdAtStart,
+          fallback: state.connectedNodeChainId,
+        );
       }
 
       emit(
@@ -1272,21 +1462,21 @@ class NodeManagementBloc
       NodeUtils.notifyNodeStateChanged();
       _releaseNodeConnectionOperation(operationId);
 
-      try {
-        await _repository.addNotification(
-          WalletNotification(
-            title: event.successTitle,
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: event.successDetails,
-            type: NotificationType.changedNode,
-          ),
-        );
-      } on Object catch (notifyError, notifyStackTrace) {
-        addError(notifyError, notifyStackTrace);
-        await _safeReportError(notifyError, event.errorTitle);
-      }
-
-      if (restartError != null) {
+      if (restartError == null) {
+        try {
+          await _repository.addNotification(
+            WalletNotification(
+              title: event.successTitle,
+              timestamp: DateTime.now().millisecondsSinceEpoch,
+              details: event.successDetails,
+              type: NotificationType.changedNode,
+            ),
+          );
+        } on Object catch (notifyError, notifyStackTrace) {
+          addError(notifyError, notifyStackTrace);
+          await _safeReportError(notifyError, event.errorTitle);
+        }
+      } else {
         await _safeReportError(restartError, event.errorTitle);
       }
     } on Object catch (error, stackTrace) {
@@ -1294,9 +1484,18 @@ class NodeManagementBloc
       final EmbeddedNodeChainStatus? status = _safeGetEmbeddedChainStatus(
         state.clientChainId,
       );
+      final int reconciledChainId = willRestartActiveEmbedded
+          ? state.connectedNodeChainId
+          : _reconcileDeferredConnectedChainId(
+              liveAtStart: liveChainIdAtStart,
+              fallback: state.connectedNodeChainId,
+            );
       emit(
         _applyEmbeddedStatus(
-          state.copyWith(isSavingEmbeddedChainConfig: false),
+          state.copyWith(
+            isSavingEmbeddedChainConfig: false,
+            connectedNodeChainId: reconciledChainId,
+          ),
           chainId: state.clientChainId,
           status: status,
         ),

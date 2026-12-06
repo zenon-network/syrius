@@ -14,6 +14,8 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+import '../helpers/embedded_node_genesis_helper.dart';
+
 class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
 
@@ -1069,11 +1071,7 @@ void main() {
             73404,
             rootDir: tempRoot,
           );
-      File(genesisPath)
-        ..parent.createSync(recursive: true)
-        ..writeAsStringSync(
-          json.encode(<String, dynamic>{'ChainIdentifier': 73404}),
-        );
+      writeValidGoZenonGenesisFile(genesisPath, chainId: 73404);
 
       int spawns = 0;
       await NodeUtils.setNode(

@@ -106,7 +106,16 @@ enum SyriusErrorCode {
   /// than the active Chain ID.
   embeddedNodeGenesisChainIdMismatch,
 
-  /// A custom P2P seeder URL does not match `enode://<hex>@<host>:<port>`.
+  /// The configured `genesis.json` failed `go-zenon` `CheckGenesis` schema or
+  /// balance invariants.
+  embeddedNodeGenesisInvalidConfig,
+
+  /// The configured `genesis.json` resolves inside an allowlisted wiped sync
+  /// directory (`nom`, `consensus`, `network`, or `log`).
+  embeddedNodeGenesisInsideWipedDir,
+
+  /// A custom P2P seeder URL does not match
+  /// `enode://<128-char hex>@<ip>:<port>`.
   embeddedNodeInvalidSeeder,
 
   /// An existing `<defaultDataDir>/config.json` is not a valid JSON object.
@@ -115,8 +124,20 @@ enum SyriusErrorCode {
   /// A chain data path is not a regular directory (for example, a symlink).
   embeddedNodeDataPathInvalidType,
 
+  /// An external Zenon node process currently holds an OS lock on the chain's
+  /// sync data directory.
+  embeddedNodeDataInUse,
+
   /// The embedded node isolate is still stopping and has not yet exited.
   embeddedNodeStillStopping,
+
+  /// The local RPC endpoint answered with a different frontier chain ID than
+  /// the expected embedded node chain ID.
+  embeddedNodeChainIdMismatch,
+
+  /// The active client chain ID changed between wipe confirmation and wipe
+  /// execution.
+  embeddedNodeWipeChainMismatch,
 
   /// A hardware wallet (Ledger) operation or file was opened on mobile.
   hardwareWalletsNotSupportedOnMobile,
@@ -291,6 +312,13 @@ class LocalizedSyriusException extends SyriusException {
           _intArg(arguments, 'expectedChainId'),
           _stringArg(arguments, 'path'),
         ),
+      SyriusErrorCode.embeddedNodeGenesisInvalidConfig =>
+        l10n.genesisFileFailedValidation(
+          _stringArg(arguments, 'reason'),
+          _stringArg(arguments, 'path'),
+        ),
+      SyriusErrorCode.embeddedNodeGenesisInsideWipedDir =>
+        l10n.genesisFileInsideSyncDirectory(_stringArg(arguments, 'path')),
       SyriusErrorCode.embeddedNodeInvalidSeeder => l10n.invalidSeederUrl(
         _stringArg(arguments, 'seeder'),
       ),
@@ -298,8 +326,21 @@ class LocalizedSyriusException extends SyriusException {
         l10n.configFileInvalidJson(_stringArg(arguments, 'path')),
       SyriusErrorCode.embeddedNodeDataPathInvalidType =>
         l10n.chainDataPathInvalidType(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeDataInUse => l10n.chainDataInUseByAnotherNode(
+        _stringArg(arguments, 'path'),
+      ),
       SyriusErrorCode.embeddedNodeStillStopping =>
         l10n.embeddedNodeStillStopping,
+      SyriusErrorCode.embeddedNodeChainIdMismatch =>
+        l10n.localNodeReportedUnexpectedChain(
+          _intArg(arguments, 'actualChainId'),
+          _intArg(arguments, 'expectedChainId'),
+        ),
+      SyriusErrorCode.embeddedNodeWipeChainMismatch =>
+        l10n.activeChainChangedBeforeWipe(
+          _intArg(arguments, 'expectedChainId'),
+          _intArg(arguments, 'actualChainId'),
+        ),
       SyriusErrorCode.hardwareWalletsNotSupportedOnMobile =>
         l10n.hardwareWalletsNotSupportedOnMobile,
     };

@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:equatable/equatable.dart';
+import 'package:ffi/ffi.dart' as pkg_ffi;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -9,6 +12,51 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/loca
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+typedef _PosixOpenNative =
+    ffi.Int32 Function(ffi.Pointer<pkg_ffi.Utf8>, ffi.Int32, ffi.VarArgs<()>);
+typedef _PosixOpenDart = int Function(ffi.Pointer<pkg_ffi.Utf8>, int);
+typedef _PosixFlockNative = ffi.Int32 Function(ffi.Int32, ffi.Int32);
+typedef _PosixFlockDart = int Function(int, int);
+typedef _PosixCloseNative = ffi.Int32 Function(ffi.Int32);
+typedef _PosixCloseDart = int Function(int);
+typedef _PosixErrnoLocationNative = ffi.Pointer<ffi.Int32> Function();
+typedef _PosixErrnoLocationDart = ffi.Pointer<ffi.Int32> Function();
+
+final class _PosixFlockBindings {
+  _PosixFlockBindings._()
+    : _open = _lib.lookupFunction<_PosixOpenNative, _PosixOpenDart>('open'),
+      _flock = _lib.lookupFunction<_PosixFlockNative, _PosixFlockDart>('flock'),
+      _close = _lib.lookupFunction<_PosixCloseNative, _PosixCloseDart>('close'),
+      _errnoLocation = _lib
+          .lookupFunction<_PosixErrnoLocationNative, _PosixErrnoLocationDart>(
+            Platform.isMacOS ? '__error' : '__errno_location',
+          );
+
+  static final ffi.DynamicLibrary _lib = ffi.DynamicLibrary.process();
+  static final _PosixFlockBindings instance = _PosixFlockBindings._();
+
+  static const int oRdonly = 0;
+  static const int oRdwr = 2;
+  static const int lockEx = 2;
+  static const int lockNb = 4;
+  static const int lockUn = 8;
+  static const int enoent = 2;
+  static const int eintr = 4;
+
+  final _PosixOpenDart _open;
+  final _PosixFlockDart _flock;
+  final _PosixCloseDart _close;
+  final _PosixErrnoLocationDart _errnoLocation;
+
+  int get errno => _errnoLocation().value;
+
+  int open(ffi.Pointer<pkg_ffi.Utf8> cPath, int flags) => _open(cPath, flags);
+
+  int flock(int fd, int operation) => _flock(fd, operation);
+
+  int close(int fd) => _close(fd);
+}
 
 /// Exception thrown when a non-mainnet Chain ID has no configured or
 /// auto-detected `genesis.json` file before launching the embedded node.
@@ -170,6 +218,7 @@ class EmbeddedNodeStorage {
   static const List<String> wipeableFiles = <String>[
     'network-private-key',
     'LOCK',
+    '.lock',
   ];
 
   /// Maximum permitted size in megabytes for a custom `genesis.json` file.
@@ -179,8 +228,10 @@ class EmbeddedNodeStorage {
   static const int maxGenesisFileBytes = maxGenesisFileMegabytes * 1024 * 1024;
 
   static final RegExp _seederUrlRegex = RegExp(
-    r'^enode://([0-9a-fA-F]+)@(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+):([0-9]{1,5})(?:\?discport=([0-9]{1,5}))?$',
+    r'^enode://([0-9a-fA-F]{128})@(\[[0-9a-fA-F:.]+\]|[0-9.]+):([0-9]{1,5})(?:\?discport=([0-9]{1,5}))?$',
   );
+
+  static final RegExp _decimalBigIntRegex = RegExp(r'^[0-9]+$');
 
   static void _requireValidChainId(int chainId) {
     if (chainId <= 0) {
@@ -229,8 +280,10 @@ class EmbeddedNodeStorage {
   }
 
   /// Returns `true` when [raw] is a syntactically valid `go-zenon` P2P seeder
-  /// URL of the form `enode://<hex>@<host>:<port>` (with optional
-  /// `?discport=<port>`).
+  /// URL of the form `enode://<128-char hex>@<ip>:<port>` (with optional
+  /// `?discport=<port>`), matching `go-zenon`'s `p2p/discover/node.go`
+  /// (`HexID` 64-byte node ID and `net.ParseIP` IPv4 or bracketed IPv6 literal
+  /// host).
   static bool isValidSeederUrl(String raw) {
     final String trimmed = raw.trim();
     final RegExpMatch? match = _seederUrlRegex.firstMatch(trimmed);
@@ -245,7 +298,7 @@ class EmbeddedNodeStorage {
     final String? discPortRaw = match.group(4);
     if (discPortRaw != null) {
       final int? discPort = int.tryParse(discPortRaw);
-      if (discPort == null || discPort < 0 || discPort > 65535) {
+      if (discPort == null || discPort < 1 || discPort > 65535) {
         return false;
       }
     }
@@ -254,27 +307,8 @@ class EmbeddedNodeStorage {
       final InternetAddress? parsed = InternetAddress.tryParse(ipv6);
       return parsed != null && parsed.type == InternetAddressType.IPv6;
     }
-    if (host.startsWith('.') ||
-        host.endsWith('.') ||
-        host.contains('..') ||
-        host.startsWith('-') ||
-        host.endsWith('-')) {
-      return false;
-    }
-    final InternetAddress? maybeIp = InternetAddress.tryParse(host);
-    if (maybeIp != null) {
-      return maybeIp.type == InternetAddressType.IPv4;
-    }
-    final List<String> labels = host.split('.');
-    for (final String label in labels) {
-      if (label.isEmpty ||
-          label.startsWith('-') ||
-          label.endsWith('-') ||
-          label.length > 63) {
-        return false;
-      }
-    }
-    return true;
+    final InternetAddress? parsedIp = InternetAddress.tryParse(host);
+    return parsedIp != null && parsedIp.type == InternetAddressType.IPv4;
   }
 
   /// Trims, deduplicates, and validates every non-empty seeder URL in
@@ -302,15 +336,19 @@ class EmbeddedNodeStorage {
   }
 
   /// Validates that [genesisFilePath] exists, is a regular file (never a
-  /// symlink or directory), is at most [maxGenesisFileBytes], parses as a JSON
-  /// object, and declares an integer `chainIdentifier` (matched
-  /// case-insensitively) equal to [expectedChainId].
+  /// symlink or directory), does not resolve inside any allowlisted wiped sync
+  /// directory (`nom`, `consensus`, `network`, `log`), is at most
+  /// [maxGenesisFileBytes], parses as a JSON object, declares an integer
+  /// `chainIdentifier` equal to [expectedChainId], and satisfies all native
+  /// `go-zenon` `CheckGenesis` schema and balance invariants.
   ///
   /// Returns the validated chain identifier on success, or throws a
   /// [LocalizedSyriusException] describing the failure.
   static int validateGenesisFile(
     String genesisFilePath, {
     required int expectedChainId,
+    Directory? rootDir,
+    String? chainDataPath,
   }) {
     _requireValidChainId(expectedChainId);
     final String trimmedPath = genesisFilePath.trim();
@@ -337,6 +375,13 @@ class EmbeddedNodeStorage {
         arguments: <String, Object>{'path': trimmedPath},
       );
     }
+
+    _rejectGenesisInsideWipedSyncDirs(
+      trimmedPath,
+      expectedChainId: expectedChainId,
+      rootDir: rootDir,
+      chainDataPath: chainDataPath,
+    );
 
     final File file = File(trimmedPath);
     final int byteLength = file.lengthSync();
@@ -407,7 +452,614 @@ class EmbeddedNodeStorage {
       );
     }
 
+    _validateGenesisConfig(decoded, filePath: trimmedPath);
+
     return parsedChainId;
+  }
+
+  static void _rejectGenesisInsideWipedSyncDirs(
+    String genesisPath, {
+    required int expectedChainId,
+    Directory? rootDir,
+    String? chainDataPath,
+  }) {
+    final String canonicalGenesis = _canonicalizePath(genesisPath);
+    final Set<String> candidateBases = <String>{};
+    if (chainDataPath != null && chainDataPath.trim().isNotEmpty) {
+      candidateBases.add(chainDataPath.trim());
+    } else {
+      candidateBases.add(
+        dataPathForChainId(expectedChainId, rootDir: rootDir),
+      );
+    }
+    if (rootDir != null) {
+      candidateBases.add(rootDir.absolute.path);
+    } else if (chainDataPath == null) {
+      candidateBases.add(znnDefaultPaths.main.absolute.path);
+    }
+    for (final String baseDir in candidateBases) {
+      for (final String wipeDir in wipeableDirectories) {
+        final String canonicalWipeDir = _canonicalizePath(
+          path.join(baseDir, wipeDir),
+        );
+        if (path.isWithin(canonicalWipeDir, canonicalGenesis) ||
+            path.equals(canonicalWipeDir, canonicalGenesis)) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeGenesisInsideWipedDir,
+            arguments: <String, Object>{'path': genesisPath},
+          );
+        }
+      }
+    }
+  }
+
+  static String _canonicalizePath(String rawPath) {
+    final String normalized = path.normalize(File(rawPath).absolute.path);
+    try {
+      return path.normalize(File(normalized).resolveSymbolicLinksSync());
+    } on FileSystemException {
+      final List<String> trailing = <String>[];
+      String current = normalized;
+      while (true) {
+        final FileSystemEntityType type = FileSystemEntity.typeSync(current);
+        if (type != FileSystemEntityType.notFound) {
+          try {
+            final String resolvedBase = File(
+              current,
+            ).resolveSymbolicLinksSync();
+            return path.normalize(
+              path.joinAll(<String>[resolvedBase, ...trailing.reversed]),
+            );
+          } on FileSystemException {
+            return normalized;
+          }
+        }
+        final String parent = path.dirname(current);
+        if (parent == current) {
+          return normalized;
+        }
+        trailing.add(path.basename(current));
+        current = parent;
+      }
+    }
+  }
+
+  static Never _throwInvalidGenesisConfig(String filePath, String reason) {
+    throw LocalizedSyriusException(
+      SyriusErrorCode.embeddedNodeGenesisInvalidConfig,
+      arguments: <String, Object>{'reason': reason, 'path': filePath},
+    );
+  }
+
+  static ({bool found, Object? value}) _lookupJsonField(
+    Map<String, dynamic> map,
+    String key,
+  ) {
+    if (map.containsKey(key)) {
+      return (found: true, value: map[key]);
+    }
+    final String lower = key.toLowerCase();
+    bool found = false;
+    Object? matchedValue;
+    for (final MapEntry<String, dynamic> entry in map.entries) {
+      if (entry.key.toLowerCase() == lower) {
+        found = true;
+        matchedValue = entry.value;
+      }
+    }
+    return (found: found, value: matchedValue);
+  }
+
+  static Map<String, dynamic> _requireJsonObjectField(
+    Map<String, dynamic> parent,
+    String key, {
+    required String filePath,
+    required String fieldLabel,
+  }) {
+    final ({bool found, Object? value}) field = _lookupJsonField(parent, key);
+    if (!field.found || field.value is! Map<String, dynamic>) {
+      _throwInvalidGenesisConfig(
+        filePath,
+        '$fieldLabel must be a JSON object',
+      );
+    }
+    return field.value! as Map<String, dynamic>;
+  }
+
+  static List<dynamic> _requireJsonListField(
+    Map<String, dynamic> parent,
+    String key, {
+    required String filePath,
+    required String fieldLabel,
+  }) {
+    final ({bool found, Object? value}) field = _lookupJsonField(parent, key);
+    if (!field.found || field.value is! List<dynamic>) {
+      _throwInvalidGenesisConfig(filePath, '$fieldLabel must be a JSON array');
+    }
+    return field.value! as List<dynamic>;
+  }
+
+  static Address _parseGenesisAddress(
+    Object? raw, {
+    required String filePath,
+    required String fieldLabel,
+  }) {
+    if (raw is! String || raw.trim().isEmpty) {
+      _throwInvalidGenesisConfig(
+        filePath,
+        '$fieldLabel must be a valid Zenon address',
+      );
+    }
+    try {
+      final Address parsed = Address.parse(raw.trim());
+      if (parsed.hrp != Address.prefix ||
+          parsed.core == null ||
+          parsed.core!.length != Address.coreSize) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          '$fieldLabel is not a valid Zenon address',
+        );
+      }
+      return parsed;
+    } on LocalizedSyriusException {
+      rethrow;
+    } on Object {
+      _throwInvalidGenesisConfig(
+        filePath,
+        '$fieldLabel is not a valid Zenon address',
+      );
+    }
+  }
+
+  static TokenStandard _parseGenesisTokenStandard(
+    Object? raw, {
+    required String filePath,
+    required String fieldLabel,
+  }) {
+    if (raw is! String || raw.trim().isEmpty) {
+      _throwInvalidGenesisConfig(
+        filePath,
+        '$fieldLabel must be a valid token standard',
+      );
+    }
+    try {
+      return TokenStandard.parse(raw.trim());
+    } on Object {
+      _throwInvalidGenesisConfig(
+        filePath,
+        '$fieldLabel is not a valid token standard',
+      );
+    }
+  }
+
+  static BigInt _parseNonNegativeBigInt(
+    Object? raw, {
+    required String filePath,
+    required String fieldLabel,
+  }) {
+    if (raw is int) {
+      if (raw < 0) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          '$fieldLabel must be non-negative',
+        );
+      }
+      return BigInt.from(raw);
+    }
+    if (raw is String) {
+      if (!_decimalBigIntRegex.hasMatch(raw)) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          '$fieldLabel must be a non-negative integer',
+        );
+      }
+      final BigInt? parsed = BigInt.tryParse(raw);
+      if (parsed == null || parsed < BigInt.zero) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          '$fieldLabel must be a non-negative integer',
+        );
+      }
+      return parsed;
+    }
+    _throwInvalidGenesisConfig(
+      filePath,
+      '$fieldLabel must be a non-negative integer',
+    );
+  }
+
+  /// Validates the full native `go-zenon` `CheckGenesis` schema and balance
+  /// invariants so launching `libznn` cannot terminate the Flutter process via
+  /// `os.Exit(1)`.
+  static void _validateGenesisConfig(
+    Map<String, dynamic> decoded, {
+    required String filePath,
+  }) {
+    // 1. Required top-level sections and SporkAddress.
+    final ({bool found, Object? value}) sporkField = _lookupJsonField(
+      decoded,
+      'SporkAddress',
+    );
+    if (!sporkField.found || sporkField.value == null) {
+      _throwInvalidGenesisConfig(filePath, 'missing required SporkAddress');
+    }
+    _parseGenesisAddress(
+      sporkField.value,
+      filePath: filePath,
+      fieldLabel: 'SporkAddress',
+    );
+
+    final Map<String, dynamic> genesisBlocksObj = _requireJsonObjectField(
+      decoded,
+      'GenesisBlocks',
+      filePath: filePath,
+      fieldLabel: 'GenesisBlocks',
+    );
+    final List<dynamic> blocksList = _requireJsonListField(
+      genesisBlocksObj,
+      'Blocks',
+      filePath: filePath,
+      fieldLabel: 'GenesisBlocks.Blocks',
+    );
+
+    final Map<String, dynamic> tokenConfigObj = _requireJsonObjectField(
+      decoded,
+      'TokenConfig',
+      filePath: filePath,
+      fieldLabel: 'TokenConfig',
+    );
+    final List<dynamic> tokensList = _requireJsonListField(
+      tokenConfigObj,
+      'Tokens',
+      filePath: filePath,
+      fieldLabel: 'TokenConfig.Tokens',
+    );
+
+    final Map<String, dynamic> pillarConfigObj = _requireJsonObjectField(
+      decoded,
+      'PillarConfig',
+      filePath: filePath,
+      fieldLabel: 'PillarConfig',
+    );
+    final List<dynamic> pillarsList = _requireJsonListField(
+      pillarConfigObj,
+      'Pillars',
+      filePath: filePath,
+      fieldLabel: 'PillarConfig.Pillars',
+    );
+
+    final Map<String, dynamic> plasmaConfigObj = _requireJsonObjectField(
+      decoded,
+      'PlasmaConfig',
+      filePath: filePath,
+      fieldLabel: 'PlasmaConfig',
+    );
+    final List<dynamic> fusionsList = _requireJsonListField(
+      plasmaConfigObj,
+      'Fusions',
+      filePath: filePath,
+      fieldLabel: 'PlasmaConfig.Fusions',
+    );
+
+    final Map<String, dynamic> swapConfigObj = _requireJsonObjectField(
+      decoded,
+      'SwapConfig',
+      filePath: filePath,
+      fieldLabel: 'SwapConfig',
+    );
+    final List<dynamic> swapEntriesList = _requireJsonListField(
+      swapConfigObj,
+      'Entries',
+      filePath: filePath,
+      fieldLabel: 'SwapConfig.Entries',
+    );
+
+    // 2. Parse & validate GenesisBlocks.Blocks.
+    final Map<Address, Map<TokenStandard, BigInt>> blockBalancesByAddress =
+        <Address, Map<TokenStandard, BigInt>>{};
+    final Map<TokenStandard, BigInt> totalBalancesByToken =
+        <TokenStandard, BigInt>{};
+
+    for (int i = 0; i < blocksList.length; i++) {
+      final Object? rawBlock = blocksList[i];
+      if (rawBlock is! Map<String, dynamic>) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'GenesisBlocks.Blocks[$i] must be a JSON object',
+        );
+      }
+      final ({bool found, Object? value}) addrField = _lookupJsonField(
+        rawBlock,
+        'Address',
+      );
+      if (!addrField.found || addrField.value == null) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'GenesisBlocks.Blocks[$i].Address is required',
+        );
+      }
+      final Address blockAddress = _parseGenesisAddress(
+        addrField.value,
+        filePath: filePath,
+        fieldLabel: 'GenesisBlocks.Blocks[$i].Address',
+      );
+      if (blockBalancesByAddress.containsKey(blockAddress)) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'Duplicate address $blockAddress in GenesisBlocks.Blocks',
+        );
+      }
+
+      final Map<TokenStandard, BigInt> balances = <TokenStandard, BigInt>{};
+      final ({bool found, Object? value}) balanceListField = _lookupJsonField(
+        rawBlock,
+        'BalanceList',
+      );
+      if (balanceListField.found && balanceListField.value != null) {
+        if (balanceListField.value is! Map<String, dynamic>) {
+          _throwInvalidGenesisConfig(
+            filePath,
+            'GenesisBlocks.Blocks[$i].BalanceList must be a JSON object',
+          );
+        }
+        final Map<String, dynamic> balanceMap =
+            balanceListField.value! as Map<String, dynamic>;
+        for (final MapEntry<String, dynamic> entry in balanceMap.entries) {
+          final TokenStandard zts = _parseGenesisTokenStandard(
+            entry.key,
+            filePath: filePath,
+            fieldLabel: 'GenesisBlocks.Blocks[$i].BalanceList key',
+          );
+          final BigInt amount = _parseNonNegativeBigInt(
+            entry.value,
+            filePath: filePath,
+            fieldLabel: 'GenesisBlocks.Blocks[$i].BalanceList[$zts]',
+          );
+          if (balances.containsKey(zts)) {
+            _throwInvalidGenesisConfig(
+              filePath,
+              'Duplicate token $zts in GenesisBlocks.Blocks[$i].BalanceList',
+            );
+          }
+          balances[zts] = amount;
+          totalBalancesByToken[zts] =
+              (totalBalancesByToken[zts] ?? BigInt.zero) + amount;
+        }
+      }
+      blockBalancesByAddress[blockAddress] = balances;
+    }
+
+    // 3. Parse & validate TokenConfig.Tokens.
+    final Map<TokenStandard, BigInt> declaredTokenSupplies =
+        <TokenStandard, BigInt>{};
+    for (int i = 0; i < tokensList.length; i++) {
+      final Object? rawToken = tokensList[i];
+      if (rawToken is! Map<String, dynamic>) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'TokenConfig.Tokens[$i] must be a JSON object',
+        );
+      }
+      final ({bool found, Object? value}) ztsField = _lookupJsonField(
+        rawToken,
+        'TokenStandard',
+      );
+      if (!ztsField.found || ztsField.value == null) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'TokenConfig.Tokens[$i].TokenStandard is required',
+        );
+      }
+      final TokenStandard zts = _parseGenesisTokenStandard(
+        ztsField.value,
+        filePath: filePath,
+        fieldLabel: 'TokenConfig.Tokens[$i].TokenStandard',
+      );
+      if (declaredTokenSupplies.containsKey(zts)) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'Duplicate token standard $zts in TokenConfig.Tokens',
+        );
+      }
+      final ({bool found, Object? value}) supplyField = _lookupJsonField(
+        rawToken,
+        'TotalSupply',
+      );
+      if (!supplyField.found || supplyField.value == null) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'TokenConfig.Tokens[$i].TotalSupply is required',
+        );
+      }
+      final BigInt totalSupply = _parseNonNegativeBigInt(
+        supplyField.value,
+        filePath: filePath,
+        fieldLabel: 'TokenConfig.Tokens[$i].TotalSupply',
+      );
+      declaredTokenSupplies[zts] = totalSupply;
+    }
+
+    // 4. Parse & validate PillarConfig.Pillars.
+    BigInt totalPillarZnn = BigInt.zero;
+    for (int i = 0; i < pillarsList.length; i++) {
+      final Object? rawPillar = pillarsList[i];
+      if (rawPillar is! Map<String, dynamic>) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'PillarConfig.Pillars[$i] must be a JSON object',
+        );
+      }
+      final ({bool found, Object? value}) amountField = _lookupJsonField(
+        rawPillar,
+        'Amount',
+      );
+      if (!amountField.found || amountField.value == null) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'PillarConfig.Pillars[$i].Amount is required',
+        );
+      }
+      totalPillarZnn += _parseNonNegativeBigInt(
+        amountField.value,
+        filePath: filePath,
+        fieldLabel: 'PillarConfig.Pillars[$i].Amount',
+      );
+    }
+
+    // 5. Parse & validate PlasmaConfig.Fusions.
+    BigInt totalFusionQsr = BigInt.zero;
+    for (int i = 0; i < fusionsList.length; i++) {
+      final Object? rawFusion = fusionsList[i];
+      if (rawFusion is! Map<String, dynamic>) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'PlasmaConfig.Fusions[$i] must be a JSON object',
+        );
+      }
+      final ({bool found, Object? value}) amountField = _lookupJsonField(
+        rawFusion,
+        'Amount',
+      );
+      if (!amountField.found || amountField.value == null) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'PlasmaConfig.Fusions[$i].Amount is required',
+        );
+      }
+      totalFusionQsr += _parseNonNegativeBigInt(
+        amountField.value,
+        filePath: filePath,
+        fieldLabel: 'PlasmaConfig.Fusions[$i].Amount',
+      );
+    }
+
+    // 6. Parse & validate SwapConfig.Entries.
+    for (int i = 0; i < swapEntriesList.length; i++) {
+      final Object? rawEntry = swapEntriesList[i];
+      if (rawEntry is! Map<String, dynamic>) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'SwapConfig.Entries[$i] must be a JSON object',
+        );
+      }
+      final ({bool found, Object? value}) qsrField = _lookupJsonField(
+        rawEntry,
+        'Qsr',
+      );
+      if (!qsrField.found || qsrField.value == null) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'SwapConfig.Entries[$i].Qsr is required',
+        );
+      }
+      _parseNonNegativeBigInt(
+        qsrField.value,
+        filePath: filePath,
+        fieldLabel: 'SwapConfig.Entries[$i].Qsr',
+      );
+      final ({bool found, Object? value}) znnField = _lookupJsonField(
+        rawEntry,
+        'Znn',
+      );
+      if (!znnField.found || znnField.value == null) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'SwapConfig.Entries[$i].Znn is required',
+        );
+      }
+      _parseNonNegativeBigInt(
+        znnField.value,
+        filePath: filePath,
+        fieldLabel: 'SwapConfig.Entries[$i].Znn',
+      );
+    }
+
+    // 7. CheckPlasmaInfo: PlasmaContract QSR balance == sum(Fusions.Amount)
+    //    with no extra tokens.
+    final Map<TokenStandard, BigInt> plasmaBalances =
+        blockBalancesByAddress[plasmaAddress] ??
+        const <TokenStandard, BigInt>{};
+    for (final TokenStandard zts in plasmaBalances.keys) {
+      if (zts != qsrZts) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'PlasmaContract must only hold QSR balance',
+        );
+      }
+    }
+    final BigInt plasmaQsrBalance = plasmaBalances[qsrZts] ?? BigInt.zero;
+    if (plasmaQsrBalance != totalFusionQsr) {
+      _throwInvalidGenesisConfig(
+        filePath,
+        'PlasmaContract QSR balance ($plasmaQsrBalance) does not match '
+        'PlasmaConfig.Fusions sum ($totalFusionQsr)',
+      );
+    }
+
+    // 8. CheckSwapAccount: SwapContract has ZNN == 0, QSR == 0, no extra
+    //    tokens.
+    final Map<TokenStandard, BigInt> swapBalances =
+        blockBalancesByAddress[swapAddress] ?? const <TokenStandard, BigInt>{};
+    for (final MapEntry<TokenStandard, BigInt> entry in swapBalances.entries) {
+      if (entry.key != znnZts && entry.key != qsrZts) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'SwapContract must not hold extra tokens',
+        );
+      }
+      if (entry.value != BigInt.zero) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'SwapContract genesis balances must be 0',
+        );
+      }
+    }
+
+    // 9. CheckPillarBalance: PillarContract ZNN balance == sum(Pillars.Amount)
+    //    with no extra tokens.
+    final Map<TokenStandard, BigInt> pillarBalances =
+        blockBalancesByAddress[pillarAddress] ??
+        const <TokenStandard, BigInt>{};
+    for (final TokenStandard zts in pillarBalances.keys) {
+      if (zts != znnZts) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'PillarContract must only hold ZNN balance',
+        );
+      }
+    }
+    final BigInt pillarZnnBalance = pillarBalances[znnZts] ?? BigInt.zero;
+    if (pillarZnnBalance != totalPillarZnn) {
+      _throwInvalidGenesisConfig(
+        filePath,
+        'PillarContract ZNN balance ($pillarZnnBalance) does not match '
+        'PillarConfig.Pillars sum ($totalPillarZnn)',
+      );
+    }
+
+    // 10. CheckTokenTotalSupply: every declared token appears in summed
+    //     GenesisBlocks balances with TotalSupply == summedBalance, and no
+    //     undeclared token appears in GenesisBlocks.
+    final Map<TokenStandard, BigInt> remainingBalances =
+        Map<TokenStandard, BigInt>.of(totalBalancesByToken);
+    for (final MapEntry<TokenStandard, BigInt> entry
+        in declaredTokenSupplies.entries) {
+      final BigInt? summedBalance = remainingBalances.remove(entry.key);
+      if (summedBalance == null || summedBalance != entry.value) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          'TokenConfig TotalSupply for ${entry.key} (${entry.value}) does not '
+          'match GenesisBlocks balance (${summedBalance ?? 'missing'})',
+        );
+      }
+    }
+    if (remainingBalances.isNotEmpty) {
+      _throwInvalidGenesisConfig(
+        filePath,
+        'GenesisBlocks contains undeclared token standard '
+        '${remainingBalances.keys.first}',
+      );
+    }
   }
 
   /// Loads all saved per-Chain-ID embedded node configurations from [prefs].
@@ -486,6 +1138,7 @@ class EmbeddedNodeStorage {
     int chainId,
     EmbeddedNodeChainConfig config, {
     SharedPrefsService? prefs,
+    Directory? rootDir,
     bool validateGenesis = true,
   }) async {
     _requireValidChainId(chainId);
@@ -496,7 +1149,11 @@ class EmbeddedNodeStorage {
         ? config.genesisFilePath!.trim()
         : null;
     if (validateGenesis && trimmedGenesis != null) {
-      validateGenesisFile(trimmedGenesis, expectedChainId: chainId);
+      validateGenesisFile(
+        trimmedGenesis,
+        expectedChainId: chainId,
+        rootDir: rootDir,
+      );
     }
     final List<String> validatedSeeders = parseAndValidateSeeders(
       config.seeders,
@@ -591,11 +1248,16 @@ class EmbeddedNodeStorage {
             ),
           );
         }
-        validateGenesisFile(resolvedGenesis.path!, expectedChainId: chainId);
+        validateGenesisFile(
+          resolvedGenesis.path!,
+          expectedChainId: chainId,
+          rootDir: rootDir,
+        );
       } else if (resolvedGenesis.path != null) {
         validateGenesisFile(
           resolvedGenesis.path!,
           expectedChainId: kChainIdDefaultValue,
+          rootDir: rootDir,
         );
       }
       parseAndValidateSeeders(config.seeders);
@@ -669,14 +1331,22 @@ class EmbeddedNodeStorage {
           ),
         );
       }
-      validateGenesisFile(resolvedGenesis.path!, expectedChainId: chainId);
+      validateGenesisFile(
+        resolvedGenesis.path!,
+        expectedChainId: chainId,
+        rootDir: rootDirectory,
+      );
       effectiveGenesisFile = path.normalize(
         File(resolvedGenesis.path!).absolute.path,
       );
     } else if (chainConfig.genesisFilePath != null &&
         chainConfig.genesisFilePath!.trim().isNotEmpty) {
       final String overridePath = chainConfig.genesisFilePath!.trim();
-      validateGenesisFile(overridePath, expectedChainId: kChainIdDefaultValue);
+      validateGenesisFile(
+        overridePath,
+        expectedChainId: kChainIdDefaultValue,
+        rootDir: rootDirectory,
+      );
       effectiveGenesisFile = path.normalize(File(overridePath).absolute.path);
     } else {
       effectiveGenesisFile = '';
@@ -749,7 +1419,12 @@ class EmbeddedNodeStorage {
   /// Deletes ONLY the strict allowlist of `go-zenon` chain sync artifacts
   /// inside [dataPathForChainId] for [chainId]:
   /// - Directories: `nom`, `consensus`, `network`, `log`
-  /// - Files: `network-private-key`, `LOCK`
+  /// - Files: `network-private-key`, `LOCK`, `.lock`
+  ///
+  /// Before deleting any file or directory, probes all existing `go-zenon` /
+  /// `goleveldb` lock files for an active external OS lock and aborts with
+  /// [SyriusErrorCode.embeddedNodeDataInUse] without modifying disk state if
+  /// any lock is held.
   ///
   /// Never follows symlinks and never touches `wallet`, `cache`, `config.json`,
   /// `genesis.json`, `chains`, or any other user/application file.
@@ -758,6 +1433,7 @@ class EmbeddedNodeStorage {
     Directory? rootDir,
     int maxLockRetries = 10,
     Duration lockRetryDelay = const Duration(milliseconds: 100),
+    @visibleForTesting bool Function(String lockFilePath)? lockProbe,
   }) async {
     _requireValidChainId(chainId);
     final Directory rootDirectory = rootDir ?? znnDefaultPaths.main;
@@ -782,6 +1458,16 @@ class EmbeddedNodeStorage {
         SyriusErrorCode.embeddedNodeDataPathInvalidType,
         arguments: <String, Object>{'path': chainDirPath},
       );
+    }
+
+    final bool Function(String) probe = lockProbe ?? _isFileExternallyLocked;
+    for (final String lockPath in _collectExistingLockFiles(chainDirPath)) {
+      if (probe(lockPath)) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeDataInUse,
+          arguments: <String, Object>{'path': chainDirPath},
+        );
+      }
     }
 
     for (final String dirName in wipeableDirectories) {
@@ -967,6 +1653,141 @@ class EmbeddedNodeStorage {
       }
     }
     return total;
+  }
+
+  static List<String> _collectExistingLockFiles(String chainDirPath) {
+    final List<String> lockFiles = <String>[];
+
+    void addIfRegularFile(String candidatePath) {
+      if (FileSystemEntity.typeSync(candidatePath, followLinks: false) ==
+          FileSystemEntityType.file) {
+        lockFiles.add(candidatePath);
+      }
+    }
+
+    addIfRegularFile(path.join(chainDirPath, '.lock'));
+    addIfRegularFile(path.join(chainDirPath, 'LOCK'));
+
+    for (final String dbDir in const <String>['nom', 'consensus', 'network']) {
+      final String subDirPath = path.join(chainDirPath, dbDir);
+      if (FileSystemEntity.typeSync(subDirPath, followLinks: false) ==
+          FileSystemEntityType.directory) {
+        addIfRegularFile(path.join(subDirPath, 'LOCK'));
+        addIfRegularFile(path.join(subDirPath, '.lock'));
+      }
+    }
+
+    final String logDirPath = path.join(chainDirPath, 'log');
+    if (FileSystemEntity.typeSync(logDirPath, followLinks: false) ==
+        FileSystemEntityType.directory) {
+      for (final FileSystemEntity child in Directory(
+        logDirPath,
+      ).listSync(followLinks: false)) {
+        if (FileSystemEntity.typeSync(child.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          continue;
+        }
+        final String baseName = path.basename(child.path);
+        if (baseName == '.lock' ||
+            baseName == 'LOCK' ||
+            baseName.endsWith('.lock')) {
+          lockFiles.add(child.path);
+        }
+      }
+    }
+
+    return lockFiles;
+  }
+
+  /// Probes whether [lockFilePath] is currently locked by another process
+  /// (such as a standalone `znnd` instance).
+  ///
+  /// On macOS/Linux, probes BOTH BSD `flock(2)` (`LOCK_EX | LOCK_NB` — used by
+  /// `go-zenon`'s `fileutil.Flock` and `goleveldb`) and POSIX `fcntl` record
+  /// locks (`RandomAccessFile.lockSync(FileLock.exclusive)`). On Windows,
+  /// probes `LockFileEx` via `RandomAccessFile.lockSync(FileLock.exclusive)`.
+  static bool _isFileExternallyLocked(String lockFilePath) {
+    if (FileSystemEntity.typeSync(lockFilePath, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
+
+    if (Platform.isMacOS || Platform.isLinux) {
+      if (_isPosixFlockHeld(lockFilePath)) {
+        return true;
+      }
+      return _isDartFileLockHeld(lockFilePath);
+    }
+
+    if (Platform.isWindows) {
+      return _isDartFileLockHeld(lockFilePath);
+    }
+
+    return false;
+  }
+
+  static bool _isPosixFlockHeld(String lockFilePath) {
+    final _PosixFlockBindings posix = _PosixFlockBindings.instance;
+    final ffi.Pointer<pkg_ffi.Utf8> cPath = lockFilePath.toNativeUtf8();
+    int fd = -1;
+    try {
+      fd = posix.open(cPath, _PosixFlockBindings.oRdwr);
+      if (fd < 0) {
+        if (posix.errno == _PosixFlockBindings.enoent) {
+          return false;
+        }
+        fd = posix.open(cPath, _PosixFlockBindings.oRdonly);
+        if (fd < 0) {
+          if (posix.errno == _PosixFlockBindings.enoent) {
+            return false;
+          }
+          return true;
+        }
+      }
+
+      int rc;
+      do {
+        rc = posix.flock(
+          fd,
+          _PosixFlockBindings.lockEx | _PosixFlockBindings.lockNb,
+        );
+      } while (rc != 0 && posix.errno == _PosixFlockBindings.eintr);
+
+      if (rc != 0) {
+        return true;
+      }
+
+      posix.flock(fd, _PosixFlockBindings.lockUn);
+      return false;
+    } finally {
+      if (fd >= 0) {
+        posix.close(fd);
+      }
+      pkg_ffi.calloc.free(cPath);
+    }
+  }
+
+  static bool _isDartFileLockHeld(String lockFilePath) {
+    RandomAccessFile? raf;
+    try {
+      raf = File(lockFilePath).openSync(mode: FileMode.append)
+        ..lockSync()
+        ..unlockSync();
+      return false;
+    } on FileSystemException catch (error) {
+      if (FileSystemEntity.typeSync(lockFilePath, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        return false;
+      }
+      _logger.warning(
+        'wipeChainData: external lock detected on $lockFilePath: $error',
+      );
+      return true;
+    } finally {
+      try {
+        raf?.closeSync();
+      } on Object catch (_) {}
+    }
   }
 
   static Future<void> _retryOnLockError(
