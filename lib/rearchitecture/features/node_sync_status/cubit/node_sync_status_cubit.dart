@@ -33,17 +33,38 @@ class NodeSyncStatusCubit
   final NodeSyncMonitor _syncMonitor;
 
   SyncState _lastSyncState = SyncState.unknown;
+  int _syncSessionGeneration = 0;
+
+  /// Clears cached sync status and hysteresis state from the previous node and
+  /// immediately triggers a fresh fetch against the newly selected node.
+  Future<void> resetForNodeSwitch() async {
+    if (isClosed) {
+      return;
+    }
+    _syncSessionGeneration += 1;
+    invalidatePendingFetches();
+    _lastSyncState = SyncState.unknown;
+    emit(const NodeSyncStatusState(status: TimerStatus.loading));
+    await fetchDataPeriodically();
+  }
 
   @override
   Future<Pair<SyncState, SyncInfo>> fetch() async {
+    final int sessionGeneration = _syncSessionGeneration;
     if (zenon.wsClient.status() == WebsocketStatus.running) {
       final SyncInfo syncInfo = await _syncMonitor.fetch();
+      if (sessionGeneration != _syncSessionGeneration) {
+        return Pair<SyncState, SyncInfo>(_lastSyncState, syncInfo);
+      }
       if (_lastSyncState != syncInfo.state &&
           (syncInfo.state == SyncState.syncDone || syncInfo.isClearlyBehind)) {
         _lastSyncState = syncInfo.state;
         if (syncInfo.state == SyncState.syncDone) {
           unawaited(
             Future<void>.delayed(const Duration(seconds: 5)).then((_) async {
+              if (isClosed || sessionGeneration != _syncSessionGeneration) {
+                return;
+              }
               await NodeUtils.getUnreceivedTransactions();
               await sl<AutoReceiveTxWorker>().autoReceive();
             }),

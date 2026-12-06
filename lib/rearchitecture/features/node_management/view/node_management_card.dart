@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_vector_icons/flutter_vector_icons.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_management/node_management.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_sync_status/node_sync_status.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -76,7 +77,14 @@ class _ViewState extends State<_View> {
             listenWhen:
                 (NodeManagementState previous, NodeManagementState current) =>
                     previous.nodeConfirmedNonce != current.nodeConfirmedNonce,
-            listener: (_, _) => widget._onNodeChangedCallback(),
+            listener: (BuildContext context, _) {
+              try {
+                unawaited(
+                  context.read<NodeSyncStatusCubit>().resetForNodeSwitch(),
+                );
+              } on Object catch (_) {}
+              widget._onNodeChangedCallback();
+            },
           ),
           BlocListener<NodeManagementBloc, NodeManagementState>(
             listenWhen:

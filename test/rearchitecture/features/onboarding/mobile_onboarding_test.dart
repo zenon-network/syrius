@@ -735,13 +735,22 @@ void main() {
             );
 
         final String? selected = await connector.ensureDefaultNodeSelected();
+        NodeUtils.wsRetryDelay = const Duration(milliseconds: 10);
         await connector.connectInBackground();
 
         // All 3 shuffled candidates were probed before fallback retry.
         expect(probedUrls.take(3).toList(), connector.shuffledCandidates);
-        // After all candidates failed, fallback single-node retry ran for the
-        // active node even though status stayed WebsocketStatus.connecting!
-        expect(retryUrls, <String>[selected!]);
+        // After all candidates failed, fallback single-node cancellable retry
+        // loop activated for the active node even though status stayed
+        // WebsocketStatus.connecting — without invoking uncancellable
+        // retry: true.
+        expect(NodeUtils.isRetryLoopActiveForTesting, isTrue);
+        expect(retryUrls, isEmpty);
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(probedUrls.length, greaterThanOrEqualTo(5));
+        expect(probedUrls.last, selected);
+        await NodeUtils.resetWebSocketSession();
+        expect(NodeUtils.isRetryLoopActiveForTesting, isFalse);
       },
     );
   });

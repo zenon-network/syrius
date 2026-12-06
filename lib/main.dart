@@ -686,7 +686,7 @@ class _MyAppState extends State<MyApp>
     if (sl.isRegistered<ReleaseUpdateService>()) {
       sl<ReleaseUpdateService>().dispose();
     }
-    await NodeUtils.closeEmbeddedNode();
+    await NodeUtils.closeEmbeddedNode(isAppShutdown: true);
     await sl.reset();
     super.onWindowClose();
     deactivate();

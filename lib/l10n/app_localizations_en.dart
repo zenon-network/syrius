@@ -197,6 +197,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get approve => 'Approve';
 
   @override
+  String get appWillCloseAfterEmbeddedNodeStops =>
+      'The app will close after the Embedded Node has been stopped';
+
+  @override
   String get apps => 'Apps';
 
   @override
@@ -469,6 +473,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get cannotReuseAddressForSentinel =>
       'If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.';
+
+  @override
+  String chainAndClientNumber(int nodeChainId, int clientChainId) {
+    return 'Chain $nodeChainId · Client $clientChainId';
+  }
 
   @override
   String get chainIdentifier => 'Chain identifier';
@@ -1282,6 +1291,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get embeddedNode => 'Embedded node';
+
+  @override
+  String get embeddedNodeIsStopping => 'The Embedded Node is stopping';
 
   @override
   String get embeddedNodeNotSupportedOnMobile =>
@@ -4606,6 +4618,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get waitingForDataFetching => 'Waiting for data fetching';
+
+  @override
+  String get waitingForEmbeddedNodeToStop =>
+      'Waiting for Embedded Node to stop';
 
   @override
   String get waitingForMomentum => 'waiting for a momentum';

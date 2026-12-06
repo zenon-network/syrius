@@ -44,7 +44,7 @@ class PeersBloc extends Bloc<PeersEvent, PeersState> {
       _isLoading.value = true;
     }
 
-    if (state is! PeersPopulated) {
+    if (event.reset || state is! PeersPopulated) {
       emit(const PeersLoading());
     }
 

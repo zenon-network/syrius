@@ -118,6 +118,10 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
   when(repo.getNodeChainId).thenAnswer((_) async => clientChainId);
   when(repo.getAutoReceive).thenReturn(true);
   when(repo.disconnectFromNode).thenReturn(null);
+  when(repo.stopEmbeddedNode).thenAnswer((_) async {});
+  when(
+    () => repo.probeNodeChainId(any()),
+  ).thenAnswer((_) async => const NodeChainProbeResult.unsupported());
   when(repo.clearAutoReceivePool).thenReturn(null);
   when(repo.triggerAutoReceive).thenAnswer((_) async {});
   when(() => repo.reportError(any(), any())).thenAnswer((_) async {});
@@ -698,6 +702,10 @@ void main() {
         ).thenReturn(_kPrevNode);
         when(repo.getClientChainId).thenReturn(1);
         when(repo.getAutoReceive).thenReturn(true);
+        when(repo.stopEmbeddedNode).thenAnswer((_) async {});
+        when(
+          () => repo.probeNodeChainId(any()),
+        ).thenAnswer((_) async => const NodeChainProbeResult.unsupported());
         when(() => repo.connectToNode(any())).thenAnswer((_) {
           connectCalls += 1;
           return pendingConnect.future;

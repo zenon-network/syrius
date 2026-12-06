@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:isolate';
 
 import 'package:hive_ce/hive_ce.dart';
@@ -42,12 +43,24 @@ abstract interface class NodeManagementRepository {
   /// Fetches the frontier momentum's chain identifier from the connected node.
   Future<int> getFrontierChainId();
 
-  /// Establishes a WebSocket connection to [node] (starting or stopping the
-  /// embedded node as required).
+  /// Probes [node]'s frontier momentum chain identifier over an independent
+  /// connection without mutating the active live WebSocket client.
+  ///
+  /// Implementations that cannot probe independently (for example, a stopped
+  /// embedded node or a test fake exercising live connect) return
+  /// [NodeChainProbeResult.unsupported].
+  Future<NodeChainProbeResult> probeNodeChainId(String node);
+
+  /// Establishes a WebSocket connection to [node] (starting the embedded node
+  /// when required).
   Future<bool> connectToNode(String node);
 
-  /// Closes the active WebSocket connection so stale RPC clients are not used.
+  /// Closes the active WebSocket connection and invalidates its session so
+  /// stale RPC clients or timers are not used.
   void disconnectFromNode();
+
+  /// Stops the embedded full node if it is currently running.
+  Future<void> stopEmbeddedNode();
 
   /// Persists [node] as the selected node and updates [kCurrentNode].
   Future<void> saveSelectedNode(String node);
@@ -191,6 +204,22 @@ final class DefaultNodeManagementRepository
   }
 
   @override
+  Future<NodeChainProbeResult> probeNodeChainId(String node) async {
+    if (!_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeNotSupportedOnMobile,
+      );
+    }
+    final String targetUrl = NodeUtils.resolveWebSocketUrl(node);
+    final NodeChainProbeResult result =
+        await NodeUtils.probeNodeChainIdentifier(targetUrl);
+    if (node == kEmbeddedNode && !result.reachable) {
+      return const NodeChainProbeResult.unsupported();
+    }
+    return result;
+  }
+
+  @override
   Future<bool> connectToNode(String node) async {
     if (!_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
       throw LocalizedSyriusException(
@@ -198,13 +227,24 @@ final class DefaultNodeManagementRepository
       );
     }
 
-    if (_caps.supportsEmbeddedNode && !await WakelockPlus.enabled) {
-      await WakelockPlus.enable();
+    if (_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
+      try {
+        if (!await WakelockPlus.enabled) {
+          await WakelockPlus.enable();
+        }
+      } on Object catch (error, stackTrace) {
+        Logger('DefaultNodeManagementRepository').log(
+          Level.WARNING,
+          'connectToNode: wakelock enable failed',
+          error,
+          stackTrace,
+        );
+      }
     }
 
-    final String targetUrl = node == kEmbeddedNode
-        ? kLocalhostDefaultNodeUrl
-        : node;
+    await NodeUtils.resetWebSocketSession();
+
+    final String targetUrl = NodeUtils.resolveWebSocketUrl(node);
     bool isConnectionEstablished = await NodeUtils.establishConnectionToNode(
       targetUrl,
     );
@@ -221,22 +261,31 @@ final class DefaultNodeManagementRepository
         isConnectionEstablished = await NodeUtils.establishConnectionToNode(
           targetUrl,
         );
+        if (!isConnectionEstablished) {
+          await NodeUtils.closeEmbeddedNode(capabilities: _caps);
+        }
       }
-    } else if (_caps.supportsEmbeddedNode && isConnectionEstablished) {
-      await NodeUtils.closeEmbeddedNode(capabilities: _caps);
     }
     return isConnectionEstablished;
   }
 
   @override
   void disconnectFromNode() {
-    NodeUtils.stopWebSocketClient();
+    unawaited(NodeUtils.resetWebSocketSession());
   }
+
+  @override
+  Future<void> stopEmbeddedNode() =>
+      NodeUtils.closeEmbeddedNode(capabilities: _caps);
 
   @override
   Future<void> saveSelectedNode(String node) async {
     await _prefs.put(kSelectedNodeKey, node);
-    kCurrentNode = node;
+    NodeUtils.setCurrentNode(node);
+    if (NodeUtils.isWebSocketConnectedToCurrentNode()) {
+      await NodeUtils.resetWebSocketSession(stopClient: false);
+      await NodeUtils.reuseConnectedWebSocketForActiveWallet();
+    }
   }
 
   @override
@@ -289,6 +338,7 @@ final class DefaultNodeManagementRepository
   Future<void> saveClientChainId(int chainId) async {
     await _prefs.put(kChainIdKey, chainId);
     setChainIdentifier(chainIdentifier: chainId);
+    NodeUtils.notifyNodeStateChanged();
   }
 
   @override

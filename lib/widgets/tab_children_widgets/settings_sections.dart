@@ -892,6 +892,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
   @override
   void initState() {
     super.initState();
+    NodeUtils.connectionStateListenable.addListener(_onNodeConnectionChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;
@@ -915,9 +916,49 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
 
   @override
   void dispose() {
+    NodeUtils.connectionStateListenable.removeListener(
+      _onNodeConnectionChanged,
+    );
     _probeGeneration++;
     _chainIdController.dispose();
     super.dispose();
+  }
+
+  void _onNodeConnectionChanged() {
+    if (!mounted) {
+      return;
+    }
+    final int? liveNodeChainId =
+        NodeUtils.connectionStateListenable.value.connectedNodeChainId;
+    if (liveNodeChainId == null) {
+      return;
+    }
+    try {
+      final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
+      if (!bloc.state.isConfirmingNode &&
+          bloc.state.connectedNodeChainId != liveNodeChainId) {
+        bloc.add(const NodeManagementChainIdLoaded());
+      }
+    } on Object catch (_) {}
+  }
+
+  void _refreshNodeTelemetry(BuildContext context) {
+    try {
+      unawaited(context.read<NodeSyncStatusCubit>().resetForNodeSwitch());
+    } on Object catch (_) {}
+    try {
+      context.read<AboutBloc>().add(const AboutRequested());
+    } on Object catch (_) {}
+    try {
+      context.read<PeersBloc>().add(const PeersRequested(reset: true));
+    } on Object catch (_) {}
+    try {
+      final AppUiPreferencesNotifier prefs = context
+          .read<AppUiPreferencesNotifier>();
+      if (prefs.sporksMode != FeatureDisplayMode.off) {
+        unawaited(_loadSporks());
+      }
+    } on Object catch (_) {}
   }
 
   void _triggerProbes(List<String> nodes) {
@@ -1213,7 +1254,8 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
         BlocListener<NodeManagementBloc, NodeManagementState>(
           listenWhen: (NodeManagementState prev, NodeManagementState curr) =>
               prev.nodeConfirmedNonce != curr.nodeConfirmedNonce,
-          listener: (_, NodeManagementState curr) {
+          listener: (BuildContext context, NodeManagementState curr) {
+            _refreshNodeTelemetry(context);
             widget.onNodeChangedCallback();
             _triggerProbes(curr.nodes);
           },
@@ -1335,12 +1377,21 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                     color: tokens.textMuted,
                   ),
                 ),
-                const Spacer(),
-                _buildNodeStatusHeaderStats(
-                  context,
-                  tokens,
-                  nodeState: nodeState,
-                  isNodeDisconnected: isNodeDisconnected,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: _buildNodeStatusHeaderStats(
+                        context,
+                        tokens,
+                        nodeState: nodeState,
+                        isNodeDisconnected: isNodeDisconnected,
+                      ),
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 14),
                 SyriusPillButton(
@@ -1438,9 +1489,12 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                 : height > 0
                 ? context.l10n.syncing
                 : context.l10n.offline;
-            final int peerCount = peersState is PeersPopulated
-                ? peersState.peers.length
-                : 0;
+            final int peerCount = isNodeDisconnected
+                ? 0
+                : (peersState is PeersPopulated ? peersState.peers.length : 0);
+            final int nodeChainId = nodeState.connectedNodeChainId;
+            final int clientChainId = nodeState.clientChainId;
+            final bool chainMismatch = clientChainId != nodeChainId;
 
             return Row(
               mainAxisSize: MainAxisSize.min,
@@ -1475,13 +1529,42 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                   ),
                 ),
                 const SizedBox(width: 14),
-                Text(
-                  context.l10n.chainNumber(nodeState.clientChainId),
-                  style: tokens.monoStyle(
-                    fontSize: 11.5,
-                    color: tokens.textSecondary,
+                if (chainMismatch)
+                  Tooltip(
+                    message: context.l10n.clientChainDiffersFromNode(
+                      clientChainId,
+                      nodeChainId,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          size: 13,
+                          color: tokens.warning,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          context.l10n.chainAndClientNumber(
+                            nodeChainId,
+                            clientChainId,
+                          ),
+                          style: tokens.monoStyle(
+                            fontSize: 11.5,
+                            color: tokens.warning,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Text(
+                    context.l10n.chainNumber(nodeChainId),
+                    style: tokens.monoStyle(
+                      fontSize: 11.5,
+                      color: tokens.textSecondary,
+                    ),
                   ),
-                ),
               ],
             );
           },

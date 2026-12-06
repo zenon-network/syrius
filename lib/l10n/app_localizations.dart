@@ -418,6 +418,12 @@ abstract class AppLocalizations {
   /// **'Approve'**
   String get approve;
 
+  /// No description provided for @appWillCloseAfterEmbeddedNodeStops.
+  ///
+  /// In en, this message translates to:
+  /// **'The app will close after the Embedded Node has been stopped'**
+  String get appWillCloseAfterEmbeddedNodeStops;
+
   /// No description provided for @apps.
   ///
   /// In en, this message translates to:
@@ -855,6 +861,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.'**
   String get cannotReuseAddressForSentinel;
+
+  /// No description provided for @chainAndClientNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain {nodeChainId} · Client {clientChainId}'**
+  String chainAndClientNumber(int nodeChainId, int clientChainId);
 
   /// No description provided for @chainIdentifier.
   ///
@@ -2211,6 +2223,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Embedded node'**
   String get embeddedNode;
+
+  /// No description provided for @embeddedNodeIsStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'The Embedded Node is stopping'**
+  String get embeddedNodeIsStopping;
 
   /// No description provided for @embeddedNodeNotSupportedOnMobile.
   ///
@@ -7862,6 +7880,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Waiting for data fetching'**
   String get waitingForDataFetching;
+
+  /// No description provided for @waitingForEmbeddedNodeToStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for Embedded Node to stop'**
+  String get waitingForEmbeddedNodeToStop;
 
   /// No description provided for @waitingForMomentum.
   ///

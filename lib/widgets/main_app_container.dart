@@ -759,6 +759,8 @@ class _MainAppContainerState extends State<MainAppContainer>
         ),
         onLockPressed: _lockNow,
         onRefreshRequested: _refreshCurrentDataAsync,
+        onNodeChanged: () =>
+            unawaited(_nodeSyncStatusCubit.resetForNodeSwitch()),
         onChangeAutoLockTime: _onChangeAutoLockTime,
         mobilePrivacyScreenService: _privacyScreenService,
       );
@@ -895,6 +897,11 @@ class _MainAppContainerState extends State<MainAppContainer>
     _refreshCurrentData();
   }
 
+  void _onDesktopNodeChanged() {
+    _refreshCurrentData();
+    _navigateTo(Tabs.dashboard);
+  }
+
   void _refreshCurrentData() {
     if (_isWalletLocked()) {
       return;
@@ -1025,7 +1032,7 @@ class _MainAppContainerState extends State<MainAppContainer>
         SettingsTabChild(
           _onChangeAutoLockTime,
           onStepperNotificationSeeMorePressed: _openNotificationsDrawer,
-          onNodeChangedCallback: () => _navigateTo(Tabs.dashboard),
+          onNodeChangedCallback: _onDesktopNodeChanged,
         ),
         const SizedBox(),
         const SizedBox(),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
@@ -63,6 +64,10 @@ void main() {
       when(() => repository.getAutoReceive()).thenAnswer((_) => autoReceive);
       when(() => repository.connectToNode(any())).thenAnswer((_) async => true);
       when(() => repository.disconnectFromNode()).thenReturn(null);
+      when(() => repository.stopEmbeddedNode()).thenAnswer((_) async {});
+      when(
+        () => repository.probeNodeChainId(any()),
+      ).thenAnswer((_) async => const NodeChainProbeResult.unsupported());
       when(() => repository.saveSelectedNode(any())).thenAnswer((
         Invocation invocation,
       ) async {
@@ -237,10 +242,21 @@ void main() {
           'isConfirmingNode',
           true,
         ),
+        isA<NodeManagementState>()
+            .having(
+              (NodeManagementState s) => s.isConfirmingNode,
+              'isConfirmingNode cleared on prompt',
+              false,
+            )
+            .having(
+              (NodeManagementState s) => s.pendingChainIdMismatch?.nodeChainId,
+              'mismatch nodeChainId',
+              2,
+            ),
         isA<NodeManagementState>().having(
-          (NodeManagementState s) => s.pendingChainIdMismatch?.nodeChainId,
-          'mismatch nodeChainId',
-          2,
+          (NodeManagementState s) => s.isConfirmingNode,
+          'isConfirmingNode during rollback',
+          true,
         ),
         isA<NodeManagementState>()
             .having(
@@ -516,10 +532,22 @@ void main() {
       expect: () => <Matcher>[
         isA<NodeManagementState>(),
         isA<NodeManagementState>(),
+        isA<NodeManagementState>()
+            .having(
+              (NodeManagementState s) => s.isConfirmingNode,
+              'isConfirmingNode cleared on prompt',
+              false,
+            )
+            .having(
+              (NodeManagementState s) =>
+                  s.pendingChainIdMismatch?.reconnectFailed,
+              'initial prompt',
+              false,
+            ),
         isA<NodeManagementState>().having(
-          (NodeManagementState s) => s.pendingChainIdMismatch?.reconnectFailed,
-          'initial prompt',
-          false,
+          (NodeManagementState s) => s.isConfirmingNode,
+          'first cancel reconnect attempt',
+          true,
         ),
         isA<NodeManagementState>()
             .having(
@@ -1253,6 +1281,421 @@ void main() {
         verify(() => repository.clearAutoReceivePool()).called(1);
       },
     );
+
+    blocTest<NodeManagementBloc, NodeManagementState>(
+      'probes remote node without mutating live connection on chain ID '
+      'mismatch and cancels cleanly without reconnecting',
+      setUp: () {
+        nodes = <String>[kEmbeddedNode, customNode];
+        when(() => repository.probeNodeChainId(customNode)).thenAnswer(
+          (_) async => const NodeChainProbeResult.probed(73404),
+        );
+      },
+      build: buildBloc,
+      act: (NodeManagementBloc bloc) async {
+        bloc
+          ..add(const NodeManagementNodeSelected(node: customNode))
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Failed',
+              connectionFailedTitle: 'Connection failed',
+            ),
+          );
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(
+          const NodeManagementChainIdMismatchResolved(
+            proceed: false,
+            connectionFailedTitle: 'Connection failed',
+          ),
+        );
+      },
+      verify: (_) {
+        verify(() => repository.probeNodeChainId(customNode)).called(1);
+        verifyNever(() => repository.connectToNode(any()));
+        verifyNever(() => repository.disconnectFromNode());
+        verifyNever(() => repository.stopEmbeddedNode());
+        verifyNever(() => repository.saveSelectedNode(any()));
+        expect(kNodeChainId, 1);
+      },
+      expect: () => <Matcher>[
+        isA<NodeManagementState>().having(
+          (NodeManagementState s) => s.selectedNode,
+          'selectedNode',
+          customNode,
+        ),
+        isA<NodeManagementState>().having(
+          (NodeManagementState s) => s.isConfirmingNode,
+          'isConfirmingNode',
+          true,
+        ),
+        isA<NodeManagementState>()
+            .having(
+              (NodeManagementState s) => s.isConfirmingNode,
+              'isConfirmingNode cleared',
+              false,
+            )
+            .having(
+              (NodeManagementState s) => s.pendingChainIdMismatch?.nodeChainId,
+              'probed chain ID',
+              73404,
+            )
+            .having(
+              (NodeManagementState s) =>
+                  s.pendingChainIdMismatch?.connectedToTarget,
+              'live socket untouched',
+              false,
+            ),
+        isA<NodeManagementState>()
+            .having(
+              (NodeManagementState s) => s.isConfirmingNode,
+              'isConfirmingNode',
+              false,
+            )
+            .having(
+              (NodeManagementState s) => s.selectedNode,
+              'reverted selectedNode',
+              kEmbeddedNode,
+            )
+            .having(
+              (NodeManagementState s) => s.pendingChainIdMismatch,
+              'cleared prompt',
+              isNull,
+            )
+            .having(
+              (NodeManagementState s) => s.isDisconnected,
+              'still connected',
+              false,
+            ),
+      ],
+    );
+
+    blocTest<NodeManagementBloc, NodeManagementState>(
+      'connects and commits remote node after user proceeds on probed chain '
+      'ID mismatch and stops embedded node post-commit',
+      setUp: () {
+        nodes = <String>[kEmbeddedNode, customNode];
+        when(() => repository.probeNodeChainId(customNode)).thenAnswer(
+          (_) async => const NodeChainProbeResult.probed(73404),
+        );
+        when(
+          () => repository.getFrontierChainId(),
+        ).thenAnswer((_) async => 73404);
+      },
+      build: buildBloc,
+      act: (NodeManagementBloc bloc) async {
+        bloc
+          ..add(const NodeManagementNodeSelected(node: customNode))
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Failed',
+              connectionFailedTitle: 'Connection failed',
+            ),
+          );
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(
+          const NodeManagementChainIdMismatchResolved(
+            proceed: true,
+            connectionFailedTitle: 'Connection failed',
+          ),
+        );
+      },
+      verify: (_) {
+        verify(() => repository.probeNodeChainId(customNode)).called(1);
+        verify(() => repository.connectToNode(customNode)).called(1);
+        verify(() => repository.getFrontierChainId()).called(1);
+        verify(() => repository.saveSelectedNode(customNode)).called(1);
+        verify(() => repository.stopEmbeddedNode()).called(1);
+        expect(kNodeChainId, 73404);
+      },
+      expect: () => <Matcher>[
+        isA<NodeManagementState>().having(
+          (NodeManagementState s) => s.selectedNode,
+          'selectedNode',
+          customNode,
+        ),
+        isA<NodeManagementState>().having(
+          (NodeManagementState s) => s.isConfirmingNode,
+          'isConfirmingNode',
+          true,
+        ),
+        isA<NodeManagementState>()
+            .having(
+              (NodeManagementState s) => s.isConfirmingNode,
+              'isConfirmingNode cleared',
+              false,
+            )
+            .having(
+              (NodeManagementState s) => s.pendingChainIdMismatch?.nodeChainId,
+              'probed chain ID',
+              73404,
+            ),
+        isA<NodeManagementState>().having(
+          (NodeManagementState s) => s.isConfirmingNode,
+          'confirming on proceed',
+          true,
+        ),
+        isA<NodeManagementState>()
+            .having(
+              (NodeManagementState s) => s.confirmedNode,
+              'confirmedNode',
+              customNode,
+            )
+            .having(
+              (NodeManagementState s) => s.connectedNodeChainId,
+              'connectedNodeChainId',
+              73404,
+            )
+            .having(
+              (NodeManagementState s) => s.nodeConfirmedNonce,
+              'nonce',
+              1,
+            ),
+      ],
+    );
+
+    blocTest<NodeManagementBloc, NodeManagementState>(
+      'fails unreachable remote probe without mutating active connection',
+      setUp: () {
+        nodes = <String>[kEmbeddedNode, customNode];
+        when(() => repository.probeNodeChainId(customNode)).thenAnswer(
+          (_) async => const NodeChainProbeResult.unreachable(),
+        );
+      },
+      build: buildBloc,
+      act: (NodeManagementBloc bloc) {
+        bloc
+          ..add(const NodeManagementNodeSelected(node: customNode))
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Unavailable',
+              connectionFailedTitle: 'Connection failed',
+            ),
+          );
+      },
+      verify: (_) {
+        verify(() => repository.probeNodeChainId(customNode)).called(1);
+        verifyNever(() => repository.connectToNode(any()));
+        verifyNever(() => repository.disconnectFromNode());
+        verifyNever(() => repository.saveSelectedNode(any()));
+        verify(
+          () => repository.reportError(any(), 'Connection failed'),
+        ).called(1);
+      },
+      expect: () => <Matcher>[
+        isA<NodeManagementState>().having(
+          (NodeManagementState s) => s.selectedNode,
+          'selectedNode',
+          customNode,
+        ),
+        isA<NodeManagementState>().having(
+          (NodeManagementState s) => s.isConfirmingNode,
+          'isConfirmingNode',
+          true,
+        ),
+        isA<NodeManagementState>()
+            .having(
+              (NodeManagementState s) => s.isConfirmingNode,
+              'isConfirmingNode',
+              false,
+            )
+            .having(
+              (NodeManagementState s) => s.selectedNode,
+              'reverted selectedNode',
+              kEmbeddedNode,
+            )
+            .having(
+              (NodeManagementState s) => s.isDisconnected,
+              'still connected',
+              false,
+            ),
+      ],
+    );
+
+    blocTest<NodeManagementBloc, NodeManagementState>(
+      'stops tentatively started embedded node when cancelling chain ID '
+      'mismatch from a remote node',
+      setUp: () {
+        nodes = <String>[kEmbeddedNode, customNode];
+        currentNode = customNode;
+        clientChainId = 73404;
+        kNodeChainId = 73404;
+        int frontierCalls = 0;
+        when(() => repository.getFrontierChainId()).thenAnswer((_) async {
+          frontierCalls += 1;
+          return frontierCalls == 1 ? 1 : 73404;
+        });
+      },
+      build: buildBloc,
+      act: (NodeManagementBloc bloc) async {
+        bloc
+          ..add(const NodeManagementNodeSelected(node: kEmbeddedNode))
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Failed',
+              connectionFailedTitle: 'Connection failed',
+            ),
+          );
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(
+          const NodeManagementChainIdMismatchResolved(
+            proceed: false,
+            connectionFailedTitle: 'Connection failed',
+          ),
+        );
+      },
+      verify: (_) {
+        verifyInOrder(<Object? Function()>[
+          () => repository.connectToNode(kEmbeddedNode),
+          () => repository.disconnectFromNode(),
+          () => repository.stopEmbeddedNode(),
+          () => repository.connectToNode(customNode),
+        ]);
+        verifyNever(() => repository.saveSelectedNode(any()));
+        expect(kNodeChainId, 73404);
+      },
+    );
+
+    blocTest<NodeManagementBloc, NodeManagementState>(
+      'stops tentatively started embedded node on pre-commit failure when '
+      'switching from a remote node',
+      setUp: () {
+        nodes = <String>[kEmbeddedNode, customNode];
+        currentNode = customNode;
+        int frontierCalls = 0;
+        when(() => repository.getFrontierChainId()).thenAnswer((_) async {
+          frontierCalls += 1;
+          if (frontierCalls == 1) {
+            throw StateError('frontier rpc error');
+          }
+          return 1;
+        });
+      },
+      build: buildBloc,
+      act: (NodeManagementBloc bloc) {
+        bloc
+          ..add(const NodeManagementNodeSelected(node: kEmbeddedNode))
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Failed',
+              connectionFailedTitle: 'Connection failed',
+            ),
+          );
+      },
+      verify: (_) {
+        verifyInOrder(<Object? Function()>[
+          () => repository.connectToNode(kEmbeddedNode),
+          () => repository.disconnectFromNode(),
+          () => repository.stopEmbeddedNode(),
+          () => repository.connectToNode(customNode),
+        ]);
+        verifyNever(() => repository.saveSelectedNode(any()));
+      },
+    );
+
+    blocTest<NodeManagementBloc, NodeManagementState>(
+      'never rolls back committed remote switch if post-commit '
+      'stopEmbeddedNode throws',
+      setUp: () {
+        nodes = <String>[kEmbeddedNode, customNode];
+        when(
+          () => repository.stopEmbeddedNode(),
+        ).thenThrow(StateError('stop failed'));
+      },
+      build: buildBloc,
+      act: (NodeManagementBloc bloc) {
+        bloc
+          ..add(const NodeManagementNodeSelected(node: customNode))
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Failed',
+              connectionFailedTitle: 'Connection failed',
+            ),
+          );
+      },
+      verify: (_) {
+        verify(() => repository.saveSelectedNode(customNode)).called(1);
+        verify(() => repository.stopEmbeddedNode()).called(1);
+        verifyNever(() => repository.connectToNode(kEmbeddedNode));
+      },
+      expect: () => <Matcher>[
+        isA<NodeManagementState>(),
+        isA<NodeManagementState>(),
+        isA<NodeManagementState>()
+            .having(
+              (NodeManagementState s) => s.confirmedNode,
+              'confirmedNode',
+              customNode,
+            )
+            .having(
+              (NodeManagementState s) => s.nodeConfirmedNonce,
+              'nonce',
+              1,
+            ),
+      ],
+    );
+  });
+
+  group('DefaultNodeManagementRepository.probeNodeChainId', () {
+    test('probes remote WebSocket frontier chainIdentifier without touching '
+        'global zenon client', () async {
+      final HttpServer server = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(() => server.close(force: true));
+
+      server.listen((HttpRequest request) async {
+        final WebSocket socket = await WebSocketTransformer.upgrade(request);
+        socket.listen((dynamic raw) {
+          final Map<String, dynamic> decoded =
+              json.decode(raw.toString()) as Map<String, dynamic>;
+          expect(decoded['method'], 'ledger.getFrontierMomentum');
+          socket.add(
+            json.encode(<String, Object>{
+              'jsonrpc': '2.0',
+              'id': decoded['id'] as Object,
+              'result': <String, Object>{'chainIdentifier': 73404},
+            }),
+          );
+        });
+      });
+
+      final DefaultNodeManagementRepository repository =
+          DefaultNodeManagementRepository();
+      final String url = 'ws://127.0.0.1:${server.port}';
+      final NodeChainProbeResult result = await repository.probeNodeChainId(
+        url,
+      );
+      expect(result, const NodeChainProbeResult.probed(73404));
+    });
+
+    test('returns unreachable for closed remote port', () async {
+      final HttpServer server = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      final int closedPort = server.port;
+      await server.close(force: true);
+
+      final DefaultNodeManagementRepository repository =
+          DefaultNodeManagementRepository();
+      final NodeChainProbeResult result = await repository.probeNodeChainId(
+        'ws://127.0.0.1:$closedPort',
+      );
+      expect(result, const NodeChainProbeResult.unreachable());
+    });
   });
 
   group('DefaultNodeManagementRepository.saveClientChainId', () {

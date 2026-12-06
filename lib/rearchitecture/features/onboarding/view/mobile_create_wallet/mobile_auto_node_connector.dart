@@ -264,7 +264,7 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
     final String? savedNode = rawSaved is String ? rawSaved.trim() : null;
 
     if (_isUsableMobileNode(savedNode)) {
-      kCurrentNode = savedNode;
+      NodeUtils.setCurrentNode(savedNode);
       if (!_isWebSocketAlreadyConnected()) {
         NodeUtils.registerPendingOnboardingFailover(
           connectInBackground,
@@ -279,14 +279,14 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
 
     if (_shuffledCandidates.isEmpty) {
       if (!_isUsableMobileNode(kCurrentNode)) {
-        kCurrentNode = null;
+        NodeUtils.setCurrentNode(null);
       }
       NodeUtils.clearPendingOnboardingFailover(connectInBackground);
       return kCurrentNode;
     }
 
     final String resolved = _shuffledCandidates.first;
-    kCurrentNode = resolved;
+    NodeUtils.setCurrentNode(resolved);
     await _persistSelectedNode(resolved);
     if (!_isWebSocketAlreadyConnected()) {
       NodeUtils.registerPendingOnboardingFailover(
@@ -342,8 +342,11 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
       for (final String candidate in candidatesToTry) {
         final bool connected = await _tryConnectCandidate(candidate);
         if (connected) {
-          kCurrentNode = candidate;
+          NodeUtils.setCurrentNode(candidate);
           await _persistSelectedNode(candidate);
+          if (NodeUtils.isWebSocketConnectedToCurrentNode()) {
+            await NodeUtils.reuseConnectedWebSocketForActiveWallet();
+          }
           failoverSucceeded = true;
           break;
         }

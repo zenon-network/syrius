@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart' show protected;
 import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/balance/balance.dart';
@@ -31,6 +32,16 @@ abstract class TimerCubit<T, S extends TimerState<T>> extends HydratedCubit<S> {
 
   /// A timer that handles the auto-refreshing of data.
   Timer? _autoRefresher;
+
+  int _fetchGeneration = 0;
+
+  /// Invalidates any in-flight [fetchDataPeriodically] call and cancels the
+  /// scheduled auto-refresh timer without closing the cubit.
+  @protected
+  void invalidatePendingFetches() {
+    _fetchGeneration += 1;
+    _cancelAutoRefresh();
+  }
 
   /// The Zenon client used to fetch data from the Zenon ledger.
   final Zenon zenon;
@@ -71,6 +82,7 @@ abstract class TimerCubit<T, S extends TimerState<T>> extends HydratedCubit<S> {
       _cancelAutoRefresh();
       return;
     }
+    final int generation = ++_fetchGeneration;
     _cancelAutoRefresh();
     try {
       if (state.status != TimerStatus.success) {
@@ -78,7 +90,7 @@ abstract class TimerCubit<T, S extends TimerState<T>> extends HydratedCubit<S> {
       }
       if (!zenon.wsClient.isClosed()) {
         final T data = await fetch();
-        if (isClosed) {
+        if (isClosed || generation != _fetchGeneration) {
           return;
         }
         emit(state.copyWith(data: data, status: TimerStatus.success) as S);
@@ -86,12 +98,12 @@ abstract class TimerCubit<T, S extends TimerState<T>> extends HydratedCubit<S> {
         throw noConnectionException;
       }
     } on SyriusException catch (e) {
-      if (isClosed) {
+      if (isClosed || generation != _fetchGeneration) {
         return;
       }
       emit(state.copyWith(status: TimerStatus.failure, error: e) as S);
     } on Object catch (e, stackTrace) {
-      if (isClosed) {
+      if (isClosed || generation != _fetchGeneration) {
         return;
       }
       emit(
@@ -101,10 +113,11 @@ abstract class TimerCubit<T, S extends TimerState<T>> extends HydratedCubit<S> {
       // Reports only the unexpected errors
       addError(e, stackTrace);
     } finally {
-      // Ensure that the auto-refresher is restarted only while still open.
+      // Ensure that the auto-refresher is restarted only while still open and
+      // this fetch is still the latest generation.
       if (isClosed) {
         _cancelAutoRefresh();
-      } else if (!isTimerActive) {
+      } else if (generation == _fetchGeneration && !isTimerActive) {
         _startAutoRefresh();
       }
     }

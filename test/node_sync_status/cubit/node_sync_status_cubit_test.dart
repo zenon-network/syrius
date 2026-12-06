@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -149,6 +151,98 @@ void main() {
             error: exception,
           ),
         ],
+      );
+
+      test(
+        'resetForNodeSwitch clears cached syncInfo, resets hysteresis, and '
+        'fetches fresh state for the new node',
+        () async {
+          final SyncInfo oldNodeSync = SyncInfo.fromJson(<String, dynamic>{
+            'state': SyncState.syncDone.index,
+            'currentHeight': 13205424,
+            'targetHeight': 13205424,
+          });
+          final SyncInfo newNodeSync = SyncInfo.fromJson(<String, dynamic>{
+            'state': SyncState.syncing.index,
+            'currentHeight': 50000,
+            'targetHeight': 50001,
+          });
+          int calls = 0;
+          when(() => mockSyncMonitor.fetch()).thenAnswer((_) async {
+            calls += 1;
+            return calls == 1 ? oldNodeSync : newNodeSync;
+          });
+
+          addTearDown(nodeSyncStatusCubit.close);
+          final List<NodeSyncStatusState> emitted = <NodeSyncStatusState>[];
+          final StreamSubscription<NodeSyncStatusState> sub =
+              nodeSyncStatusCubit.stream.listen(emitted.add);
+          addTearDown(sub.cancel);
+
+          await nodeSyncStatusCubit.fetchDataPeriodically();
+          await Future<void>.delayed(Duration.zero);
+          expect(nodeSyncStatusCubit.state.data?.first, SyncState.syncDone);
+          expect(
+            nodeSyncStatusCubit.state.data?.second.currentHeight,
+            13205424,
+          );
+
+          emitted.clear();
+          await nodeSyncStatusCubit.resetForNodeSwitch();
+          await Future<void>.delayed(Duration.zero);
+
+          // First emitted state clears stale cached SyncInfo immediately.
+          expect(emitted.first.status, TimerStatus.loading);
+          expect(emitted.first.data, isNull);
+          // Second emitted state reflects the new node without retaining old
+          // SyncState.syncDone hysteresis.
+          expect(nodeSyncStatusCubit.state.status, TimerStatus.success);
+          expect(nodeSyncStatusCubit.state.data?.first, SyncState.unknown);
+          expect(nodeSyncStatusCubit.state.data?.second.currentHeight, 50000);
+        },
+      );
+
+      test(
+        'resetForNodeSwitch discards stale in-flight fetch from previous node',
+        () async {
+          final Completer<SyncInfo> staleCompleter = Completer<SyncInfo>();
+          final SyncInfo freshSync = SyncInfo.fromJson(<String, dynamic>{
+            'state': SyncState.syncDone.index,
+            'currentHeight': 42000,
+            'targetHeight': 42000,
+          });
+          int calls = 0;
+          when(() => mockSyncMonitor.fetch()).thenAnswer((_) {
+            calls += 1;
+            if (calls == 1) {
+              return staleCompleter.future;
+            }
+            return Future<SyncInfo>.value(freshSync);
+          });
+
+          addTearDown(nodeSyncStatusCubit.close);
+
+          final Future<void> staleFetch =
+              nodeSyncStatusCubit.fetchDataPeriodically();
+          await Future<void>.delayed(Duration.zero);
+
+          await nodeSyncStatusCubit.resetForNodeSwitch();
+          expect(nodeSyncStatusCubit.state.data?.second.currentHeight, 42000);
+
+          // Late response from old node must not overwrite fresh node height.
+          staleCompleter.complete(
+            SyncInfo.fromJson(<String, dynamic>{
+              'state': SyncState.syncing.index,
+              'currentHeight': 13205424,
+              'targetHeight': 13205500,
+            }),
+          );
+          await staleFetch;
+          await Future<void>.delayed(Duration.zero);
+
+          expect(nodeSyncStatusCubit.state.data?.second.currentHeight, 42000);
+          expect(nodeSyncStatusCubit.state.data?.first, SyncState.syncDone);
+        },
       );
     });
   });

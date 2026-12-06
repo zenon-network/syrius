@@ -46,10 +46,13 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
 
   Timer? _peersTimer;
   int? _peerCount;
+  String? _observedNode;
 
   @override
   void initState() {
     super.initState();
+    _observedNode = kCurrentNode;
+    NodeUtils.connectionStateListenable.addListener(_onNodeConnectionChanged);
     unawaited(_refreshPeerCount());
     _peersTimer = Timer.periodic(
       const Duration(seconds: 30),
@@ -59,9 +62,26 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
 
   @override
   void dispose() {
+    NodeUtils.connectionStateListenable.removeListener(
+      _onNodeConnectionChanged,
+    );
     _powTicker?.cancel();
     _peersTimer?.cancel();
     super.dispose();
+  }
+
+  void _onNodeConnectionChanged() {
+    if (!mounted) {
+      return;
+    }
+    final String? nextNode = kCurrentNode;
+    if (nextNode != _observedNode) {
+      _observedNode = nextNode;
+      setState(() => _peerCount = null);
+      unawaited(_refreshPeerCount());
+      return;
+    }
+    setState(() {});
   }
 
   Future<void> _refreshPeerCount() async {
@@ -69,12 +89,22 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
     if (client == null) {
       return;
     }
+    final String? nodeAtStart = kCurrentNode;
+    final String expectedUrl = NodeUtils.resolveWebSocketUrl(nodeAtStart);
     try {
-      if (client.wsClient.status() != WebsocketStatus.running) {
+      if (client.wsClient.status() != WebsocketStatus.running ||
+          client.wsClient.isClosed()) {
+        return;
+      }
+      final String? activeUrl = client.wsClient.url;
+      if (expectedUrl.isNotEmpty &&
+          activeUrl != null &&
+          activeUrl.isNotEmpty &&
+          activeUrl != expectedUrl) {
         return;
       }
       final NetworkInfo info = await client.stats.networkInfo();
-      if (!mounted) {
+      if (!mounted || kCurrentNode != nodeAtStart) {
         return;
       }
       if (_peerCount != info.peers.length) {
@@ -156,7 +186,10 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
             kCurrentNode == kEmbeddedNode || kCurrentNode == null
             ? kLocalhostDefaultNodeUrl
             : kCurrentNode!;
-        final int chainId = kNodeChainId ?? getChainIdentifier();
+        final int clientChainId = getChainIdentifier();
+        final int nodeChainId = kNodeChainId ?? clientChainId;
+        final bool chainMismatch =
+            kNodeChainId != null && kNodeChainId != clientChainId;
 
         return MouseRegion(
           cursor: SystemMouseCursors.click,
@@ -169,9 +202,7 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
                 const SizedBox(width: 8),
                 Text(
                   height > 0 ? '#${_intFormat.format(height)}' : '—',
-                  style: tokens.monoStyle(
-                    color: tokens.textSecondary,
-                  ),
+                  style: tokens.monoStyle(color: tokens.textSecondary),
                 ),
                 const SizedBox(width: 20),
                 Text.rich(
@@ -187,18 +218,36 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
                   ),
                 ),
                 const SizedBox(width: 20),
-                Text.rich(
-                  TextSpan(
-                    style: TextStyle(fontSize: 13, color: tokens.textSecondary),
-                    children: <InlineSpan>[
-                      const TextSpan(text: 'Chain '),
-                      TextSpan(
-                        text: '$chainId',
-                        style: tokens.monoStyle(color: tokens.textSecondary),
-                      ),
-                    ],
+                if (chainMismatch)
+                  Tooltip(
+                    message: context.l10n.clientChainDiffersFromNode(
+                      clientChainId,
+                      nodeChainId,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          size: 13,
+                          color: tokens.warning,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          context.l10n.chainAndClientNumber(
+                            nodeChainId,
+                            clientChainId,
+                          ),
+                          style: tokens.monoStyle(color: tokens.warning),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Text(
+                    context.l10n.chainNumber(nodeChainId),
+                    style: tokens.monoStyle(color: tokens.textSecondary),
                   ),
-                ),
                 if (_peerCount != null) ...<Widget>[
                   const SizedBox(width: 20),
                   Text.rich(

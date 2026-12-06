@@ -37,12 +37,27 @@ class SettingsTabChild extends StatelessWidget {
     this._onChangeAutoLockTime, {
     required this._onStepperNotificationSeeMorePressed,
     required this._onNodeChangedCallback,
+    @visibleForTesting this.nodeManagementBloc,
+    @visibleForTesting this.peersBloc,
+    @visibleForTesting this.aboutBloc,
     super.key,
   });
 
   final VoidCallback _onChangeAutoLockTime;
   final VoidCallback _onStepperNotificationSeeMorePressed;
   final VoidCallback _onNodeChangedCallback;
+
+  /// Optional injected [NodeManagementBloc] for widget tests.
+  @visibleForTesting
+  final NodeManagementBloc? nodeManagementBloc;
+
+  /// Optional injected [PeersBloc] for widget tests.
+  @visibleForTesting
+  final PeersBloc? peersBloc;
+
+  /// Optional injected [AboutBloc] for widget tests.
+  @visibleForTesting
+  final AboutBloc? aboutBloc;
 
   @override
   Widget build(BuildContext context) {
@@ -67,12 +82,15 @@ class SettingsTabChild extends StatelessWidget {
         BlocProvider<SettingsAddressesBloc>(
           create: (_) => SettingsAddressesBloc(),
         ),
-        BlocProvider<NodeManagementBloc>(
-          create: (_) => NodeManagementBloc(
-            checkChainIdMismatch: true,
-            resetHtlcBlockHeightOnChange: true,
-          )..add(const NodeManagementChainIdLoaded()),
-        ),
+        if (nodeManagementBloc != null)
+          BlocProvider<NodeManagementBloc>.value(value: nodeManagementBloc!)
+        else
+          BlocProvider<NodeManagementBloc>(
+            create: (_) => NodeManagementBloc(
+              checkChainIdMismatch: true,
+              resetHtlcBlockHeightOnChange: true,
+            )..add(const NodeManagementChainIdLoaded()),
+          ),
         BlocProvider<SettingsSecurityBloc>(
           create: (_) => SettingsSecurityBloc(),
         ),
@@ -83,15 +101,22 @@ class SettingsTabChild extends StatelessWidget {
           create: (_) => SettingsWalletOptionsBloc(),
         ),
         BlocProvider<SettingsBackupCubit>(create: (_) => SettingsBackupCubit()),
-        BlocProvider<PeersBloc>(
-          create: (_) => PeersBloc(
-            zenon: zenon!,
-            wsRestartedStream: zenon!.wsClient.restartedStream,
-          )..add(const PeersRequested()),
-        ),
-        BlocProvider<AboutBloc>(
-          create: (_) => AboutBloc(zenon: zenon!)..add(const AboutRequested()),
-        ),
+        if (peersBloc != null)
+          BlocProvider<PeersBloc>.value(value: peersBloc!)
+        else
+          BlocProvider<PeersBloc>(
+            create: (_) => PeersBloc(
+              zenon: zenon!,
+              wsRestartedStream: zenon!.wsClient.restartedStream,
+            )..add(const PeersRequested()),
+          ),
+        if (aboutBloc != null)
+          BlocProvider<AboutBloc>.value(value: aboutBloc!)
+        else
+          BlocProvider<AboutBloc>(
+            create: (_) =>
+                AboutBloc(zenon: zenon!)..add(const AboutRequested()),
+          ),
         if (hasWeb3) ...<SingleChildWidget>[
           BlocProvider<WalletConnectSessionsBloc>(
             create: (_) => WalletConnectSessionsBloc(

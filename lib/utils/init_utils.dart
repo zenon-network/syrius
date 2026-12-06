@@ -123,6 +123,7 @@ class InitUtils {
         defaultValue: kChainIdDefaultValue,
       ),
     );
+    NodeUtils.notifyNodeStateChanged();
   }
 
   static Future<void> _setNumUnlockFailedAttempts() async {

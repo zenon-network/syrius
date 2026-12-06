@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node.dart';
+import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
@@ -20,8 +25,78 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 int _kHeight = 0;
 
+/// Immutable snapshot of active node and chain identifiers published by
+/// [NodeUtils.connectionStateListenable].
+final class NodeConnectionSnapshot extends Equatable {
+  /// Creates a [NodeConnectionSnapshot].
+  const NodeConnectionSnapshot({
+    required this.currentNode,
+    required this.connectedNodeChainId,
+    required this.clientChainId,
+    required this.revision,
+  });
+
+  /// Currently selected node identifier or WebSocket URL.
+  final String? currentNode;
+
+  /// Chain identifier reported by the currently connected node, if known.
+  final int? connectedNodeChainId;
+
+  /// Configured client chain identifier used for transaction signing.
+  final int clientChainId;
+
+  /// Monotonically incremented revision whenever node or chain state changes.
+  final int revision;
+
+  @override
+  List<Object?> get props => <Object?>[
+    currentNode,
+    connectedNodeChainId,
+    clientChainId,
+    revision,
+  ];
+}
+
+/// Result of probing a candidate node's chain identifier over an independent
+/// short-lived WebSocket connection without mutating the live [zenon] client.
+final class NodeChainProbeResult extends Equatable {
+  /// Independent probe succeeded and returned [chainId].
+  const NodeChainProbeResult.probed(int this.chainId)
+    : reachable = true,
+      supported = true;
+
+  /// Independent probe could not reach the candidate endpoint.
+  const NodeChainProbeResult.unreachable()
+    : chainId = null,
+      reachable = false,
+      supported = true;
+
+  /// Independent probing is not applicable for this candidate (for example,
+  /// a stopped embedded node or a mock repository); fall back to connecting
+  /// directly.
+  const NodeChainProbeResult.unsupported()
+    : chainId = null,
+      reachable = false,
+      supported = false;
+
+  /// Probed frontier momentum chain identifier, if [supported] and [reachable].
+  final int? chainId;
+
+  /// Whether the independent probe reached the endpoint.
+  final bool reachable;
+
+  /// Whether independent probing was supported for this candidate.
+  final bool supported;
+
+  @override
+  List<Object?> get props => <Object?>[chainId, reachable, supported];
+}
+
 /// Utilities for managing embedded and remote Zenon node connections.
 class NodeUtils {
+  static const Duration _defaultWsRetryDelay = Duration(seconds: 5);
+  static const Duration _defaultEmbeddedStopTimeout = Duration(seconds: 30);
+
   static bool _wsConnectedCallbackRegistered = false;
   static Object? _wsCallbackClientIdentity;
   static int _wsSessionGeneration = 0;
@@ -29,11 +104,69 @@ class NodeUtils {
   _unreceivedBlocksSubscription;
   static Stream<Map<String, dynamic>?>? _lastResponseBroadcaster;
   static Timer? _nodeSyncingNotificationTimer;
+  static Timer? _wsRetryTimer;
   static bool _reconnectInFlight = false;
   static bool _retryLoopActive = false;
   static bool _lastProbeLeftStaleConnecting = false;
+  static Future<void>? _closingEmbeddedNodeFuture;
   static Future<void> Function()? _pendingOnboardingFailover;
   static String? _pendingOnboardingFailoverNode;
+  static int _connectionSnapshotRevision = 0;
+  static final ValueNotifier<NodeConnectionSnapshot> _connectionStateNotifier =
+      ValueNotifier<NodeConnectionSnapshot>(
+        NodeConnectionSnapshot(
+          currentNode: kCurrentNode,
+          connectedNodeChainId: kNodeChainId,
+          clientChainId: getChainIdentifier(),
+          revision: 0,
+        ),
+      );
+
+  /// Delay between background WebSocket reconnect attempts.
+  ///
+  /// Exposed so unit tests can exercise the cancellable retry loop quickly.
+  @visibleForTesting
+  static Duration wsRetryDelay = _defaultWsRetryDelay;
+
+  /// Whether a background WebSocket retry loop is currently active.
+  @visibleForTesting
+  static bool get isRetryLoopActiveForTesting => _retryLoopActive;
+
+  /// Reactive listenable updated whenever the active node, connected node chain
+  /// identifier, or client chain identifier changes.
+  static ValueListenable<NodeConnectionSnapshot>
+  get connectionStateListenable => _connectionStateNotifier;
+
+  /// Updates [kCurrentNode] and notifies [connectionStateListenable].
+  static void setCurrentNode(String? node) {
+    kCurrentNode = node;
+    notifyNodeStateChanged();
+  }
+
+  /// Updates [kNodeChainId] and notifies [connectionStateListenable].
+  static void setConnectedNodeChainId(int? chainId) {
+    kNodeChainId = chainId;
+    notifyNodeStateChanged();
+  }
+
+  /// Publishes the current [kCurrentNode], [kNodeChainId], and SDK client chain
+  /// identifier to [connectionStateListenable].
+  static void notifyNodeStateChanged() {
+    final int clientChainId = getChainIdentifier();
+    final NodeConnectionSnapshot current = _connectionStateNotifier.value;
+    if (current.currentNode == kCurrentNode &&
+        current.connectedNodeChainId == kNodeChainId &&
+        current.clientChainId == clientChainId) {
+      return;
+    }
+    _connectionSnapshotRevision += 1;
+    _connectionStateNotifier.value = NodeConnectionSnapshot(
+      currentNode: kCurrentNode,
+      connectedNodeChainId: kNodeChainId,
+      clientChainId: clientChainId,
+      revision: _connectionSnapshotRevision,
+    );
+  }
 
   /// Whether mobile onboarding auto-node failover is currently probing
   /// candidate nodes.
@@ -215,15 +348,20 @@ class NodeUtils {
     _reconnectInFlight = false;
     _retryLoopActive = false;
     _lastProbeLeftStaleConnecting = false;
+    _closingEmbeddedNodeFuture = null;
+    wsRetryDelay = _defaultWsRetryDelay;
     isAutoNodeFailoverInFlight = false;
     _pendingOnboardingFailover = null;
     _pendingOnboardingFailoverNode = null;
     _lastResponseBroadcaster = null;
+    _wsRetryTimer?.cancel();
+    _wsRetryTimer = null;
     _nodeSyncingNotificationTimer?.cancel();
     _nodeSyncingNotificationTimer = null;
     unawaited(_unreceivedBlocksSubscription?.cancel());
     _unreceivedBlocksSubscription = null;
     _kHeight = 0;
+    notifyNodeStateChanged();
   }
 
   /// Resets internal WebSocket callback registration state for unit tests.
@@ -239,25 +377,38 @@ class NodeUtils {
     _reconnectInFlight = false;
     _retryLoopActive = false;
     _lastProbeLeftStaleConnecting = false;
+    _wsRetryTimer?.cancel();
+    _wsRetryTimer = null;
     _nodeSyncingNotificationTimer?.cancel();
     _nodeSyncingNotificationTimer = null;
     final StreamSubscription<Map<String, dynamic>?>? sub =
         _unreceivedBlocksSubscription;
     _unreceivedBlocksSubscription = null;
-    if (sub != null) {
-      await sub.cancel();
-    }
     _kHeight = 0;
     if (stopClient) {
       _lastResponseBroadcaster = null;
       stopWebSocketClient();
     }
+    if (sub != null) {
+      await sub.cancel();
+    }
   }
 
-  /// Attempts a single non-retrying WebSocket connection to [url].
+  /// Attempts a single non-retrying WebSocket connection to [url], cleanly
+  /// stopping any previously running WebSocket client first so old sockets do
+  /// not remain open or trigger stale `restart()` callbacks.
   static Future<bool> establishConnectionToNode(String url) async {
+    final Zenon? client = zenon;
+    if (client == null) {
+      return false;
+    }
     try {
-      final bool connectionStatus = await zenon!.wsClient.initialize(
+      if (client.wsClient.status() == WebsocketStatus.running) {
+        stopWebSocketClient();
+      }
+    } on Object catch (_) {}
+    try {
+      final bool connectionStatus = await client.wsClient.initialize(
         url,
         retry: false,
       );
@@ -266,6 +417,87 @@ class NodeUtils {
     } on Object {
       _lastProbeLeftStaleConnecting = true;
       rethrow;
+    }
+  }
+
+  /// Probes [node]'s frontier momentum chain identifier over an independent
+  /// short-lived WebSocket connection without mutating the live [zenon]
+  /// WebSocket client.
+  static Future<NodeChainProbeResult> probeNodeChainIdentifier(
+    String node, {
+    Duration connectTimeout = const Duration(seconds: 5),
+    Duration responseTimeout = const Duration(seconds: 5),
+    @visibleForTesting Future<WebSocket> Function(String url)? connectWebSocket,
+  }) async {
+    final String url = resolveWebSocketUrl(node);
+    final Uri? uri = Uri.tryParse(url);
+    if (url.isEmpty ||
+        uri == null ||
+        (uri.scheme != 'ws' && uri.scheme != 'wss')) {
+      return const NodeChainProbeResult.unreachable();
+    }
+
+    WebSocket? socket;
+    StreamSubscription<dynamic>? subscription;
+    try {
+      socket = await (connectWebSocket ?? WebSocket.connect)(
+        url,
+      ).timeout(connectTimeout);
+
+      final Completer<NodeChainProbeResult> completer =
+          Completer<NodeChainProbeResult>();
+
+      void completeOnce(NodeChainProbeResult result) {
+        if (!completer.isCompleted) {
+          completer.complete(result);
+        }
+      }
+
+      subscription = socket.listen(
+        (dynamic data) {
+          try {
+            final Object? decoded = json.decode(data.toString());
+            if (decoded is Map<String, dynamic>) {
+              final Object? result = decoded['result'];
+              if (result is Map<String, dynamic>) {
+                final Object? cid = result['chainIdentifier'];
+                if (cid is int) {
+                  completeOnce(NodeChainProbeResult.probed(cid));
+                  return;
+                }
+              }
+            }
+            completeOnce(const NodeChainProbeResult.unsupported());
+          } on Object catch (_) {
+            completeOnce(const NodeChainProbeResult.unsupported());
+          }
+        },
+        onError: (_) => completeOnce(const NodeChainProbeResult.unreachable()),
+        onDone: () => completeOnce(const NodeChainProbeResult.unreachable()),
+      );
+
+      socket.add(
+        json.encode(const <String, Object>{
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'ledger.getFrontierMomentum',
+          'params': <Object>[],
+        }),
+      );
+
+      return await completer.future.timeout(
+        responseTimeout,
+        onTimeout: () => const NodeChainProbeResult.unreachable(),
+      );
+    } on Object catch (_) {
+      return const NodeChainProbeResult.unreachable();
+    } finally {
+      try {
+        await subscription?.cancel();
+      } on Object catch (_) {}
+      try {
+        await socket?.close();
+      } on Object catch (_) {}
     }
   }
 
@@ -285,9 +517,19 @@ class NodeUtils {
     return nodeChainId;
   }
 
-  /// Releases wake lock and stops the embedded full node if it is running.
+  /// Releases wake lock and stops the embedded full node whenever
+  /// [kEmbeddedNodeRunning] is `true`, regardless of [kCurrentNode].
+  ///
+  /// Set [isAppShutdown] to `true` only when closing the application window so
+  /// node-switch notifications do not claim the app will close.
   static Future<void> closeEmbeddedNode({
     PlatformCapabilities? capabilities,
+    bool isAppShutdown = false,
+    @visibleForTesting bool Function()? stopNode,
+    @visibleForTesting Stream<dynamic>? embeddedStoppedStream,
+    @visibleForTesting Future<bool> Function()? isWakelockEnabled,
+    @visibleForTesting Future<void> Function()? disableWakelock,
+    @visibleForTesting Duration stopTimeout = _defaultEmbeddedStopTimeout,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     if (!caps.supportsEmbeddedNode) {
@@ -296,40 +538,122 @@ class NodeUtils {
     }
 
     // Release WakeLock
-    if (await WakelockPlus.enabled) {
-      unawaited(WakelockPlus.disable());
+    try {
+      final bool enabled = await (isWakelockEnabled ??
+          () => WakelockPlus.enabled)();
+      if (enabled) {
+        unawaited((disableWakelock ?? WakelockPlus.disable)());
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('NodeUtils').log(
+        Level.WARNING,
+        'closeEmbeddedNode: wakelock disable failed',
+        error,
+        stackTrace,
+      );
     }
 
-    if (kCurrentNode == kLocalhostDefaultNodeUrl ||
-        kCurrentNode == kEmbeddedNode) {
-      if (kEmbeddedNodeRunning) {
+    if (!kEmbeddedNodeRunning) {
+      return;
+    }
+
+    final Future<void>? inFlight = _closingEmbeddedNodeFuture;
+    if (inFlight != null) {
+      await inFlight;
+      return;
+    }
+
+    final Future<void> shutdownFuture = _stopRunningEmbeddedNode(
+      isAppShutdown: isAppShutdown,
+      stopNode: stopNode,
+      embeddedStoppedStream: embeddedStoppedStream,
+      stopTimeout: stopTimeout,
+    );
+    _closingEmbeddedNodeFuture = shutdownFuture;
+    try {
+      await shutdownFuture;
+    } finally {
+      if (identical(_closingEmbeddedNodeFuture, shutdownFuture)) {
+        _closingEmbeddedNodeFuture = null;
+      }
+    }
+  }
+
+  static Future<void> _stopRunningEmbeddedNode({
+    required bool isAppShutdown,
+    required bool Function()? stopNode,
+    required Stream<dynamic>? embeddedStoppedStream,
+    required Duration stopTimeout,
+  }) async {
+    if (!kEmbeddedNodeRunning) {
+      return;
+    }
+
+    final AppLocalizations l10n = resolveAppLocalizations();
+    if (sl.isRegistered<NotificationsBloc>()) {
+      try {
         await sl.get<NotificationsBloc>().addNotification(
           WalletNotification(
-            title: 'Waiting for Embedded Node to stop',
+            title: l10n.waitingForEmbeddedNodeToStop,
             timestamp: DateTime.now().millisecondsSinceEpoch,
-            details:
-                'The app will close after the Embedded Node has been '
-                'stopped',
+            details: isAppShutdown
+                ? l10n.appWillCloseAfterEmbeddedNodeStops
+                : l10n.embeddedNodeIsStopping,
             type: NotificationType.changedNode,
           ),
         );
+      } on Object catch (error, stackTrace) {
+        Logger('NodeUtils').log(
+          Level.WARNING,
+          'closeEmbeddedNode: notification failed',
+          error,
+          stackTrace,
+        );
+      }
+    }
 
-        // If the message is null, it means that the isolate has closed
-        final Completer<void> embeddedStoppedCompleter = Completer<void>();
-        sl<Stream<dynamic>>(instanceName: 'embeddedStoppedStream').listen((
-          dynamic message,
-        ) {
-          kEmbeddedNodeRunning = false;
+    final Stream<dynamic>? stoppedStream =
+        embeddedStoppedStream ??
+        (sl.isRegistered<Stream<dynamic>>(instanceName: 'embeddedStoppedStream')
+            ? sl<Stream<dynamic>>(instanceName: 'embeddedStoppedStream')
+            : null);
+
+    // If the message is null, it means that the isolate has closed.
+    final Completer<void> embeddedStoppedCompleter = Completer<void>();
+    StreamSubscription<dynamic>? subscription;
+    try {
+      subscription = stoppedStream?.listen((dynamic message) {
+        kEmbeddedNodeRunning = false;
+        if (!embeddedStoppedCompleter.isCompleted) {
           embeddedStoppedCompleter.complete();
-        });
+        }
+      });
 
-        if (EmbeddedNode.stopNode()) {
-          await embeddedStoppedCompleter.future;
+      final bool stopSignaled = (stopNode ?? EmbeddedNode.stopNode)();
+      if (stopSignaled) {
+        if (subscription != null) {
+          await embeddedStoppedCompleter.future.timeout(
+            stopTimeout,
+            onTimeout: () {
+              Logger('NodeUtils').log(
+                Level.WARNING,
+                'Timed out waiting for embedded node isolate exit after '
+                '${stopTimeout.inSeconds}s',
+              );
+              kEmbeddedNodeRunning = false;
+            },
+          );
         } else {
           kEmbeddedNodeRunning = false;
+        }
+      } else {
+        kEmbeddedNodeRunning = false;
+        if (!embeddedStoppedCompleter.isCompleted) {
           embeddedStoppedCompleter.complete();
         }
       }
+    } finally {
+      await subscription?.cancel();
     }
   }
 
@@ -338,6 +662,108 @@ class NodeUtils {
     try {
       zenon!.wsClient.stop();
     } on Object catch (_) {}
+  }
+
+  static String? _activeWebSocketUrl() {
+    try {
+      return zenon?.wsClient.url;
+    } on Object {
+      return null;
+    }
+  }
+
+  static bool _shouldContinueRetryLoop({
+    required int sessionGeneration,
+    required String url,
+  }) {
+    if (sessionGeneration != _wsSessionGeneration) {
+      return false;
+    }
+    if (isAutoNodeFailoverInFlight) {
+      return false;
+    }
+    if (url.isEmpty || resolveWebSocketUrl(kCurrentNode) != url) {
+      return false;
+    }
+    return true;
+  }
+
+  static void _scheduleWebSocketRetry({
+    required int sessionGeneration,
+    required String url,
+  }) {
+    _wsRetryTimer?.cancel();
+    _wsRetryTimer = Timer(wsRetryDelay, () {
+      _wsRetryTimer = null;
+      unawaited(
+        _runWebSocketRetryAttempt(
+          sessionGeneration: sessionGeneration,
+          url: url,
+        ),
+      );
+    });
+  }
+
+  static Future<void> _runWebSocketRetryAttempt({
+    required int sessionGeneration,
+    required String url,
+  }) async {
+    if (!_shouldContinueRetryLoop(
+      sessionGeneration: sessionGeneration,
+      url: url,
+    )) {
+      if (sessionGeneration == _wsSessionGeneration) {
+        _retryLoopActive = false;
+      }
+      return;
+    }
+
+    final Zenon? client = zenon;
+    if (client == null) {
+      if (sessionGeneration == _wsSessionGeneration) {
+        _retryLoopActive = false;
+      }
+      return;
+    }
+
+    try {
+      if (client.wsClient.status() == WebsocketStatus.running &&
+          !client.wsClient.isClosed() &&
+          client.wsClient.url == url) {
+        _retryLoopActive = false;
+        return;
+      }
+    } on Object catch (_) {}
+
+    bool connected = false;
+    try {
+      connected = await establishConnectionToNode(url);
+    } on Object catch (_) {}
+
+    if (!_shouldContinueRetryLoop(
+      sessionGeneration: sessionGeneration,
+      url: url,
+    )) {
+      if (connected &&
+          _activeWebSocketUrl() == url &&
+          resolveWebSocketUrl(kCurrentNode) != url) {
+        stopWebSocketClient();
+      }
+      if (sessionGeneration == _wsSessionGeneration) {
+        _retryLoopActive = false;
+      }
+      return;
+    }
+
+    if (connected) {
+      _retryLoopActive = false;
+      return;
+    }
+
+    _scheduleWebSocketRetry(
+      sessionGeneration: sessionGeneration,
+      url: url,
+    );
   }
 
   /// Reconnects the active Zenon WebSocket client only when it is not already
@@ -376,13 +802,16 @@ class NodeUtils {
   }
 
   /// Registers connection callbacks and connects the WebSocket client to the
-  /// selected node, falling back to background retries if initial connect
-  /// fails — unless the wallet session was torn down while connecting or
-  /// onboarding failover is actively running.
+  /// selected node, falling back to a cancellable generation-checked retry loop
+  /// if initial connect fails — unless the wallet session was torn down,
+  /// [kCurrentNode] changed, or onboarding failover is actively running.
   static Future<void> initWebSocketClient() async {
     final int sessionGeneration = _wsSessionGeneration;
     unawaited(addOnWebSocketConnectedCallback());
     final String url = resolveWebSocketUrl(kCurrentNode);
+    if (url.isEmpty) {
+      return;
+    }
     final bool hadStaleProbeConnecting = _lastProbeLeftStaleConnecting;
     WebsocketStatus? statusBefore;
     try {
@@ -394,21 +823,27 @@ class NodeUtils {
     try {
       connected = await establishConnectionToNode(url);
     } on Object catch (_) {}
-    if (sessionGeneration != _wsSessionGeneration) {
+    if (sessionGeneration != _wsSessionGeneration ||
+        resolveWebSocketUrl(kCurrentNode) != url) {
+      if (connected &&
+          _activeWebSocketUrl() == url &&
+          resolveWebSocketUrl(kCurrentNode) != url) {
+        stopWebSocketClient();
+      }
       return;
     }
     if (!connected && !_retryLoopActive && !isAutoNodeFailoverInFlight) {
-      final WebsocketStatus status = zenon!.wsClient.status();
+      WebsocketStatus? status;
+      try {
+        status = zenon!.wsClient.status();
+      } on Object catch (_) {}
       if (status != WebsocketStatus.running &&
           !wasAlreadyExternallyConnecting) {
         _retryLoopActive = true;
         _lastProbeLeftStaleConnecting = false;
-        unawaited(
-          zenon!.wsClient.initialize(url).whenComplete(() {
-            if (sessionGeneration == _wsSessionGeneration) {
-              _retryLoopActive = false;
-            }
-          }),
+        _scheduleWebSocketRetry(
+          sessionGeneration: sessionGeneration,
+          url: url,
         );
       }
     }
@@ -465,12 +900,28 @@ class NodeUtils {
     if (!kWalletInitCompleted && kWalletFile == null) {
       return;
     }
+    final String expectedUrl = resolveWebSocketUrl(kCurrentNode);
+    final String? activeUrl = _activeWebSocketUrl();
+    if (expectedUrl.isNotEmpty &&
+        activeUrl != null &&
+        activeUrl.isNotEmpty &&
+        activeUrl != expectedUrl) {
+      return;
+    }
     try {
       final int chainId = await getNodeChainIdentifier();
       if (sessionGeneration != _wsSessionGeneration) {
         return;
       }
-      kNodeChainId = chainId;
+      final String currentExpectedUrl = resolveWebSocketUrl(kCurrentNode);
+      final String? currentActiveUrl = _activeWebSocketUrl();
+      if (currentExpectedUrl.isNotEmpty &&
+          currentActiveUrl != null &&
+          currentActiveUrl.isNotEmpty &&
+          currentActiveUrl != currentExpectedUrl) {
+        return;
+      }
+      setConnectedNodeChainId(chainId);
       await _getSubscriptionForMomentums();
       if (sessionGeneration != _wsSessionGeneration) {
         return;
@@ -708,7 +1159,7 @@ class NodeUtils {
       if (selectedNode == null || selectedNode == kEmbeddedNode) {
         selectedNode = resolveDefaultNode(capabilities: caps);
       }
-      kCurrentNode = selectedNode;
+      setCurrentNode(selectedNode);
       if (selectedNode != null &&
           (persistedNode == null ||
               persistedNode.isEmpty ||
@@ -721,7 +1172,7 @@ class NodeUtils {
     }
 
     selectedNode ??= kEmbeddedNode;
-    kCurrentNode = selectedNode;
+    setCurrentNode(selectedNode);
     if (persistedNode == null || persistedNode.isEmpty) {
       try {
         await sharedPrefsService?.put(kSelectedNodeKey, selectedNode);
@@ -756,17 +1207,17 @@ class NodeUtils {
           communityNodes: communityNodes,
           random: random,
         );
-        kCurrentNode = mobileDefault;
+        setCurrentNode(mobileDefault);
         if (mobileDefault != null) {
           await sharedPrefsService!.put(kSelectedNodeKey, mobileDefault);
         }
       } else {
-        kCurrentNode = savedNode;
+        setCurrentNode(savedNode);
       }
       return;
     }
 
-    kCurrentNode = savedNode;
+    setCurrentNode(savedNode);
 
     if (savedNode == kEmbeddedNode && !kEmbeddedNodeRunning) {
       // First we need to check if the node is not already running
