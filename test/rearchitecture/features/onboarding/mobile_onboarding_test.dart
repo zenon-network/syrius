@@ -701,6 +701,7 @@ void main() {
         bool currentClosed = true;
         final List<String> probedUrls = <String>[];
         final List<String> retryUrls = <String>[];
+        final Completer<void> fallbackRetriesObserved = Completer<void>();
         when(mockWs.status).thenAnswer((_) => currentStatus);
         when(mockWs.isClosed).thenAnswer((_) => currentClosed);
         when(() => mockWs.initialize(any(), retry: false)).thenAnswer((
@@ -708,6 +709,9 @@ void main() {
         ) async {
           final String url = inv.positionalArguments.first as String;
           probedUrls.add(url);
+          if (probedUrls.length >= 5 && !fallbackRetriesObserved.isCompleted) {
+            fallbackRetriesObserved.complete();
+          }
           // Simulates znn_sdk_dart WsClient leaving status == connecting on
           // non-retrying failure.
           currentStatus = WebsocketStatus.connecting;
@@ -735,13 +739,24 @@ void main() {
             );
 
         final String? selected = await connector.ensureDefaultNodeSelected();
+        NodeUtils.wsRetryDelay = const Duration(milliseconds: 10);
         await connector.connectInBackground();
 
         // All 3 shuffled candidates were probed before fallback retry.
         expect(probedUrls.take(3).toList(), connector.shuffledCandidates);
-        // After all candidates failed, fallback single-node retry ran for the
-        // active node even though status stayed WebsocketStatus.connecting!
-        expect(retryUrls, <String>[selected!]);
+        // After all candidates failed, fallback single-node cancellable retry
+        // loop activated for the active node even though status stayed
+        // WebsocketStatus.connecting — without invoking uncancellable
+        // retry: true.
+        expect(NodeUtils.isRetryLoopActiveForTesting, isTrue);
+        expect(retryUrls, isEmpty);
+        await fallbackRetriesObserved.future.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(probedUrls.length, greaterThanOrEqualTo(5));
+        expect(probedUrls.last, selected);
+        await NodeUtils.resetWebSocketSession();
+        expect(NodeUtils.isRetryLoopActiveForTesting, isFalse);
       },
     );
   });

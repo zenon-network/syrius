@@ -91,6 +91,7 @@
   "anyFileNameAcceptedAsSyriusKeyfile": "Any file name. It is accepted if it decrypts as a Syrius keyfile.",
   "anyoneWithRecoveryPhraseControlsFunds": "Anyone with your recovery phrase can access your funds.",
   "approve": "Approve",
+  "appWillCloseAfterEmbeddedNodeStops": "The app will close after the Embedded Node has been stopped",
   "apps": "Apps",
   "aprEst": "APR est.",
   "areYouSureTranfer": "Are you sure you want to transfer {amount} {symbol} to {recipient} ?",
@@ -245,6 +246,17 @@
   "cannotJoinOwnSwap": "Cannot join a swap that you have started.",
   "cannotJoinSwapExpiresTooSoon": "Cannot join swap. The swap will expire too soon for a safe swap.",
   "cannotReuseAddressForSentinel": "If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.",
+  "chainAndClientNumber": "Chain {nodeChainId} · Client {clientChainId}",
+  "@chainAndClientNumber": {
+    "placeholders": {
+      "nodeChainId": {
+        "type": "int"
+      },
+      "clientChainId": {
+        "type": "int"
+      }
+    }
+  },
   "chainIdentifier": "Chain identifier",
   "chainIdentifierMismatch": "Chain identifier mismatch",
   "chainIdentifierMismatchDetails": "Chain identifier mismatch\nClient chain identifier: {clientChainId}\nNode chain identifier: {nodeChainId}",
@@ -712,6 +724,7 @@
   "editContact": "Edit contact",
   "editNode": "Edit node",
   "embeddedNode": "Embedded node",
+  "embeddedNodeIsStopping": "The Embedded Node is stopping",
   "embeddedNodeNotSupportedOnMobile": "Embedded node is not supported on mobile",
   "embeddedNodeSyncExplanation": "By default Syrius connects to its own built-in full node, which is called the Embedded Node. It may take up to 24 hours to fully sync the network via the embedded node. During this time, you cannot send or receive transactions.\n\nIf you want to get started right away, please connect to a community node.",
   "embeddedNodeValidatesTransactions": "The Embedded Node validates all network transactions\nIt may take several hours to fully sync with the network",
@@ -2390,6 +2403,7 @@
   "waitingForCounterpartyKeepSyriusOpen": "Waiting for the counterparty. Keep Syrius open.",
   "waitingForCounterpartyToJoin": "Waiting for the counterparty to join the swap.",
   "waitingForDataFetching": "Waiting for data fetching",
+  "waitingForEmbeddedNodeToStop": "Waiting for Embedded Node to stop",
   "waitingForMomentum": "waiting for a momentum",
   "waitingForNode": "Waiting for the node",
   "wallet": "Wallet",

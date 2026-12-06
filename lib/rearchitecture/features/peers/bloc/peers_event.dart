@@ -21,7 +21,14 @@ sealed class PeersEvent extends Equatable {
 /// Requests connected network peers from the node.
 final class PeersRequested extends PeersEvent {
   /// Creates a [PeersRequested] event.
-  const PeersRequested();
+  const PeersRequested({this.reset = false});
+
+  /// When `true`, clears previously cached peer data immediately (for example,
+  /// after switching to a different node).
+  final bool reset;
+
+  @override
+  List<Object?> get props => <Object?>[reset];
 }
 
 /// Toggles sorting of the currently loaded peer list by [column].

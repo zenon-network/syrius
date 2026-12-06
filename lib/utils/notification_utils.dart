@@ -7,6 +7,8 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notification
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/syrius_exception.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/l10n/app_localizations_resolver.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_colors.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/toast_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -71,25 +73,44 @@ class NotificationUtils {
   /// Returns `true` when there is an active notification banner to display.
   static bool shouldShowNotification() => activeNotification() != null;
 
-  /// Sends a warning notification if the connected node is still syncing.
+  /// Sends a warning notification if the active WebSocket client is running and
+  /// connected to [kCurrentNode], and that node is still syncing.
   static Future<void> sendNodeSyncingNotification() async {
-    final SyncInfo syncInfo = await zenon!.stats.syncInfo();
-    if (syncInfo.targetHeight == 0 ||
-        syncInfo.currentHeight == 0 ||
-        (syncInfo.targetHeight - syncInfo.currentHeight) > 20) {
-      await sl.get<NotificationsBloc>().addNotification(
-        WalletNotification(
-          title:
-              'The node is still syncing with the network. Please wait until '
-              'the loading circle turns green before sending any transactions',
-          timestamp: DateTime.now().millisecondsSinceEpoch,
-          details:
-              'The information displayed in the wallet does not reflect the '
-              'most recent network state. Operations should not be performed, '
-              'as they will likely become invalid by the time the node is '
-              'fully synced',
-          type: NotificationType.changedNode,
-        ),
+    if (!NodeUtils.isWebSocketConnectedToCurrentNode()) {
+      return;
+    }
+    final String expectedUrl = NodeUtils.resolveWebSocketUrl(kCurrentNode);
+    try {
+      final SyncInfo syncInfo = await zenon!.stats.syncInfo();
+      if (!NodeUtils.isWebSocketConnectedToCurrentNode() ||
+          NodeUtils.resolveWebSocketUrl(kCurrentNode) != expectedUrl) {
+        return;
+      }
+      if (syncInfo.targetHeight == 0 ||
+          syncInfo.currentHeight == 0 ||
+          (syncInfo.targetHeight - syncInfo.currentHeight) > 20) {
+        await sl.get<NotificationsBloc>().addNotification(
+          WalletNotification(
+            title:
+                'The node is still syncing with the network. Please wait '
+                'until the loading circle turns green before sending any '
+                'transactions',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details:
+                'The information displayed in the wallet does not reflect '
+                'the most recent network state. Operations should not be '
+                'performed, as they will likely become invalid by the time '
+                'the node is fully synced',
+            type: NotificationType.changedNode,
+          ),
+        );
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('NotificationUtils').log(
+        Level.WARNING,
+        'sendNodeSyncingNotification',
+        error,
+        stackTrace,
       );
     }
   }

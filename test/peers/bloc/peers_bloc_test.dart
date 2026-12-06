@@ -369,5 +369,92 @@ void main() {
         expect(bloc.isLoadingListenable.value, isFalse);
       },
     );
+
+    test(
+      'ignores stale in-flight PeersRequested success and failure after '
+      'PeersRequested(reset: true)',
+      () async {
+        final Completer<NetworkInfo> staleSuccess = Completer<NetworkInfo>();
+        final Completer<NetworkInfo> resetSuccess = Completer<NetworkInfo>();
+        final Completer<NetworkInfo> staleFailure = Completer<NetworkInfo>();
+        final Completer<NetworkInfo> secondResetSuccess =
+            Completer<NetworkInfo>();
+        int callCount = 0;
+
+        final NetworkInfo newNodePeers = NetworkInfo.fromJson(<String, dynamic>{
+          'numPeers': 1,
+          'self': <String, dynamic>{'ip': '127.0.0.1', 'publicKey': 'self'},
+          'peers': <Map<String, dynamic>>[
+            <String, dynamic>{'ip': '192.168.1.9', 'publicKey': 'pk_new'},
+          ],
+        });
+
+        when(() => mockStatsApi.networkInfo()).thenAnswer((_) {
+          callCount++;
+          return switch (callCount) {
+            1 => staleSuccess.future,
+            2 => resetSuccess.future,
+            3 => staleFailure.future,
+            _ => secondResetSuccess.future,
+          };
+        });
+
+        final PeersBloc bloc = PeersBloc(zenon: mockZenon);
+        addTearDown(bloc.close);
+
+        // Start a request on node A, then switch to node B with reset: true.
+        bloc
+          ..add(const PeersRequested())
+          ..add(const PeersRequested(reset: true));
+        await Future<void>.delayed(Duration.zero);
+        expect(bloc.state, const PeersLoading());
+        expect(bloc.isLoadingListenable.value, isTrue);
+
+        // Stale node A request completes while node B reset is still pending:
+        // must NOT overwrite PeersLoading with old peers.
+        staleSuccess.complete(networkInfo);
+        await Future<void>.delayed(Duration.zero);
+        expect(bloc.state, const PeersLoading());
+        expect(bloc.isLoadingListenable.value, isTrue);
+
+        // Reset request for node B completes -> populates new peers.
+        resetSuccess.complete(newNodePeers);
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            isA<PeersPopulated>().having(
+              (PeersPopulated s) => s.peers.map((Peer p) => p.ip).toList(),
+              'new node peers',
+              <String>['192.168.1.9'],
+            ),
+          ),
+        );
+        expect(bloc.isLoadingListenable.value, isFalse);
+
+        // Now start a request that will fail, then reset again; the reset
+        // completes first, and the older failing request finishes second ->
+        // must NOT emit PeersFailure over the newer populated state.
+        bloc
+          ..add(const PeersRequested())
+          ..add(const PeersRequested(reset: true));
+        await Future<void>.delayed(Duration.zero);
+
+        secondResetSuccess.complete(newNodePeers);
+        await expectLater(bloc.stream, emitsThrough(isA<PeersPopulated>()));
+
+        staleFailure.completeError(StateError('old socket closed'));
+        await Future<void>.delayed(Duration.zero);
+
+        expect(
+          bloc.state,
+          isA<PeersPopulated>().having(
+            (PeersPopulated s) => s.peers.map((Peer p) => p.ip).toList(),
+            'preserved new peers',
+            <String>['192.168.1.9'],
+          ),
+        );
+        expect(bloc.isLoadingListenable.value, isFalse);
+      },
+    );
   });
 }

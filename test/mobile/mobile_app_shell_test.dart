@@ -1053,6 +1053,8 @@ void main() {
         when(repo.getAutoReceive).thenReturn(true);
         when(() => repo.isDefaultNode(any())).thenReturn(false);
         when(() => repo.isCommunityNode(any())).thenReturn(true);
+        when(() => repo.isConnectedToNode(any())).thenReturn(true);
+        when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
         final NodeManagementBloc nodeBloc = NodeManagementBloc(
           checkChainIdMismatch: true,
           resetHtlcBlockHeightOnChange: false,

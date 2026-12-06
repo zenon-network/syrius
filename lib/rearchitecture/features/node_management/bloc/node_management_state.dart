@@ -11,6 +11,7 @@ class NodeChainIdMismatchPrompt extends Equatable {
     required this.successTitle,
     required this.successDetails,
     this.reconnectFailed = false,
+    this.connectedToTarget = true,
   });
 
   /// Target node that reported a mismatched chain identifier.
@@ -35,8 +36,16 @@ class NodeChainIdMismatchPrompt extends Equatable {
   /// retry or proceed decision.
   final bool reconnectFailed;
 
+  /// Whether the live WebSocket client was already switched to [node] before
+  /// detecting the mismatch (for example, when starting the embedded node or
+  /// when independent probing was not used).
+  final bool connectedToTarget;
+
   /// Returns a copy of this prompt with updated fields.
-  NodeChainIdMismatchPrompt copyWith({bool? reconnectFailed}) {
+  NodeChainIdMismatchPrompt copyWith({
+    bool? reconnectFailed,
+    bool? connectedToTarget,
+  }) {
     return NodeChainIdMismatchPrompt(
       node: node,
       previousNode: previousNode,
@@ -45,6 +54,7 @@ class NodeChainIdMismatchPrompt extends Equatable {
       successTitle: successTitle,
       successDetails: successDetails,
       reconnectFailed: reconnectFailed ?? this.reconnectFailed,
+      connectedToTarget: connectedToTarget ?? this.connectedToTarget,
     );
   }
 
@@ -57,6 +67,7 @@ class NodeChainIdMismatchPrompt extends Equatable {
     successTitle,
     successDetails,
     reconnectFailed,
+    connectedToTarget,
   ];
 }
 

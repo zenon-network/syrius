@@ -15,6 +15,19 @@ final class NodeManagementChainIdLoaded extends NodeManagementEvent {
   const NodeManagementChainIdLoaded();
 }
 
+/// Synchronizes [NodeManagementState.connectedNodeChainId] with a chain
+/// identifier already published by [NodeUtils] without making an RPC call.
+final class NodeManagementConnectedChainIdSynced extends NodeManagementEvent {
+  /// Creates a [NodeManagementConnectedChainIdSynced] event.
+  const NodeManagementConnectedChainIdSynced({required this.chainId});
+
+  /// Connected node chain identifier already published for the active node.
+  final int chainId;
+
+  @override
+  List<Object?> get props => <Object?>[chainId];
+}
+
 /// Updates the currently highlighted radio node selection.
 final class NodeManagementNodeSelected extends NodeManagementEvent {
   /// Creates a [NodeManagementNodeSelected] event.

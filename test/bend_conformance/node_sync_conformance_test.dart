@@ -89,6 +89,8 @@ String _encodeNodeId(String node) {
 
 Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
   required bool checkMismatch,
+  required String probeMode,
+  required int probedChainId,
   required int clientChainId,
   required bool connectOk,
   required int liveChainId,
@@ -97,6 +99,9 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
   required int restoredChainId,
   required bool notifyOk,
   required String action,
+  required bool liveConnTarget,
+  required bool liveConnPrev,
+  required bool proceedConnectOk,
   required int proceedLiveChainId,
 }) async {
   final int? savedGlobalChainId = kNodeChainId;
@@ -105,7 +110,8 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
   final _MockNodeManagementRepository repo = _MockNodeManagementRepository();
   String persistedNode = _kPrevNode;
   final List<String> availableNodes = <String>[_kPrevNode, _kTargetNode];
-  int frontierPhase = 0;
+  bool inResolvePhase = false;
+  String? currentConnectedNode = _kPrevNode;
 
   when(repo.shuffleCommunityNodes).thenReturn(null);
   when(repo.getAvailableNodes).thenAnswer(
@@ -117,7 +123,26 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
   when(repo.getClientChainId).thenReturn(clientChainId);
   when(repo.getNodeChainId).thenAnswer((_) async => clientChainId);
   when(repo.getAutoReceive).thenReturn(true);
-  when(repo.disconnectFromNode).thenReturn(null);
+  when(repo.disconnectFromNode).thenAnswer((_) {
+    currentConnectedNode = null;
+  });
+  when(repo.stopEmbeddedNode).thenAnswer((_) async {});
+  when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
+  when(() => repo.probeNodeChainId(any())).thenAnswer((_) async {
+    return switch (probeMode) {
+      'unsupported' => const NodeChainProbeResult.unsupported(),
+      'unreachable' => const NodeChainProbeResult.unreachable(),
+      'probed' => NodeChainProbeResult.probed(probedChainId),
+      _ => fail('Unknown probeMode "$probeMode"'),
+    };
+  });
+  when(() => repo.isConnectedToNode(_kTargetNode)).thenAnswer(
+    (_) =>
+        inResolvePhase ? liveConnTarget : currentConnectedNode == _kTargetNode,
+  );
+  when(() => repo.isConnectedToNode(_kPrevNode)).thenAnswer(
+    (_) => inResolvePhase ? liveConnPrev : currentConnectedNode == _kPrevNode,
+  );
   when(repo.clearAutoReceivePool).thenReturn(null);
   when(repo.triggerAutoReceive).thenAnswer((_) async {});
   when(() => repo.reportError(any(), any())).thenAnswer((_) async {});
@@ -125,27 +150,32 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
     () => repo.resetLastCheckedHtlcBlockHeight(chainId: any(named: 'chainId')),
   ).thenAnswer((_) async {});
 
-  when(() => repo.connectToNode(_kTargetNode)).thenAnswer(
-    (_) async => connectOk,
-  );
-  when(() => repo.connectToNode(_kPrevNode)).thenAnswer(
-    (_) async => rollbackOk,
-  );
-
-  when(repo.getFrontierChainId).thenAnswer((_) async {
-    frontierPhase += 1;
-    if (frontierPhase == 1) {
-      return liveChainId;
-    }
-    if (action == 'proceed' && frontierPhase == 2) {
-      return proceedLiveChainId;
-    }
-    return restoredChainId;
+  when(() => repo.connectToNode(_kTargetNode)).thenAnswer((_) async {
+    final bool ok = inResolvePhase ? proceedConnectOk : connectOk;
+    currentConnectedNode = ok ? _kTargetNode : null;
+    return ok;
+  });
+  when(() => repo.connectToNode(_kPrevNode)).thenAnswer((_) async {
+    currentConnectedNode = rollbackOk ? _kPrevNode : null;
+    return rollbackOk;
   });
 
-  when(() => repo.saveSelectedNode(any())).thenAnswer((
-    Invocation invocation,
-  ) async {
+  when(repo.getFrontierChainId).thenAnswer((_) async {
+    if (currentConnectedNode == _kPrevNode) {
+      return restoredChainId;
+    }
+    if (inResolvePhase && action == 'proceed') {
+      return proceedLiveChainId;
+    }
+    return liveChainId;
+  });
+
+  when(
+    () => repo.saveSelectedNode(
+      any(),
+      verifiedChainId: any(named: 'verifiedChainId'),
+    ),
+  ).thenAnswer((Invocation invocation) async {
     if (!precommitOk) {
       throw StateError('saveSelectedNode failed');
     }
@@ -179,6 +209,7 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
     await Future<void>.delayed(const Duration(milliseconds: 10));
 
     if (action == 'proceed' || action == 'cancel') {
+      inResolvePhase = true;
       bloc.add(
         NodeManagementChainIdMismatchResolved(
           proceed: action == 'proceed',
@@ -197,6 +228,8 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
       'has_mismatch': s.pendingChainIdMismatch != null,
       'is_disconnected': s.isDisconnected,
       'reconnect_failed': s.pendingChainIdMismatch?.reconnectFailed ?? false,
+      'connected_to_target':
+          s.pendingChainIdMismatch?.connectedToTarget ?? false,
       'nonce': s.nodeConfirmedNonce,
     };
   } finally {
@@ -550,6 +583,8 @@ void main() {
             case 'node_mgmt_confirm_flow':
               final Map<String, Object> actual = await _runNodeMgmtConfirmFlow(
                 checkMismatch: requireBool(args, 'check_mismatch'),
+                probeMode: requireString(args, 'probe_mode'),
+                probedChainId: requireInt(args, 'probed_chain_id'),
                 clientChainId: requireInt(args, 'client_chain_id'),
                 connectOk: requireBool(args, 'connect_ok'),
                 liveChainId: requireInt(args, 'live_chain_id'),
@@ -558,6 +593,9 @@ void main() {
                 restoredChainId: requireInt(args, 'restored_chain_id'),
                 notifyOk: requireBool(args, 'notify_ok'),
                 action: requireString(args, 'action'),
+                liveConnTarget: requireBool(args, 'live_conn_target'),
+                liveConnPrev: requireBool(args, 'live_conn_prev'),
+                proceedConnectOk: requireBool(args, 'proceed_connect_ok'),
                 proceedLiveChainId: requireInt(args, 'proceed_live_chain_id'),
               );
               expectBendMatch(
@@ -698,12 +736,23 @@ void main() {
         ).thenReturn(_kPrevNode);
         when(repo.getClientChainId).thenReturn(1);
         when(repo.getAutoReceive).thenReturn(true);
+        when(repo.stopEmbeddedNode).thenAnswer((_) async {});
+        when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
+        when(
+          () => repo.probeNodeChainId(any()),
+        ).thenAnswer((_) async => const NodeChainProbeResult.unsupported());
+        when(() => repo.isConnectedToNode(any())).thenReturn(true);
         when(() => repo.connectToNode(any())).thenAnswer((_) {
           connectCalls += 1;
           return pendingConnect.future;
         });
         when(repo.getFrontierChainId).thenAnswer((_) async => 1);
-        when(() => repo.saveSelectedNode(any())).thenAnswer((_) async {});
+        when(
+          () => repo.saveSelectedNode(
+            any(),
+            verifiedChainId: any(named: 'verifiedChainId'),
+          ),
+        ).thenAnswer((_) async {});
         when(() => repo.addNotification(any())).thenAnswer((_) async {});
         when(() => repo.reportError(any(), any())).thenAnswer((_) async {});
         when(

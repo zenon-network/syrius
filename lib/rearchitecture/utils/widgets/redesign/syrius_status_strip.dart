@@ -20,8 +20,11 @@ class SyriusStatusStrip extends StatefulWidget {
     required this.onNodePressed,
     this.onQuickNavPressed,
     this.onUpdatePressed,
+    @visibleForTesting this.peerRefreshTimeout = _kDefaultPeerRefreshTimeout,
     super.key,
   });
+
+  static const Duration _kDefaultPeerRefreshTimeout = Duration(seconds: 5);
 
   /// Navigates to Settings -> Node when the node telemetry cluster is clicked.
   final VoidCallback onNodePressed;
@@ -31,6 +34,11 @@ class SyriusStatusStrip extends StatefulWidget {
 
   /// Optional callback when an available update action is tapped.
   final VoidCallback? onUpdatePressed;
+
+  /// Timeout applied to `stats.networkInfo()` peer-count RPC requests so a
+  /// hung RPC cannot wedge subsequent refreshes indefinitely.
+  @visibleForTesting
+  final Duration peerRefreshTimeout;
 
   @override
   State<SyriusStatusStrip> createState() => _SyriusStatusStripState();
@@ -46,10 +54,20 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
 
   Timer? _peersTimer;
   int? _peerCount;
+  String? _observedNode;
+  int? _observedNodeChainId;
+  bool _refreshingPeerCount = false;
+  bool _pendingPeerRefresh = false;
+  String? _inFlightPeerRefreshNode;
 
   @override
   void initState() {
     super.initState();
+    final NodeConnectionSnapshot snapshot =
+        NodeUtils.connectionStateListenable.value;
+    _observedNode = snapshot.currentNode ?? kCurrentNode;
+    _observedNodeChainId = snapshot.connectedNodeChainId;
+    NodeUtils.connectionStateListenable.addListener(_onNodeConnectionChanged);
     unawaited(_refreshPeerCount());
     _peersTimer = Timer.periodic(
       const Duration(seconds: 30),
@@ -59,29 +77,83 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
 
   @override
   void dispose() {
+    NodeUtils.connectionStateListenable.removeListener(
+      _onNodeConnectionChanged,
+    );
     _powTicker?.cancel();
     _peersTimer?.cancel();
     super.dispose();
   }
 
+  void _onNodeConnectionChanged() {
+    if (!mounted) {
+      return;
+    }
+    final NodeConnectionSnapshot snapshot =
+        NodeUtils.connectionStateListenable.value;
+    final String? nextNode = snapshot.currentNode;
+    final int? nextNodeChainId = snapshot.connectedNodeChainId;
+    if (nextNode != _observedNode) {
+      _observedNode = nextNode;
+      _observedNodeChainId = nextNodeChainId;
+      setState(() => _peerCount = null);
+      unawaited(_refreshPeerCount());
+      return;
+    }
+    final bool chainIdChanged = nextNodeChainId != _observedNodeChainId;
+    _observedNodeChainId = nextNodeChainId;
+    setState(() {});
+    if (_peerCount == null ||
+        (chainIdChanged && NodeUtils.isWebSocketConnectedToCurrentNode())) {
+      unawaited(_refreshPeerCount());
+    }
+  }
+
   Future<void> _refreshPeerCount() async {
+    final String? nodeAtStart = kCurrentNode;
+    if (_refreshingPeerCount) {
+      if (_inFlightPeerRefreshNode != nodeAtStart) {
+        _pendingPeerRefresh = true;
+      }
+      return;
+    }
     final Zenon? client = zenon;
     if (client == null) {
       return;
     }
+    final String expectedUrl = NodeUtils.resolveWebSocketUrl(nodeAtStart);
+    _refreshingPeerCount = true;
+    _inFlightPeerRefreshNode = nodeAtStart;
     try {
-      if (client.wsClient.status() != WebsocketStatus.running) {
+      if (client.wsClient.status() != WebsocketStatus.running ||
+          client.wsClient.isClosed()) {
         return;
       }
-      final NetworkInfo info = await client.stats.networkInfo();
-      if (!mounted) {
+      final String? activeUrl = client.wsClient.url;
+      if (expectedUrl.isNotEmpty &&
+          activeUrl != null &&
+          activeUrl.isNotEmpty &&
+          activeUrl != expectedUrl) {
+        return;
+      }
+      final NetworkInfo info = await client.stats.networkInfo().timeout(
+        widget.peerRefreshTimeout,
+      );
+      if (!mounted || kCurrentNode != nodeAtStart) {
         return;
       }
       if (_peerCount != info.peers.length) {
         setState(() => _peerCount = info.peers.length);
       }
     } on Object {
-      // Ignore transient RPC errors; keep last known peer count.
+      // Ignore transient RPC errors and timeouts; keep last known peer count.
+    } finally {
+      _refreshingPeerCount = false;
+      _inFlightPeerRefreshNode = null;
+      if (_pendingPeerRefresh && mounted) {
+        _pendingPeerRefresh = false;
+        unawaited(_refreshPeerCount());
+      }
     }
   }
 
@@ -156,7 +228,10 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
             kCurrentNode == kEmbeddedNode || kCurrentNode == null
             ? kLocalhostDefaultNodeUrl
             : kCurrentNode!;
-        final int chainId = kNodeChainId ?? getChainIdentifier();
+        final int clientChainId = getChainIdentifier();
+        final int nodeChainId = kNodeChainId ?? clientChainId;
+        final bool chainMismatch =
+            kNodeChainId != null && kNodeChainId != clientChainId;
 
         return MouseRegion(
           cursor: SystemMouseCursors.click,
@@ -169,9 +244,7 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
                 const SizedBox(width: 8),
                 Text(
                   height > 0 ? '#${_intFormat.format(height)}' : '—',
-                  style: tokens.monoStyle(
-                    color: tokens.textSecondary,
-                  ),
+                  style: tokens.monoStyle(color: tokens.textSecondary),
                 ),
                 const SizedBox(width: 20),
                 Text.rich(
@@ -187,18 +260,36 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
                   ),
                 ),
                 const SizedBox(width: 20),
-                Text.rich(
-                  TextSpan(
-                    style: TextStyle(fontSize: 13, color: tokens.textSecondary),
-                    children: <InlineSpan>[
-                      const TextSpan(text: 'Chain '),
-                      TextSpan(
-                        text: '$chainId',
-                        style: tokens.monoStyle(color: tokens.textSecondary),
-                      ),
-                    ],
+                if (chainMismatch)
+                  Tooltip(
+                    message: context.l10n.clientChainDiffersFromNode(
+                      clientChainId,
+                      nodeChainId,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          size: 13,
+                          color: tokens.warning,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          context.l10n.chainAndClientNumber(
+                            nodeChainId,
+                            clientChainId,
+                          ),
+                          style: tokens.monoStyle(color: tokens.warning),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Text(
+                    context.l10n.chainNumber(nodeChainId),
+                    style: tokens.monoStyle(color: tokens.textSecondary),
                   ),
-                ),
                 if (_peerCount != null) ...<Widget>[
                   const SizedBox(width: 20),
                   Text.rich(

@@ -1061,6 +1061,11 @@ def _nm_reconnect_failed(+pm: Maybe<&2, M.MismatchPrompt>) -> Bool:
     case None{}: False{}
     case Some{p}: M.prompt_reconnect_failed(p)
 
+def _nm_connected_to_target(+pm: Maybe<&2, M.MismatchPrompt>) -> Bool:
+  match pm:
+    case None{}: False{}
+    case Some{p}: M.prompt_connected_to_target(p)
+
 def _fmt_nm_state(+s: M.NodeMgmtState) -> String:
   sel = _fmt_node_id(M.nm_selected(s))
   cnf = _fmt_node_id(M.nm_confirmed(s))
@@ -1068,28 +1073,31 @@ def _fmt_nm_state(+s: M.NodeMgmtState) -> String:
   hm = _jbool(M.nm_has_pending_mismatch(s))
   dc = _jbool(M.nm_is_disconnected(s))
   rf = _jbool(_nm_reconnect_failed(M.nm_pending_mismatch(s)))
+  ctt = _jbool(_nm_connected_to_target(M.nm_pending_mismatch(s)))
   nc = Nat.show(M.nm_nonce(s))
-  ("{\\"selected\\":" ++ sel) ++ ((",\\"confirmed\\":" ++ cnf) ++ ((",\\"saved\\":" ++ sav) ++ ((",\\"has_mismatch\\":" ++ hm) ++ ((",\\"is_disconnected\\":" ++ dc) ++ ((",\\"reconnect_failed\\":" ++ rf) ++ ((",\\"nonce\\":" ++ nc) ++ "}"))))))
+  ("{\\"selected\\":" ++ sel) ++ ((",\\"confirmed\\":" ++ cnf) ++ ((",\\"saved\\":" ++ sav) ++ ((",\\"has_mismatch\\":" ++ hm) ++ ((",\\"is_disconnected\\":" ++ dc) ++ ((",\\"reconnect_failed\\":" ++ rf) ++ ((",\\"connected_to_target\\":" ++ ctt) ++ ((",\\"nonce\\":" ++ nc) ++ "}")))))))
 
 def _fmt_nm_act(
-  +act: Nat, +s1: M.NodeMgmtState, +check_mm: Bool, +conn_ok: Bool,
-  +proc_cid: Nat, +pre_ok: Bool, +rb_ok: Bool, +rest_cid: Nat, +not_ok: Bool
+  +act: Nat, +s1: M.NodeMgmtState, +check_mm: Bool, +live_conn_target: Bool,
+  +proc_conn_ok: Bool, +proc_cid: Nat, +pre_ok: Bool, +live_conn_prev: Bool,
+  +rb_ok: Bool, +rest_cid: Nat, +not_ok: Bool
 ) -> String:
   match act:
     case 0n:
       _fmt_nm_state(s1)
     case 1n:
-      _fmt_nm_state(M.nm_resolve_proceed(s1, check_mm, conn_ok, proc_cid, pre_ok, rb_ok, rest_cid, not_ok))
+      _fmt_nm_state(M.nm_resolve_proceed(s1, check_mm, live_conn_target, proc_conn_ok, proc_cid, pre_ok, rb_ok, rest_cid, not_ok))
     case _:
-      _fmt_nm_state(M.nm_resolve_cancel(s1, rb_ok, rest_cid))
+      _fmt_nm_state(M.nm_resolve_cancel(s1, live_conn_prev, rb_ok, rest_cid))
 
 def _fmt_nm_flow(
-  +check_mm: Bool, +client_cid: Nat, +conn_ok: Bool, +live_cid: Nat,
-  +pre_ok: Bool, +rb_ok: Bool, +rest_cid: Nat, +not_ok: Bool,
-  +act: Nat, +proc_cid: Nat
+  +check_mm: Bool, +probe: M.ProbeOutcome, +client_cid: Nat, +conn_ok: Bool,
+  +live_cid: Nat, +pre_ok: Bool, +rb_ok: Bool, +rest_cid: Nat, +not_ok: Bool,
+  +act: Nat, +live_conn_target: Bool, +live_conn_prev: Bool,
+  +proc_conn_ok: Bool, +proc_cid: Nat
 ) -> String:
-  +s1 = M.nm_confirm_node(M.NodeMgmtState{False{}, 2n, 1n, 1n, client_cid, client_cid, False{}, None{}, 0n, True{}}, check_mm, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok)
-  _fmt_nm_act(act, s1, check_mm, conn_ok, proc_cid, pre_ok, rb_ok, rest_cid, not_ok)
+  +s1 = M.nm_confirm_node_probed(M.NodeMgmtState{False{}, 2n, 1n, 1n, client_cid, client_cid, False{}, None{}, 0n, True{}}, check_mm, probe, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok)
+  _fmt_nm_act(act, s1, check_mm, live_conn_target, proc_conn_ok, proc_cid, pre_ok, live_conn_prev, rb_ok, rest_cid, not_ok)
 
 def _fmt_edit_val(+v: M.EditNodeValidation) -> String:
   match v:
@@ -1207,27 +1215,56 @@ def _node_sync_cases(depth: int, seed: int) -> list[OracleCase]:
         )
 
     nm_flows = (
-        # (label, check_mm, client_cid, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok, action, proc_cid)
-        ("clean_commit", True, 1, True, 1, True, True, 1, True, "confirm_only", 1),
-        ("connect_fail_rollback", True, 1, False, 1, True, True, 1, True, "confirm_only", 1),
-        ("precommit_fail_rollback_ok", True, 1, True, 1, False, True, 1, True, "confirm_only", 1),
-        ("precommit_fail_rollback_fail", True, 1, True, 1, False, False, 1, True, "confirm_only", 1),
-        ("notify_fail_stays_committed", True, 1, True, 1, True, True, 1, False, "confirm_only", 1),
-        ("mismatch_prompts_no_save", True, 1, True, 2, True, True, 1, True, "confirm_only", 2),
-        ("mismatch_proceed_same_cid", True, 1, True, 2, True, True, 1, True, "proceed", 2),
-        ("mismatch_proceed_toctou_drift", True, 1, True, 2, True, True, 1, True, "proceed", 3),
-        ("mismatch_cancel_ok", True, 1, True, 2, True, True, 1, True, "cancel", 2),
-        ("mismatch_cancel_reconnect_fail", True, 1, True, 2, True, False, 1, True, "cancel", 2),
-        ("check_disabled_commits_mismatch", False, 1, True, 2, True, True, 1, True, "confirm_only", 2),
+        # (label, check_mm, probe_mode, probed_cid, client_cid, conn_ok, live_cid,
+        #  pre_ok, rb_ok, rest_cid, not_ok, action, live_conn_target, live_conn_prev,
+        #  proc_conn_ok, proc_cid)
+        # Preserved connection-first cases (probe_mode="unsupported")
+        ("clean_commit", True, "unsupported", 0, 1, True, 1, True, True, 1, True, "confirm_only", True, False, True, 1),
+        ("connect_fail_rollback", True, "unsupported", 0, 1, False, 1, True, True, 1, True, "confirm_only", False, False, False, 1),
+        ("connect_fail_rollback_fail", True, "unsupported", 0, 1, False, 1, True, False, 1, True, "confirm_only", False, False, False, 1),
+        ("precommit_fail_rollback_ok", True, "unsupported", 0, 1, True, 1, False, True, 1, True, "confirm_only", True, False, True, 1),
+        ("precommit_fail_rollback_fail", True, "unsupported", 0, 1, True, 1, False, False, 1, True, "confirm_only", True, False, True, 1),
+        ("notify_fail_stays_committed", True, "unsupported", 0, 1, True, 1, True, True, 1, False, "confirm_only", True, False, True, 1),
+        ("mismatch_prompts_no_save", True, "unsupported", 0, 1, True, 2, True, True, 1, True, "confirm_only", True, False, True, 2),
+        ("mismatch_proceed_same_cid", True, "unsupported", 0, 1, True, 2, True, True, 1, True, "proceed", True, False, True, 2),
+        ("mismatch_proceed_toctou_drift", True, "unsupported", 0, 1, True, 2, True, True, 1, True, "proceed", True, False, True, 3),
+        ("mismatch_cancel_ok", True, "unsupported", 0, 1, True, 2, True, True, 1, True, "cancel", True, False, True, 2),
+        ("mismatch_cancel_reconnect_fail", True, "unsupported", 0, 1, True, 2, True, False, 1, True, "cancel", True, False, True, 2),
+        ("check_disabled_commits_mismatch", False, "unsupported", 0, 1, True, 2, True, True, 1, True, "confirm_only", True, False, True, 2),
+        # Connection-first proceed when target socket dropped while dialog open
+        ("conn_mismatch_proceed_dropped_target_redials_ok", True, "unsupported", 0, 1, True, 2, True, True, 1, True, "proceed", False, False, True, 2),
+        ("conn_mismatch_proceed_dropped_target_redial_fail", True, "unsupported", 0, 1, True, 2, True, False, 1, True, "proceed", False, False, False, 2),
+        # Probe-first isolated chain-ID flow
+        ("probe_unreachable_keeps_prev_alive", True, "unreachable", 0, 1, True, 1, True, False, 1, True, "confirm_only", False, True, False, 1),
+        ("probe_match_connect_fail_rollback_ok", True, "probed", 1, 1, False, 1, True, True, 1, True, "confirm_only", False, False, False, 1),
+        ("probe_match_connect_fail_rollback_fail", True, "probed", 1, 1, False, 1, True, False, 1, True, "confirm_only", False, False, False, 1),
+        ("probe_mismatch_prompts_unconnected", True, "probed", 2, 1, True, 2, True, True, 1, True, "confirm_only", False, True, True, 2),
+        ("probe_mismatch_cancel_prev_live", True, "probed", 2, 1, True, 2, True, False, 1, True, "cancel", False, True, True, 2),
+        ("probe_mismatch_cancel_prev_dropped_ok", True, "probed", 2, 1, True, 2, True, True, 1, True, "cancel", False, False, True, 2),
+        ("probe_mismatch_cancel_prev_dropped_fail", True, "probed", 2, 1, True, 2, True, False, 1, True, "cancel", False, False, True, 2),
+        ("probe_mismatch_proceed_dials_and_commits", True, "probed", 2, 1, True, 2, True, True, 1, True, "proceed", False, True, True, 2),
+        ("probe_mismatch_proceed_dial_fail_rollback_fail", True, "probed", 2, 1, True, 2, True, False, 1, True, "proceed", False, True, False, 2),
+        ("probe_mismatch_proceed_toctou_drift", True, "probed", 2, 1, True, 2, True, True, 1, True, "proceed", False, True, True, 3),
     )
     act_code = {"confirm_only": 0, "proceed": 1, "cancel": 2}
-    for label, cm, cc, cok, lc, pok, rok, rc, nok, act, pc in nm_flows:
+    for (
+        label, cm, pmode, pcid_probe, cc, cok, lc, pok, rok, rc, nok,
+        act, lct, lcp, pcok, pc,
+    ) in nm_flows:
+        if pmode == "unsupported":
+            probe_expr = "M.ProbeUnsupported{}"
+        elif pmode == "unreachable":
+            probe_expr = "M.ProbeUnreachable{}"
+        else:
+            probe_expr = f"M.ProbeOk{{{pcid_probe}n}}"
         cases.append(
             OracleCase(
                 id=f"nm_flow_{label}",
                 op="node_mgmt_confirm_flow",
                 args={
                     "check_mismatch": cm,
+                    "probe_mode": pmode,
+                    "probed_chain_id": pcid_probe,
                     "client_chain_id": cc,
                     "connect_ok": cok,
                     "live_chain_id": lc,
@@ -1236,11 +1273,15 @@ def _node_sync_cases(depth: int, seed: int) -> list[OracleCase]:
                     "restored_chain_id": rc,
                     "notify_ok": nok,
                     "action": act,
+                    "live_conn_target": lct,
+                    "live_conn_prev": lcp,
+                    "proceed_connect_ok": pcok,
                     "proceed_live_chain_id": pc,
                 },
                 expr=(
-                    f"_fmt_nm_flow({_b(cm)}, {cc}n, {_b(cok)}, {lc}n, "
-                    f"{_b(pok)}, {_b(rok)}, {rc}n, {_b(nok)}, {act_code[act]}n, {pc}n)"
+                    f"_fmt_nm_flow({_b(cm)}, {probe_expr}, {cc}n, {_b(cok)}, "
+                    f"{lc}n, {_b(pok)}, {_b(rok)}, {rc}n, {_b(nok)}, "
+                    f"{act_code[act]}n, {_b(lct)}, {_b(lcp)}, {_b(pcok)}, {pc}n)"
                 ),
                 kind="raw_json",
             )

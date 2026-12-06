@@ -145,17 +145,17 @@ Reviewers and maintainers must keep these boundaries explicit:
 
 ### Differential Oracle Surface vs. Model-Only & Normative Laws
 
-All **445** laws (root `17` + domain `381` + `test/bend/common/nat.bend` `47`)
+All **451** laws (root `17` + domain `387` + `test/bend/common/nat.bend` `47`)
 are mechanically proved in Bend and rechecked by the Lean `--verdict` kernel.
 The differential Dart <-> Bend conformance surface is **exact 107 oracle ops
-across 11 suites** (**837** Bend oracle vectors at default `depth=3, seed=1`),
+across 11 suites** (**850** Bend oracle vectors at default `depth=3, seed=1`),
 mechanically cross-checked 1:1 between `test/bend/coverage.json` (`oracle_ops`),
 `test/bend/specs.py` (`ORACLE_SPECS`), and Dart `seenOps`.
 
 Every law outside those 107 oracle ops is proved strictly at the Bend/Lean model
 level and enumerated explicitly in `test/bend/coverage.json`:
 
-- **291 oracle-exercised domain laws**: laws whose subject model functions are
+- **297 oracle-exercised domain laws**: laws whose subject model functions are
   directly or transitively evaluated against real `lib/` production code through
   the 107 oracle ops.
 - **107 model-only laws (`model_only_laws` in `coverage.json`: 90 domain + 17
@@ -491,13 +491,13 @@ flutter test --no-pub --exclude-tags chain,bend
 
 ## 5. Domain Law Catalog
 
-### Summary Table (445 Total Lean-Verified Laws, 107 Oracle Ops / 837 Real Bend Oracle Vectors at Default `depth=3, seed=1`, 57 Fault Injections)
+### Summary Table (451 Total Lean-Verified Laws, 107 Oracle Ops / 850 Real Bend Oracle Vectors at Default `depth=3, seed=1`, 57 Fault Injections)
 
-Stage 1 audits **398 laws across 12 proof suites** (root `LAWS.bend` + 11 domain
-`LAWS.bend` files across **36 audited `.bend` files** — **291** oracle-exercised
+Stage 1 audits **404 laws across 12 proof suites** (root `LAWS.bend` + 11 domain
+`LAWS.bend` files across **36 audited `.bend` files** — **297** oracle-exercised
 domain laws and **107** model-only laws, of which **8** are normative targets),
 and Stage 2 also checks and Lean-verifies the **47 shared lemmas** in
-`test/bend/common/nat.bend`, for a grand total of **445 Lean-verified laws**.
+`test/bend/common/nat.bend`, for a grand total of **451 Lean-verified laws**.
 Vector counts below reflect the default `--depth 3 --seed 1` run (exhaustive
 short sequences + deterministic seeded histories scale with `--depth` and
 `--seed`).
@@ -509,7 +509,7 @@ short sequences + deterministic seeded histories scale with `--depth` and
 | `test/bend/amounts/` | 39 | 3 (0) | Pass | 11 | 85 | `amounts_conformance_test.dart` | 2 / 2 | `math_utils`, `extensions`, `input_validators`, `format_utils`, `plasma_tier_utils`, `password_strength_utils`, `amount_max_utils`, `tokens` (`compareAssets`/`sortAssets`), `url_protocol`, `exchange_rate` |
 | `test/bend/wallet_lifecycle/` | 39 | 8 (0) | Pass | 9 | 95 | `wallet_lifecycle_conformance_test.dart` | 2 / 3 | `wallet_file`, `wallet_service`, `wallet_unlock_bloc`, `lock`, `auto_lock_utils`, `splash`, `hide_widget_cubit`, `onboarding` seed verification, `window_geometry` |
 | `test/bend/tx_pipeline/` | 43 | 11 (0) | Pass | 10 | 84 | `tx_pipeline_conformance_test.dart` | 2 / 2 | `account_block_utils`, `pow_generating_status`, `auto_receive_tx`, `poll_until_confirmed`, `infinite_list_bloc`, `fetch_bloc`, `timer_cubit`, `balance`, `account_chain_stats` |
-| `test/bend/node_sync/` | 42 | 12 (0) | Pass | 8 | 63 | `node_sync_conformance_test.dart` | 2 / 2 | `node_management`, `sync_info_extension`, `node_sync_status_cubit`, `node_utils`, `about`, `notifications`, `settings_wallet_options` |
+| `test/bend/node_sync/` | 48 | 12 (0) | Pass | 8 | 76 | `node_sync_conformance_test.dart` | 2 / 2 | `node_management`, `sync_info_extension`, `node_sync_status_cubit`, `node_utils`, `about`, `notifications`, `settings_wallet_options` |
 | `test/bend/wallet_connect/` | 38 | 1 (0) | Pass | 14 | 91 | `wallet_connect_conformance_test.dart` | 2 / 3 | `wallet_connect_uri_utils`, `wallet_connect_request_utils`, `wallet_connect_metadata_utils`, `web3wallet_service` namespaces/revalidation, `nom_service` lock/send/signer/sign-payload guards |
 | `test/bend/wc_crash_safety/` | 36 | 8 (0) | Pass | 12 | 58 | `wc_crash_safety_conformance_test.dart` | 2 / 2 | `sticky_fallback_secure_store`, `ConfirmingRelayClient`, `web3wallet_service` reset barriers, generation fencing, topic epochs & idempotent delivery |
 | `test/bend/plasma_staking/` | 27 | 14 (5) | Pass | 10 | 83 | `plasma_staking_conformance_test.dart` | 2 / 5 | `fuse_plasma`, `fused_plasma`, `fusion_expiration_utils`, `fuse_plasma_validation_utils`, `cancel_plasma`, `plasma_stats`, `create_stake`, `stake_duration_utils`, `stakes`, `staking`, `stake_collect`, `stake_reward_utils`, `staking_rewards_history`, `cancel_timer` |
@@ -517,7 +517,7 @@ short sequences + deterministic seeded histories scale with `--depth` and
 | `test/bend/tokens_zts/` | 28 | 5 (0) | Pass | 8 | 78 | `tokens_zts_conformance_test.dart` | 2 / 3 | `tokens`, `create_token*`, `token_validation_utils`, `mint_token`, `burn_token`, `transfer_token`, `token_favorite`, `search_token`, `token_capabilities`, `zts_utils` |
 | `test/bend/p2p_htlc/` | 35 | 10 (1) | Pass | 9 | 61 | `p2p_htlc_conformance_test.dart` | 2 / 3 | `p2p_swap`, `initial_htlc_validation`, `htlc_window_utils`, `reclaim_deposit`, `htlc_swaps_dao`, 2-phase SQLCipher rekey, legacy migrator, `swap_storage_error_sanitizer` |
 | `test/bend/accelerator/` | 28 | 6 (0) | Pass | 7 | 57 | `accelerator_conformance_test.dart` | 2 / 4 | `accelerator_pillar`, `accelerator_projects`, `accelerator_lifecycle_utils`, `accelerator_project_details`, `accelerator_vote_summary`, `accelerator_donation_stepper`, `create_project_stepper`, `create_phase_stepper`, `update_phase_stepper` |
-| **Total** | **445** | **107 (8)** | **13/13 Pass** | **107** | **837** | **11 suites** | **22 / 35** | **All 11 wallet domains + root + shared Nat library** |
+| **Total** | **451** | **107 (8)** | **13/13 Pass** | **107** | **850** | **11 suites** | **22 / 35** | **All 11 wallet domains + root + shared Nat library** |
 
 ---
 
@@ -689,10 +689,12 @@ Provides constructive proofs unavailable in Bend's `Base` library:
 
 ---
 
-### Verified Domain: `node_sync` (42 laws)
+### Verified Domain: `node_sync` (48 laws)
 
-- **Scope**: `NodeManagementBloc` busy-drop guard, chain-ID mismatch pause &
-  TOCTOU drift re-prompt, cancel rollback vs disconnected-retry fallback,
+- **Scope**: `NodeManagementBloc` busy-drop guard, isolated probe-first
+  chain-ID mismatch pause & unreachable-probe preservation, live-socket
+  verification on proceed/cancel, post-teardown pre-commit rollback & TOCTOU
+  drift re-prompt, cancel rollback vs disconnected-retry fallback,
   pre-commit rollback vs post-commit non-rollback, custom node CRUD protections
   (default/community immutability, length `<= 80`, duplicate rejection, rename &
   delete selection updates and non-selected preservation), auto-receive
@@ -704,10 +706,16 @@ Provides constructive proofs unavailable in Bend's `Base` library:
   lock-screen navigation guard, `SettingsWalletOptionsBloc` persistence & macOS
   notification permission guards, and 4-way parallel-let batch evaluation
   (`eval_node_sync_batch_par`).
-- **Laws (42)**: `node_busy_drops_confirm`, `node_mismatch_pauses_without_saving`,
+- **Laws (48)**: `node_busy_drops_confirm`, `node_mismatch_pauses_without_saving`,
   `node_proceed_toctou_drift_reprompts`,
   `node_cancel_reconnect_ok_restores_prev`,
   `node_cancel_reconnect_fail_marks_disconnected_retry`,
+  `node_probe_mismatch_pauses_without_connecting`,
+  `node_probe_unreachable_preserves_live_connection`,
+  `node_probe_cancel_live_prev_preserves_connection`,
+  `node_probe_cancel_dropped_prev_fail_marks_disconnected`,
+  `node_connect_fail_after_teardown_rollback_fail_disconnects`,
+  `node_proceed_dropped_target_redials_before_commit`,
   `node_precommit_error_rolls_back`, `node_postcommit_notify_error_never_rolls_back`,
   `node_custom_protects_default_and_community`, `node_add_rejects_duplicate`,
   `node_edit_rejects_empty`, `node_edit_rejects_over_80`,
