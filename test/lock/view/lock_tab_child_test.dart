@@ -12,6 +12,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/release_update_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -713,5 +714,540 @@ void main() {
         await bloc.close();
       }
     });
+  });
+
+  group('LockTabChild wallet selector layout and wordmark regressions '
+      '(#281)', () {
+    final RegExp syriusWordmarkPattern = RegExp(
+      r'^S\s*Y\s*R\s*I\s*U\s*S$',
+      caseSensitive: false,
+    );
+
+    Finder findAnySyriusWordmark() {
+      return find.byWidgetPredicate(
+        (Widget widget) =>
+            widget is Text &&
+            widget.data != null &&
+            syriusWordmarkPattern.hasMatch(widget.data!.trim()),
+      );
+    }
+
+    void expectDescendantsWithinHorizontalBounds(
+      WidgetTester tester,
+      Finder containerFinder,
+    ) {
+      final Rect containerRect = tester.getRect(containerFinder);
+      final Finder textDescendants = find.descendant(
+        of: containerFinder,
+        matching: find.byType(Text),
+      );
+      final Finder iconDescendants = find.descendant(
+        of: containerFinder,
+        matching: find.byType(Icon),
+      );
+      expect(textDescendants, findsWidgets);
+      for (final Element element in textDescendants.evaluate()) {
+        final Rect rect = tester.getRect(
+          find.byElementPredicate((Element e) => e == element),
+        );
+        expect(
+          rect.left,
+          greaterThanOrEqualTo(containerRect.left - 0.5),
+          reason:
+              'Text "${(element.widget as Text).data}" overflowed left bound',
+        );
+        expect(
+          rect.right,
+          lessThanOrEqualTo(containerRect.right + 0.5),
+          reason:
+              'Text "${(element.widget as Text).data}" overflowed right bound',
+        );
+      }
+      for (final Element element in iconDescendants.evaluate()) {
+        final Rect rect = tester.getRect(
+          find.byElementPredicate((Element e) => e == element),
+        );
+        expect(
+          rect.left,
+          greaterThanOrEqualTo(containerRect.left - 0.5),
+          reason: 'Icon overflowed left bound',
+        );
+        expect(
+          rect.right,
+          lessThanOrEqualTo(containerRect.right + 0.5),
+          reason: 'Icon overflowed right bound',
+        );
+      }
+    }
+
+    testWidgets(
+      'raw 40-char z1 wallet filename stays strictly within trigger and picker '
+      'menu bounds with zero overflow (collapsed and expanded)',
+      (WidgetTester tester) async {
+        const String rawZ1Address = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+        const String secondRawZ1Address =
+            'z1qzmzssx28dc0fmvlca05hyxk2kgkgu7n0cj8pl';
+
+        for (final Size viewportSize in const <Size>[
+          Size(1400, 900),
+          Size(320, 720),
+        ]) {
+          tester.view.physicalSize = viewportSize;
+          tester.view.devicePixelRatio = 1;
+
+          final WalletUnlockBloc bloc = WalletUnlockBloc(
+            afterUnlockCallback: (_) async {},
+            afterInitCallback: () {},
+            getWalletPath: () => '/tmp/$rawZ1Address',
+            getNumFailedAttempts: () => 0,
+            saveNumFailedAttempts: (_) async {},
+            getAutoEraseWalletLimit: () => 3,
+          );
+
+          try {
+            // Exercise both unformatted 40-char raw z1 displayName and
+            // formatted displayName in the picker list.
+            await tester.pumpWidget(
+              _buildTestApp(
+                LockTabChild(
+                  (_) async {},
+                  () {},
+                  key: ValueKey<String>('raw_z1_${viewportSize.width.toInt()}'),
+                  unlockBloc: bloc,
+                  discoverWallets: () async => <WalletFileMetadata>[
+                    const WalletFileMetadata(
+                      walletPath: '/tmp/$rawZ1Address',
+                      displayName: rawZ1Address,
+                      walletType: 'keyStore',
+                      baseAddress: rawZ1Address,
+                    ),
+                    WalletFileMetadata(
+                      walletPath: '/tmp/$secondRawZ1Address',
+                      displayName: WalletFileMetadata.formatDisplayName(
+                        secondRawZ1Address,
+                      ),
+                      walletType: 'keyStore',
+                      baseAddress: secondRawZ1Address,
+                    ),
+                  ],
+                ),
+              ),
+            );
+            await tester.pump();
+            await tester.pump();
+
+            expect(tester.takeException(), isNull);
+
+            final Finder triggerFinder = find.byKey(
+              const Key('lock_wallet_picker_trigger'),
+            );
+            expect(triggerFinder, findsOneWidget);
+            expectDescendantsWithinHorizontalBounds(tester, triggerFinder);
+
+            // Label must be configured for single-line ellipsis truncation.
+            final Text labelWidget = tester.widget<Text>(
+              find.descendant(
+                of: triggerFinder,
+                matching: find.text(rawZ1Address),
+              ),
+            );
+            expect(labelWidget.maxLines, 1);
+            expect(labelWidget.softWrap, isFalse);
+            expect(labelWidget.overflow, TextOverflow.ellipsis);
+
+            // Expand inline picker menu and verify both trigger and menu rows
+            // stay strictly inside bounds with zero overflow.
+            await tester.tap(triggerFinder);
+            await tester.pumpAndSettle();
+
+            expect(tester.takeException(), isNull);
+            final Finder menuFinder = find.byKey(
+              const Key('lock_wallet_picker_menu'),
+            );
+            expect(menuFinder, findsOneWidget);
+            expectDescendantsWithinHorizontalBounds(tester, triggerFinder);
+            expectDescendantsWithinHorizontalBounds(tester, menuFinder);
+
+            // Verify raw z1 picker row uses single-line ellipsis as well.
+            final Finder rawRowFinder = find.byKey(
+              const Key('lock_wallet_picker_item_$rawZ1Address'),
+            );
+            expect(rawRowFinder, findsOneWidget);
+            final Text rowLabel = tester.widget<Text>(
+              find.descendant(
+                of: rawRowFinder,
+                matching: find.text(rawZ1Address),
+              ),
+            );
+            expect(rowLabel.maxLines, 1);
+            expect(rowLabel.softWrap, isFalse);
+            expect(rowLabel.overflow, TextOverflow.ellipsis);
+          } finally {
+            await bloc.close();
+          }
+        }
+
+        // Also verify listWalletFiles formats raw 40-char z1 filenames into
+        // shortened z1qq9n…g0mq labels cleanly without duplicate address text.
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final WalletUnlockBloc listBloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => '/tmp/$rawZ1Address',
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getAutoEraseWalletLimit: () => 3,
+        );
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                key: const Key('raw_z1_list_wallet_files'),
+                unlockBloc: listBloc,
+                listWalletFiles: () async => const <WalletFileEntry>[
+                  WalletFileEntry(
+                    path: '/tmp/$rawZ1Address',
+                    fileName: rawZ1Address,
+                    displayName: rawZ1Address,
+                    baseAddress: rawZ1Address,
+                    isHardwareWallet: false,
+                  ),
+                ],
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+          final Finder triggerFinder = find.byKey(
+            const Key('lock_wallet_picker_trigger'),
+          );
+          expect(
+            find.descendant(
+              of: triggerFinder,
+              matching: find.text('z1qq9n…g0mq'),
+            ),
+            findsOneWidget,
+          );
+          expectDescendantsWithinHorizontalBounds(tester, triggerFinder);
+        } finally {
+          await listBloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'long custom wallet label uses full available width without premature '
+      'half-width truncation and never overflows at narrow card widths',
+      (WidgetTester tester) async {
+        const String longLabel = 'My Zenon Testnet Hardware Wallet Primary';
+        const String baseAddress = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+        const String shortAddr = 'z1qq9n…g0mq';
+
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        // 1) Long label WITHOUT shortAddr: should claim the full width between
+        // the leading icon and trailing chevron (not ~50% via Spacer).
+        final WalletUnlockBloc noAddrBloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => '/tmp/LongWalletNoAddr',
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getAutoEraseWalletLimit: () => 3,
+        );
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                key: const Key('long_label_no_addr'),
+                unlockBloc: noAddrBloc,
+                discoverWallets: () async => const <WalletFileMetadata>[
+                  WalletFileMetadata(
+                    walletPath: '/tmp/LongWalletNoAddr',
+                    displayName: longLabel,
+                    walletType: 'ledger',
+                  ),
+                ],
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+
+          final Finder triggerFinder = find.byKey(
+            const Key('lock_wallet_picker_trigger'),
+          );
+          final Rect triggerRect = tester.getRect(triggerFinder);
+          final Rect leadingIconRect = tester.getRect(
+            find.descendant(
+              of: triggerFinder,
+              matching: find.byIcon(Icons.usb_rounded),
+            ),
+          );
+          final Rect chevronRect = tester.getRect(
+            find.descendant(
+              of: triggerFinder,
+              matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+            ),
+          );
+          final Rect labelRect = tester.getRect(
+            find.descendant(of: triggerFinder, matching: find.text(longLabel)),
+          );
+
+          final double availableWidth =
+              (chevronRect.left - 8) - (leadingIconRect.right + 8);
+          expect(
+            labelRect.width,
+            greaterThan(availableWidth * 0.85),
+            reason:
+                'Long label must use the available selector width rather than '
+                'truncating at ~half width while Spacer holds blank space',
+          );
+          expect(
+            triggerRect.right - chevronRect.right,
+            lessThanOrEqualTo(16),
+            reason: 'Chevron must remain right-aligned inside the selector',
+          );
+          expectDescendantsWithinHorizontalBounds(tester, triggerFinder);
+        } finally {
+          await noAddrBloc.close();
+        }
+
+        // 2) Long label WITH shortAddr: label must still use all remaining
+        // width left of shortAddr rather than splitting 50/50 with Spacer.
+        final WalletUnlockBloc withAddrBloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => '/tmp/LongWalletWithAddr',
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getAutoEraseWalletLimit: () => 3,
+        );
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                key: const Key('long_label_with_addr'),
+                unlockBloc: withAddrBloc,
+                discoverWallets: () async => const <WalletFileMetadata>[
+                  WalletFileMetadata(
+                    walletPath: '/tmp/LongWalletWithAddr',
+                    displayName: longLabel,
+                    walletType: 'ledger',
+                    baseAddress: baseAddress,
+                  ),
+                ],
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+
+          final Finder triggerFinder = find.byKey(
+            const Key('lock_wallet_picker_trigger'),
+          );
+          final Rect leadingIconRect = tester.getRect(
+            find.descendant(
+              of: triggerFinder,
+              matching: find.byIcon(Icons.usb_rounded),
+            ),
+          );
+          final Rect chevronRect = tester.getRect(
+            find.descendant(
+              of: triggerFinder,
+              matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+            ),
+          );
+          final Rect labelRect = tester.getRect(
+            find.descendant(of: triggerFinder, matching: find.text(longLabel)),
+          );
+          final Rect shortAddrRect = tester.getRect(
+            find.descendant(of: triggerFinder, matching: find.text(shortAddr)),
+          );
+
+          final double availableForLabel =
+              (chevronRect.left - 8) -
+              (leadingIconRect.right + 8) -
+              shortAddrRect.width -
+              8;
+          expect(
+            labelRect.width,
+            greaterThan(availableForLabel * 0.85),
+            reason:
+                'Long label with shortAddr must claim full remaining width '
+                'without wasted Spacer whitespace',
+          );
+          expect(
+            chevronRect.left - shortAddrRect.right,
+            lessThanOrEqualTo(12),
+            reason:
+                'No large forced Spacer gap should separate shortAddr from '
+                'the chevron when label overflows',
+          );
+          expectDescendantsWithinHorizontalBounds(tester, triggerFinder);
+
+          // 3) Compact / narrow card widths (including 1.5x text scale) must
+          // produce zero RenderFlex overflows both collapsed and expanded.
+          for (final Size compactSize in const <Size>[
+            Size(320, 720),
+            Size(260, 720),
+          ]) {
+            tester.view.physicalSize = compactSize;
+            tester.view.devicePixelRatio = 1;
+
+            await tester.pumpWidget(
+              _buildTestApp(
+                Builder(
+                  builder: (BuildContext context) => MediaQuery(
+                    data: MediaQuery.of(
+                      context,
+                    ).copyWith(textScaler: const TextScaler.linear(1.5)),
+                    child: LockTabChild(
+                      (_) async {},
+                      () {},
+                      key: ValueKey<String>(
+                        'compact_long_label_${compactSize.width.toInt()}',
+                      ),
+                      unlockBloc: withAddrBloc,
+                      discoverWallets: () async => const <WalletFileMetadata>[
+                        WalletFileMetadata(
+                          walletPath: '/tmp/LongWalletWithAddr',
+                          displayName: longLabel,
+                          walletType: 'ledger',
+                          baseAddress: baseAddress,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            await tester.pump();
+
+            expect(tester.takeException(), isNull);
+            expectDescendantsWithinHorizontalBounds(tester, triggerFinder);
+
+            await tester.tap(triggerFinder);
+            await tester.pumpAndSettle();
+
+            expect(tester.takeException(), isNull);
+            final Finder menuFinder = find.byKey(
+              const Key('lock_wallet_picker_menu'),
+            );
+            expect(menuFinder, findsOneWidget);
+            expectDescendantsWithinHorizontalBounds(tester, triggerFinder);
+            expectDescendantsWithinHorizontalBounds(tester, menuFinder);
+          }
+        } finally {
+          await withAddrBloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'renders no duplicate SYRIUS or S Y R I U S wordmark on LockTabChild or '
+      'AccessWalletScreen',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => '/tmp/Main',
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getAutoEraseWalletLimit: () => 3,
+        );
+
+        try {
+          // 1) Before Lottie loads (fallback banner active): at most one
+          // wordmark renders and SyriusAmbientBackdrop hides its header.
+          final Completer<LottieComposition> pendingLottie =
+              Completer<LottieComposition>();
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                key: const Key('lock_wordmark_fallback'),
+                unlockBloc: bloc,
+                discoverWallets: () async => const <WalletFileMetadata>[],
+                splashCompositionFuture: pendingLottie.future,
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final SyriusAmbientBackdrop lockBackdrop = tester
+              .widget<SyriusAmbientBackdrop>(
+                find.byType(SyriusAmbientBackdrop),
+              );
+          expect(lockBackdrop.showBrandHeader, isFalse);
+          expect(find.text('SYRIUS'), findsNothing);
+          expect(find.text('S Y R I U S'), findsNothing);
+          expect(findAnySyriusWordmark(), findsOneWidget);
+
+          // 2) After Lottie composition loads: zero text wordmarks (only the
+          // animated brand well) and zero duplicate top-left SYRIUS header.
+          final LottieComposition? composition = await tester.runAsync(
+            () => LottieComposition.fromBytes(
+              File('assets/lottie/ic_anim_splash.json').readAsBytesSync(),
+            ),
+          );
+          expect(composition, isNotNull);
+
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                key: const Key('lock_wordmark_loaded'),
+                unlockBloc: bloc,
+                discoverWallets: () async => const <WalletFileMetadata>[],
+                splashCompositionFuture: Future<LottieComposition>.value(
+                  composition!,
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(find.byType(Lottie), findsOneWidget);
+          expect(findAnySyriusWordmark(), findsNothing);
+
+          // 3) Onboarding entry screen (AccessWalletScreen): exactly one
+          // SYRIUS wordmark from SyriusAmbientBackdrop and no spaced duplicate.
+          await tester.pumpWidget(_buildTestApp(const AccessWalletScreen()));
+          await tester.pump();
+
+          expect(find.text('SYRIUS'), findsOneWidget);
+          expect(find.text('S Y R I U S'), findsNothing);
+          expect(findAnySyriusWordmark(), findsOneWidget);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
   });
 }
