@@ -68,8 +68,19 @@ abstract interface class NodeManagementRepository {
   /// Stops the embedded full node if it is currently running.
   Future<void> stopEmbeddedNode();
 
-  /// Persists [node] as the selected node and updates [kCurrentNode].
-  Future<void> saveSelectedNode(String node);
+  /// Waits for any pending embedded node isolate exit before probing or
+  /// starting the embedded node.
+  ///
+  /// Returns `true` when no embedded node stop is pending or the isolate
+  /// exited before the wait timeout, and `false` if the previous isolate is
+  /// still stopping.
+  Future<bool> waitForPendingEmbeddedStop();
+
+  /// Persists [node] as the selected node and atomically updates [kCurrentNode]
+  /// and [kNodeChainId] (using [verifiedChainId], or clearing [kNodeChainId] to
+  /// `null` when unverified so a previous node's chain ID is never carried
+  /// over).
+  Future<void> saveSelectedNode(String node, {int? verifiedChainId});
 
   /// Resets the last checked HTLC swap block height for [chainId] after
   /// switching nodes.
@@ -261,11 +272,7 @@ final class DefaultNodeManagementRepository
     }
 
     if (node == kEmbeddedNode) {
-      final bool previousStopFinished = _embeddedStopWaitTimeout != null
-          ? await NodeUtils.waitForPendingEmbeddedNodeStop(
-              timeout: _embeddedStopWaitTimeout,
-            )
-          : await NodeUtils.waitForPendingEmbeddedNodeStop();
+      final bool previousStopFinished = await waitForPendingEmbeddedStop();
       if (!previousStopFinished) {
         return false;
       }
@@ -331,9 +338,20 @@ final class DefaultNodeManagementRepository
       NodeUtils.closeEmbeddedNode(capabilities: _caps);
 
   @override
-  Future<void> saveSelectedNode(String node) async {
+  Future<bool> waitForPendingEmbeddedStop() =>
+      _embeddedStopWaitTimeout != null
+      ? NodeUtils.waitForPendingEmbeddedNodeStop(
+          timeout: _embeddedStopWaitTimeout,
+        )
+      : NodeUtils.waitForPendingEmbeddedNodeStop();
+
+  @override
+  Future<void> saveSelectedNode(String node, {int? verifiedChainId}) async {
     await _prefs.put(kSelectedNodeKey, node);
-    NodeUtils.setCurrentNode(node);
+    NodeUtils.setCurrentNodeAndChainId(
+      node,
+      connectedNodeChainId: verifiedChainId,
+    );
     if (NodeUtils.isWebSocketConnectedToCurrentNode()) {
       await NodeUtils.resetWebSocketSession(stopClient: false);
       await NodeUtils.reuseConnectedWebSocketForActiveWallet();

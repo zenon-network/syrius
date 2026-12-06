@@ -127,14 +127,15 @@ class NodeManagementBloc
     }
   }
 
-  Future<void> _waitForPendingEmbeddedStopIfNeeded(String node) async {
+  Future<bool> _waitForPendingEmbeddedStopIfNeeded(String node) async {
     if (node != kEmbeddedNode) {
-      return;
+      return true;
     }
     final Future<void>? pendingStop = _pendingEmbeddedStop;
     if (pendingStop != null) {
       await pendingStop;
     }
+    return await _repository.waitForPendingEmbeddedStop();
   }
 
   /// Whether [node] is a built-in default node.
@@ -219,7 +220,11 @@ class NodeManagementBloc
     );
 
     try {
-      await _waitForPendingEmbeddedStopIfNeeded(targetNode);
+      final bool embeddedStopFinished =
+          await _waitForPendingEmbeddedStopIfNeeded(targetNode);
+      if (!embeddedStopFinished) {
+        throw SyriusException(event.connectionUnavailableMessage);
+      }
 
       if (_checkChainIdMismatch && targetNode != previousNode) {
         final NodeChainProbeResult probe = await _repository.probeNodeChainId(
@@ -331,7 +336,14 @@ class NodeManagementBloc
         emit(state.copyWith(isConfirmingNode: true));
         try {
           if (!connectedToTarget) {
-            await _waitForPendingEmbeddedStopIfNeeded(prompt.node);
+            final bool embeddedStopFinished =
+                await _waitForPendingEmbeddedStopIfNeeded(prompt.node);
+            if (!embeddedStopFinished) {
+              throw SyriusException(
+                event.connectionUnavailableMessage ??
+                    event.connectionFailedTitle,
+              );
+            }
             previousConnectionTornDown = true;
             final bool connected = await _repository.connectToNode(prompt.node);
             if (!connected) {
@@ -419,7 +431,13 @@ class NodeManagementBloc
             previousNode != kEmbeddedNode) {
           await _safeStopEmbeddedNode();
         }
-        await _waitForPendingEmbeddedStopIfNeeded(previousNode);
+        final bool embeddedStopFinished =
+            await _waitForPendingEmbeddedStopIfNeeded(previousNode);
+        if (!embeddedStopFinished) {
+          throw SyriusException(
+            event.connectionUnavailableMessage ?? event.connectionFailedTitle,
+          );
+        }
         final bool reconnected = await _repository.connectToNode(previousNode);
         if (!reconnected) {
           throw SyriusException(
@@ -465,12 +483,17 @@ class NodeManagementBloc
     required String connectionFailedTitle,
   }) async {
     // Pre-commit phase: any failure throws back to caller for rollback.
+    int? resolvedChainId = verifiedChainId;
     if (_resetHtlcBlockHeightOnChange) {
       final int chainId =
-          verifiedChainId ?? await _repository.getFrontierChainId();
+          resolvedChainId ?? await _repository.getFrontierChainId();
+      resolvedChainId = chainId;
       await _repository.resetLastCheckedHtlcBlockHeight(chainId: chainId);
     }
-    await _repository.saveSelectedNode(targetNode);
+    await _repository.saveSelectedNode(
+      targetNode,
+      verifiedChainId: resolvedChainId,
+    );
 
     // Commit boundary crossed: update live state, release the connection
     // operation guard before awaiting post-commit cleanup and notification
@@ -481,14 +504,14 @@ class NodeManagementBloc
         isDisconnected: false,
         confirmedNode: targetNode,
         selectedNode: targetNode,
-        connectedNodeChainId: verifiedChainId ?? state.connectedNodeChainId,
+        connectedNodeChainId: resolvedChainId ?? state.connectedNodeChainId,
         nodes: _repository.getAvailableNodes(),
         clearPendingChainIdMismatch: true,
         nodeConfirmedNonce: state.nodeConfirmedNonce + 1,
       ),
     );
-    if (verifiedChainId != null) {
-      NodeUtils.setConnectedNodeChainId(verifiedChainId);
+    if (resolvedChainId != null) {
+      NodeUtils.setConnectedNodeChainId(resolvedChainId);
     }
     _releaseNodeConnectionOperation(operationId);
 
@@ -528,7 +551,11 @@ class NodeManagementBloc
         if (targetNode == kEmbeddedNode) {
           await _safeStopEmbeddedNode();
         }
-        await _waitForPendingEmbeddedStopIfNeeded(previousNode);
+        final bool embeddedStopFinished =
+            await _waitForPendingEmbeddedStopIfNeeded(previousNode);
+        if (!embeddedStopFinished) {
+          throw SyriusException(connectionUnavailableMessage);
+        }
         final bool restored = await _repository.connectToNode(previousNode);
         if (!restored) {
           throw SyriusException(connectionUnavailableMessage);

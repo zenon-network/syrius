@@ -20,8 +20,11 @@ class SyriusStatusStrip extends StatefulWidget {
     required this.onNodePressed,
     this.onQuickNavPressed,
     this.onUpdatePressed,
+    @visibleForTesting this.peerRefreshTimeout = _kDefaultPeerRefreshTimeout,
     super.key,
   });
+
+  static const Duration _kDefaultPeerRefreshTimeout = Duration(seconds: 5);
 
   /// Navigates to Settings -> Node when the node telemetry cluster is clicked.
   final VoidCallback onNodePressed;
@@ -31,6 +34,11 @@ class SyriusStatusStrip extends StatefulWidget {
 
   /// Optional callback when an available update action is tapped.
   final VoidCallback? onUpdatePressed;
+
+  /// Timeout applied to `stats.networkInfo()` peer-count RPC requests so a
+  /// hung RPC cannot wedge subsequent refreshes indefinitely.
+  @visibleForTesting
+  final Duration peerRefreshTimeout;
 
   @override
   State<SyriusStatusStrip> createState() => _SyriusStatusStripState();
@@ -128,7 +136,9 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
           activeUrl != expectedUrl) {
         return;
       }
-      final NetworkInfo info = await client.stats.networkInfo();
+      final NetworkInfo info = await client.stats.networkInfo().timeout(
+        widget.peerRefreshTimeout,
+      );
       if (!mounted || kCurrentNode != nodeAtStart) {
         return;
       }
@@ -136,7 +146,7 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
         setState(() => _peerCount = info.peers.length);
       }
     } on Object {
-      // Ignore transient RPC errors; keep last known peer count.
+      // Ignore transient RPC errors and timeouts; keep last known peer count.
     } finally {
       _refreshingPeerCount = false;
       _inFlightPeerRefreshNode = null;

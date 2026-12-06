@@ -224,6 +224,56 @@ void main() {
     });
 
     test(
+      'setCurrentNodeAndChainId publishes node and chain ID atomically in a '
+      'single snapshot without emitting a mixed (newNode, oldChainId) state',
+      () {
+        NodeUtils.setCurrentNodeAndChainId(
+          'wss://node-a.example:35998',
+          connectedNodeChainId: 1,
+        );
+
+        final List<NodeConnectionSnapshot> snapshots =
+            <NodeConnectionSnapshot>[];
+        void listener() {
+          snapshots.add(NodeUtils.connectionStateListenable.value);
+        }
+
+        NodeUtils.connectionStateListenable.addListener(listener);
+        addTearDown(
+          () => NodeUtils.connectionStateListenable.removeListener(listener),
+        );
+
+        // Verified switch: transitions atomically from (node-a, 1) to
+        // (node-b, 73404).
+        NodeUtils.setCurrentNodeAndChainId(
+          'wss://node-b.example:35998',
+          connectedNodeChainId: 73404,
+        );
+        expect(snapshots.length, 1);
+        expect(snapshots.single.currentNode, 'wss://node-b.example:35998');
+        expect(snapshots.single.connectedNodeChainId, 73404);
+
+        // Unverified switch: clears chain ID atomically instead of carrying
+        // 73404.
+        NodeUtils.setCurrentNodeAndChainId('wss://node-c.example:35998');
+        expect(snapshots.length, 2);
+        expect(snapshots.last.currentNode, 'wss://node-c.example:35998');
+        expect(snapshots.last.connectedNodeChainId, isNull);
+
+        // Opt-out via updateChainId: false preserves connectedNodeChainId.
+        NodeUtils.setConnectedNodeChainId(42);
+        snapshots.clear();
+        NodeUtils.setCurrentNodeAndChainId(
+          'wss://node-d.example:35998',
+          updateChainId: false,
+        );
+        expect(snapshots.length, 1);
+        expect(snapshots.single.currentNode, 'wss://node-d.example:35998');
+        expect(snapshots.single.connectedNodeChainId, 42);
+      },
+    );
+
+    test(
       'establishConnectionToNode serializes overlapping dials so a slow stale '
       'dial for node A can never overwrite node B',
       () async {
@@ -562,8 +612,34 @@ void main() {
     );
 
     test(
-      'clears pending timed-out embedded stop immediately when retry stopNode '
+      'clears stale kEmbeddedNodeRunning immediately when initial stopNode '
       'reports no registered isolate port',
+      () async {
+        final StreamController<dynamic> stoppedController =
+            StreamController<dynamic>.broadcast();
+        addTearDown(stoppedController.close);
+
+        kEmbeddedNodeRunning = true;
+        expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
+
+        await NodeUtils.closeEmbeddedNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          isWakelockEnabled: () async => false,
+          disableWakelock: () async {},
+          embeddedStoppedStream: stoppedController.stream,
+          stopNode: () => false,
+          stopTimeout: const Duration(seconds: 5),
+        );
+
+        expect(kEmbeddedNodeRunning, isFalse);
+        expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
+        expect(stoppedController.hasListener, isFalse);
+      },
+    );
+
+    test(
+      'keeps pending timed-out embedded stop active when retry stopNode sees '
+      'no registered isolate port until isolate exit arrives on stream',
       () async {
         final StreamController<dynamic> stoppedController =
             StreamController<dynamic>.broadcast();
@@ -580,9 +656,37 @@ void main() {
         );
         expect(kEmbeddedNodeRunning, isTrue);
         expect(NodeUtils.isEmbeddedNodeStopPending, isTrue);
+        expect(stoppedController.hasListener, isTrue);
 
-        // Retry observes stopNode() == false (port already unregistered).
+        // Retry observes stopNode() == false (port already unregistered while
+        // native StopNode() is still running): must NOT clear pending stop or
+        // cancel the exit listener prematurely.
         await NodeUtils.closeEmbeddedNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          isWakelockEnabled: () async => false,
+          disableWakelock: () async {},
+          embeddedStoppedStream: stoppedController.stream,
+          stopNode: () => false,
+          stopTimeout: const Duration(milliseconds: 20),
+        );
+
+        expect(kEmbeddedNodeRunning, isTrue);
+        expect(NodeUtils.isEmbeddedNodeStopPending, isTrue);
+        expect(stoppedController.hasListener, isTrue);
+        expect(
+          await NodeUtils.waitForPendingEmbeddedNodeStop(
+            timeout: const Duration(milliseconds: 15),
+          ),
+          isFalse,
+        );
+
+        // Waiter and retry remain pending until embeddedStoppedStream emits
+        // exit.
+        final Future<bool> waiterFuture =
+            NodeUtils.waitForPendingEmbeddedNodeStop(
+              timeout: const Duration(seconds: 5),
+            );
+        final Future<void> retryCloseFuture = NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
           isWakelockEnabled: () async => false,
           disableWakelock: () async {},
@@ -591,6 +695,13 @@ void main() {
           stopTimeout: const Duration(seconds: 5),
         );
 
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(NodeUtils.isEmbeddedNodeStopPending, isTrue);
+        expect(kEmbeddedNodeRunning, isTrue);
+
+        stoppedController.add(null);
+        await retryCloseFuture;
+        expect(await waiterFuture, isTrue);
         expect(kEmbeddedNodeRunning, isFalse);
         expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
         expect(stoppedController.hasListener, isFalse);

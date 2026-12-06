@@ -160,6 +160,21 @@ class NodeUtils {
     notifyNodeStateChanged();
   }
 
+  /// Atomically updates [kCurrentNode] and (when [updateChainId] is `true`)
+  /// [kNodeChainId], publishing a single [connectionStateListenable] snapshot
+  /// so listeners never observe a mixed `(newNode, oldChainId)` state.
+  static void setCurrentNodeAndChainId(
+    String? node, {
+    int? connectedNodeChainId,
+    bool updateChainId = true,
+  }) {
+    kCurrentNode = node;
+    if (updateChainId) {
+      kNodeChainId = connectedNodeChainId;
+    }
+    notifyNodeStateChanged();
+  }
+
   /// Publishes the current [kCurrentNode], [kNodeChainId], and SDK client chain
   /// identifier to [connectionStateListenable].
   static void notifyNodeStateChanged() {
@@ -738,9 +753,20 @@ class NodeUtils {
           onDone: () => _completePendingEmbeddedNodeStop(existingPending),
         );
       }
-      final bool stopSignaled = (stopNode ?? EmbeddedNode.stopNode)();
-      if (!stopSignaled || _embeddedNodeStopSubscription == null) {
+      if (_embeddedNodeStopSubscription == null) {
         _completePendingEmbeddedNodeStop(existingPending);
+        final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
+        if (cancelFuture != null) {
+          await cancelFuture;
+        }
+        return;
+      }
+      // Best-effort re-signal: when a stop is already pending, stopNode()
+      // returning false only means the isolate already received 'stop' and
+      // unregistered its IsolateNameServer port while still shutting down.
+      // Keep the exit listener active and wait for embeddedStoppedStream.
+      (stopNode ?? EmbeddedNode.stopNode)();
+      if (existingPending.isCompleted) {
         final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
         if (cancelFuture != null) {
           await cancelFuture;

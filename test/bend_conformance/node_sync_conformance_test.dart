@@ -127,6 +127,7 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
     currentConnectedNode = null;
   });
   when(repo.stopEmbeddedNode).thenAnswer((_) async {});
+  when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
   when(() => repo.probeNodeChainId(any())).thenAnswer((_) async {
     return switch (probeMode) {
       'unsupported' => const NodeChainProbeResult.unsupported(),
@@ -169,9 +170,12 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
     return liveChainId;
   });
 
-  when(() => repo.saveSelectedNode(any())).thenAnswer((
-    Invocation invocation,
-  ) async {
+  when(
+    () => repo.saveSelectedNode(
+      any(),
+      verifiedChainId: any(named: 'verifiedChainId'),
+    ),
+  ).thenAnswer((Invocation invocation) async {
     if (!precommitOk) {
       throw StateError('saveSelectedNode failed');
     }
@@ -733,6 +737,7 @@ void main() {
         when(repo.getClientChainId).thenReturn(1);
         when(repo.getAutoReceive).thenReturn(true);
         when(repo.stopEmbeddedNode).thenAnswer((_) async {});
+        when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
         when(
           () => repo.probeNodeChainId(any()),
         ).thenAnswer((_) async => const NodeChainProbeResult.unsupported());
@@ -742,7 +747,12 @@ void main() {
           return pendingConnect.future;
         });
         when(repo.getFrontierChainId).thenAnswer((_) async => 1);
-        when(() => repo.saveSelectedNode(any())).thenAnswer((_) async {});
+        when(
+          () => repo.saveSelectedNode(
+            any(),
+            verifiedChainId: any(named: 'verifiedChainId'),
+          ),
+        ).thenAnswer((_) async {});
         when(() => repo.addNotification(any())).thenAnswer((_) async {});
         when(() => repo.reportError(any(), any())).thenAnswer((_) async {});
         when(

@@ -286,6 +286,98 @@ void main() {
     );
 
     testWidgets(
+      'SyriusStatusStrip times out a hung networkInfo() RPC, releases the '
+      'refresh gate, and allows a later refresh to succeed',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        final _MockStatsApi mockStats = _MockStatsApi();
+        final _MockNetworkInfo recoveredNet = _MockNetworkInfo();
+        final _MockPeer peer = _MockPeer();
+        final Completer<NetworkInfo> hungRequest = Completer<NetworkInfo>();
+
+        int networkCalls = 0;
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(() => mockZenon.stats).thenReturn(mockStats);
+        when(mockWs.status).thenReturn(WebsocketStatus.running);
+        when(mockWs.isClosed).thenReturn(false);
+        when(() => mockWs.url).thenReturn(kLocalhostDefaultNodeUrl);
+        when(() => recoveredNet.peers).thenReturn(<Peer>[peer, peer, peer]);
+        when(mockStats.networkInfo).thenAnswer((_) {
+          networkCalls += 1;
+          if (networkCalls == 1) {
+            return hungRequest.future;
+          }
+          return Future<NetworkInfo>.value(recoveredNet);
+        });
+
+        zenon = mockZenon;
+        setChainIdentifier();
+        NodeUtils.setCurrentNodeAndChainId(
+          kEmbeddedNode,
+          connectedNodeChainId: 1,
+        );
+
+        final NodeSyncStatusState syncedState = NodeSyncStatusState(
+          status: TimerStatus.success,
+          data: Pair<SyncState, SyncInfo>(
+            SyncState.syncDone,
+            SyncInfo.fromJson(const <String, dynamic>{
+              'state': 2,
+              'currentHeight': 13205424,
+              'targetHeight': 13205424,
+            }),
+          ),
+        );
+        final _MockNodeSyncStatusCubit syncCubit = _MockNodeSyncStatusCubit();
+        when(() => syncCubit.state).thenReturn(syncedState);
+        whenListen<NodeSyncStatusState>(
+          syncCubit,
+          const Stream<NodeSyncStatusState>.empty(),
+          initialState: syncedState,
+        );
+
+        await tester.pumpWidget(
+          BlocProvider<NodeSyncStatusCubit>.value(
+            value: syncCubit,
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(body: SyriusStatusStrip(onNodePressed: () {})),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // First networkInfo() call is hung on an open WebSocket.
+        expect(networkCalls, 1);
+        expect(find.textContaining('Peers'), findsNothing);
+
+        // Before the 5s timeout expires, the in-flight gate still suppresses
+        // duplicate refreshes on the same node.
+        await tester.pump(const Duration(seconds: 2));
+        NodeUtils.setConnectedNodeChainId(2);
+        await tester.pump();
+        expect(networkCalls, 1);
+
+        // Advance past the 5s timeout -> gate is released cleanly.
+        await tester.pump(const Duration(seconds: 4));
+        expect(find.textContaining('Peers'), findsNothing);
+
+        // Next scheduled 30s periodic refresh (24s remaining) succeeds and
+        // displays the updated peer count.
+        await tester.pump(const Duration(seconds: 25));
+        expect(networkCalls, 2);
+        expect(find.textContaining('Peers 3'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'Settings -> Node header shows connectedNodeChainId (not clientChainId) '
       'with mismatch warning and refreshes Sync, About, and Peers on commit',
       (WidgetTester tester) async {
@@ -390,9 +482,18 @@ void main() {
         when(() => repo.isConnectedToNode(any())).thenReturn(true);
         when(repo.disconnectFromNode).thenReturn(null);
         when(repo.stopEmbeddedNode).thenAnswer((_) async {});
-        when(() => repo.saveSelectedNode(remoteNode)).thenAnswer((_) async {
+        when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
+        when(
+          () => repo.saveSelectedNode(
+            remoteNode,
+            verifiedChainId: any(named: 'verifiedChainId'),
+          ),
+        ).thenAnswer((Invocation inv) async {
           currentNode = remoteNode;
-          NodeUtils.setCurrentNode(remoteNode);
+          NodeUtils.setCurrentNodeAndChainId(
+            remoteNode,
+            connectedNodeChainId: inv.namedArguments[#verifiedChainId] as int?,
+          );
         });
         when(
           () => repo.resetLastCheckedHtlcBlockHeight(
