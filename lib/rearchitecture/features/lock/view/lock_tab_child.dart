@@ -181,7 +181,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
           .map(
             (WalletFileEntry e) => WalletFileMetadata(
               walletPath: e.path,
-              displayName: e.displayName,
+              displayName: WalletFileMetadata.formatDisplayName(e.displayName),
               baseAddress: e.baseAddress,
               walletType: e.isHardwareWallet
                   ? ledgerWalletType
@@ -797,28 +797,23 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                 color: tokens.textSecondary,
               ),
               const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  walletLabel,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+              Expanded(
+                child: _buildWalletLabelAndAddress(
+                  label: walletLabel,
+                  shortAddress: shortAddr,
+                  labelStyle: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w500,
                     color: tokens.textPrimary,
                   ),
-                ),
-              ),
-              if (shortAddr.isNotEmpty && shortAddr != walletLabel) ...<Widget>[
-                const SizedBox(width: 8),
-                Text(
-                  shortAddr,
-                  style: tokens.monoStyle(
+                  addressStyle: tokens.monoStyle(
                     fontSize: 12,
                     color: tokens.textSecondary,
                   ),
+                  expandLabel: false,
                 ),
-              ],
-              const Spacer(),
+              ),
+              const SizedBox(width: 8),
               AnimatedRotation(
                 turns: !useBottomSheet && _walletPickerOpen && enabled
                     ? 0.5
@@ -898,12 +893,17 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                     color: tokens.textSecondary,
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    context.l10n.addAWallet,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: tokens.textSecondary,
+                  Expanded(
+                    child: Text(
+                      context.l10n.addAWallet,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: tokens.textSecondary,
+                      ),
                     ),
                   ),
                 ],
@@ -946,30 +946,76 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(
-                wallet.displayName,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
+              child: _buildWalletLabelAndAddress(
+                label: wallet.displayName,
+                shortAddress: shortAddr,
+                labelStyle: TextStyle(
                   fontSize: 13,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                   color: selected ? tokens.textPrimary : tokens.textSecondary,
                 ),
-              ),
-            ),
-            if (shortAddr.isNotEmpty &&
-                shortAddr != wallet.displayName) ...<Widget>[
-              const SizedBox(width: 8),
-              Text(
-                shortAddr,
-                style: tokens.monoStyle(
+                addressStyle: tokens.monoStyle(
                   fontSize: 11.5,
                   color: tokens.textMuted,
+                ),
+                expandLabel: true,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWalletLabelAndAddress({
+    required String label,
+    required String shortAddress,
+    required TextStyle labelStyle,
+    required TextStyle addressStyle,
+    required bool expandLabel,
+  }) {
+    final bool showShortAddress =
+        shortAddress.isNotEmpty && shortAddress != label;
+
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double maxWidth = constraints.maxWidth;
+        final double maxShortAddrWidth = maxWidth.isFinite
+            ? math.max(0, (maxWidth - 8) * 0.5)
+            : double.infinity;
+        final bool canFitShortAddr =
+            showShortAddress && maxShortAddrWidth >= 24;
+
+        final Widget labelText = Text(
+          label,
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
+          style: labelStyle,
+        );
+
+        return Row(
+          children: <Widget>[
+            if (expandLabel)
+              Expanded(child: labelText)
+            else
+              Flexible(child: labelText),
+            if (canFitShortAddr) ...<Widget>[
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxShortAddrWidth),
+                child: Text(
+                  shortAddress,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: addressStyle,
                 ),
               ),
             ],
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 
