@@ -195,6 +195,97 @@ void main() {
     );
 
     testWidgets(
+      'SyriusStatusStrip refreshes peers immediately once socket URL catches '
+      'up after node switch instead of waiting 30s',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        final _MockStatsApi mockStats = _MockStatsApi();
+        final _MockNetworkInfo initialNet = _MockNetworkInfo();
+        final _MockNetworkInfo switchedNet = _MockNetworkInfo();
+        final _MockPeer peer = _MockPeer();
+
+        int networkCalls = 0;
+        String activeWsUrl = kLocalhostDefaultNodeUrl;
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(() => mockZenon.stats).thenReturn(mockStats);
+        when(mockWs.status).thenReturn(WebsocketStatus.running);
+        when(mockWs.isClosed).thenReturn(false);
+        when(() => mockWs.url).thenAnswer((_) => activeWsUrl);
+        when(() => initialNet.peers).thenReturn(<Peer>[peer, peer]);
+        when(
+          () => switchedNet.peers,
+        ).thenReturn(<Peer>[peer, peer, peer, peer, peer]);
+        when(mockStats.networkInfo).thenAnswer((_) async {
+          networkCalls += 1;
+          return networkCalls == 1 ? initialNet : switchedNet;
+        });
+
+        zenon = mockZenon;
+        setChainIdentifier();
+        NodeUtils.setCurrentNode(kEmbeddedNode);
+        NodeUtils.setConnectedNodeChainId(1);
+
+        final NodeSyncStatusState syncedState = NodeSyncStatusState(
+          status: TimerStatus.success,
+          data: Pair<SyncState, SyncInfo>(
+            SyncState.syncDone,
+            SyncInfo.fromJson(const <String, dynamic>{
+              'state': 2,
+              'currentHeight': 13205424,
+              'targetHeight': 13205424,
+            }),
+          ),
+        );
+        final _MockNodeSyncStatusCubit syncCubit = _MockNodeSyncStatusCubit();
+        when(() => syncCubit.state).thenReturn(syncedState);
+        whenListen<NodeSyncStatusState>(
+          syncCubit,
+          const Stream<NodeSyncStatusState>.empty(),
+          initialState: syncedState,
+        );
+
+        await tester.pumpWidget(
+          BlocProvider<NodeSyncStatusCubit>.value(
+            value: syncCubit,
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(body: SyriusStatusStrip(onNodePressed: () {})),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.textContaining('Peers 2'), findsOneWidget);
+        expect(networkCalls, 1);
+
+        // Node selection updates BEFORE wsClient.url moves to the new node:
+        // peer count clears and RPC skips the mismatched socket.
+        const String remoteNode = 'wss://rpc.testnet.zenon.info:443';
+        NodeUtils.setCurrentNode(remoteNode);
+        await tester.pump();
+
+        expect(find.textContaining('Peers'), findsNothing);
+        expect(networkCalls, 1);
+
+        // Now the socket finishes connecting to the new node and publishes its
+        // chain ID: peer count must refresh immediately without waiting 30s.
+        activeWsUrl = remoteNode;
+        NodeUtils.setConnectedNodeChainId(73404);
+        await tester.pump();
+
+        expect(networkCalls, 2);
+        expect(find.textContaining('Peers 5'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'Settings -> Node header shows connectedNodeChainId (not clientChainId) '
       'with mismatch warning and refreshes Sync, About, and Peers on commit',
       (WidgetTester tester) async {
@@ -296,6 +387,7 @@ void main() {
         when(
           () => repo.connectToNode(remoteNode),
         ).thenAnswer((_) async => true);
+        when(() => repo.isConnectedToNode(any())).thenReturn(true);
         when(repo.disconnectFromNode).thenReturn(null);
         when(repo.stopEmbeddedNode).thenAnswer((_) async {});
         when(() => repo.saveSelectedNode(remoteNode)).thenAnswer((_) async {
@@ -429,6 +521,15 @@ void main() {
         verify(mockStats.networkInfo).called(greaterThanOrEqualTo(1));
         verify(mockStats.processInfo).called(greaterThanOrEqualTo(1));
         verify(mockLedger.getFrontierMomentum).called(greaterThanOrEqualTo(1));
+
+        // External chain-ID publication updates NodeManagementBloc state via
+        // NodeManagementConnectedChainIdSynced without triggering another RPC.
+        clearInteractions(repo);
+        NodeUtils.setConnectedNodeChainId(999);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Chain 999 · Client 73404'), findsOneWidget);
+        verifyNever(repo.getNodeChainId);
       },
     );
   });

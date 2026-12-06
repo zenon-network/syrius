@@ -47,11 +47,18 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
   Timer? _peersTimer;
   int? _peerCount;
   String? _observedNode;
+  int? _observedNodeChainId;
+  bool _refreshingPeerCount = false;
+  bool _pendingPeerRefresh = false;
+  String? _inFlightPeerRefreshNode;
 
   @override
   void initState() {
     super.initState();
-    _observedNode = kCurrentNode;
+    final NodeConnectionSnapshot snapshot =
+        NodeUtils.connectionStateListenable.value;
+    _observedNode = snapshot.currentNode ?? kCurrentNode;
+    _observedNodeChainId = snapshot.connectedNodeChainId;
     NodeUtils.connectionStateListenable.addListener(_onNodeConnectionChanged);
     unawaited(_refreshPeerCount());
     _peersTimer = Timer.periodic(
@@ -74,23 +81,41 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
     if (!mounted) {
       return;
     }
-    final String? nextNode = kCurrentNode;
+    final NodeConnectionSnapshot snapshot =
+        NodeUtils.connectionStateListenable.value;
+    final String? nextNode = snapshot.currentNode;
+    final int? nextNodeChainId = snapshot.connectedNodeChainId;
     if (nextNode != _observedNode) {
       _observedNode = nextNode;
+      _observedNodeChainId = nextNodeChainId;
       setState(() => _peerCount = null);
       unawaited(_refreshPeerCount());
       return;
     }
+    final bool chainIdChanged = nextNodeChainId != _observedNodeChainId;
+    _observedNodeChainId = nextNodeChainId;
     setState(() {});
+    if (_peerCount == null ||
+        (chainIdChanged && NodeUtils.isWebSocketConnectedToCurrentNode())) {
+      unawaited(_refreshPeerCount());
+    }
   }
 
   Future<void> _refreshPeerCount() async {
+    final String? nodeAtStart = kCurrentNode;
+    if (_refreshingPeerCount) {
+      if (_inFlightPeerRefreshNode != nodeAtStart) {
+        _pendingPeerRefresh = true;
+      }
+      return;
+    }
     final Zenon? client = zenon;
     if (client == null) {
       return;
     }
-    final String? nodeAtStart = kCurrentNode;
     final String expectedUrl = NodeUtils.resolveWebSocketUrl(nodeAtStart);
+    _refreshingPeerCount = true;
+    _inFlightPeerRefreshNode = nodeAtStart;
     try {
       if (client.wsClient.status() != WebsocketStatus.running ||
           client.wsClient.isClosed()) {
@@ -112,6 +137,13 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
       }
     } on Object {
       // Ignore transient RPC errors; keep last known peer count.
+    } finally {
+      _refreshingPeerCount = false;
+      _inFlightPeerRefreshNode = null;
+      if (_pendingPeerRefresh && mounted) {
+        _pendingPeerRefresh = false;
+        unawaited(_refreshPeerCount());
+      }
     }
   }
 

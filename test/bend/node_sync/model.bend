@@ -46,18 +46,29 @@ type MismatchPrompt is Data:
     prev_node: Nat,
     node_chain_id: Nat,
     client_chain_id: Nat,
-    reconnect_failed: Bool
+    reconnect_failed: Bool,
+    connected_to_target: Bool
   }
 
 def prompt_node_chain_id(+p: MismatchPrompt) -> Nat:
   match p:
-    case MismatchPrompt{_, _, ncid, _, _}:
+    case MismatchPrompt{_, _, ncid, _, _, _}:
       ncid
 
 def prompt_reconnect_failed(+p: MismatchPrompt) -> Bool:
   match p:
-    case MismatchPrompt{_, _, _, _, rf}:
+    case MismatchPrompt{_, _, _, _, rf, _}:
       rf
+
+def prompt_connected_to_target(+p: MismatchPrompt) -> Bool:
+  match p:
+    case MismatchPrompt{_, _, _, _, _, ctt}:
+      ctt
+
+type ProbeOutcome is Data:
+  ProbeUnsupported{}
+  ProbeUnreachable{}
+  ProbeOk{chain_id: Nat}
 
 type NodeMgmtState is Data:
   NodeMgmtState{
@@ -128,9 +139,9 @@ def nm_recover_branch(+need_redial: Bool, +s: NodeMgmtState, +prev: Nat, +rollba
         case NodeMgmtState{_, _, conf, sav, ccid, conn_cid, disc, _, nc, ar}:
           NodeMgmtState{False{}, prev, conf, sav, ccid, conn_cid, disc, None{}, nc, ar}
 
-def nm_recover_precommit(+s: NodeMgmtState, +prev: Nat, +target: Nat, +connected_to_target: Bool, +rollback_ok: Bool, +restored_cid: Nat) -> NodeMgmtState:
+def nm_recover_precommit(+s: NodeMgmtState, +prev: Nat, +target: Nat, +prev_torn_down: Bool, +rollback_ok: Bool, +restored_cid: Nat) -> NodeMgmtState:
   nm_recover_branch(
-    Bool.and(connected_to_target, Bool.not(Nat.is_eq(target, prev))),
+    Bool.and(prev_torn_down, Bool.not(Nat.is_eq(target, prev))),
     s,
     prev,
     rollback_ok,
@@ -185,7 +196,7 @@ def nm_confirm_mismatch_gate(
         ccid,
         conn_cid,
         disc,
-        Some{MismatchPrompt{target, prev, live_cid, client_cid, False{}}},
+        Some{MismatchPrompt{target, prev, live_cid, client_cid, False{}, True{}}},
         nc,
         ar
       }
@@ -201,7 +212,9 @@ def nm_confirm_mismatch_gate(
         notify_ok
       )
 
-# NodeManagementBloc._onConfirmNodeRequested
+# NodeManagementBloc._onConfirmNodeRequested (live-dial phase, when probe was
+# unsupported or matched): connectToNode tears down the previous connection
+# before dialing target, so connect_ok == False{} rolls back to prev.
 def nm_confirm_node(
   +s: NodeMgmtState,
   +check_mismatch: Bool,
@@ -220,7 +233,7 @@ def nm_confirm_node(
         NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar},
         conf,
         sel,
-        False{},
+        True{},
         rollback_ok,
         restored_cid
       )
@@ -238,7 +251,115 @@ def nm_confirm_node(
         notify_ok
       )
 
-# TOCTOU re-verify gate on Proceed (NodeManagementBloc._onChainIdMismatchResolved lines 218-245)
+# Isolated probe-first chain-ID gate before tearing down the live connection
+def nm_probe_mismatch_gate(
+  +is_mismatch: Bool,
+  +s: NodeMgmtState,
+  +probed_cid: Nat,
+  +check_mismatch: Bool,
+  +connect_ok: Bool,
+  +live_cid: Nat,
+  +precommit_ok: Bool,
+  +rollback_ok: Bool,
+  +restored_cid: Nat,
+  +notify_ok: Bool
+) -> NodeMgmtState:
+  match is_mismatch s:
+    case True{} NodeMgmtState{_, sel, conf, sav, ccid, conn_cid, disc, _, nc, ar}:
+      NodeMgmtState{
+        False{},
+        sel,
+        conf,
+        sav,
+        ccid,
+        conn_cid,
+        disc,
+        Some{MismatchPrompt{sel, conf, probed_cid, ccid, False{}, False{}}},
+        nc,
+        ar
+      }
+    case False{} s0:
+      nm_confirm_node(
+        s0,
+        check_mismatch,
+        connect_ok,
+        live_cid,
+        precommit_ok,
+        rollback_ok,
+        restored_cid,
+        notify_ok
+      )
+
+def nm_probe_dispatch(
+  +should_probe: Bool,
+  +probe: ProbeOutcome,
+  +s: NodeMgmtState,
+  +check_mismatch: Bool,
+  +connect_ok: Bool,
+  +live_cid: Nat,
+  +precommit_ok: Bool,
+  +rollback_ok: Bool,
+  +restored_cid: Nat,
+  +notify_ok: Bool
+) -> NodeMgmtState:
+  match should_probe probe s:
+    case False{} _ s0:
+      nm_confirm_node(s0, check_mismatch, connect_ok, live_cid, precommit_ok, rollback_ok, restored_cid, notify_ok)
+    case True{} ProbeUnsupported{} s0:
+      nm_confirm_node(s0, check_mismatch, connect_ok, live_cid, precommit_ok, rollback_ok, restored_cid, notify_ok)
+    case True{} ProbeUnreachable{} NodeMgmtState{_, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}:
+      nm_recover_precommit(
+        NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar},
+        conf,
+        sel,
+        False{},
+        rollback_ok,
+        restored_cid
+      )
+    case True{} ProbeOk{probed_cid} NodeMgmtState{_, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}:
+      nm_probe_mismatch_gate(
+        Bool.not(Nat.is_eq(probed_cid, ccid)),
+        NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar},
+        probed_cid,
+        check_mismatch,
+        connect_ok,
+        live_cid,
+        precommit_ok,
+        rollback_ok,
+        restored_cid,
+        notify_ok
+      )
+
+# Full NodeManagementBloc._onConfirmNodeRequested with isolated probe-first flow
+def nm_confirm_node_probed(
+  +s: NodeMgmtState,
+  +check_mismatch: Bool,
+  +probe: ProbeOutcome,
+  +connect_ok: Bool,
+  +live_cid: Nat,
+  +precommit_ok: Bool,
+  +rollback_ok: Bool,
+  +restored_cid: Nat,
+  +notify_ok: Bool
+) -> NodeMgmtState:
+  match s:
+    case NodeMgmtState{True{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}:
+      NodeMgmtState{True{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}
+    case NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}:
+      nm_probe_dispatch(
+        Bool.and(check_mismatch, Bool.not(Nat.is_eq(sel, conf))),
+        probe,
+        NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar},
+        check_mismatch,
+        connect_ok,
+        live_cid,
+        precommit_ok,
+        rollback_ok,
+        restored_cid,
+        notify_ok
+      )
+
+# TOCTOU re-verify gate on Proceed (NodeManagementBloc._onChainIdMismatchResolved)
 def nm_proceed_toctou_gate(
   +drifted: Bool,
   +s: NodeMgmtState,
@@ -261,7 +382,7 @@ def nm_proceed_toctou_gate(
         ccid,
         conn_cid,
         False{},
-        Some{MismatchPrompt{target, prev, live_cid, client_cid, False{}}},
+        Some{MismatchPrompt{target, prev, live_cid, client_cid, False{}, True{}}},
         nc,
         ar
       }
@@ -293,7 +414,7 @@ def nm_proceed_connected_gate(
 ) -> NodeMgmtState:
   match has_conn:
     case False{}:
-      nm_recover_precommit(s, prev, target, False{}, rollback_ok, restored_cid)
+      nm_recover_precommit(s, prev, target, True{}, rollback_ok, restored_cid)
     case True{}:
       nm_proceed_toctou_gate(
         Bool.and(
@@ -317,6 +438,7 @@ def nm_proceed_connected_gate(
 def nm_resolve_proceed(
   +s: NodeMgmtState,
   +check_mismatch: Bool,
+  +live_conn_target: Bool,
   +reconnect_target_ok: Bool,
   +live_cid: Nat,
   +precommit_ok: Bool,
@@ -329,11 +451,11 @@ def nm_resolve_proceed(
       NodeMgmtState{True{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}
     case NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, None{}, nc, ar}:
       NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, None{}, nc, ar}
-    case NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{MismatchPrompt{target, prev, ncid, pcid, rf}}, nc, ar}:
-      +already_conn = Bool.and(Bool.not(rf), Bool.not(disc))
+    case NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{MismatchPrompt{target, prev, ncid, pcid, rf, ctt}}, nc, ar}:
+      +already_conn = Bool.and(ctt, Bool.and(Bool.not(rf), Bool.and(Bool.not(disc), live_conn_target)))
       nm_proceed_connected_gate(
         Bool.or(already_conn, reconnect_target_ok),
-        NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{MismatchPrompt{target, prev, ncid, pcid, rf}}, nc, ar},
+        NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{MismatchPrompt{target, prev, ncid, pcid, rf, ctt}}, nc, ar},
         target,
         prev,
         ncid,
@@ -346,16 +468,26 @@ def nm_resolve_proceed(
         notify_ok
       )
 
-# Cancel path (NodeManagementBloc._onChainIdMismatchResolved lines 264-299)
-def nm_resolve_cancel(+s: NodeMgmtState, +reconnect_prev_ok: Bool, +restored_cid: Nat) -> NodeMgmtState:
-  match s reconnect_prev_ok:
-    case NodeMgmtState{True{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar} _:
-      NodeMgmtState{True{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}
-    case NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, None{}, nc, ar} _:
-      NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, None{}, nc, ar}
-    case NodeMgmtState{False{}, _, conf, sav, ccid, _, _, Some{MismatchPrompt{_, prev, _, _, _}}, nc, ar} True{}:
+# Cancel path (NodeManagementBloc._onChainIdMismatchResolved): skips reconnect
+# only when the prompt was probe-first (connected_to_target == False), not
+# already disconnected/failed, and previousNode still has a live open socket.
+def nm_resolve_cancel_reconnect(
+  +keep_live: Bool,
+  +s: NodeMgmtState,
+  +target: Nat,
+  +prev: Nat,
+  +ncid: Nat,
+  +pcid: Nat,
+  +ctt: Bool,
+  +reconnect_prev_ok: Bool,
+  +restored_cid: Nat
+) -> NodeMgmtState:
+  match keep_live s reconnect_prev_ok:
+    case True{} NodeMgmtState{_, _, conf, sav, ccid, conn_cid, _, _, nc, ar} _:
+      NodeMgmtState{False{}, prev, conf, sav, ccid, conn_cid, False{}, None{}, nc, ar}
+    case False{} NodeMgmtState{_, _, conf, sav, ccid, _, _, _, nc, ar} True{}:
       NodeMgmtState{False{}, prev, conf, sav, ccid, restored_cid, False{}, None{}, nc, ar}
-    case NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, _, Some{MismatchPrompt{target, prev, ncid, pcid, _}}, nc, ar} False{}:
+    case False{} NodeMgmtState{_, sel, conf, sav, ccid, conn_cid, _, _, nc, ar} False{}:
       NodeMgmtState{
         False{},
         sel,
@@ -364,10 +496,35 @@ def nm_resolve_cancel(+s: NodeMgmtState, +reconnect_prev_ok: Bool, +restored_cid
         ccid,
         conn_cid,
         True{},
-        Some{MismatchPrompt{target, prev, ncid, pcid, True{}}},
+        Some{MismatchPrompt{target, prev, ncid, pcid, True{}, ctt}},
         nc,
         ar
       }
+
+def nm_resolve_cancel(
+  +s: NodeMgmtState,
+  +live_conn_prev: Bool,
+  +reconnect_prev_ok: Bool,
+  +restored_cid: Nat
+) -> NodeMgmtState:
+  match s:
+    case NodeMgmtState{True{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}:
+      NodeMgmtState{True{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}
+    case NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, None{}, nc, ar}:
+      NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, None{}, nc, ar}
+    case NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{MismatchPrompt{target, prev, ncid, pcid, rf, ctt}}, nc, ar}:
+      +keep_live = Bool.and(Bool.not(ctt), Bool.and(Bool.not(rf), Bool.and(Bool.not(disc), live_conn_prev)))
+      nm_resolve_cancel_reconnect(
+        keep_live,
+        NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{MismatchPrompt{target, prev, ncid, pcid, rf, ctt}}, nc, ar},
+        target,
+        prev,
+        ncid,
+        pcid,
+        ctt,
+        reconnect_prev_ok,
+        restored_cid
+      )
 
 # Custom node CRUD & protection rules
 def is_custom_node(+is_default: Bool, +is_community: Bool) -> Bool:

@@ -108,7 +108,12 @@ class NodeUtils {
   static bool _reconnectInFlight = false;
   static bool _retryLoopActive = false;
   static bool _lastProbeLeftStaleConnecting = false;
-  static Future<void>? _closingEmbeddedNodeFuture;
+  static Future<void> _wsDialQueue = Future<void>.value();
+  static bool _wsDialInFlight = false;
+  static Completer<void>? _embeddedNodeStopCompleter;
+  static StreamSubscription<dynamic>? _embeddedNodeStopSubscription;
+  static Future<void>? _embeddedNodeStopCancelFuture;
+  static bool _embeddedNodeStopActiveWait = false;
   static Future<void> Function()? _pendingOnboardingFailover;
   static String? _pendingOnboardingFailoverNode;
   static int _connectionSnapshotRevision = 0;
@@ -131,6 +136,12 @@ class NodeUtils {
   /// Whether a background WebSocket retry loop is currently active.
   @visibleForTesting
   static bool get isRetryLoopActiveForTesting => _retryLoopActive;
+
+  /// Monotonically incremented generation for the active WebSocket session.
+  ///
+  /// Incremented whenever [resetWebSocketSession] invalidates an older
+  /// connection so callers can discard stale async results.
+  static int get webSocketSessionGeneration => _wsSessionGeneration;
 
   /// Reactive listenable updated whenever the active node, connected node chain
   /// identifier, or client chain identifier changes.
@@ -225,13 +236,13 @@ class NodeUtils {
   }
 
   /// Returns `true` when [zenon]'s WebSocket client is currently running, open,
-  /// and already connected to [kCurrentNode].
-  static bool isWebSocketConnectedToCurrentNode() {
+  /// and already connected to [node].
+  static bool isWebSocketConnectedToNode(String? node) {
     final Zenon? client = zenon;
     if (client == null) {
       return false;
     }
-    final String targetUrl = resolveWebSocketUrl(kCurrentNode);
+    final String targetUrl = resolveWebSocketUrl(node);
     if (targetUrl.isEmpty) {
       return false;
     }
@@ -245,6 +256,11 @@ class NodeUtils {
       return false;
     }
   }
+
+  /// Returns `true` when [zenon]'s WebSocket client is currently running, open,
+  /// and already connected to [kCurrentNode].
+  static bool isWebSocketConnectedToCurrentNode() =>
+      isWebSocketConnectedToNode(kCurrentNode);
 
   /// Returns built-in default nodes permitted for the active platform.
   ///
@@ -348,7 +364,13 @@ class NodeUtils {
     _reconnectInFlight = false;
     _retryLoopActive = false;
     _lastProbeLeftStaleConnecting = false;
-    _closingEmbeddedNodeFuture = null;
+    _wsDialQueue = Future<void>.value();
+    _wsDialInFlight = false;
+    _embeddedNodeStopCompleter = null;
+    _embeddedNodeStopActiveWait = false;
+    unawaited(_embeddedNodeStopSubscription?.cancel());
+    _embeddedNodeStopSubscription = null;
+    _embeddedNodeStopCancelFuture = null;
     wsRetryDelay = _defaultWsRetryDelay;
     isAutoNodeFailoverInFlight = false;
     _pendingOnboardingFailover = null;
@@ -397,26 +419,57 @@ class NodeUtils {
   /// Attempts a single non-retrying WebSocket connection to [url], cleanly
   /// stopping any previously running WebSocket client first so old sockets do
   /// not remain open or trigger stale `restart()` callbacks.
+  ///
+  /// All live dials are serialized and generation-fenced so an older in-flight
+  /// `WsClient.initialize` call can never complete after a newer node switch
+  /// and hijack the active RPC client.
   static Future<bool> establishConnectionToNode(String url) async {
-    final Zenon? client = zenon;
-    if (client == null) {
-      return false;
-    }
+    final int sessionGeneration = _wsSessionGeneration;
+    final Future<void> previousDial = _wsDialQueue;
+    final Completer<void> currentDialDone = Completer<void>();
+    _wsDialQueue = currentDialDone.future;
+
     try {
-      if (client.wsClient.status() == WebsocketStatus.running) {
-        stopWebSocketClient();
+      await previousDial;
+      if (sessionGeneration != _wsSessionGeneration) {
+        return false;
       }
-    } on Object catch (_) {}
-    try {
-      final bool connectionStatus = await client.wsClient.initialize(
-        url,
-        retry: false,
-      );
-      _lastProbeLeftStaleConnecting = !connectionStatus;
-      return connectionStatus;
-    } on Object {
-      _lastProbeLeftStaleConnecting = true;
-      rethrow;
+      final Zenon? client = zenon;
+      if (client == null) {
+        return false;
+      }
+      try {
+        if (client.wsClient.status() == WebsocketStatus.running) {
+          stopWebSocketClient();
+        }
+      } on Object catch (_) {}
+      _wsDialInFlight = true;
+      try {
+        final bool connectionStatus = await client.wsClient.initialize(
+          url,
+          retry: false,
+        );
+        if (sessionGeneration != _wsSessionGeneration) {
+          if (connectionStatus) {
+            stopWebSocketClient();
+          }
+          return false;
+        }
+        _lastProbeLeftStaleConnecting = !connectionStatus;
+        return connectionStatus;
+      } on Object {
+        if (sessionGeneration != _wsSessionGeneration) {
+          return false;
+        }
+        _lastProbeLeftStaleConnecting = true;
+        rethrow;
+      } finally {
+        _wsDialInFlight = false;
+      }
+    } finally {
+      if (!currentDialDone.isCompleted) {
+        currentDialDone.complete();
+      }
     }
   }
 
@@ -440,9 +493,18 @@ class NodeUtils {
     WebSocket? socket;
     StreamSubscription<dynamic>? subscription;
     try {
-      socket = await (connectWebSocket ?? WebSocket.connect)(
-        url,
-      ).timeout(connectTimeout);
+      final Future<WebSocket> connectFuture =
+          (connectWebSocket ?? WebSocket.connect)(url);
+      try {
+        socket = await connectFuture.timeout(connectTimeout);
+      } on TimeoutException {
+        unawaited(
+          connectFuture
+              .then((WebSocket lateSocket) => lateSocket.close())
+              .catchError((Object _) {}),
+        );
+        return const NodeChainProbeResult.unreachable();
+      }
 
       final Completer<NodeChainProbeResult> completer =
           Completer<NodeChainProbeResult>();
@@ -455,9 +517,15 @@ class NodeUtils {
 
       subscription = socket.listen(
         (dynamic data) {
+          if (completer.isCompleted) {
+            return;
+          }
           try {
             final Object? decoded = json.decode(data.toString());
             if (decoded is Map<String, dynamic>) {
+              if (decoded['id'] != 1) {
+                return;
+              }
               final Object? result = decoded['result'];
               if (result is Map<String, dynamic>) {
                 final Object? cid = result['chainIdentifier'];
@@ -501,20 +569,99 @@ class NodeUtils {
     }
   }
 
-  /// Queries the connected node's frontier momentum chain identifier, falling
-  /// back to `1` if the request fails.
-  static Future<int> getNodeChainIdentifier() async {
-    int nodeChainId = 1;
+  /// Queries the connected node's frontier momentum chain identifier, returning
+  /// `null` if the RPC request fails instead of fabricating a fallback chain
+  /// ID.
+  static Future<int?> tryGetNodeChainIdentifier() async {
     try {
-      await zenon!.ledger.getFrontierMomentum().then((Momentum value) {
-        nodeChainId = value.chainIdentifier;
-      });
+      final Momentum value = await zenon!.ledger.getFrontierMomentum();
+      return value.chainIdentifier;
     } on Object catch (e, stackTrace) {
       Logger(
         'NodeUtils',
-      ).log(Level.WARNING, 'getNodeChainIdentifier', e, stackTrace);
+      ).log(Level.WARNING, 'tryGetNodeChainIdentifier', e, stackTrace);
+      return null;
     }
-    return nodeChainId;
+  }
+
+  /// Queries the connected node's frontier momentum chain identifier, falling
+  /// back to `1` if the request fails.
+  static Future<int> getNodeChainIdentifier() async =>
+      (await tryGetNodeChainIdentifier()) ?? 1;
+
+  /// Returns `true` when an embedded node stop has been signaled and the
+  /// isolate has not yet reported exit.
+  static bool get isEmbeddedNodeStopPending {
+    final Completer<void>? pending = _embeddedNodeStopCompleter;
+    return pending != null && !pending.isCompleted;
+  }
+
+  /// Waits for any pending embedded node isolate exit up to [timeout].
+  ///
+  /// Returns `true` if no embedded node stop is pending or the isolate exited
+  /// before [timeout]; returns `false` if the previous isolate is still
+  /// stopping when [timeout] expires.
+  static Future<bool> waitForPendingEmbeddedNodeStop({
+    Duration timeout = _defaultEmbeddedStopTimeout,
+  }) async {
+    final Completer<void>? pending = _embeddedNodeStopCompleter;
+    if (pending == null || pending.isCompleted) {
+      final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
+      if (cancelFuture != null) {
+        await cancelFuture;
+      }
+      return true;
+    }
+    bool completed = true;
+    await pending.future.timeout(
+      timeout,
+      onTimeout: () {
+        completed = false;
+      },
+    );
+    if (completed) {
+      final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
+      if (cancelFuture != null) {
+        await cancelFuture;
+      }
+    }
+    return completed;
+  }
+
+  static void _completePendingEmbeddedNodeStop(Completer<void> completer) {
+    kEmbeddedNodeRunning = false;
+    if (!completer.isCompleted) {
+      completer.complete();
+    }
+    if (identical(_embeddedNodeStopCompleter, completer)) {
+      _embeddedNodeStopCompleter = null;
+      _embeddedNodeStopActiveWait = false;
+      final StreamSubscription<dynamic>? sub = _embeddedNodeStopSubscription;
+      _embeddedNodeStopSubscription = null;
+      if (sub != null) {
+        final Future<void> cancelFuture = sub.cancel();
+        _embeddedNodeStopCancelFuture = cancelFuture;
+        unawaited(
+          cancelFuture.whenComplete(() {
+            if (identical(_embeddedNodeStopCancelFuture, cancelFuture)) {
+              _embeddedNodeStopCancelFuture = null;
+            }
+          }),
+        );
+      }
+    }
+  }
+
+  static void _abortPendingEmbeddedNodeStop(Completer<void> completer) {
+    if (identical(_embeddedNodeStopCompleter, completer)) {
+      _embeddedNodeStopCompleter = null;
+      _embeddedNodeStopActiveWait = false;
+      final StreamSubscription<dynamic>? sub = _embeddedNodeStopSubscription;
+      _embeddedNodeStopSubscription = null;
+      if (sub != null) {
+        unawaited(sub.cancel());
+      }
+    }
   }
 
   /// Releases wake lock and stops the embedded full node whenever
@@ -533,7 +680,12 @@ class NodeUtils {
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     if (!caps.supportsEmbeddedNode) {
-      kEmbeddedNodeRunning = false;
+      final Completer<void>? pending = _embeddedNodeStopCompleter;
+      if (pending != null) {
+        _completePendingEmbeddedNodeStop(pending);
+      } else {
+        kEmbeddedNodeRunning = false;
+      }
       return;
     }
 
@@ -553,30 +705,82 @@ class NodeUtils {
       );
     }
 
+    final Completer<void>? existingPending = _embeddedNodeStopCompleter;
+    if (existingPending != null && !existingPending.isCompleted) {
+      if (_embeddedNodeStopActiveWait) {
+        await existingPending.future.timeout(
+          stopTimeout,
+          onTimeout: () {
+            Logger('NodeUtils').log(
+              Level.WARNING,
+              'Timed out joining active embedded node stop after '
+              '${stopTimeout.inSeconds}s; stop remains pending',
+            );
+          },
+        );
+        final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
+        if (existingPending.isCompleted && cancelFuture != null) {
+          await cancelFuture;
+        }
+        return;
+      }
+
+      final Stream<dynamic>? stoppedStream =
+          embeddedStoppedStream ??
+          (sl.isRegistered<Stream<dynamic>>(
+                instanceName: 'embeddedStoppedStream',
+              )
+              ? sl<Stream<dynamic>>(instanceName: 'embeddedStoppedStream')
+              : null);
+      if (_embeddedNodeStopSubscription == null && stoppedStream != null) {
+        _embeddedNodeStopSubscription = stoppedStream.listen(
+          (dynamic _) => _completePendingEmbeddedNodeStop(existingPending),
+          onDone: () => _completePendingEmbeddedNodeStop(existingPending),
+        );
+      }
+      final bool stopSignaled = (stopNode ?? EmbeddedNode.stopNode)();
+      if (!stopSignaled || _embeddedNodeStopSubscription == null) {
+        _completePendingEmbeddedNodeStop(existingPending);
+        final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
+        if (cancelFuture != null) {
+          await cancelFuture;
+        }
+        return;
+      }
+      _embeddedNodeStopActiveWait = true;
+      try {
+        await existingPending.future.timeout(
+          stopTimeout,
+          onTimeout: () {
+            Logger('NodeUtils').log(
+              Level.WARNING,
+              'Timed out waiting for embedded node isolate exit after '
+              '${stopTimeout.inSeconds}s; stop remains pending',
+            );
+          },
+        );
+      } finally {
+        if (identical(_embeddedNodeStopCompleter, existingPending)) {
+          _embeddedNodeStopActiveWait = false;
+        }
+      }
+      final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
+      if (existingPending.isCompleted && cancelFuture != null) {
+        await cancelFuture;
+      }
+      return;
+    }
+
     if (!kEmbeddedNodeRunning) {
       return;
     }
 
-    final Future<void>? inFlight = _closingEmbeddedNodeFuture;
-    if (inFlight != null) {
-      await inFlight;
-      return;
-    }
-
-    final Future<void> shutdownFuture = _stopRunningEmbeddedNode(
+    await _stopRunningEmbeddedNode(
       isAppShutdown: isAppShutdown,
       stopNode: stopNode,
       embeddedStoppedStream: embeddedStoppedStream,
       stopTimeout: stopTimeout,
     );
-    _closingEmbeddedNodeFuture = shutdownFuture;
-    try {
-      await shutdownFuture;
-    } finally {
-      if (identical(_closingEmbeddedNodeFuture, shutdownFuture)) {
-        _closingEmbeddedNodeFuture = null;
-      }
-    }
   }
 
   static Future<void> _stopRunningEmbeddedNode({
@@ -589,29 +793,6 @@ class NodeUtils {
       return;
     }
 
-    final AppLocalizations l10n = resolveAppLocalizations();
-    if (sl.isRegistered<NotificationsBloc>()) {
-      try {
-        await sl.get<NotificationsBloc>().addNotification(
-          WalletNotification(
-            title: l10n.waitingForEmbeddedNodeToStop,
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: isAppShutdown
-                ? l10n.appWillCloseAfterEmbeddedNodeStops
-                : l10n.embeddedNodeIsStopping,
-            type: NotificationType.changedNode,
-          ),
-        );
-      } on Object catch (error, stackTrace) {
-        Logger('NodeUtils').log(
-          Level.WARNING,
-          'closeEmbeddedNode: notification failed',
-          error,
-          stackTrace,
-        );
-      }
-    }
-
     final Stream<dynamic>? stoppedStream =
         embeddedStoppedStream ??
         (sl.isRegistered<Stream<dynamic>>(instanceName: 'embeddedStoppedStream')
@@ -620,40 +801,84 @@ class NodeUtils {
 
     // If the message is null, it means that the isolate has closed.
     final Completer<void> embeddedStoppedCompleter = Completer<void>();
-    StreamSubscription<dynamic>? subscription;
-    try {
-      subscription = stoppedStream?.listen((dynamic message) {
-        kEmbeddedNodeRunning = false;
-        if (!embeddedStoppedCompleter.isCompleted) {
-          embeddedStoppedCompleter.complete();
-        }
-      });
+    _embeddedNodeStopCompleter = embeddedStoppedCompleter;
+    _embeddedNodeStopActiveWait = true;
+    if (stoppedStream != null) {
+      _embeddedNodeStopSubscription = stoppedStream.listen(
+        (dynamic _) =>
+            _completePendingEmbeddedNodeStop(embeddedStoppedCompleter),
+        onDone: () =>
+            _completePendingEmbeddedNodeStop(embeddedStoppedCompleter),
+      );
+    }
 
-      final bool stopSignaled = (stopNode ?? EmbeddedNode.stopNode)();
-      if (stopSignaled) {
-        if (subscription != null) {
-          await embeddedStoppedCompleter.future.timeout(
-            stopTimeout,
-            onTimeout: () {
-              Logger('NodeUtils').log(
-                Level.WARNING,
-                'Timed out waiting for embedded node isolate exit after '
-                '${stopTimeout.inSeconds}s',
-              );
-              kEmbeddedNodeRunning = false;
-            },
+    try {
+      final AppLocalizations l10n = resolveAppLocalizations();
+      if (sl.isRegistered<NotificationsBloc>()) {
+        try {
+          await sl.get<NotificationsBloc>().addNotification(
+            WalletNotification(
+              title: l10n.waitingForEmbeddedNodeToStop,
+              timestamp: DateTime.now().millisecondsSinceEpoch,
+              details: isAppShutdown
+                  ? l10n.appWillCloseAfterEmbeddedNodeStops
+                  : l10n.embeddedNodeIsStopping,
+              type: NotificationType.changedNode,
+            ),
           );
-        } else {
-          kEmbeddedNodeRunning = false;
-        }
-      } else {
-        kEmbeddedNodeRunning = false;
-        if (!embeddedStoppedCompleter.isCompleted) {
-          embeddedStoppedCompleter.complete();
+        } on Object catch (error, stackTrace) {
+          Logger('NodeUtils').log(
+            Level.WARNING,
+            'closeEmbeddedNode: notification failed',
+            error,
+            stackTrace,
+          );
         }
       }
+
+      if (embeddedStoppedCompleter.isCompleted) {
+        final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
+        if (cancelFuture != null) {
+          await cancelFuture;
+        }
+        return;
+      }
+
+      final bool stopSignaled;
+      try {
+        stopSignaled = (stopNode ?? EmbeddedNode.stopNode)();
+      } on Object {
+        _abortPendingEmbeddedNodeStop(embeddedStoppedCompleter);
+        rethrow;
+      }
+
+      if (!stopSignaled || _embeddedNodeStopSubscription == null) {
+        _completePendingEmbeddedNodeStop(embeddedStoppedCompleter);
+        final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
+        if (cancelFuture != null) {
+          await cancelFuture;
+        }
+        return;
+      }
+
+      await embeddedStoppedCompleter.future.timeout(
+        stopTimeout,
+        onTimeout: () {
+          Logger('NodeUtils').log(
+            Level.WARNING,
+            'Timed out waiting for embedded node isolate exit after '
+            '${stopTimeout.inSeconds}s; stop remains pending',
+          );
+        },
+      );
     } finally {
-      await subscription?.cancel();
+      if (identical(_embeddedNodeStopCompleter, embeddedStoppedCompleter)) {
+        _embeddedNodeStopActiveWait = false;
+      }
+    }
+    final Future<void>? cancelFuture = _embeddedNodeStopCancelFuture;
+    if (embeddedStoppedCompleter.isCompleted && cancelFuture != null) {
+      await cancelFuture;
     }
   }
 
@@ -818,7 +1043,9 @@ class NodeUtils {
       statusBefore = zenon!.wsClient.status();
     } on Object catch (_) {}
     final bool wasAlreadyExternallyConnecting =
-        statusBefore == WebsocketStatus.connecting && !hadStaleProbeConnecting;
+        statusBefore == WebsocketStatus.connecting &&
+        !hadStaleProbeConnecting &&
+        !_wsDialInFlight;
     bool connected = false;
     try {
       connected = await establishConnectionToNode(url);
@@ -909,7 +1136,7 @@ class NodeUtils {
       return;
     }
     try {
-      final int chainId = await getNodeChainIdentifier();
+      final int? chainId = await tryGetNodeChainIdentifier();
       if (sessionGeneration != _wsSessionGeneration) {
         return;
       }
@@ -921,7 +1148,9 @@ class NodeUtils {
           currentActiveUrl != currentExpectedUrl) {
         return;
       }
-      setConnectedNodeChainId(chainId);
+      if (chainId != null) {
+        setConnectedNodeChainId(chainId);
+      }
       await _getSubscriptionForMomentums();
       if (sessionGeneration != _wsSessionGeneration) {
         return;
@@ -1219,23 +1448,34 @@ class NodeUtils {
 
     setCurrentNode(savedNode);
 
-    if (savedNode == kEmbeddedNode && !kEmbeddedNodeRunning) {
-      // First we need to check if the node is not already running
-      final bool isConnectionEstablished =
-          await NodeUtils.establishConnectionToNode(kLocalhostDefaultNodeUrl);
-      if (!isConnectionEstablished) {
-        // Acquire WakeLock
-        if (!await WakelockPlus.enabled) {
-          unawaited(WakelockPlus.enable());
+    if (savedNode == kEmbeddedNode) {
+      if (isEmbeddedNodeStopPending) {
+        final bool previousStopFinished =
+            await waitForPendingEmbeddedNodeStop();
+        if (!previousStopFinished) {
+          return;
         }
-        // Initialize local full node
-        await Isolate.spawn(
-          EmbeddedNode.runNode,
-          <String>[''],
-          onExit: sl<ReceivePort>(instanceName: 'embeddedStoppedPort').sendPort,
-        );
+      }
+      if (!kEmbeddedNodeRunning) {
+        // First we need to check if the node is not already running
+        final bool isConnectionEstablished =
+            await NodeUtils.establishConnectionToNode(kLocalhostDefaultNodeUrl);
+        if (!isConnectionEstablished) {
+          // Acquire WakeLock
+          if (!await WakelockPlus.enabled) {
+            unawaited(WakelockPlus.enable());
+          }
+          // Initialize local full node
+          await Isolate.spawn(
+            EmbeddedNode.runNode,
+            <String>[''],
+            onExit: sl<ReceivePort>(
+              instanceName: 'embeddedStoppedPort',
+            ).sendPort,
+          );
 
-        kEmbeddedNodeRunning = true;
+          kEmbeddedNodeRunning = true;
+        }
       }
     }
   }

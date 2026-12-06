@@ -66,8 +66,8 @@ law node_proceed_toctou_drift_reprompts:
   for neq_client: {Nat.is_eq(live_cid, ccid) == False{} : Bool}
   for neq_prompted: {Nat.is_eq(live_cid, prompted_cid) == False{} : Bool}
   {Bool.and(
-    M.nm_has_pending_mismatch(M.nm_resolve_proceed(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}}}, nc, ar}, True{}, True{}, live_cid, pre_ok, rb_ok, rest_cid, not_ok)),
-    Nat.is_eq(M.nm_saved(M.nm_resolve_proceed(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}}}, nc, ar}, True{}, True{}, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), sav)
+    M.nm_has_pending_mismatch(M.nm_resolve_proceed(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}, True{}}}, nc, ar}, True{}, True{}, True{}, live_cid, pre_ok, rb_ok, rest_cid, not_ok)),
+    Nat.is_eq(M.nm_saved(M.nm_resolve_proceed(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}, True{}}}, nc, ar}, True{}, True{}, True{}, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), sav)
   ) == True{} : Bool}
 
 law node_cancel_reconnect_ok_restores_prev:
@@ -84,8 +84,9 @@ law node_cancel_reconnect_ok_restores_prev:
   for +ncid: Nat
   for +pcid: Nat
   for +rf: Bool
+  for +live_prev: Bool
   for +rest_cid: Nat
-  {M.nm_resolve_cancel(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{M.MismatchPrompt{target, prev, ncid, pcid, rf}}, nc, ar}, True{}, rest_cid) == M.NodeMgmtState{False{}, prev, conf, sav, ccid, rest_cid, False{}, None{}, nc, ar} : M.NodeMgmtState}
+  {M.nm_resolve_cancel(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{M.MismatchPrompt{target, prev, ncid, pcid, rf, True{}}}, nc, ar}, live_prev, True{}, rest_cid) == M.NodeMgmtState{False{}, prev, conf, sav, ccid, rest_cid, False{}, None{}, nc, ar} : M.NodeMgmtState}
 
 law node_cancel_reconnect_fail_marks_disconnected_retry:
   for +sel: Nat
@@ -101,8 +102,122 @@ law node_cancel_reconnect_fail_marks_disconnected_retry:
   for +ncid: Nat
   for +pcid: Nat
   for +rf: Bool
+  for +live_prev: Bool
   for +rest_cid: Nat
-  {M.nm_resolve_cancel(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{M.MismatchPrompt{target, prev, ncid, pcid, rf}}, nc, ar}, False{}, rest_cid) == M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, True{}, Some{M.MismatchPrompt{target, prev, ncid, pcid, True{}}}, nc, ar} : M.NodeMgmtState}
+  {M.nm_resolve_cancel(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{M.MismatchPrompt{target, prev, ncid, pcid, rf, True{}}}, nc, ar}, live_prev, False{}, rest_cid) == M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, True{}, Some{M.MismatchPrompt{target, prev, ncid, pcid, True{}, True{}}}, nc, ar} : M.NodeMgmtState}
+
+law node_probe_mismatch_pauses_without_connecting:
+  for +sel: Nat
+  for +conf: Nat
+  for +sav: Nat
+  for +ccid: Nat
+  for +conn_cid: Nat
+  for +disc: Bool
+  for +pm: Maybe<&2, M.MismatchPrompt>
+  for +nc: Nat
+  for +ar: Bool
+  for +probed_cid: Nat
+  for +conn_ok: Bool
+  for +live_cid: Nat
+  for +pre_ok: Bool
+  for +rb_ok: Bool
+  for +rest_cid: Nat
+  for +not_ok: Bool
+  for neq_nodes: {Nat.is_eq(sel, conf) == False{} : Bool}
+  for mismatch: {Nat.is_eq(probed_cid, ccid) == False{} : Bool}
+  {M.nm_confirm_node_probed(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}, True{}, M.ProbeOk{probed_cid}, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok) == M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{M.MismatchPrompt{sel, conf, probed_cid, ccid, False{}, False{}}}, nc, ar} : M.NodeMgmtState}
+
+law node_probe_unreachable_preserves_live_connection:
+  for +sel: Nat
+  for +conf: Nat
+  for +sav: Nat
+  for +ccid: Nat
+  for +conn_cid: Nat
+  for +disc: Bool
+  for +pm: Maybe<&2, M.MismatchPrompt>
+  for +nc: Nat
+  for +ar: Bool
+  for +conn_ok: Bool
+  for +live_cid: Nat
+  for +pre_ok: Bool
+  for +rb_ok: Bool
+  for +rest_cid: Nat
+  for +not_ok: Bool
+  for neq_nodes: {Nat.is_eq(sel, conf) == False{} : Bool}
+  {M.nm_confirm_node_probed(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}, True{}, M.ProbeUnreachable{}, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok) == M.NodeMgmtState{False{}, conf, conf, sav, ccid, conn_cid, disc, None{}, nc, ar} : M.NodeMgmtState}
+
+law node_probe_cancel_live_prev_preserves_connection:
+  for +sel: Nat
+  for +conf: Nat
+  for +sav: Nat
+  for +ccid: Nat
+  for +conn_cid: Nat
+  for +nc: Nat
+  for +ar: Bool
+  for +target: Nat
+  for +prev: Nat
+  for +ncid: Nat
+  for +pcid: Nat
+  for +rb_ok: Bool
+  for +rest_cid: Nat
+  {M.nm_resolve_cancel(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, ncid, pcid, False{}, False{}}}, nc, ar}, True{}, rb_ok, rest_cid) == M.NodeMgmtState{False{}, prev, conf, sav, ccid, conn_cid, False{}, None{}, nc, ar} : M.NodeMgmtState}
+
+law node_probe_cancel_dropped_prev_fail_marks_disconnected:
+  for +sel: Nat
+  for +conf: Nat
+  for +sav: Nat
+  for +ccid: Nat
+  for +conn_cid: Nat
+  for +disc: Bool
+  for +nc: Nat
+  for +ar: Bool
+  for +target: Nat
+  for +prev: Nat
+  for +ncid: Nat
+  for +pcid: Nat
+  for +rf: Bool
+  for +rest_cid: Nat
+  {M.nm_resolve_cancel(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{M.MismatchPrompt{target, prev, ncid, pcid, rf, False{}}}, nc, ar}, False{}, False{}, rest_cid) == M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, True{}, Some{M.MismatchPrompt{target, prev, ncid, pcid, True{}, False{}}}, nc, ar} : M.NodeMgmtState}
+
+law node_connect_fail_after_teardown_rollback_fail_disconnects:
+  for +sel: Nat
+  for +conf: Nat
+  for +sav: Nat
+  for +ccid: Nat
+  for +conn_cid: Nat
+  for +disc: Bool
+  for +pm: Maybe<&2, M.MismatchPrompt>
+  for +nc: Nat
+  for +ar: Bool
+  for +chk: Bool
+  for +live_cid: Nat
+  for +pre_ok: Bool
+  for +rest_cid: Nat
+  for +not_ok: Bool
+  for neq_nodes: {Nat.is_eq(sel, conf) == False{} : Bool}
+  {M.nm_confirm_node(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}, chk, False{}, live_cid, pre_ok, False{}, rest_cid, not_ok) == M.NodeMgmtState{False{}, conf, conf, sav, ccid, conn_cid, True{}, None{}, nc, ar} : M.NodeMgmtState}
+
+law node_proceed_dropped_target_redials_before_commit:
+  for +sel: Nat
+  for +conf: Nat
+  for +sav: Nat
+  for +ccid: Nat
+  for +conn_cid: Nat
+  for +disc: Bool
+  for +nc: Nat
+  for +ar: Bool
+  for +target: Nat
+  for +prev: Nat
+  for +ncid: Nat
+  for +pcid: Nat
+  for +rf: Bool
+  for +chk: Bool
+  for +live_cid: Nat
+  for +pre_ok: Bool
+  for +rest_cid: Nat
+  for +not_ok: Bool
+  for neq_nodes: {Nat.is_eq(target, prev) == False{} : Bool}
+  {M.nm_resolve_proceed(M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{M.MismatchPrompt{target, prev, ncid, pcid, rf, True{}}}, nc, ar}, chk, False{}, False{}, live_cid, pre_ok, False{}, rest_cid, not_ok) == M.NodeMgmtState{False{}, prev, conf, sav, ccid, conn_cid, True{}, None{}, nc, ar} : M.NodeMgmtState}
 
 law node_precommit_error_rolls_back:
   for +sel: Nat

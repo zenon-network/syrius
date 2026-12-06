@@ -56,6 +56,7 @@ class NodeManagementBloc
     required NodeManagementState initialState,
   }) : super(initialState) {
     on<NodeManagementChainIdLoaded>(_onChainIdLoaded);
+    on<NodeManagementConnectedChainIdSynced>(_onConnectedChainIdSynced);
     on<NodeManagementNodeSelected>(_onNodeSelected);
     on<NodeManagementConfirmNodeRequested>(_onConfirmNodeRequested);
     on<NodeManagementChainIdMismatchResolved>(_onChainIdMismatchResolved);
@@ -71,19 +72,27 @@ class NodeManagementBloc
   final bool _resetHtlcBlockHeightOnChange;
   int? _activeNodeConnectionOperationId;
   int _nextNodeConnectionOperationId = 0;
+  int _nodeConnectionEpoch = 0;
+  bool _nodeSwitchInFlight = false;
+  Future<void>? _pendingEmbeddedStop;
 
-  int? _tryAcquireNodeConnectionOperation() {
+  int? _tryAcquireNodeConnectionOperation({bool isNodeSwitch = false}) {
     if (_activeNodeConnectionOperationId != null) {
       return null;
     }
     final int operationId = ++_nextNodeConnectionOperationId;
     _activeNodeConnectionOperationId = operationId;
+    if (isNodeSwitch) {
+      _nodeConnectionEpoch += 1;
+      _nodeSwitchInFlight = true;
+    }
     return operationId;
   }
 
   void _releaseNodeConnectionOperation(int operationId) {
     if (_activeNodeConnectionOperationId == operationId) {
       _activeNodeConnectionOperationId = null;
+      _nodeSwitchInFlight = false;
     }
   }
 
@@ -96,10 +105,35 @@ class NodeManagementBloc
   }
 
   Future<void> _safeStopEmbeddedNode() async {
+    final Future<void>? inFlight = _pendingEmbeddedStop;
+    if (inFlight != null) {
+      await inFlight;
+      return;
+    }
+    final Future<void> stopFuture = () async {
+      try {
+        await _repository.stopEmbeddedNode();
+      } on Object catch (stopError, stopStackTrace) {
+        addError(stopError, stopStackTrace);
+      }
+    }();
+    _pendingEmbeddedStop = stopFuture;
     try {
-      await _repository.stopEmbeddedNode();
-    } on Object catch (stopError, stopStackTrace) {
-      addError(stopError, stopStackTrace);
+      await stopFuture;
+    } finally {
+      if (identical(_pendingEmbeddedStop, stopFuture)) {
+        _pendingEmbeddedStop = null;
+      }
+    }
+  }
+
+  Future<void> _waitForPendingEmbeddedStopIfNeeded(String node) async {
+    if (node != kEmbeddedNode) {
+      return;
+    }
+    final Future<void>? pendingStop = _pendingEmbeddedStop;
+    if (pendingStop != null) {
+      await pendingStop;
     }
   }
 
@@ -113,9 +147,47 @@ class NodeManagementBloc
     NodeManagementChainIdLoaded event,
     Emitter<NodeManagementState> emit,
   ) async {
-    final int nodeChainId = await _repository.getNodeChainId();
+    if (_nodeSwitchInFlight || state.isDisconnected) {
+      return;
+    }
+    final String confirmedNodeAtStart = state.confirmedNode;
+    final String currentNodeAtStart = _repository.getCurrentNode(
+      fallback: confirmedNodeAtStart,
+    );
+    final int confirmedNonceAtStart = state.nodeConfirmedNonce;
+    final int connectionEpochAtStart = _nodeConnectionEpoch;
+    final int wsGenerationAtStart = NodeUtils.webSocketSessionGeneration;
+    final int? nodeChainId;
+    try {
+      nodeChainId = await _repository.getNodeChainId();
+    } on Object catch (_) {
+      return;
+    }
+    if (nodeChainId == null) {
+      return;
+    }
+    if (_nodeSwitchInFlight ||
+        state.isDisconnected ||
+        _nodeConnectionEpoch != connectionEpochAtStart ||
+        state.confirmedNode != confirmedNodeAtStart ||
+        _repository.getCurrentNode(fallback: state.confirmedNode) !=
+            currentNodeAtStart ||
+        state.nodeConfirmedNonce != confirmedNonceAtStart ||
+        NodeUtils.webSocketSessionGeneration != wsGenerationAtStart) {
+      return;
+    }
     NodeUtils.setConnectedNodeChainId(nodeChainId);
     emit(state.copyWith(connectedNodeChainId: nodeChainId));
+  }
+
+  void _onConnectedChainIdSynced(
+    NodeManagementConnectedChainIdSynced event,
+    Emitter<NodeManagementState> emit,
+  ) {
+    if (state.isConfirmingNode || state.connectedNodeChainId == event.chainId) {
+      return;
+    }
+    emit(state.copyWith(connectedNodeChainId: event.chainId));
   }
 
   void _onNodeSelected(
@@ -129,7 +201,9 @@ class NodeManagementBloc
     NodeManagementConfirmNodeRequested event,
     Emitter<NodeManagementState> emit,
   ) async {
-    final int? operationId = _tryAcquireNodeConnectionOperation();
+    final int? operationId = _tryAcquireNodeConnectionOperation(
+      isNodeSwitch: true,
+    );
     if (operationId == null) {
       return;
     }
@@ -138,12 +212,15 @@ class NodeManagementBloc
       fallback: state.confirmedNode,
     );
     bool connectedToTarget = false;
+    bool previousConnectionTornDown = false;
 
     emit(
       state.copyWith(isConfirmingNode: true, clearPendingChainIdMismatch: true),
     );
 
     try {
+      await _waitForPendingEmbeddedStopIfNeeded(targetNode);
+
       if (_checkChainIdMismatch && targetNode != previousNode) {
         final NodeChainProbeResult probe = await _repository.probeNodeChainId(
           targetNode,
@@ -173,6 +250,7 @@ class NodeManagementBloc
         }
       }
 
+      previousConnectionTornDown = true;
       final bool connected = await _repository.connectToNode(targetNode);
       if (!connected) {
         throw SyriusException(event.connectionUnavailableMessage);
@@ -217,6 +295,7 @@ class NodeManagementBloc
         previousNode: previousNode,
         targetNode: targetNode,
         connectedToTarget: connectedToTarget,
+        previousConnectionTornDown: previousConnectionTornDown,
         connectionFailedTitle: event.connectionFailedTitle,
         connectionUnavailableMessage: event.connectionUnavailableMessage,
       );
@@ -234,7 +313,9 @@ class NodeManagementBloc
     if (prompt == null) {
       return;
     }
-    final int? operationId = _tryAcquireNodeConnectionOperation();
+    final int? operationId = _tryAcquireNodeConnectionOperation(
+      isNodeSwitch: true,
+    );
     if (operationId == null) {
       return;
     }
@@ -244,10 +325,14 @@ class NodeManagementBloc
         bool connectedToTarget =
             prompt.connectedToTarget &&
             !prompt.reconnectFailed &&
-            !state.isDisconnected;
+            !state.isDisconnected &&
+            _repository.isConnectedToNode(prompt.node);
+        bool previousConnectionTornDown = false;
         emit(state.copyWith(isConfirmingNode: true));
         try {
           if (!connectedToTarget) {
+            await _waitForPendingEmbeddedStopIfNeeded(prompt.node);
+            previousConnectionTornDown = true;
             final bool connected = await _repository.connectToNode(prompt.node);
             if (!connected) {
               throw SyriusException(
@@ -297,6 +382,7 @@ class NodeManagementBloc
             previousNode: prompt.previousNode,
             targetNode: prompt.node,
             connectedToTarget: connectedToTarget,
+            previousConnectionTornDown: previousConnectionTornDown,
             connectionFailedTitle: event.connectionFailedTitle,
             connectionUnavailableMessage:
                 event.connectionUnavailableMessage ??
@@ -310,7 +396,8 @@ class NodeManagementBloc
       final String previousNode = prompt.previousNode;
       if (!prompt.connectedToTarget &&
           !prompt.reconnectFailed &&
-          !state.isDisconnected) {
+          !state.isDisconnected &&
+          _repository.isConnectedToNode(previousNode)) {
         emit(
           state.copyWith(
             isConfirmingNode: false,
@@ -327,9 +414,12 @@ class NodeManagementBloc
         // Close candidate WebSocket while running so a failed dial cannot
         // retain the unconfirmed candidate RPC client.
         _repository.disconnectFromNode();
-        if (prompt.node == kEmbeddedNode && previousNode != kEmbeddedNode) {
+        if (prompt.connectedToTarget &&
+            prompt.node == kEmbeddedNode &&
+            previousNode != kEmbeddedNode) {
           await _safeStopEmbeddedNode();
         }
+        await _waitForPendingEmbeddedStopIfNeeded(previousNode);
         final bool reconnected = await _repository.connectToNode(previousNode);
         if (!reconnected) {
           throw SyriusException(
@@ -427,15 +517,18 @@ class NodeManagementBloc
     required String previousNode,
     required String targetNode,
     required bool connectedToTarget,
+    required bool previousConnectionTornDown,
     required String connectionFailedTitle,
     required String connectionUnavailableMessage,
   }) async {
-    if (connectedToTarget && targetNode != previousNode) {
+    if ((previousConnectionTornDown || connectedToTarget) &&
+        targetNode != previousNode) {
       try {
         _repository.disconnectFromNode();
         if (targetNode == kEmbeddedNode) {
           await _safeStopEmbeddedNode();
         }
+        await _waitForPendingEmbeddedStopIfNeeded(previousNode);
         final bool restored = await _repository.connectToNode(previousNode);
         if (!restored) {
           throw SyriusException(connectionUnavailableMessage);

@@ -30,6 +30,7 @@ class PeersBloc extends Bloc<PeersEvent, PeersState> {
   final ValueNotifier<bool> _isLoading = ValueNotifier<bool>(false);
   bool _isLoadingDisposed = false;
   int _inFlightRequests = 0;
+  int _resetGeneration = 0;
 
   /// Notifies listeners while a [PeersRequested] fetch is in flight, including
   /// refreshes triggered from [PeersPopulated].
@@ -39,6 +40,11 @@ class PeersBloc extends Bloc<PeersEvent, PeersState> {
     PeersRequested event,
     Emitter<PeersState> emit,
   ) async {
+    if (event.reset) {
+      _resetGeneration++;
+    }
+    final int requestGeneration = _resetGeneration;
+
     _inFlightRequests++;
     if (!isClosed && !_isLoading.value) {
       _isLoading.value = true;
@@ -50,7 +56,7 @@ class PeersBloc extends Bloc<PeersEvent, PeersState> {
 
     try {
       final NetworkInfo networkInfo = await _zenon.stats.networkInfo();
-      if (emit.isDone) {
+      if (emit.isDone || requestGeneration != _resetGeneration) {
         return;
       }
       final List<Peer> peers = List<Peer>.of(networkInfo.peers);
@@ -67,11 +73,17 @@ class PeersBloc extends Bloc<PeersEvent, PeersState> {
         ),
       );
     } on SyriusException catch (error, stackTrace) {
+      if (requestGeneration != _resetGeneration) {
+        return;
+      }
       addError(error, stackTrace);
       if (!emit.isDone) {
         emit(PeersFailure(exception: error));
       }
     } on Object catch (error, stackTrace) {
+      if (requestGeneration != _resetGeneration) {
+        return;
+      }
       addError(error, stackTrace);
       if (!emit.isDone) {
         emit(PeersFailure(exception: FailureException()));

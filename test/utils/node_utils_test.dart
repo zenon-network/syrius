@@ -17,6 +17,12 @@ class _MockWsClient extends Mock implements WsClient {}
 
 class _MockStatsApi extends Mock implements StatsApi {}
 
+class _MockLedgerApi extends Mock implements LedgerApi {}
+
+class _MockMomentum extends Mock implements Momentum {}
+
+class _MockWebSocket extends Mock implements WebSocket {}
+
 class _MockNotificationsBloc extends Mock implements NotificationsBloc {}
 
 class _FakeWalletNotification extends Fake implements WalletNotification {}
@@ -216,6 +222,136 @@ void main() {
       expect(snapshots[1].connectedNodeChainId, 73404);
       expect(snapshots[2].clientChainId, 73404);
     });
+
+    test(
+      'establishConnectionToNode serializes overlapping dials so a slow stale '
+      'dial for node A can never overwrite node B',
+      () async {
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        final Completer<bool> dialACompleter = Completer<bool>();
+        final Completer<bool> dialAStarted = Completer<bool>();
+        final Completer<bool> dialBStarted = Completer<bool>();
+        final List<String> events = <String>[];
+        String? activeUrl;
+        WebsocketStatus wsStatus = WebsocketStatus.stopped;
+
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(mockWs.status).thenAnswer((_) => wsStatus);
+        when(mockWs.isClosed).thenAnswer(
+          (_) => wsStatus != WebsocketStatus.running,
+        );
+        when(() => mockWs.url).thenAnswer((_) => activeUrl);
+        when(mockWs.stop).thenAnswer((_) {
+          events.add('stop:$activeUrl:$wsStatus');
+          if (wsStatus == WebsocketStatus.running) {
+            wsStatus = WebsocketStatus.stopped;
+            activeUrl = null;
+          }
+        });
+        when(() => mockWs.initialize(any(), retry: false)).thenAnswer((
+          Invocation inv,
+        ) async {
+          final String url = inv.positionalArguments.first as String;
+          events.add('dial_start:$url');
+          wsStatus = WebsocketStatus.connecting;
+          if (url == 'wss://node-a.example:35998') {
+            if (!dialAStarted.isCompleted) {
+              dialAStarted.complete(true);
+            }
+            final bool ok = await dialACompleter.future;
+            if (ok) {
+              wsStatus = WebsocketStatus.running;
+              activeUrl = url;
+            }
+            events.add('dial_end:$url:$ok');
+            return ok;
+          }
+          if (!dialBStarted.isCompleted) {
+            dialBStarted.complete(true);
+          }
+          wsStatus = WebsocketStatus.running;
+          activeUrl = url;
+          events.add('dial_end:$url:true');
+          return true;
+        });
+
+        zenon = mockZenon;
+
+        // 1. Slow dial A starts.
+        final Future<bool> dialAFuture = NodeUtils.establishConnectionToNode(
+          'wss://node-a.example:35998',
+        );
+        await dialAStarted.future.timeout(const Duration(seconds: 5));
+
+        // 2. While A is connecting, resetWebSocketSession invalidates A and
+        //    queues an intermediate switch to B, then immediately invalidates B
+        //    and switches to C.
+        await NodeUtils.resetWebSocketSession();
+        final Future<bool> dialBFuture = NodeUtils.establishConnectionToNode(
+          'wss://node-b.example:35998',
+        );
+        await NodeUtils.resetWebSocketSession();
+        final Future<bool> dialCFuture = NodeUtils.establishConnectionToNode(
+          'wss://node-c.example:35998',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Neither B nor C may invoke wsClient.initialize while A is still open.
+        expect(
+          events.where((String e) => e.startsWith('dial_start:')),
+          <String>['dial_start:wss://node-a.example:35998'],
+        );
+
+        // 3. Slow dial A completes successfully, must be torn down immediately,
+        //    stale B must be skipped without ever dialing, and C must connect.
+        dialACompleter.complete(true);
+        final bool aResult = await dialAFuture;
+        final bool bResult = await dialBFuture;
+        final bool cResult = await dialCFuture;
+
+        expect(aResult, isFalse);
+        expect(bResult, isFalse);
+        expect(cResult, isTrue);
+        expect(activeUrl, 'wss://node-c.example:35998');
+        expect(
+          NodeUtils.isWebSocketConnectedToNode('wss://node-c.example:35998'),
+          isTrue,
+        );
+        expect(
+          NodeUtils.isWebSocketConnectedToNode('wss://node-a.example:35998'),
+          isFalse,
+        );
+        expect(events, isNot(contains('dial_start:wss://node-b.example:35998')));
+        expect(
+          events.indexOf('stop:wss://node-a.example:35998:WebsocketStatus.running'),
+          lessThan(events.indexOf('dial_start:wss://node-c.example:35998')),
+        );
+      },
+    );
+
+    test(
+      'tryGetNodeChainIdentifier returns null on RPC error without fabricating '
+      '1 while still accepting live chain ID 1',
+      () async {
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        final _MockMomentum mockMomentum = _MockMomentum();
+
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        when(() => mockMomentum.chainIdentifier).thenReturn(1);
+        zenon = mockZenon;
+
+        when(mockLedger.getFrontierMomentum).thenThrow(StateError('rpc down'));
+        expect(await NodeUtils.tryGetNodeChainIdentifier(), isNull);
+        expect(await NodeUtils.getNodeChainIdentifier(), 1);
+
+        when(
+          mockLedger.getFrontierMomentum,
+        ).thenAnswer((_) async => mockMomentum);
+        expect(await NodeUtils.tryGetNodeChainIdentifier(), 1);
+      },
+    );
   });
 
   group('NodeUtils.closeEmbeddedNode', () {
@@ -359,24 +495,107 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     });
 
-    test('times out cleanly if embedded isolate exit never arrives', () async {
-      final StreamController<dynamic> stoppedController =
-          StreamController<dynamic>.broadcast();
-      addTearDown(stoppedController.close);
+    test(
+      'keeps timed-out embedded stop pending and observable until isolate exit '
+      'arrives, and lets subsequent close/wait callers retry and join',
+      () async {
+        final StreamController<dynamic> stoppedController =
+            StreamController<dynamic>.broadcast();
+        addTearDown(stoppedController.close);
 
-      kEmbeddedNodeRunning = true;
-      await NodeUtils.closeEmbeddedNode(
-        capabilities: const RuntimePlatformCapabilities.macOS(),
-        isWakelockEnabled: () async => false,
-        disableWakelock: () async {},
-        embeddedStoppedStream: stoppedController.stream,
-        stopNode: () => true,
-        stopTimeout: const Duration(milliseconds: 20),
-      );
+        int stopCalls = 0;
+        kEmbeddedNodeRunning = true;
+        await NodeUtils.closeEmbeddedNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          isWakelockEnabled: () async => false,
+          disableWakelock: () async {},
+          embeddedStoppedStream: stoppedController.stream,
+          stopNode: () {
+            stopCalls += 1;
+            return true;
+          },
+          stopTimeout: const Duration(milliseconds: 20),
+        );
 
-      expect(kEmbeddedNodeRunning, isFalse);
-      expect(stoppedController.hasListener, isFalse);
-    });
+        // After timeout, embedded node is STILL running and stop listener stays
+        // active until the isolate actually exits.
+        expect(stopCalls, 1);
+        expect(kEmbeddedNodeRunning, isTrue);
+        expect(NodeUtils.isEmbeddedNodeStopPending, isTrue);
+        expect(stoppedController.hasListener, isTrue);
+
+        // waitForPendingEmbeddedNodeStop times out cleanly while stopping.
+        expect(
+          await NodeUtils.waitForPendingEmbeddedNodeStop(
+            timeout: const Duration(milliseconds: 15),
+          ),
+          isFalse,
+        );
+        expect(kEmbeddedNodeRunning, isTrue);
+
+        // A subsequent closeEmbeddedNode retries stopNode() and joins the same
+        // pending stop completer, completing as soon as isolate exit arrives.
+        final Future<bool> waiterFuture =
+            NodeUtils.waitForPendingEmbeddedNodeStop(
+              timeout: const Duration(seconds: 5),
+            );
+        final Future<void> retryCloseFuture = NodeUtils.closeEmbeddedNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          isWakelockEnabled: () async => false,
+          disableWakelock: () async {},
+          embeddedStoppedStream: stoppedController.stream,
+          stopNode: () {
+            stopCalls += 1;
+            scheduleMicrotask(() => stoppedController.add(null));
+            return true;
+          },
+          stopTimeout: const Duration(seconds: 5),
+        );
+
+        await retryCloseFuture;
+        expect(await waiterFuture, isTrue);
+        expect(stopCalls, 2);
+        expect(kEmbeddedNodeRunning, isFalse);
+        expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
+        expect(stoppedController.hasListener, isFalse);
+      },
+    );
+
+    test(
+      'clears pending timed-out embedded stop immediately when retry stopNode '
+      'reports no registered isolate port',
+      () async {
+        final StreamController<dynamic> stoppedController =
+            StreamController<dynamic>.broadcast();
+        addTearDown(stoppedController.close);
+
+        kEmbeddedNodeRunning = true;
+        await NodeUtils.closeEmbeddedNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          isWakelockEnabled: () async => false,
+          disableWakelock: () async {},
+          embeddedStoppedStream: stoppedController.stream,
+          stopNode: () => true,
+          stopTimeout: const Duration(milliseconds: 15),
+        );
+        expect(kEmbeddedNodeRunning, isTrue);
+        expect(NodeUtils.isEmbeddedNodeStopPending, isTrue);
+
+        // Retry observes stopNode() == false (port already unregistered).
+        await NodeUtils.closeEmbeddedNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          isWakelockEnabled: () async => false,
+          disableWakelock: () async {},
+          embeddedStoppedStream: stoppedController.stream,
+          stopNode: () => false,
+          stopTimeout: const Duration(seconds: 5),
+        );
+
+        expect(kEmbeddedNodeRunning, isFalse);
+        expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
+        expect(stoppedController.hasListener, isFalse);
+      },
+    );
   });
 
   group('NotificationUtils.sendNodeSyncingNotification', () {
@@ -534,6 +753,78 @@ void main() {
       final NodeChainProbeResult result =
           await NodeUtils.probeNodeChainIdentifier('https://not-a-ws.example');
       expect(result, const NodeChainProbeResult.unreachable());
+    });
+
+    test(
+      'ignores non-matching JSON-RPC notifications and resolves on id 1 reply',
+      () async {
+        final HttpServer server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => server.close(force: true));
+
+        server.listen((HttpRequest request) async {
+          final WebSocket ws = await WebSocketTransformer.upgrade(request);
+          ws.listen((dynamic raw) {
+            final Map<String, dynamic> req =
+                json.decode(raw.toString()) as Map<String, dynamic>;
+            // Send an unsolicited notification and an unrelated id before id 1.
+            ws
+              ..add(
+                json.encode(const <String, Object>{
+                  'jsonrpc': '2.0',
+                  'method': 'ledger.subscription',
+                  'params': <String, Object>{'result': <Object>[]},
+                }),
+              )
+              ..add(
+                json.encode(const <String, Object>{
+                  'jsonrpc': '2.0',
+                  'id': 99,
+                  'result': <String, Object>{'chainIdentifier': 999},
+                }),
+              )
+              ..add(
+                json.encode(<String, Object>{
+                  'jsonrpc': '2.0',
+                  'id': req['id'] as Object,
+                  'result': <String, Object>{'chainIdentifier': 73404},
+                }),
+              );
+          });
+        });
+
+        final NodeChainProbeResult result =
+            await NodeUtils.probeNodeChainIdentifier(
+              'ws://127.0.0.1:${server.port}',
+            );
+        expect(result, const NodeChainProbeResult.probed(73404));
+      },
+    );
+
+    test('closes a late-resolving probe socket after connectTimeout', () async {
+      final Completer<WebSocket> connectCompleter = Completer<WebSocket>();
+      final Completer<void> lateSocketClosed = Completer<void>();
+      final _MockWebSocket lateSocket = _MockWebSocket();
+      when(() => lateSocket.close(any(), any())).thenAnswer((_) async {
+        if (!lateSocketClosed.isCompleted) {
+          lateSocketClosed.complete();
+        }
+      });
+
+      final NodeChainProbeResult result =
+          await NodeUtils.probeNodeChainIdentifier(
+            'ws://127.0.0.1:35998',
+            connectTimeout: const Duration(milliseconds: 15),
+            connectWebSocket: (_) => connectCompleter.future,
+          );
+      expect(result, const NodeChainProbeResult.unreachable());
+
+      // Handshake completes after timeout -> probe must close the late socket.
+      connectCompleter.complete(lateSocket);
+      await lateSocketClosed.future.timeout(const Duration(seconds: 5));
+      verify(() => lateSocket.close(any(), any())).called(1);
     });
   });
 }

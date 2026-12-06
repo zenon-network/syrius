@@ -60,13 +60,13 @@
   "totals": {
     "domains": 11,
     "root_laws": 17,
-    "domain_laws": 381,
+    "domain_laws": 387,
     "common_lemmas": 47,
-    "all_verified_laws": 445,
+    "all_verified_laws": 451,
     "maintained_bend_files": 36,
     "oracle_ops": 107,
-    "oracle_vectors_default": 837,
-    "oracle_exercised_domain_laws": 291,
+    "oracle_vectors_default": 850,
+    "oracle_exercised_domain_laws": 297,
     "model_only_domain_laws": 90,
     "model_only_root_laws": 17,
     "model_only_laws_total": 107,
@@ -566,7 +566,7 @@
     {
       "area": "node_sync",
       "domain": "node_sync",
-      "contract": "NodeManagementBloc busy mutex, chain-ID mismatch rollback and TOCTOU confirmation re-verification, custom-node edit/rename/delete selection invariants, SyncInfoExtension sync/behind predicates and NodeSyncStatusCubit hysteresis, NodeUtils clock skew warning bounds, AboutBloc 3-RPC partial degradation lattice, HiveNotificationsRepository bounded FIFO capacity and descending timestamp ordering, NotificationsBloc revision fencing, SettingsWalletOptionsBloc platform permission gating, and parallel-let node-sync equivalence.",
+      "contract": "NodeManagementBloc busy mutex, isolated probe-first chain-ID mismatch gating, live-socket proceed/cancel verification, post-teardown pre-commit rollback, and TOCTOU confirmation re-verification, custom-node edit/rename/delete selection invariants, SyncInfoExtension sync/behind predicates and NodeSyncStatusCubit hysteresis, NodeUtils clock skew warning bounds, AboutBloc 3-RPC partial degradation lattice, HiveNotificationsRepository bounded FIFO capacity and descending timestamp ordering, NotificationsBloc revision fencing, SettingsWalletOptionsBloc platform permission gating, and parallel-let node-sync equivalence.",
       "bend_files": [
         "test/bend/node_sync/model.bend",
         "test/bend/node_sync/LAWS.bend",
@@ -578,6 +578,12 @@
         "node_sync.node_proceed_toctou_drift_reprompts",
         "node_sync.node_cancel_reconnect_ok_restores_prev",
         "node_sync.node_cancel_reconnect_fail_marks_disconnected_retry",
+        "node_sync.node_probe_mismatch_pauses_without_connecting",
+        "node_sync.node_probe_unreachable_preserves_live_connection",
+        "node_sync.node_probe_cancel_live_prev_preserves_connection",
+        "node_sync.node_probe_cancel_dropped_prev_fail_marks_disconnected",
+        "node_sync.node_connect_fail_after_teardown_rollback_fail_disconnects",
+        "node_sync.node_proceed_dropped_target_redials_before_commit",
         "node_sync.node_precommit_error_rolls_back",
         "node_sync.node_postcommit_notify_error_never_rolls_back",
         "node_sync.node_custom_protects_default_and_community",
@@ -616,7 +622,7 @@
         "node_sync.wallet_opt_macos_requires_permission",
         "node_sync.node_sync_batch_par_equiv_seq"
       ],
-      "law_count": 42,
+      "law_count": 48,
       "checks": [
         "inventory",
         "proof",
@@ -677,7 +683,7 @@
         "wallet_opt_desktop_notifs"
       ],
       "oracle_op_count": 8,
-      "oracle_vectors_default": 63,
+      "oracle_vectors_default": 76,
       "model_only_laws": {
         "node_sync.node_add_rejects_duplicate": "custom-node insertion model (unit-tested in node_management_bloc_test.dart; model-only in Bend conformance)",
         "node_sync.node_rename_updates_selected": "node rename selection model (unit-tested in node_management_bloc_test.dart; model-only in Bend conformance)",

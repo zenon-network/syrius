@@ -937,7 +937,9 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
       final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
       if (!bloc.state.isConfirmingNode &&
           bloc.state.connectedNodeChainId != liveNodeChainId) {
-        bloc.add(const NodeManagementChainIdLoaded());
+        bloc.add(
+          NodeManagementConnectedChainIdSynced(chainId: liveNodeChainId),
+        );
       }
     } on Object catch (_) {}
   }

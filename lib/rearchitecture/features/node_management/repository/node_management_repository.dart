@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -37,11 +38,16 @@ abstract interface class NodeManagementRepository {
   /// Returns the configured client chain identifier.
   int getClientChainId();
 
-  /// Fetches the connected node's chain identifier.
-  Future<int> getNodeChainId();
+  /// Fetches the connected node's chain identifier, or returns `null` if the
+  /// RPC lookup fails instead of fabricating a fallback chain ID.
+  Future<int?> getNodeChainId();
 
   /// Fetches the frontier momentum's chain identifier from the connected node.
   Future<int> getFrontierChainId();
+
+  /// Returns `true` when the live WebSocket client is currently open and
+  /// connected to [node].
+  bool isConnectedToNode(String node);
 
   /// Probes [node]'s frontier momentum chain identifier over an independent
   /// connection without mutating the active live WebSocket client.
@@ -110,10 +116,21 @@ abstract interface class NodeManagementRepository {
 final class DefaultNodeManagementRepository
     implements NodeManagementRepository {
   /// Creates a [DefaultNodeManagementRepository].
-  DefaultNodeManagementRepository({this._prefsService, this._capabilities});
+  DefaultNodeManagementRepository({
+    this._prefsService,
+    this._capabilities,
+    @visibleForTesting this._spawnEmbeddedNode,
+    @visibleForTesting this._closeEmbeddedNode,
+    @visibleForTesting this._embeddedConnectionDelay,
+    @visibleForTesting this._embeddedStopWaitTimeout,
+  });
 
   final SharedPrefsService? _prefsService;
   final PlatformCapabilities? _capabilities;
+  final Future<void> Function()? _spawnEmbeddedNode;
+  final Future<void> Function()? _closeEmbeddedNode;
+  final Duration? _embeddedConnectionDelay;
+  final Duration? _embeddedStopWaitTimeout;
 
   PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
 
@@ -195,7 +212,7 @@ final class DefaultNodeManagementRepository
       _prefs.get(kChainIdKey, defaultValue: kChainIdDefaultValue) as int;
 
   @override
-  Future<int> getNodeChainId() => NodeUtils.getNodeChainIdentifier();
+  Future<int?> getNodeChainId() => NodeUtils.tryGetNodeChainIdentifier();
 
   @override
   Future<int> getFrontierChainId() async {
@@ -204,11 +221,18 @@ final class DefaultNodeManagementRepository
   }
 
   @override
+  bool isConnectedToNode(String node) =>
+      NodeUtils.isWebSocketConnectedToNode(node);
+
+  @override
   Future<NodeChainProbeResult> probeNodeChainId(String node) async {
     if (!_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
       throw LocalizedSyriusException(
         SyriusErrorCode.embeddedNodeNotSupportedOnMobile,
       );
+    }
+    if (node == kEmbeddedNode && NodeUtils.isEmbeddedNodeStopPending) {
+      return const NodeChainProbeResult.unsupported();
     }
     final String targetUrl = NodeUtils.resolveWebSocketUrl(node);
     final NodeChainProbeResult result =
@@ -219,12 +243,32 @@ final class DefaultNodeManagementRepository
     return result;
   }
 
+  Future<void> _defaultSpawnEmbeddedNode() async {
+    await Isolate.spawn(
+      EmbeddedNode.runNode,
+      <String>[''],
+      onExit: sl<ReceivePort>(instanceName: 'embeddedStoppedPort').sendPort,
+      debugName: 'EmbeddedNodeIsolate',
+    );
+  }
+
   @override
   Future<bool> connectToNode(String node) async {
     if (!_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
       throw LocalizedSyriusException(
         SyriusErrorCode.embeddedNodeNotSupportedOnMobile,
       );
+    }
+
+    if (node == kEmbeddedNode) {
+      final bool previousStopFinished = _embeddedStopWaitTimeout != null
+          ? await NodeUtils.waitForPendingEmbeddedNodeStop(
+              timeout: _embeddedStopWaitTimeout,
+            )
+          : await NodeUtils.waitForPendingEmbeddedNodeStop();
+      if (!previousStopFinished) {
+        return false;
+      }
     }
 
     if (_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
@@ -248,21 +292,29 @@ final class DefaultNodeManagementRepository
     bool isConnectionEstablished = await NodeUtils.establishConnectionToNode(
       targetUrl,
     );
-    if (node == kEmbeddedNode) {
-      if (!isConnectionEstablished) {
-        await Isolate.spawn(
-          EmbeddedNode.runNode,
-          <String>[''],
-          onExit: sl<ReceivePort>(instanceName: 'embeddedStoppedPort').sendPort,
-          debugName: 'EmbeddedNodeIsolate',
+    if (node == kEmbeddedNode && !isConnectionEstablished) {
+      await (_spawnEmbeddedNode ?? _defaultSpawnEmbeddedNode)();
+      kEmbeddedNodeRunning = true;
+      try {
+        await Future<void>.delayed(
+          _embeddedConnectionDelay ?? kEmbeddedConnectionDelay,
         );
-        kEmbeddedNodeRunning = true;
-        await Future<void>.delayed(kEmbeddedConnectionDelay);
         isConnectionEstablished = await NodeUtils.establishConnectionToNode(
           targetUrl,
         );
+      } finally {
         if (!isConnectionEstablished) {
-          await NodeUtils.closeEmbeddedNode(capabilities: _caps);
+          try {
+            await (_closeEmbeddedNode ??
+                () => NodeUtils.closeEmbeddedNode(capabilities: _caps))();
+          } on Object catch (closeError, closeStackTrace) {
+            Logger('DefaultNodeManagementRepository').log(
+              Level.WARNING,
+              'connectToNode: failed to stop tentatively started embedded node',
+              closeError,
+              closeStackTrace,
+            );
+          }
         }
       }
     }

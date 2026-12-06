@@ -362,15 +362,57 @@ def Laws.node_mismatch_pauses_without_saving(sel, conf, sav, ccid, conn_cid, dis
   NatL.is_eq_same(sav)
 
 def Laws.node_proceed_toctou_drift_reprompts(sel, conf, sav, ccid, conn_cid, nc, ar, target, prev, prompted_cid, live_cid, pre_ok, rb_ok, rest_cid, not_ok, neq_client, neq_prompted):
-  %Equal.sym(Bool, Nat.is_eq(live_cid, ccid), False{}, neq_client) : {Bool.and(M.nm_has_pending_mismatch(M.nm_proceed_toctou_gate(Bool.and(Bool.not(_), Bool.not(Nat.is_eq(live_cid, prompted_cid))), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}}}, nc, ar}, target, prev, ccid, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), Nat.is_eq(M.nm_saved(M.nm_proceed_toctou_gate(Bool.and(Bool.not(_), Bool.not(Nat.is_eq(live_cid, prompted_cid))), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}}}, nc, ar}, target, prev, ccid, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), sav)) == True{} : Bool}
-  %Equal.sym(Bool, Nat.is_eq(live_cid, prompted_cid), False{}, neq_prompted) : {Bool.and(M.nm_has_pending_mismatch(M.nm_proceed_toctou_gate(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}}}, nc, ar}, target, prev, ccid, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), Nat.is_eq(M.nm_saved(M.nm_proceed_toctou_gate(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}}}, nc, ar}, target, prev, ccid, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), sav)) == True{} : Bool}
+  %Equal.sym(Bool, Nat.is_eq(live_cid, ccid), False{}, neq_client) : {Bool.and(M.nm_has_pending_mismatch(M.nm_proceed_toctou_gate(Bool.and(Bool.not(_), Bool.not(Nat.is_eq(live_cid, prompted_cid))), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}, True{}}}, nc, ar}, target, prev, ccid, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), Nat.is_eq(M.nm_saved(M.nm_proceed_toctou_gate(Bool.and(Bool.not(_), Bool.not(Nat.is_eq(live_cid, prompted_cid))), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}, True{}}}, nc, ar}, target, prev, ccid, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), sav)) == True{} : Bool}
+  %Equal.sym(Bool, Nat.is_eq(live_cid, prompted_cid), False{}, neq_prompted) : {Bool.and(M.nm_has_pending_mismatch(M.nm_proceed_toctou_gate(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}, True{}}}, nc, ar}, target, prev, ccid, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), Nat.is_eq(M.nm_saved(M.nm_proceed_toctou_gate(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, prompted_cid, ccid, False{}, True{}}}, nc, ar}, target, prev, ccid, live_cid, pre_ok, rb_ok, rest_cid, not_ok)), sav)) == True{} : Bool}
   NatL.is_eq_same(sav)
 
-def Laws.node_cancel_reconnect_ok_restores_prev(sel, conf, sav, ccid, conn_cid, disc, nc, ar, target, prev, ncid, pcid, rf, rest_cid):
+def Laws.node_cancel_reconnect_ok_restores_prev(sel, conf, sav, ccid, conn_cid, disc, nc, ar, target, prev, ncid, pcid, rf, live_prev, rest_cid):
   {==}
 
-def Laws.node_cancel_reconnect_fail_marks_disconnected_retry(sel, conf, sav, ccid, conn_cid, disc, nc, ar, target, prev, ncid, pcid, rf, rest_cid):
+def Laws.node_cancel_reconnect_fail_marks_disconnected_retry(sel, conf, sav, ccid, conn_cid, disc, nc, ar, target, prev, ncid, pcid, rf, live_prev, rest_cid):
   {==}
+
+def Laws.node_probe_mismatch_pauses_without_connecting(sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar, probed_cid, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok, neq_nodes, mismatch):
+  %Equal.sym(Bool, Nat.is_eq(sel, conf), False{}, neq_nodes) : {M.nm_probe_dispatch(Bool.not(_), M.ProbeOk{probed_cid}, M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}, True{}, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok) == M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{M.MismatchPrompt{sel, conf, probed_cid, ccid, False{}, False{}}}, nc, ar} : M.NodeMgmtState}
+  %Equal.sym(Bool, Nat.is_eq(probed_cid, ccid), False{}, mismatch) : {M.nm_probe_mismatch_gate(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}, probed_cid, True{}, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok) == M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, Some{M.MismatchPrompt{sel, conf, probed_cid, ccid, False{}, False{}}}, nc, ar} : M.NodeMgmtState}
+  {==}
+
+def Laws.node_probe_unreachable_preserves_live_connection(sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok, neq_nodes):
+  %Equal.sym(Bool, Nat.is_eq(sel, conf), False{}, neq_nodes) : {M.nm_probe_dispatch(Bool.not(_), M.ProbeUnreachable{}, M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}, True{}, conn_ok, live_cid, pre_ok, rb_ok, rest_cid, not_ok) == M.NodeMgmtState{False{}, conf, conf, sav, ccid, conn_cid, disc, None{}, nc, ar} : M.NodeMgmtState}
+  {==}
+
+def Laws.node_probe_cancel_live_prev_preserves_connection(sel, conf, sav, ccid, conn_cid, nc, ar, target, prev, ncid, pcid, rb_ok, rest_cid):
+  {==}
+
+def Laws.node_probe_cancel_dropped_prev_fail_marks_disconnected(sel, conf, sav, ccid, conn_cid, disc, nc, ar, target, prev, ncid, pcid, rf, rest_cid):
+  match disc rf:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
+
+def Laws.node_connect_fail_after_teardown_rollback_fail_disconnects(sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar, chk, live_cid, pre_ok, rest_cid, not_ok, neq_nodes):
+  %Equal.sym(Bool, Nat.is_eq(sel, conf), False{}, neq_nodes) : {M.nm_recover_branch(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar}, conf, False{}, rest_cid) == M.NodeMgmtState{False{}, conf, conf, sav, ccid, conn_cid, True{}, None{}, nc, ar} : M.NodeMgmtState}
+  {==}
+
+def Laws.node_proceed_dropped_target_redials_before_commit(sel, conf, sav, ccid, conn_cid, disc, nc, ar, target, prev, ncid, pcid, rf, chk, live_cid, pre_ok, rest_cid, not_ok, neq_nodes):
+  match disc rf:
+    case True{} True{}:
+      %Equal.sym(Bool, Nat.is_eq(target, prev), False{}, neq_nodes) : {M.nm_recover_branch(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, True{}, Some{M.MismatchPrompt{target, prev, ncid, pcid, True{}, True{}}}, nc, ar}, prev, False{}, rest_cid) == M.NodeMgmtState{False{}, prev, conf, sav, ccid, conn_cid, True{}, None{}, nc, ar} : M.NodeMgmtState}
+      {==}
+    case True{} False{}:
+      %Equal.sym(Bool, Nat.is_eq(target, prev), False{}, neq_nodes) : {M.nm_recover_branch(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, True{}, Some{M.MismatchPrompt{target, prev, ncid, pcid, False{}, True{}}}, nc, ar}, prev, False{}, rest_cid) == M.NodeMgmtState{False{}, prev, conf, sav, ccid, conn_cid, True{}, None{}, nc, ar} : M.NodeMgmtState}
+      {==}
+    case False{} True{}:
+      %Equal.sym(Bool, Nat.is_eq(target, prev), False{}, neq_nodes) : {M.nm_recover_branch(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, ncid, pcid, True{}, True{}}}, nc, ar}, prev, False{}, rest_cid) == M.NodeMgmtState{False{}, prev, conf, sav, ccid, conn_cid, True{}, None{}, nc, ar} : M.NodeMgmtState}
+      {==}
+    case False{} False{}:
+      %Equal.sym(Bool, Nat.is_eq(target, prev), False{}, neq_nodes) : {M.nm_recover_branch(Bool.not(_), M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, False{}, Some{M.MismatchPrompt{target, prev, ncid, pcid, False{}, True{}}}, nc, ar}, prev, False{}, rest_cid) == M.NodeMgmtState{False{}, prev, conf, sav, ccid, conn_cid, True{}, None{}, nc, ar} : M.NodeMgmtState}
+      {==}
 
 def Laws.node_precommit_error_rolls_back(sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar, live_cid, rb_ok, rest_cid, not_ok):
   +st = {M.NodeMgmtState{False{}, sel, conf, sav, ccid, conn_cid, disc, pm, nc, ar} : M.NodeMgmtState}
