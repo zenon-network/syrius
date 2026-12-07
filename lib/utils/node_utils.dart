@@ -2021,14 +2021,16 @@ class NodeUtils {
             stackTrace,
           );
         }
-
-        // Initialize local full node
+        // Initialize local full node with bundled provenance manifest for
+        // runtime SHA-256 verification before DynamicLibrary.open.
         if (spawnEmbeddedNode != null) {
           await spawnEmbeddedNode();
         } else {
+          final String manifestJson =
+              await EmbeddedNode.loadBundledManifestJson();
           await Isolate.spawn(
             EmbeddedNode.runNode,
-            <String>[''],
+            <String>[manifestJson],
             onExit: sl<ReceivePort>(
               instanceName: 'embeddedStoppedPort',
             ).sendPort,

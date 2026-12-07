@@ -119,8 +119,21 @@ void main() {
       );
     });
 
-    test('node uses provided AppLocalizations', () {
+    test('node uses provided AppLocalizations and rejects remote ws:// (P5)', () {
       expect(InputValidators.node('wss://node.zenon.network:35998'), isNull);
+      expect(InputValidators.node('ws://127.0.0.1:35998'), isNull);
+      expect(InputValidators.node('ws://localhost:35998'), isNull);
+      expect(InputValidators.node('ws://[::1]:35998'), isNull);
+      expect(
+        InputValidators.node('ws://remote.zenon.example:35998'),
+        en.invalidNode,
+      );
+      expect(InputValidators.node('ws://1.2.3.4:35998'), en.invalidNode);
+      expect(
+        InputValidators.node('wss://node.zenon.network:99999'),
+        en.invalidNode,
+      );
+      expect(InputValidators.node('wss://999.1.2.3:35998'), en.invalidNode);
       expect(InputValidators.node('not-a-node'), en.invalidNode);
       expect(
         InputValidators.node('not-a-node', l10n: custom),

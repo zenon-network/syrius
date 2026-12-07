@@ -122,6 +122,7 @@ flutter:
     - assets/images/
     - assets/lottie/
     - assets/svg/
+    - lib/embedded_node/blobs/libznn.manifest.json
 
 hooks:
   user_defines:

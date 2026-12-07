@@ -378,9 +378,10 @@ final class DefaultNodeManagementRepository
   }
 
   Future<void> _defaultSpawnEmbeddedNode() async {
+    final String manifestJson = await EmbeddedNode.loadBundledManifestJson();
     await Isolate.spawn(
       EmbeddedNode.runNode,
-      <String>[''],
+      <String>[manifestJson],
       onExit: sl<ReceivePort>(instanceName: 'embeddedStoppedPort').sendPort,
       debugName: 'EmbeddedNodeIsolate',
     );
@@ -466,6 +467,17 @@ final class DefaultNodeManagementRepository
     if (!_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
       throw LocalizedSyriusException(
         SyriusErrorCode.embeddedNodeNotSupportedOnMobile,
+      );
+    }
+    if (node != kEmbeddedNode &&
+        !InputValidators.isValidNodeUrl(
+          node,
+          allowLoopbackWs: _caps.supportsEmbeddedNode,
+        )) {
+      throw ArgumentError.value(
+        node,
+        'node',
+        'Remote nodes must use encrypted wss:// with a valid host and port',
       );
     }
 
@@ -806,6 +818,16 @@ final class DefaultNodeManagementRepository
 
   @override
   Future<void> addCustomNode(String node) async {
+    if (!InputValidators.isValidNodeUrl(
+      node,
+      allowLoopbackWs: _caps.supportsEmbeddedNode,
+    )) {
+      throw ArgumentError.value(
+        node,
+        'node',
+        'Remote nodes must use encrypted wss:// with a valid host and port',
+      );
+    }
     if (!Hive.isBoxOpen(kNodesBox)) {
       await Hive.openBox<String>(kNodesBox);
     }
@@ -818,6 +840,16 @@ final class DefaultNodeManagementRepository
     required String oldNode,
     required String newNode,
   }) async {
+    if (!InputValidators.isValidNodeUrl(
+      newNode,
+      allowLoopbackWs: _caps.supportsEmbeddedNode,
+    )) {
+      throw ArgumentError.value(
+        newNode,
+        'newNode',
+        'Remote nodes must use encrypted wss:// with a valid host and port',
+      );
+    }
     if (!Hive.isBoxOpen(kNodesBox)) {
       await Hive.openBox<String>(kNodesBox);
     }
