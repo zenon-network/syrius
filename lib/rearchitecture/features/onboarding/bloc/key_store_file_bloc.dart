@@ -34,7 +34,8 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
     Future<WalletFileMetadata?> Function(String baseAddress)?
     findExistingWalletByAddress,
     Future<void> Function()? clearCachedAddresses,
-    Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
+    this._initWalletAfterDecryption,
+    this._initWalletAfterDecryptionWithLegacyKey,
     WalletFile? Function()? getWalletFile,
     String? Function()? getWalletPath,
     this._backupStore,
@@ -59,8 +60,6 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
                : null),
        _clearCachedAddresses =
            clearCachedAddresses ?? WalletUtils.clearCachedWalletAddresses,
-       _initWalletAfterDecryption =
-           initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
        _getWalletFile = getWalletFile ?? _defaultGetWalletFile,
        _getWalletPath = getWalletPath ?? _defaultGetWalletPath,
        super(const KeyStoreFileInitial()) {
@@ -85,7 +84,12 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   final Future<WalletFileMetadata?> Function(String baseAddress)?
   _findExistingWalletByAddress;
   final Future<void> Function() _clearCachedAddresses;
-  final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
+  final Future<void> Function(List<int> cipherKey)? _initWalletAfterDecryption;
+  final Future<void> Function(
+    List<int> cipherKey, {
+    List<int>? legacyHiveEncryptionKey,
+  })?
+  _initWalletAfterDecryptionWithLegacyKey;
   final WalletFile? Function() _getWalletFile;
   final String? Function() _getWalletPath;
   final WalletBackupStore? _backupStore;
@@ -154,10 +158,32 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
       await _persistInitialBackupStatus(event);
       await _clearCachedAddresses();
       final WalletFile? createdWalletFile = _getWalletFile();
+      final List<int> legacyPasswordKey = Crypto.digest(
+        utf8.encode(event.password),
+      );
       final List<int> dbCipherKey =
-          createdWalletFile?.htlcDbKey ??
-          Crypto.digest(utf8.encode(event.password));
-      await _initWalletAfterDecryption(dbCipherKey);
+          createdWalletFile?.htlcDbKey ?? legacyPasswordKey;
+      final Future<void> Function(
+        List<int> cipherKey, {
+        List<int>? legacyHiveEncryptionKey,
+      })?
+      customInitWithLegacyKey = _initWalletAfterDecryptionWithLegacyKey;
+      final Future<void> Function(List<int> cipherKey)? customInit =
+          _initWalletAfterDecryption;
+      if (customInitWithLegacyKey != null) {
+        await customInitWithLegacyKey(
+          dbCipherKey,
+          legacyHiveEncryptionKey: legacyPasswordKey,
+        );
+      } else if (customInit != null) {
+        await customInit(dbCipherKey);
+      } else {
+        await InitUtils.initWalletAfterDecryption(
+          dbCipherKey,
+          walletPassword: event.password,
+          legacyHiveEncryptionKey: legacyPasswordKey,
+        );
+      }
       final WalletFile? walletFile = _getWalletFile();
       if (walletFile is! KeyStoreWalletFile) {
         throw StateError('Created wallet file is not a KeyStoreWalletFile');

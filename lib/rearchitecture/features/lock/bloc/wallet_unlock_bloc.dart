@@ -342,6 +342,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
 
     final int tentativeAttempts = currentAttempts + 1;
     bool preIncrementedAttempts = false;
+    bool attemptsResetPersisted = false;
+    Object? postAuthResetError;
+    StackTrace? postAuthResetStackTrace;
 
     try {
       final String? rawWalletPath = targetWalletPath;
@@ -367,6 +370,24 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         event.password,
       );
       preIncrementedAttempts = false;
+
+      // Password authentication succeeded; immediately clear the persisted
+      // failed-attempt counter before post-decryption initialization so an
+      // unrelated initialization or I/O failure never retains the pre-decrypt
+      // increment or advances auto-erase.
+      try {
+        await _writeNumFailedAttempts(walletPath, 0);
+        if (targetWalletPath != walletPath &&
+            unlockFailedAttemptsStorageKey(targetWalletPath) !=
+                unlockFailedAttemptsStorageKey(walletPath)) {
+          await _writeNumFailedAttempts(targetWalletPath, 0);
+        }
+        attemptsResetPersisted = true;
+      } on Object catch (resetError, resetStackTrace) {
+        postAuthResetError = resetError;
+        postAuthResetStackTrace = resetStackTrace;
+      }
+
       await _setWalletFile(walletFile);
 
       if (!_isWalletInitCompleted()) {
@@ -396,9 +417,19 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         }
         _onFetchBalances();
         _afterInitCallback();
-        await _writeNumFailedAttempts(walletPath, 0);
+        if (!attemptsResetPersisted && postAuthResetError != null) {
+          Error.throwWithStackTrace(
+            postAuthResetError,
+            postAuthResetStackTrace!,
+          );
+        }
       } else {
-        await _writeNumFailedAttempts(walletPath, 0);
+        if (!attemptsResetPersisted && postAuthResetError != null) {
+          Error.throwWithStackTrace(
+            postAuthResetError,
+            postAuthResetStackTrace!,
+          );
+        }
         await _afterUnlockCallback(event.password);
         unawaited(_onCatchUpAutoReceive());
       }
@@ -510,14 +541,20 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       );
     } on Object catch (error, stackTrace) {
       addError(error, stackTrace);
+      if (postAuthResetError != null && !identical(error, postAuthResetError)) {
+        addError(postAuthResetError, postAuthResetStackTrace);
+      }
       if (preIncrementedAttempts) {
         await _safeRollbackFailedAttempts(targetWalletPath, currentAttempts);
       }
+      final int failureRemaining = attemptsResetPersisted
+          ? _computeRemainingAttempts(limit: limit, failedAttempts: 0)
+          : currentRemaining;
       await _safeSendErrorNotification(error, event.unlockFailedTitle);
       emit(
         WalletUnlockState(
           status: WalletUnlockStatus.failure,
-          remainingAttempts: currentRemaining,
+          remainingAttempts: failureRemaining,
           autoEraseEnabled: autoEraseEnabled,
           nonce: state.nonce + 1,
           selectedWalletPath: targetWalletPath,

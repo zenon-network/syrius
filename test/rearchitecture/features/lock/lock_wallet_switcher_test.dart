@@ -61,7 +61,7 @@ class _PerWalletMobileAuthService implements MobileAuthService {
   Future<void> disableBiometricUnlock() async {}
 
   @override
-  Future<void> clearStoredCredential() async {}
+  Future<void> clearStoredCredential({String? walletPath}) async {}
 
   @override
   Future<BiometricAuthResult> authenticateAndRetrievePassword({

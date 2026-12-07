@@ -1395,5 +1395,72 @@ void main() {
         );
       },
     );
+
+    test(
+      'clears persisted failed attempts immediately after authentication '
+      'succeeds so repeated post-decryption init failures never trigger '
+      'auto-erase',
+      () async {
+        final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+        const String walletA = '/tmp/wallets/init_fail_wallet';
+        await WalletUnlockBloc.saveFailedAttemptsForWallet(
+          walletA,
+          2,
+          prefsService: fakePrefs,
+        );
+
+        final _MockWalletFile mockWalletFile = _MockWalletFile();
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          decryptWallet: (_, _) async => mockWalletFile,
+          initWalletAfterDecryption: (_) =>
+              Future<void>.error(StateError('swap DB I/O failure')),
+          getWalletPath: () => walletA,
+          setWalletFile: (_) {},
+          isWalletInitCompleted: () => false,
+          getAutoEraseWalletLimit: () => 3,
+          onFetchBalances: () {},
+          sendErrorNotification: (_, _) async {},
+          clearBiometricCredential: () async {},
+          clearWalletBackupStatus: () async {},
+          prefsService: fakePrefs,
+        );
+        addTearDown(bloc.close);
+
+        // Repeat 4 times with the correct password while init keeps failing:
+        // counter must reset to 0 after authentication and never auto-erase.
+        for (int attempt = 0; attempt < 4; attempt += 1) {
+          bloc.add(submitPassword('CorrectPassword1!'));
+          await expectLater(
+            bloc.stream,
+            emitsThrough(
+              isA<WalletUnlockState>()
+                  .having(
+                    (WalletUnlockState s) => s.status,
+                    'status',
+                    WalletUnlockStatus.failure,
+                  )
+                  .having(
+                    (WalletUnlockState s) => s.remainingAttempts,
+                    'remainingAttempts',
+                    3,
+                  ),
+            ),
+          );
+          expect(
+            WalletUnlockBloc.readFailedAttemptsForWallet(
+              walletA,
+              prefsService: fakePrefs,
+            ),
+            0,
+          );
+          expect(
+            fakePrefs.get('unlock_failed_attempts_v1_init_fail_wallet'),
+            0,
+          );
+        }
+      },
+    );
   });
 }

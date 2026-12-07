@@ -173,7 +173,7 @@ class _FakeMobileAuthService implements MobileAuthService {
   }
 
   @override
-  Future<void> clearStoredCredential() async {
+  Future<void> clearStoredCredential({String? walletPath}) async {
     enabled = false;
     clearCalls += 1;
   }
@@ -540,6 +540,52 @@ void main() {
         );
       }
     });
+
+    test(
+      'clearStoredCredential(walletPath: ...) removes deleted wallet scoped '
+      'credential even after active walletPath is null without touching '
+      'another wallet credential',
+      () async {
+        final _InMemoryCredentialStore store = _InMemoryCredentialStore();
+        final _FakeBiometricAuthenticator authenticator =
+            _FakeBiometricAuthenticator();
+        String? activeWalletPath = '/app/wallets/wallet_a';
+
+        final DefaultMobileAuthService service = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          authenticator: authenticator,
+          credentialStore: store,
+          walletPathProvider: () => activeWalletPath,
+        );
+
+        expect(
+          await service.enableBiometricUnlock(
+            password: 'PasswordA1!',
+            localizedReason: 'Enable A',
+          ),
+          isTrue,
+        );
+        activeWalletPath = '/app/wallets/wallet_b';
+        expect(
+          await service.enableBiometricUnlock(
+            password: 'PasswordB1!',
+            localizedReason: 'Enable B',
+          ),
+          isTrue,
+        );
+
+        // Simulate keystore-first deletion clearing kWalletPath to null.
+        activeWalletPath = null;
+        await service.clearStoredCredential(
+          walletPath: '/app/wallets/wallet_a',
+        );
+
+        activeWalletPath = '/app/wallets/wallet_a';
+        expect(await service.isBiometricUnlockEnabled(), isFalse);
+        activeWalletPath = '/app/wallets/wallet_b';
+        expect(await service.isBiometricUnlockEnabled(), isTrue);
+      },
+    );
   });
 
   group('Mobile lifecycle locking and privacy curtain policies', () {

@@ -77,7 +77,7 @@ class _FakeMobileAuthService implements MobileAuthService {
   }
 
   @override
-  Future<void> clearStoredCredential() async {
+  Future<void> clearStoredCredential({String? walletPath}) async {
     cleared = true;
     enabled = false;
   }
