@@ -546,6 +546,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   bool _initialized = false;
   bool _useFallbackStorage = false;
   bool _fallbackPersisted = false;
+  bool _fallbackAuthorityUncertain = false;
   bool _fallbackAuthoritative = false;
   bool _hasFallbackKeyManifest = false;
   bool _isLegacyFallbackMarker = false;
@@ -553,28 +554,59 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   bool _hasPendingCleanupMarker = false;
 
   void _refreshAttachedKeyChain({
-    required Set<String> preRetryFallbackSubKeys,
+    required GenericStore<String>? trackedKeyChain,
+    required Map<String, String>? preRetryKeyChainData,
+    required Set<String> mutatedKeyChainSubKeys,
   }) {
     final GenericStore<String>? keyChain = attachedKeyChain;
     if (keyChain == null) {
       return;
     }
+    final bool sameTracked = identical(keyChain, trackedKeyChain);
+    final Map<String, String> baseline =
+        sameTracked && preRetryKeyChainData != null
+        ? preRetryKeyChainData
+        : const <String, String>{};
+    final Set<String> mutated = sameTracked
+        ? mutatedKeyChainSubKeys
+        : const <String>{};
     final Map<String, dynamic>? latest = _map[_addPrefix(keyChain.storageKey)];
     if (latest == null) {
       keyChain.data.removeWhere(
-        (String k, _) => preRetryFallbackSubKeys.contains(k),
+        (String k, String v) =>
+            !mutated.contains(k) &&
+            baseline.containsKey(k) &&
+            baseline[k] == v,
       );
       return;
     }
     keyChain.data.removeWhere(
-      (String k, _) =>
-          preRetryFallbackSubKeys.contains(k) && !latest.containsKey(k),
+      (String k, String v) =>
+          !mutated.contains(k) &&
+          baseline.containsKey(k) &&
+          baseline[k] == v &&
+          !latest.containsKey(k),
     );
     for (final MapEntry<String, dynamic> entry in latest.entries) {
-      final bool isNewlyAddedInFlight =
-          keyChain.data.containsKey(entry.key) &&
-          !preRetryFallbackSubKeys.contains(entry.key);
-      if (isNewlyAddedInFlight) {
+      if (mutated.contains(entry.key)) {
+        // Mutated live via GenericStore.set()/delete() while retry was in
+        // flight; preserve the live state so the queued persist writes it.
+        continue;
+      }
+      final bool existedBeforeRetry = baseline.containsKey(entry.key);
+      final bool existsNow = keyChain.data.containsKey(entry.key);
+      if (existedBeforeRetry && !existsNow) {
+        // Deleted directly from keyChain.data while retry was in flight.
+        continue;
+      }
+      if (!existedBeforeRetry && existsNow) {
+        // Added directly to keyChain.data while retry was in flight.
+        continue;
+      }
+      if (existedBeforeRetry &&
+          existsNow &&
+          keyChain.data[entry.key] != baseline[entry.key]) {
+        // Updated directly in keyChain.data while retry was in flight.
         continue;
       }
       try {
@@ -688,9 +720,51 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   ///
   /// Automatic initialization remains sticky-forever to preserve crash-safety
   /// invariants; this method is only invoked on explicit user action.
-  Future<bool> retrySecureStorage() => _synchronized(_retrySecureStorageLocked);
+  Future<bool> retrySecureStorage() {
+    final GenericStore<String>? keyChain = attachedKeyChain;
+    final Set<String> mutatedDuringRetry = <String>{};
+    void onCreate(StoreCreateEvent<String>? args) {
+      if (args != null) {
+        mutatedDuringRetry.add(args.key);
+      }
+    }
 
-  Future<bool> _retrySecureStorageLocked() async {
+    void onUpdate(StoreUpdateEvent<String>? args) {
+      if (args != null) {
+        mutatedDuringRetry.add(args.key);
+      }
+    }
+
+    void onDelete(StoreDeleteEvent<String>? args) {
+      if (args != null) {
+        mutatedDuringRetry.add(args.key);
+      }
+    }
+
+    keyChain?.onCreate.subscribe(onCreate);
+    keyChain?.onUpdate.subscribe(onUpdate);
+    keyChain?.onDelete.subscribe(onDelete);
+    final Map<String, String>? preRetryKeyChainData = keyChain == null
+        ? null
+        : Map<String, String>.from(keyChain.data);
+    return _synchronized(
+      () => _retrySecureStorageLocked(
+        trackedKeyChain: keyChain,
+        preRetryKeyChainData: preRetryKeyChainData,
+        mutatedKeyChainSubKeys: mutatedDuringRetry,
+      ),
+    ).whenComplete(() {
+      keyChain?.onCreate.unsubscribe(onCreate);
+      keyChain?.onUpdate.unsubscribe(onUpdate);
+      keyChain?.onDelete.unsubscribe(onDelete);
+    });
+  }
+
+  Future<bool> _retrySecureStorageLocked({
+    required GenericStore<String>? trackedKeyChain,
+    required Map<String, String>? preRetryKeyChainData,
+    required Set<String> mutatedKeyChainSubKeys,
+  }) async {
     if (!_initialized) {
       await _initLocked();
     }
@@ -737,14 +811,6 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         return false;
       }
     }
-
-    final Set<String> preRetryKeyChainSubKeys = attachedKeyChain == null
-        ? const <String>{}
-        : Set<String>.from(
-            (_map[_addPrefix(attachedKeyChain!.storageKey)] ??
-                    const <String, dynamic>{})
-                .keys,
-          );
 
     final Set<String> ownedKeys =
         <String>{..._ownedFallbackKeys, ..._map.keys.map(_removePrefix)}
@@ -1085,28 +1151,66 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
 
     try {
-      if (_fallbackPersisted || _fallbackStorage.has(fallbackFlagKey)) {
+      if (_fallbackPersisted ||
+          _fallbackAuthorityUncertain ||
+          _fallbackStorage.has(fallbackFlagKey)) {
         await _deleteFallbackEntryPersistently(fallbackFlagKey);
+        _fallbackAuthorityUncertain = false;
       }
     } on Object catch (e, s) {
-      await rollbackOsChanges();
-      if (persistedCleanupMarker) {
-        try {
-          if (existingCleanupKeys.isEmpty) {
-            await _deleteFallbackEntryPersistently(pendingFallbackCleanupKey);
-          } else {
-            await _persistPendingFallbackCleanup(existingCleanupKeys);
+      // Removing fallbackFlagKey failed. On Linux/Windows SharedPreferences,
+      // remove() can evict fallbackFlagKey from its in-memory cache even when
+      // returning false, and a subsequent preference write would flush that
+      // missing flag to disk. Preserve the verified OS copy and do NOT touch
+      // pendingFallbackCleanupKey until fallback authority is durably
+      // restored on disk.
+      bool fallbackAuthorityRestored = false;
+      try {
+        await _persistFallbackFlag(
+          ownedKeys,
+          authoritative: _fallbackAuthoritative,
+          deletedKeys: _transientDeletedKeys,
+          replacedKeys: _transientReplacedKeys,
+          retryWrittenSubKeys: _transientRetryWrittenSubKeys,
+          clearedAll: _transientClearedAll,
+        );
+        _fallbackPersisted = true;
+        _fallbackAuthorityUncertain = false;
+        fallbackAuthorityRestored = true;
+      } on Object catch (restoreError) {
+        _fallbackAuthorityUncertain = true;
+        if (persistedCleanupMarker) {
+          _hasPendingCleanupMarker = true;
+          _pendingFallbackCleanupKeys
+            ..clear()
+            ..addAll(keysToClean);
+        }
+        _logger.warning(
+          'Failed to restore fallback marker after marker removal failed '
+          '(${restoreError.runtimeType}); preserving verified OS keychain copy',
+        );
+      }
+
+      if (fallbackAuthorityRestored) {
+        await rollbackOsChanges();
+        if (persistedCleanupMarker) {
+          try {
+            if (existingCleanupKeys.isEmpty) {
+              await _deleteFallbackEntryPersistently(pendingFallbackCleanupKey);
+            } else {
+              await _persistPendingFallbackCleanup(existingCleanupKeys);
+            }
+          } on Object {
+            // Best-effort restore of previous cleanup manifest state.
           }
-        } on Object {
-          // Best-effort restore of previous cleanup manifest state.
         }
       }
       _logger.warning(
-        'Migrated entries to OS keychain but failed clearing fallback marker; '
-        'rolled back OS migration',
+        'Migrated entries to OS keychain but failed clearing fallback marker',
         e,
         s,
       );
+      _syncFallbackNotifier();
       return false;
     }
 
@@ -1118,6 +1222,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       ..addAll(reconciledMap);
     _useFallbackStorage = false;
     _fallbackPersisted = false;
+    _fallbackAuthorityUncertain = false;
     _fallbackAuthoritative = false;
     _hasFallbackKeyManifest = false;
     _isLegacyFallbackMarker = false;
@@ -1126,7 +1231,11 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     _transientDeletedKeys.clear();
     _transientReplacedKeys.clear();
     _transientRetryWrittenSubKeys.clear();
-    _refreshAttachedKeyChain(preRetryFallbackSubKeys: preRetryKeyChainSubKeys);
+    _refreshAttachedKeyChain(
+      trackedKeyChain: trackedKeyChain,
+      preRetryKeyChainData: preRetryKeyChainData,
+      mutatedKeyChainSubKeys: mutatedKeyChainSubKeys,
+    );
 
     final Set<String> failedCleanupKeys = <String>{};
     for (final String unprefixedKey in keysToClean) {
@@ -1401,6 +1510,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       }
     }
 
+    bool reconciledTransientOnInit = false;
     if (secureReadSucceeded && existingFlag != null) {
       final List<String> transientKeys = _extractStringListField(
         existingFlag,
@@ -1432,6 +1542,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           retryWrittenSubKeys: retryWrittenSubKeys,
           clearedAll: clearedAll,
         );
+        reconciledTransientOnInit = true;
       } else if (transientKeys.isNotEmpty) {
         // Keychain succeeded empty while a prior transient fallback holds
         // persisted data (e.g., first launch failed readAll and wrote new
@@ -1449,7 +1560,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       }
     }
 
-    if (secureReadSucceeded && !_useFallbackStorage) {
+    if (secureReadSucceeded &&
+        !_useFallbackStorage &&
+        !reconciledTransientOnInit) {
       await _reconcilePendingFallbackCleanupOnInitLocked();
     }
 
@@ -1519,6 +1632,23 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     });
   }
 
+  Future<void> _ensureFallbackAuthorityBeforeMutation() async {
+    if (!_fallbackAuthorityUncertain || _isLegacyFallbackMarker) {
+      return;
+    }
+    await _persistFallbackFlag(
+      _ownedFallbackKeys,
+      authoritative: _fallbackAuthoritative,
+      deletedKeys: _transientDeletedKeys,
+      replacedKeys: _transientReplacedKeys,
+      retryWrittenSubKeys: _transientRetryWrittenSubKeys,
+      clearedAll: _transientClearedAll,
+    );
+    _fallbackPersisted = true;
+    _fallbackAuthorityUncertain = false;
+    _hasFallbackKeyManifest = true;
+  }
+
   Future<void> _persistEntryLocked(
     String key,
     Map<String, dynamic> value,
@@ -1526,9 +1656,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     final String keyWithPrefix = _addPrefix(key);
 
     if (_useFallbackStorage) {
-      // Use set() rather than update() so a cold SharedPrefsStores instance
-      // whose in-memory map hasn't been hydrated yet still persists cleanly.
-      await _fallbackStorage.set(key, value);
+      await _ensureFallbackAuthorityBeforeMutation();
+      // Use checked set() rather than update() so a cold SharedPrefsStores
+      // instance persists cleanly and failed disk writes fail closed.
+      await _setFallbackEntryPersistently(key, value);
 
       final Set<String> nextOwnedKeys = Set<String>.from(_ownedFallbackKeys)
         ..add(key);
@@ -1608,7 +1739,8 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       }
 
       if (ownsFallbackKey) {
-        await _fallbackStorage.delete(key);
+        await _ensureFallbackAuthorityBeforeMutation();
+        await _deleteFallbackEntryPersistently(key);
       }
 
       final Set<String> nextOwnedKeys = Set<String>.from(_ownedFallbackKeys)
@@ -1675,12 +1807,13 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
   Future<void> _deleteAllLocked() async {
     if (_useFallbackStorage) {
+      await _ensureFallbackAuthorityBeforeMutation();
       final Set<String> keysToDelete =
           <String>{..._ownedFallbackKeys, ..._map.keys.map(_removePrefix)}
             ..remove(fallbackFlagKey)
             ..remove(pendingFallbackCleanupKey);
       for (final String unprefixedKey in keysToDelete) {
-        await _fallbackStorage.delete(unprefixedKey);
+        await _deleteFallbackEntryPersistently(unprefixedKey);
       }
 
       if (_fallbackAuthoritative) {
@@ -1814,6 +1947,32 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     Map<String, Set<String>> retryWrittenSubKeys =
         const <String, Set<String>>{},
   }) async {
+    // 0. Read any existing pending fallback cleanup manifest BEFORE mutating
+    // OS storage so previously tracked plaintext copies are never dropped.
+    final Set<String> existingCleanupKeys = <String>{};
+    if (_fallbackStorage.has(pendingFallbackCleanupKey)) {
+      try {
+        final Map<String, dynamic>? existingCleanup = _fallbackStorage.get(
+          pendingFallbackCleanupKey,
+        );
+        if (existingCleanup == null) {
+          throw StateError(
+            'Pending fallback cleanup manifest exists but returned null during '
+            'startup reconciliation',
+          );
+        }
+        existingCleanupKeys.addAll(
+          _extractStringListField(existingCleanup, _fallbackKeysField),
+        );
+      } on Object catch (e) {
+        _logger.warning(
+          'Failed to read existing pending cleanup manifest during startup '
+          'reconciliation (${e.runtimeType})',
+        );
+        rethrow;
+      }
+    }
+
     // 1. Compute the fully reconciled state in memory first so any subsequent
     // OS keychain write/delete failure can cleanly promote the reconciled view
     // (preserving both OS entries and transient writes while honoring
@@ -1901,22 +2060,33 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       }
     }
 
-    // 2. Apply deletes and merged writes to the OS keychain.
+    // 2. Write & read-back verify reconciled entries FIRST, then apply &
+    // verify OS deletes (matching explicit retry verification so silent
+    // backend write/close drops on Windows never retire fallback copies).
     try {
-      for (final String prefixedKey in osKeysToDelete) {
-        await _secureStorage.delete(key: prefixedKey);
-      }
       for (final MapEntry<String, Map<String, dynamic>> entry
           in osEntriesToWrite.entries) {
-        await _secureStorage.write(
-          key: entry.key,
-          value: jsonEncode(entry.value),
-        );
+        final String encoded = jsonEncode(entry.value);
+        await _secureStorage.write(key: entry.key, value: encoded);
+        final String? verified = await _secureStorage.read(key: entry.key);
+        if (verified != encoded) {
+          throw StateError(
+            'OS secure storage write verification failed for ${entry.key}',
+          );
+        }
+      }
+      for (final String prefixedKey in osKeysToDelete) {
+        await _secureStorage.delete(key: prefixedKey);
+        if (await _secureStorage.read(key: prefixedKey) != null) {
+          throw StateError(
+            'OS secure storage delete verification failed for $prefixedKey',
+          );
+        }
       }
     } on Object catch (writeError) {
-      // OS keychain reads worked, but writes/deletes are denied: commit the
-      // complete reconciled state into authoritative fallback storage before
-      // removing any stale transient copies.
+      // OS keychain reads worked, but writes/deletes or read-back verification
+      // failed: commit the complete reconciled state into authoritative
+      // fallback storage before removing any stale transient copies.
       await _migrateAndCommitFallbackLocked(
         error: writeError,
         replacementMap: reconciledMap,
@@ -1926,9 +2096,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           .toSet();
       for (final String staleKey in transientKeys) {
         if (!reconciledUnprefixedKeys.contains(staleKey) &&
-            staleKey != fallbackFlagKey) {
+            staleKey != fallbackFlagKey &&
+            staleKey != pendingFallbackCleanupKey) {
           try {
-            await _fallbackStorage.delete(staleKey);
+            await _deleteFallbackEntryPersistently(staleKey);
           } on Object {
             // Best-effort cleanup of stale transient entries after the
             // authoritative marker has already been committed.
@@ -1938,10 +2109,42 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       return;
     }
 
-    // 3. OS reconciliation succeeded: durably retire the reset/transient marker
-    // BEFORE deleting transient fallback copies so a failed marker deletion or
-    // mid-cleanup exit can never replay `clearedAll` after losing the copies.
-    await _clearTransientFallbackData(transientKeys);
+    // 3. OS reconciliation & verification succeeded: persist explicit cleanup
+    // ownership BEFORE retiring fallbackFlagKey so a crash or failed Linux
+    // SharedPreferences disk deletion keeps the warning active and retries
+    // cleanup on subsequent attempts.
+    final Set<String> keysToClean =
+        <String>{
+            ...transientKeys,
+            ..._pendingFallbackCleanupKeys,
+            ...existingCleanupKeys,
+          }
+          ..remove(fallbackFlagKey)
+          ..remove(pendingFallbackCleanupKey);
+
+    bool persistedCleanupMarker = false;
+    if (keysToClean.isNotEmpty) {
+      await _persistPendingFallbackCleanup(keysToClean);
+      persistedCleanupMarker = true;
+    }
+
+    try {
+      await _deleteFallbackEntryPersistently(fallbackFlagKey);
+    } on Object catch (e, s) {
+      _logger.warning(
+        'Failed to retire transient secure storage fallback marker',
+        e,
+        s,
+      );
+      if (persistedCleanupMarker) {
+        _hasPendingCleanupMarker = true;
+        _pendingFallbackCleanupKeys
+          ..clear()
+          ..addAll(keysToClean);
+      }
+      rethrow;
+    }
+
     _map
       ..clear()
       ..addAll(reconciledMap);
@@ -1949,6 +2152,57 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     _transientDeletedKeys.clear();
     _transientReplacedKeys.clear();
     _transientRetryWrittenSubKeys.clear();
+
+    final Set<String> failedCleanupKeys = <String>{};
+    for (final String unprefixedKey in keysToClean) {
+      try {
+        await _deleteFallbackEntryPersistently(unprefixedKey);
+      } on Object catch (e, s) {
+        _logger.warning(
+          'Failed to clean up transient fallback entry $unprefixedKey',
+          e,
+          s,
+        );
+        failedCleanupKeys.add(unprefixedKey);
+      }
+    }
+
+    _pendingFallbackCleanupKeys
+      ..clear()
+      ..addAll(failedCleanupKeys);
+
+    if (failedCleanupKeys.isNotEmpty) {
+      try {
+        await _persistPendingFallbackCleanup(failedCleanupKeys);
+        _hasPendingCleanupMarker = true;
+      } on Object catch (e, s) {
+        _hasPendingCleanupMarker = persistedCleanupMarker;
+        _logger.warning(
+          'Failed to update pending fallback cleanup manifest after startup '
+          'reconciliation',
+          e,
+          s,
+        );
+      }
+      return;
+    }
+
+    if (persistedCleanupMarker ||
+        _hasPendingCleanupMarker ||
+        _fallbackStorage.has(pendingFallbackCleanupKey)) {
+      try {
+        await _deleteFallbackEntryPersistently(pendingFallbackCleanupKey);
+        _hasPendingCleanupMarker = false;
+      } on Object catch (e, s) {
+        _hasPendingCleanupMarker = true;
+        _logger.warning(
+          'Deleted transient fallback copies on startup but failed clearing '
+          'pending cleanup marker',
+          e,
+          s,
+        );
+      }
+    }
   }
 
   Future<void> _clearTransientFallbackData(
@@ -1956,7 +2210,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     bool rethrowOnMarkerDeleteFailure = true,
   }) async {
     try {
-      await _fallbackStorage.delete(fallbackFlagKey);
+      await _deleteFallbackEntryPersistently(fallbackFlagKey);
     } on Object catch (e, s) {
       _logger.warning(
         'Failed to retire transient secure storage fallback marker',
@@ -1971,7 +2225,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
     for (final String key in transientKeys) {
       try {
-        await _fallbackStorage.delete(key);
+        await _deleteFallbackEntryPersistently(key);
       } on Object catch (e, s) {
         _logger.warning(
           'Failed to clean up transient fallback entry $key',
@@ -2078,7 +2332,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
     for (final MapEntry<String, Map<String, dynamic>> entry
         in targetEntries.entries) {
-      await _fallbackStorage.set(entry.key, entry.value);
+      await _setFallbackEntryPersistently(entry.key, entry.value);
     }
 
     final Set<String> nextOwnedKeys = replacementMap != null
@@ -2094,6 +2348,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
     _useFallbackStorage = true;
     _fallbackPersisted = true;
+    _fallbackAuthorityUncertain = false;
     _fallbackAuthoritative = true;
     _hasFallbackKeyManifest = true;
     _isLegacyFallbackMarker = false;
