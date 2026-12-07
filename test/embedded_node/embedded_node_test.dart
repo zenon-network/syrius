@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hex/hex.dart';
@@ -48,9 +49,9 @@ void main() {
         allowDebugRepoFallback: false,
         debugWorkingDirectory: '/tmp/untrusted-cwd',
       );
-      expect(macDirs, <String>[
-        '/Applications/Syrius.app/Contents/Resources',
-        '/Applications/Syrius.app/Contents/MacOS',
+      expect(macDirs.map(path.normalize).toList(), <String>[
+        path.normalize('/Applications/Syrius.app/Contents/Resources'),
+        path.normalize('/Applications/Syrius.app/Contents/MacOS'),
       ]);
       expect(macDirs, isNot(contains('/tmp/untrusted-cwd')));
 
@@ -206,6 +207,20 @@ void main() {
       );
       expect(openedPath, bundledFile.path);
     });
+
+    test(
+      'runNode unregisters embeddedIsolate stop port when library '
+      'initialization fails',
+      () async {
+        IsolateNameServer.removePortNameMapping('embeddedIsolate');
+        await expectLater(
+          EmbeddedNode.runNode(<String>['not-valid-manifest-json']),
+          throwsFormatException,
+        );
+        expect(IsolateNameServer.lookupPortByName('embeddedIsolate'), isNull);
+        expect(EmbeddedNode.stopNode(), isFalse);
+      },
+    );
   });
 }
 

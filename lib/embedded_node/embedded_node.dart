@@ -307,22 +307,30 @@ class EmbeddedNode {
     final SendPort sendPort = commandsPort.sendPort;
 
     IsolateNameServer.registerPortWithName(sendPort, 'embeddedIsolate');
+    try {
+      final String? manifestJson =
+          args.isNotEmpty && args.first.trim().isNotEmpty ? args.first : null;
+      if (_runNodeFunction == null) {
+        await initializeNodeLib(manifestJson: manifestJson);
+      }
+      _runNodeFunction!();
 
-    final String? manifestJson =
-        args.isNotEmpty && args.first.trim().isNotEmpty ? args.first : null;
-    if (_runNodeFunction == null) {
-      await initializeNodeLib(manifestJson: manifestJson);
-    }
-    _runNodeFunction!();
-
-    final Completer<void> embeddedIsolateCompleter = Completer<void>();
-    commandsPort.listen((dynamic event) {
-      _stopNodeFunction!();
+      final Completer<void> embeddedIsolateCompleter = Completer<void>();
+      commandsPort.listen((dynamic event) {
+        if (embeddedIsolateCompleter.isCompleted) {
+          return;
+        }
+        try {
+          _stopNodeFunction!();
+        } finally {
+          embeddedIsolateCompleter.complete();
+        }
+      });
+      await embeddedIsolateCompleter.future;
+    } finally {
       IsolateNameServer.removePortNameMapping('embeddedIsolate');
       commandsPort.close();
-      embeddedIsolateCompleter.complete();
-    });
-    await embeddedIsolateCompleter.future;
+    }
   }
 
   /// Invokes the native stop function directly in the current isolate.

@@ -42,6 +42,18 @@ class InputValidators {
     return true;
   }
 
+  static bool _isValidIpv6(String host) {
+    if (!host.contains(':')) {
+      return false;
+    }
+    try {
+      Uri.parseIPv6Address(host);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   static bool _isLoopbackHost(String host) {
     final String lower = host.toLowerCase();
     return lower == 'localhost' || lower == '127.0.0.1' || lower == '::1';
@@ -57,43 +69,50 @@ class InputValidators {
     if (node == null || node.isEmpty || node != node.trim()) {
       return false;
     }
-    final Uri? uri = Uri.tryParse(node);
-    if (uri == null || !uri.hasAuthority || !uri.hasPort) {
-      return false;
-    }
-    if (uri.userInfo.isNotEmpty ||
-        uri.path.isNotEmpty ||
-        uri.hasQuery ||
-        uri.hasFragment) {
-      return false;
-    }
-    final String scheme = uri.scheme.toLowerCase();
-    if (scheme != 'wss' && scheme != 'ws') {
-      return false;
-    }
-    final int port = uri.port;
-    if (port < 1 || port > 65535) {
-      return false;
-    }
-    final String host = uri.host;
-    if (host.isEmpty) {
-      return false;
-    }
-    final bool isAllNumericLabels = host
-        .split('.')
-        .every((String label) => RegExp(r'^\d+$').hasMatch(label));
-    final bool validHost =
-        host == '::1' ||
-        (isAllNumericLabels
+    try {
+      final Uri? uri = Uri.tryParse(node);
+      if (uri == null || !uri.hasAuthority || !uri.hasPort) {
+        return false;
+      }
+      if (uri.userInfo.isNotEmpty ||
+          uri.path.isNotEmpty ||
+          uri.hasQuery ||
+          uri.hasFragment) {
+        return false;
+      }
+      final String scheme = uri.scheme.toLowerCase();
+      if (scheme != 'wss' && scheme != 'ws') {
+        return false;
+      }
+      final int port = uri.port;
+      if (port < 1 || port > 65535) {
+        return false;
+      }
+      final String host = uri.host;
+      if (host.isEmpty) {
+        return false;
+      }
+      final bool validHost;
+      if (host.contains(':')) {
+        validHost = _isValidIpv6(host);
+      } else {
+        final bool isAllNumericLabels = host
+            .split('.')
+            .every((String label) => RegExp(r'^\d+$').hasMatch(label));
+        validHost = isAllNumericLabels
             ? _isValidIpv4(host)
-            : _hostnamePattern.hasMatch(host));
-    if (!validHost) {
+            : _hostnamePattern.hasMatch(host);
+      }
+      if (!validHost) {
+        return false;
+      }
+      if (scheme == 'ws') {
+        return allowLoopbackWs && _isLoopbackHost(host);
+      }
+      return true;
+    } on FormatException {
       return false;
     }
-    if (scheme == 'ws') {
-      return allowLoopbackWs && _isLoopbackHost(host);
-    }
-    return true;
   }
 
   /// Validates that [node] is a secure `wss://` node URL (or loopback `ws://`)
