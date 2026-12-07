@@ -1462,5 +1462,123 @@ void main() {
         }
       },
     );
+
+    test(
+      'retries pending authenticated reset before evaluating exhaustion when '
+      'pre-decrypt increment succeeds at limit but zero-write fails',
+      () async {
+        final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+        const String walletA = '/tmp/wallets/zero_write_fail_a';
+        const String walletB = '/tmp/wallets/zero_write_fail_b';
+        await WalletUnlockBloc.saveFailedAttemptsForWallet(
+          walletA,
+          2,
+          prefsService: fakePrefs,
+        );
+        await WalletUnlockBloc.saveFailedAttemptsForWallet(
+          walletB,
+          3,
+          prefsService: fakePrefs,
+        );
+
+        bool failZeroWriteOnce = true;
+        final _MockWalletFile mockWalletFile = _MockWalletFile();
+
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          decryptWallet: (_, String password) async {
+            if (password != 'CorrectPassword1!') {
+              throw IncorrectPasswordException();
+            }
+            if (failZeroWriteOnce) {
+              failZeroWriteOnce = false;
+              fakePrefs.failPut = true;
+            }
+            return mockWalletFile;
+          },
+          initWalletAfterDecryption: (_) async {},
+          getWalletPath: () => walletA,
+          setWalletFile: (_) {},
+          isWalletInitCompleted: () => false,
+          getAutoEraseWalletLimit: () => 3,
+          onFetchBalances: () {},
+          sendErrorNotification: (_, _) async {},
+          clearBiometricCredential: () async {},
+          clearWalletBackupStatus: () async {},
+          prefsService: fakePrefs,
+        );
+        addTearDown(bloc.close);
+
+        // Attempt 1 (count=2, limit=3): pre-decrypt increment writes 3 to
+        // prefs, decryption succeeds, then zero-write fails transiently.
+        bloc.add(submitPassword('CorrectPassword1!'));
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            isA<WalletUnlockState>().having(
+              (WalletUnlockState s) => s.status,
+              'status',
+              WalletUnlockStatus.failure,
+            ),
+          ),
+        );
+        expect(fakePrefs.get('unlock_failed_attempts_v1_zero_write_fail_a'), 3);
+
+        // Storage recovers. Retrying with the correct password MUST flush the
+        // pending reset to 0 before checking exhaustion and succeed without
+        // triggering auto-erase.
+        fakePrefs.failPut = false;
+        bloc.add(submitPassword('CorrectPassword1!'));
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            isA<WalletUnlockState>()
+                .having(
+                  (WalletUnlockState s) => s.status,
+                  'status',
+                  WalletUnlockStatus.success,
+                )
+                .having(
+                  (WalletUnlockState s) => s.remainingAttempts,
+                  'remainingAttempts',
+                  3,
+                ),
+          ),
+        );
+        expect(fakePrefs.get('unlock_failed_attempts_v1_zero_write_fail_a'), 0);
+
+        // Distinct walletB (genuinely exhausted at 3) is unaffected and still
+        // triggers auto-erase.
+        final WalletUnlockBloc blocB = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          decryptWallet: (_, _) async => mockWalletFile,
+          initWalletAfterDecryption: (_) async {},
+          getWalletPath: () => walletB,
+          setWalletFile: (_) {},
+          isWalletInitCompleted: () => false,
+          getAutoEraseWalletLimit: () => 3,
+          onFetchBalances: () {},
+          sendErrorNotification: (_, _) async {},
+          clearBiometricCredential: () async {},
+          clearWalletBackupStatus: () async {},
+          prefsService: fakePrefs,
+        );
+        addTearDown(blocB.close);
+
+        blocB.add(submitPassword('CorrectPassword1!'));
+        await expectLater(
+          blocB.stream,
+          emitsThrough(
+            isA<WalletUnlockState>().having(
+              (WalletUnlockState s) => s.status,
+              'status',
+              WalletUnlockStatus.autoEraseTriggered,
+            ),
+          ),
+        );
+      },
+    );
   });
 }
