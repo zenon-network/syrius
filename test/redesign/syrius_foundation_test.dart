@@ -189,7 +189,11 @@ AccountBlock _buildIncomingZapBlock({
   int height = 1,
   int momentumHeight = 3281900,
   int? momentumTimestampSec,
+  Token? token,
+  String amountRaw = '100000000',
+  bool confirmed = true,
 }) {
+  final Token resolvedToken = token ?? kZnnCoin;
   final int tsSec =
       momentumTimestampSec ??
       (DateTime.now().millisecondsSinceEpoch ~/ 1000 - 60);
@@ -207,8 +211,8 @@ AccountBlock _buildIncomingZapBlock({
     },
     'address': fromAddress,
     'toAddress': toAddress,
-    'amount': '100000000',
-    'tokenStandard': znnTokenStandard,
+    'amount': amountRaw,
+    'tokenStandard': resolvedToken.tokenStandard.toString(),
     'fromBlockHash': emptyHash.toString(),
     'descendantBlocks': const <dynamic>[],
     'data': dataBase64,
@@ -220,13 +224,14 @@ AccountBlock _buildIncomingZapBlock({
     'changesHash': emptyHash.toString(),
     'publicKey': '',
     'signature': '',
-    'token': kZnnCoin.toJson(),
-    'confirmationDetail': <String, dynamic>{
-      'numConfirmations': 2,
-      'momentumHeight': momentumHeight,
-      'momentumHash': emptyHash.toString(),
-      'momentumTimestamp': tsSec,
-    },
+    'token': resolvedToken.toJson(),
+    if (confirmed)
+      'confirmationDetail': <String, dynamic>{
+        'numConfirmations': 2,
+        'momentumHeight': momentumHeight,
+        'momentumHash': emptyHash.toString(),
+        'momentumTimestamp': tsSec,
+      },
   };
   return AccountBlock.fromJson(<String, dynamic>{
     ...pairedSend,
@@ -2522,6 +2527,389 @@ void main() {
         expect(find.text('Handed off zap for B'), findsOneWidget);
         await tester.tap(find.text('Nice'));
         await tester.pumpAndSettle();
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'DashboardTabChild pairs unconfirmed and split dual-coin Zap blocks, '
+      'updates open modals live, suppresses stray marker-only legs, and hides '
+      'the sender disclaimer when no message is present',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 950);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
+        const String sender = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+
+        final Zenon? prevZenon = app.zenon;
+        final String? prevSelected = kSelectedAddress;
+        final List<String?> prevList = List<String?>.from(kDefaultAddressList);
+        final Map<String, String> prevLabels = Map<String, String>.from(
+          kAddressLabelMap,
+        );
+        addTearDown(() {
+          app.zenon = prevZenon;
+          kSelectedAddress = prevSelected;
+          kDefaultAddressList = prevList;
+          kAddressLabelMap = prevLabels;
+        });
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        final _MockEmbeddedApi mockEmbedded = _MockEmbeddedApi();
+        final _MockPillarApi mockPillar = _MockPillarApi();
+        final _MockSentinelApi mockSentinel = _MockSentinelApi();
+        final _MockStakeApi mockStake = _MockStakeApi();
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        when(() => mockZenon.embedded).thenReturn(mockEmbedded);
+        when(() => mockEmbedded.pillar).thenReturn(mockPillar);
+        when(() => mockEmbedded.sentinel).thenReturn(mockSentinel);
+        when(() => mockEmbedded.stake).thenReturn(mockStake);
+        when(
+          () => mockWs.restartedStream,
+        ).thenAnswer((_) => const Stream<bool>.empty());
+        when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer(
+          (_) async => AccountInfo(
+            address: selfAddress,
+            blockCount: 1,
+            balanceInfoList: <BalanceInfoListItem>[
+              BalanceInfoListItem(
+                token: kZnnCoin,
+                balance: BigInt.from(10) * BigInt.from(10).pow(coinDecimals),
+              ),
+            ],
+          ),
+        );
+        final UncollectedReward zero = UncollectedReward.fromJson(
+          const <String, dynamic>{
+            'address': selfAddress,
+            'znnAmount': '0',
+            'qsrAmount': '0',
+          },
+        );
+        when(
+          () => mockPillar.getUncollectedReward(any()),
+        ).thenAnswer((_) async => zero);
+        when(
+          () => mockSentinel.getUncollectedReward(any()),
+        ).thenAnswer((_) async => zero);
+        when(
+          () => mockStake.getUncollectedReward(any()),
+        ).thenAnswer((_) async => zero);
+
+        app.zenon = mockZenon;
+        kSelectedAddress = selfAddress;
+        kDefaultAddressList = <String?>[selfAddress];
+        kAddressLabelMap = <String, String>{selfAddress: 'Address 1'};
+
+        final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final AccountBlock baselineZap = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f0',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Baseline zap',
+          height: 10,
+          momentumTimestampSec: nowSec - 600,
+        );
+
+        final StreamController<InfiniteListState<AccountBlock>> txStream =
+            StreamController<InfiniteListState<AccountBlock>>.broadcast();
+        addTearDown(txStream.close);
+        final InfiniteListState<AccountBlock> initialState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[baselineZap],
+              hasReachedMax: true,
+            );
+        final _MockLatestTransactionsBloc latestBloc =
+            _MockLatestTransactionsBloc();
+        when(() => latestBloc.state).thenReturn(initialState);
+        when(
+          () => latestBloc.isLoadingMoreListenable,
+        ).thenReturn(ValueNotifier<bool>(false));
+        whenListen<InfiniteListState<AccountBlock>>(
+          latestBloc,
+          txStream.stream,
+          initialState: initialState,
+        );
+
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        const InfiniteListState<AccountBlock> emptyPending =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[],
+              hasReachedMax: true,
+            );
+        when(() => pendingBloc.state).thenReturn(emptyPending);
+        whenListen<InfiniteListState<AccountBlock>>(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: emptyPending,
+        );
+
+        final MultipleBalanceBloc balanceBloc = MultipleBalanceBloc(
+          zenon: mockZenon,
+        )..add(const MultipleBalanceFetch(addresses: <String>[selfAddress]));
+        addTearDown(balanceBloc.close);
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        await uiPrefs.saveContact(sender, 'No Plasma');
+        final SelectedAddressNotifier addrNotifier = SelectedAddressNotifier();
+        addTearDown(() {
+          uiPrefs.dispose();
+          addrNotifier.dispose();
+        });
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              ChangeNotifierProvider<SelectedAddressNotifier>.value(
+                value: addrNotifier,
+              ),
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+              BlocProvider<LatestTransactionsBloc>.value(value: latestBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+            ],
+            child: _wrapApp(const DashboardTabChild()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        void emitBlocks(List<AccountBlock> data) {
+          final InfiniteListState<AccountBlock> next =
+              InfiniteListState<AccountBlock>(
+                status: InfiniteListStatus.success,
+                data: data,
+                hasReachedMax: true,
+              );
+          when(() => latestBloc.state).thenReturn(next);
+          txStream.add(next);
+        }
+
+        // 1. Unconfirmed marker-only QSR (newest) + confirmed ZNN with message
+        //    in the same snapshot MUST pair into a single modal showing
+        //    "1 ZNN + 10 QSR", the message, and the sender disclaimer.
+        final AccountBlock znn1 = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f1',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'test zap back',
+          height: 11,
+          momentumTimestampSec: nowSec - 10,
+        );
+        final AccountBlock qsr1 = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f2',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: '',
+          height: 12,
+          token: kQsrCoin,
+          amountRaw: '1000000000',
+          confirmed: false,
+        );
+        emitBlocks(<AccountBlock>[qsr1, znn1, baselineZap]);
+        await tester.pumpAndSettle();
+
+        expect(find.text('1 ZNN + 10 QSR'), findsOneWidget);
+        expect(find.text('test zap back'), findsOneWidget);
+        expect(
+          find.text('Written by the sender, not by Syrius.'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+        // No second modal opens after dismissing the paired Zap.
+        expect(find.text('Nice'), findsNothing);
+        expect(
+          uiPrefs.hasSeenZapHash(selfAddress, qsr1.hash.toString()),
+          isTrue,
+        );
+        expect(
+          uiPrefs.hasSeenZapHash(selfAddress, znn1.hash.toString()),
+          isTrue,
+        );
+
+        // 2. Split arrival while modal is open: ZNN arrives first, then QSR
+        //    marker-only arrives while the modal is open -> updates modal in
+        //    place to "1 ZNN + 10 QSR" with no second modal on close.
+        final AccountBlock znn2 = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f3',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'live modal merge',
+          height: 13,
+          momentumTimestampSec: nowSec - 5,
+        );
+        final AccountBlock qsr2 = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f4',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: '',
+          height: 14,
+          token: kQsrCoin,
+          amountRaw: '1000000000',
+          confirmed: false,
+        );
+        emitBlocks(<AccountBlock>[znn2, qsr1, znn1, baselineZap]);
+        await tester.pumpAndSettle();
+        expect(find.text('1 ZNN'), findsOneWidget);
+        expect(find.text('live modal merge'), findsOneWidget);
+
+        emitBlocks(<AccountBlock>[qsr2, znn2, qsr1, znn1, baselineZap]);
+        await tester.pumpAndSettle();
+        expect(find.text('1 ZNN + 10 QSR'), findsOneWidget);
+        expect(find.text('live modal merge'), findsOneWidget);
+
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+        expect(find.text('Nice'), findsNothing);
+        expect(
+          uiPrefs.hasSeenZapHash(selfAddress, qsr2.hash.toString()),
+          isTrue,
+        );
+
+        // 3. Split arrival AFTER modal is dismissed: ZNN celebrated and closed,
+        //    then its marker-only QSR leg arrives -> suppressed silently.
+        final AccountBlock znn3 = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f5',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'dismissed before qsr',
+          height: 15,
+          momentumTimestampSec: nowSec - 2,
+        );
+        final AccountBlock qsr3 = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f6',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: '',
+          height: 16,
+          token: kQsrCoin,
+          amountRaw: '1000000000',
+          confirmed: false,
+        );
+        emitBlocks(<AccountBlock>[znn3, qsr2, znn2, qsr1, znn1, baselineZap]);
+        await tester.pumpAndSettle();
+        expect(find.text('dismissed before qsr'), findsOneWidget);
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+
+        emitBlocks(<AccountBlock>[
+          qsr3,
+          znn3,
+          qsr2,
+          znn2,
+          qsr1,
+          znn1,
+          baselineZap,
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.text('Nice'), findsNothing);
+        expect(
+          uiPrefs.hasSeenZapHash(selfAddress, qsr3.hash.toString()),
+          isTrue,
+        );
+
+        // 4. QSR arrives alone first (empty message -> hides disclaimer), then
+        //    ZNN with message arrives while modal is open -> live-updates to
+        //    show "1 ZNN + 10 QSR", the message, and the disclaimer.
+        final AccountBlock qsr4 = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f7',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: '',
+          height: 17,
+          token: kQsrCoin,
+          amountRaw: '1000000000',
+          momentumTimestampSec: nowSec + 200,
+        );
+        final AccountBlock znn4 = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f8',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'arrived right after qsr',
+          height: 18,
+          momentumTimestampSec: nowSec + 202,
+        );
+        emitBlocks(<AccountBlock>[qsr4, baselineZap]);
+        await tester.pumpAndSettle();
+        expect(find.text('10 QSR'), findsOneWidget);
+        expect(
+          find.text('Written by the sender, not by Syrius.'),
+          findsNothing,
+        );
+
+        emitBlocks(<AccountBlock>[znn4, qsr4, baselineZap]);
+        await tester.pumpAndSettle();
+        expect(find.text('1 ZNN + 10 QSR'), findsOneWidget);
+        expect(find.text('arrived right after qsr'), findsOneWidget);
+        expect(
+          find.text('Written by the sender, not by Syrius.'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+        expect(find.text('Nice'), findsNothing);
+
+        // 5. Two distinct ZNN Zaps from the same sender within 2 minutes MUST
+        //    NOT merge or drop either message.
+        final AccountBlock distinctA = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000f9',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'First distinct note',
+          height: 19,
+          momentumTimestampSec: nowSec + 400,
+        );
+        final AccountBlock distinctB = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '000000000000000000000000000000fa',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Second distinct note',
+          height: 20,
+          momentumTimestampSec: nowSec + 410,
+        );
+        emitBlocks(<AccountBlock>[distinctB, distinctA, baselineZap]);
+        await tester.pumpAndSettle();
+        expect(find.text('Second distinct note'), findsOneWidget);
+        expect(find.text('First distinct note'), findsNothing);
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+        expect(find.text('First distinct note'), findsOneWidget);
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+        expect(find.text('Nice'), findsNothing);
 
         await tester.pumpWidget(const SizedBox.shrink());
       },
