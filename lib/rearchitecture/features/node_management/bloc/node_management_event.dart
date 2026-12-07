@@ -258,9 +258,12 @@ final class NodeManagementWipeEmbeddedNodeRequested
   ///
   /// The embedded node is restarted only when [restartAfterWipe] is `true`,
   /// [kEmbeddedNode] was the confirmed node, and fresh pre-launch readiness
-  /// checks pass. When `false`, a confirmed wipe-only request never restarts
-  /// the embedded node even if a valid `genesis.json` is placed on disk while
-  /// the confirmation dialog is open.
+  /// checks pass; if readiness fails before wiping on a restarting wipe, the
+  /// operation aborts without disconnecting or deleting sync data. When
+  /// `false`, a confirmed wipe-only request still wipes sync data even when
+  /// genesis is missing/invalid and never restarts the embedded node even if a
+  /// valid `genesis.json` is placed on disk while the confirmation dialog is
+  /// open.
   final bool restartAfterWipe;
 
   /// Localized notification title when wipe succeeded and embedded resync

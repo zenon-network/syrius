@@ -1545,5 +1545,91 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'aborts restarting wipe without external config approval or data '
+      'deletion when genesis becomes invalid while wipe dialog is open',
+      (WidgetTester tester) async {
+        final String chain73404Dir = path.join(
+          tempDir.path,
+          'chains',
+          'chain-73404',
+        );
+        final File validGenesis = writeValidGoZenonGenesisFile(
+          path.join(chain73404Dir, 'genesis.json'),
+          chainId: 73404,
+        );
+        final ({
+          _MockNodeManagementRepository repo,
+          NodeManagementBloc nodeBloc,
+          _MockNodeSyncStatusCubit syncCubit,
+          _MockStatsApi mockStats,
+        })
+        harness = await pumpSettingsNodePane(
+          tester,
+          clientChainId: 73404,
+          connectedChainId: 73404,
+          chainStatus: EmbeddedNodeChainStatus(
+            chainId: 73404,
+            dataPath: chain73404Dir,
+            effectiveGenesisFilePath: validGenesis.path,
+          ),
+        );
+
+        await tester.tap(
+          find.byKey(const Key('embedded_node_wipe_resync_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Wipe Chain 73404 data & resync'), findsOneWidget);
+
+        // Genesis becomes missing AND an unapproved external config appears
+        // while the Wipe & resync dialog is open.
+        final EmbeddedNodeGenesisRequiredException missingGenesis =
+            EmbeddedNodeGenesisRequiredException(
+              chainId: 73404,
+              defaultGenesisPath: validGenesis.path,
+            );
+        when(() => harness.repo.getEmbeddedNodeChainStatus(73404)).thenReturn(
+          EmbeddedNodeChainStatus(
+            chainId: 73404,
+            dataPath: chain73404Dir,
+            configError: missingGenesis,
+            externalConfig: const EmbeddedNodeExternalConfigInfo(
+              configExists: true,
+              hasProducerSection: true,
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('dialog_confirm_button')));
+        await tester.pumpAndSettle();
+
+        // Must NOT prompt for external config approval, disconnect, stop, or
+        // wipe any sync data; must refresh embeddedNodeConfigError and report
+        // the genesis error.
+        expect(find.text('Update shared znnd config?'), findsNothing);
+        verifyNever(harness.repo.disconnectFromNode);
+        verifyNever(harness.repo.stopEmbeddedNode);
+        verifyNever(
+          () => harness.repo.incrementHtlcWipeGeneration(
+            chainId: any(named: 'chainId'),
+          ),
+        );
+        verifyNever(
+          () => harness.repo.wipeEmbeddedNodeChainData(
+            chainId: any(named: 'chainId'),
+            disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
+          ),
+        );
+        verify(
+          () => harness.repo.reportError(missingGenesis, any()),
+        ).called(1);
+        expect(
+          harness.nodeBloc.state.embeddedNodeConfigError,
+          missingGenesis,
+        );
+        expect(harness.nodeBloc.state.isDisconnected, isFalse);
+      },
+    );
   });
 }

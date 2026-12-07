@@ -110,6 +110,14 @@ class NodeManagementBloc
     }
   }
 
+  static String _safeDefaultGenesisPathForChainId(int chainId) {
+    try {
+      return EmbeddedNodeStorage.defaultGenesisPathForChainId(chainId);
+    } on Object {
+      return 'genesis.json';
+    }
+  }
+
   static bool _willTargetChainRewriteConfigForStatus({
     required int chainId,
     required EmbeddedNodeChainStatus? status,
@@ -1343,6 +1351,7 @@ class NodeManagementBloc
     bool connectionTornDown = false;
     bool connectedToEmbedded = false;
     bool restartHtlcSync = false;
+    EmbeddedNodeChainStatus? latestInspectedStatus = preWipeStatus;
 
     void restoreHtlcSyncIfNeeded() {
       if (restartHtlcSync) {
@@ -1357,6 +1366,9 @@ class NodeManagementBloc
       final EmbeddedNodeChainStatus? freshStatus = _safeGetEmbeddedChainStatus(
         chainId,
       );
+      if (freshStatus != null) {
+        latestInspectedStatus = freshStatus;
+      }
       if (chainId == kChainIdDefaultValue) {
         final String? freshCustomDataPath =
             freshStatus?.externalConfig.customDataPath;
@@ -1367,11 +1379,12 @@ class NodeManagementBloc
           );
         }
       }
+      final bool freshCanStartEmbedded = freshStatus != null
+          ? freshStatus.isReadyToLaunch
+          : canStartEmbeddedBeforeWipe;
       final bool willRewriteConfigOnRestart =
           shouldRestartEmbedded &&
-          (freshStatus != null
-              ? freshStatus.isReadyToLaunch
-              : canStartEmbeddedBeforeWipe) &&
+          freshCanStartEmbedded &&
           _willTargetChainRewriteConfigForStatus(
             chainId: chainId,
             status: freshStatus,
@@ -1383,6 +1396,14 @@ class NodeManagementBloc
           SyriusErrorCode.embeddedNodeExternalConfigProtected,
           arguments: <String, Object>{'path': _safeConfigPathForError()},
         );
+      }
+      if (shouldRestartEmbedded && !freshCanStartEmbedded) {
+        throw freshStatus?.configError ??
+            preWipeStatus?.configError ??
+            EmbeddedNodeGenesisRequiredException(
+              chainId: chainId,
+              defaultGenesisPath: _safeDefaultGenesisPathForChainId(chainId),
+            );
       }
       if (wasOnEmbeddedNode) {
         connectionTornDown = true;
@@ -1506,8 +1527,9 @@ class NodeManagementBloc
                 preWipeStatus?.configError ??
                 EmbeddedNodeGenesisRequiredException(
                   chainId: chainId,
-                  defaultGenesisPath:
-                      EmbeddedNodeStorage.defaultGenesisPathForChainId(chainId),
+                  defaultGenesisPath: _safeDefaultGenesisPathForChainId(
+                    chainId,
+                  ),
                 );
           }
         }
@@ -1565,9 +1587,8 @@ class NodeManagementBloc
         await _safeStopEmbeddedNode();
       }
       restoreHtlcSyncIfNeeded();
-      final EmbeddedNodeChainStatus? status = _safeGetEmbeddedChainStatus(
-        chainId,
-      );
+      final EmbeddedNodeChainStatus? status =
+          _safeGetEmbeddedChainStatus(chainId) ?? latestInspectedStatus;
       final int reconciledChainId = connectionTornDown
           ? state.connectedNodeChainId
           : _reconcileDeferredConnectedChainId(

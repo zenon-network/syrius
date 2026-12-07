@@ -1393,8 +1393,10 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
         chainId == kChainIdDefaultValue &&
         latestExternalConfig.customDataPath != null &&
         latestExternalConfig.customDataPath!.isNotEmpty;
+    final bool liveReadyToLaunch = liveStatus?.isReadyToLaunch ?? true;
     if (!hasCustomChainOneDataPath &&
         willResyncImmediately &&
+        liveReadyToLaunch &&
         latestExternalConfig.requiresConfirmationBeforeRewrite &&
         _willTargetChainRewriteConfig(
           latestState,

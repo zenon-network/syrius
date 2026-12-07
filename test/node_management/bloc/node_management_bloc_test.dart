@@ -4114,7 +4114,7 @@ void main() {
       },
     );
 
-    test('wipe on active embedded node with missing custom genesis posts '
+    test('wipe-only on active embedded node with missing custom genesis posts '
         'wiped-only notification instead of claiming resync started', () async {
       clientChainId = 73404;
       frontierChainId = 73404;
@@ -4125,6 +4125,7 @@ void main() {
       bloc.add(
         const NodeManagementWipeEmbeddedNodeRequested(
           chainId: 73404,
+          restartAfterWipe: false,
           successTitle: 'Chain 73404 data wiped; resyncing from genesis',
           successDetails: 'Cleared',
           wipedOnlySuccessTitle: 'Chain 73404 sync data wiped',
@@ -4136,6 +4137,12 @@ void main() {
 
       expect(bloc.state.isWipingEmbeddedNode, isFalse);
       expect(bloc.state.isDisconnected, isTrue);
+      verify(
+        () => repository.wipeEmbeddedNodeChainData(
+          chainId: 73404,
+          disconnectActiveWebSocket: true,
+        ),
+      ).called(1);
       verifyNever(
         () => repository.connectToNode(
           kEmbeddedNode,
@@ -5673,6 +5680,127 @@ void main() {
             'Wipe failed',
           ),
         ).called(1);
+      },
+    );
+
+    test(
+      'restarting wipe aborts before disconnecting or deleting sync data when '
+      'genesis becomes missing or invalid, while wipe-only still wipes cleanly',
+      () async {
+        currentNode = kEmbeddedNode;
+        clientChainId = 73404;
+        frontierChainId = 73404;
+        kNodeChainId = 73404;
+        chainStatuses[73404] = const EmbeddedNodeChainStatus(
+          chainId: 73404,
+          dataPath: '/znn/chains/chain-73404',
+          effectiveGenesisFilePath: '/znn/chains/chain-73404/genesis.json',
+          isGenesisAutoDetected: true,
+        );
+
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+        expect(bloc.state.embeddedNodeConfigError, isNull);
+        expect(
+          bloc.state.effectiveEmbeddedGenesisPath,
+          '/znn/chains/chain-73404/genesis.json',
+        );
+        expect(bloc.state.isEmbeddedGenesisAutoDetected, isTrue);
+
+        // Genesis becomes missing/invalid right before the restarting wipe runs
+        // (for example, deleted while the Wipe & resync dialog was open).
+        final EmbeddedNodeGenesisRequiredException missingGenesisError =
+            EmbeddedNodeGenesisRequiredException(
+              chainId: 73404,
+              defaultGenesisPath: '/znn/chains/chain-73404/genesis.json',
+            );
+        chainStatuses[73404] = EmbeddedNodeChainStatus(
+          chainId: 73404,
+          dataPath: '/znn/chains/chain-73404',
+          configError: missingGenesisError,
+        );
+
+        bloc.add(
+          const NodeManagementWipeEmbeddedNodeRequested(
+            chainId: 73404,
+            successTitle: 'Chain 73404 data wiped; resyncing from genesis',
+            successDetails: 'Cleared',
+            wipedOnlySuccessTitle: 'Chain 73404 sync data wiped',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Wipe failed',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        verifyNever(() => repository.disconnectFromNode());
+        verifyNever(() => repository.stopEmbeddedNode());
+        verifyNever(() => repository.stopHtlcSwapSync());
+        verifyNever(
+          () => repository.incrementHtlcWipeGeneration(
+            chainId: any(named: 'chainId'),
+          ),
+        );
+        verifyNever(
+          () => repository.wipeEmbeddedNodeChainData(
+            chainId: any(named: 'chainId'),
+            disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
+          ),
+        );
+        verifyNever(() => repository.addNotification(any()));
+        verify(
+          () => repository.reportError(missingGenesisError, 'Wipe failed'),
+        ).called(1);
+        expect(bloc.state.embeddedNodeConfigError, missingGenesisError);
+        expect(bloc.state.effectiveEmbeddedGenesisPath, isNull);
+        expect(bloc.state.isEmbeddedGenesisAutoDetected, isFalse);
+        expect(bloc.state.isWipingEmbeddedNode, isFalse);
+        expect(bloc.state.isDisconnected, isFalse);
+        expect(bloc.state.nodeConfirmedNonce, 0);
+
+        // Operation guard must have been released: a subsequent confirmed
+        // wipe-only request (restartAfterWipe: false) with invalid genesis
+        // MUST still disconnect, stop, increment wipe generation, and wipe
+        // sync data cleanly!
+        bloc.add(
+          const NodeManagementWipeEmbeddedNodeRequested(
+            chainId: 73404,
+            restartAfterWipe: false,
+            successTitle: 'Chain 73404 data wiped; resyncing from genesis',
+            successDetails: 'Cleared',
+            wipedOnlySuccessTitle: 'Chain 73404 sync data wiped',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Wipe failed',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        verify(() => repository.disconnectFromNode()).called(1);
+        verify(() => repository.stopEmbeddedNode()).called(1);
+        verify(
+          () => repository.incrementHtlcWipeGeneration(chainId: 73404),
+        ).called(1);
+        verify(
+          () => repository.wipeEmbeddedNodeChainData(
+            chainId: 73404,
+            disconnectActiveWebSocket: true,
+          ),
+        ).called(1);
+        verifyNever(
+          () => repository.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: any(named: 'requireBundledLaunch'),
+          ),
+        );
+        final VerificationResult notifyCall = verify(
+          () => repository.addNotification(captureAny()),
+        )..called(1);
+        expect(
+          (notifyCall.captured.single as WalletNotification).title,
+          'Chain 73404 sync data wiped',
+        );
+        expect(bloc.state.isWipingEmbeddedNode, isFalse);
+        expect(bloc.state.isDisconnected, isTrue);
+        expect(bloc.state.embeddedNodeConfigError, missingGenesisError);
       },
     );
   });

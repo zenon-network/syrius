@@ -2930,5 +2930,122 @@ void main() {
         expect(restoredNet['seeders'], isNull);
       },
     );
+
+    test(
+      'Producer null clears earlier Producer pointer section while Net null '
+      'preserves earlier Net non-pointer struct fields (Go encoding/json)',
+      () async {
+        final File genesis73404 = writeValidGoZenonGenesisFile(
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            73404,
+            rootDir: tempRoot,
+          ),
+          chainId: 73404,
+        );
+        final String customSeeder = 'enode://${'d' * 128}@10.0.0.1:35995';
+        final File configFile =
+            File(EmbeddedNodeStorage.configPathForRoot(rootDir: tempRoot))
+              // Case 1: {"Producer":{"Address":"z1q..."},"producer":null}
+              // clears *ProducerConfig to nil in Go -> no standalone Producer
+              // section.
+              ..writeAsStringSync('''
+{
+  "Producer": {
+    "Address": "z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7"
+  },
+  "producer": null
+}
+''');
+        final EmbeddedNodeExternalConfigInfo clearedProducer =
+            EmbeddedNodeStorage.inspectExternalConfig(
+              prefs: prefs,
+              rootDir: tempRoot,
+            );
+        expect(clearedProducer.hasProducerSection, isFalse);
+        expect(clearedProducer.hasStandaloneConfig, isFalse);
+        expect(clearedProducer.requiresConfirmationBeforeRewrite, isFalse);
+
+        // Case 2: Subsequent PRODUCER object after null allocates a fresh
+        // *ProducerConfig in source order.
+        configFile.writeAsStringSync('''
+{
+  "Producer": {
+    "Address": "z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7"
+  },
+  "producer": null,
+  "PRODUCER": {
+    "KeyFilePath": "p.json"
+  }
+}
+''');
+        final EmbeddedNodeExternalConfigInfo recreatedProducer =
+            EmbeddedNodeStorage.inspectExternalConfig(
+              prefs: prefs,
+              rootDir: tempRoot,
+            );
+        expect(recreatedProducer.hasProducerSection, isTrue);
+        expect(recreatedProducer.hasStandaloneConfig, isTrue);
+
+        // Case 2b: Empty subsequent PRODUCER after null does NOT resurrect
+        // earlier Address from before "producer": null.
+        configFile.writeAsStringSync('''
+{
+  "Producer": {
+    "Address": "z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7"
+  },
+  "producer": null,
+  "PRODUCER": {
+    "KeyFilePath": ""
+  }
+}
+''');
+        final EmbeddedNodeExternalConfigInfo emptiedAfterNull =
+            EmbeddedNodeStorage.inspectExternalConfig(
+              prefs: prefs,
+              rootDir: tempRoot,
+            );
+        expect(emptiedAfterNull.hasProducerSection, isFalse);
+        expect(emptiedAfterNull.hasStandaloneConfig, isFalse);
+
+        // Case 3: {"Net":{"ListenPort":45995},"net":null} preserves
+        // ListenPort: 45995 because Net is a non-pointer NetConfig struct.
+        configFile.writeAsStringSync('''
+{
+  "Net": {
+    "ListenPort": 45995
+  },
+  "net": null
+}
+''');
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          73404,
+          prefs: prefs,
+          rootDir: tempRoot,
+          configOverride: EmbeddedNodeChainConfig(
+            genesisFilePath: genesis73404.path,
+            seeders: <String>[customSeeder],
+          ),
+        );
+        final Map<String, dynamic> onChain73404 =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        final Map<String, dynamic> net73404 =
+            onChain73404['Net'] as Map<String, dynamic>;
+        expect(net73404['ListenPort'], 45995);
+        expect(net73404['Seeders'], <String>[customSeeder]);
+
+        // Returning to Chain 1 continues preserving ListenPort: 45995.
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          1,
+          prefs: prefs,
+          rootDir: tempRoot,
+        );
+        final Map<String, dynamic> restored =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        final Map<String, dynamic> restoredNet =
+            (restored['net'] ?? restored['Net']) as Map<String, dynamic>;
+        expect(restoredNet['ListenPort'], 45995);
+        expect(restoredNet.containsKey('Seeders'), isFalse);
+      },
+    );
   });
 }

@@ -2889,7 +2889,11 @@ class EmbeddedNodeStorage {
 
   static bool _hasMeaningfulProducerSection(Map<String, dynamic> configMap) {
     final ({bool found, String? lastKey, Map<String, dynamic>? merged})
-    producerInfo = _inspectCaseInsensitiveMap(configMap, 'Producer');
+    producerInfo = _inspectCaseInsensitiveMap(
+      configMap,
+      'Producer',
+      clearOnNull: true,
+    );
     final Map<String, dynamic>? producer = producerInfo.merged;
     if (!producerInfo.found || producer == null || producer.isEmpty) {
       return false;
@@ -3237,7 +3241,11 @@ class EmbeddedNodeStorage {
   }
 
   static ({bool found, String? lastKey, Map<String, dynamic>? merged})
-  _inspectCaseInsensitiveMap(Map<String, dynamic> map, String canonicalKey) {
+  _inspectCaseInsensitiveMap(
+    Map<String, dynamic> map,
+    String canonicalKey, {
+    bool clearOnNull = false,
+  }) {
     bool found = false;
     String? lastKey;
     Map<String, dynamic>? merged;
@@ -3245,6 +3253,10 @@ class EmbeddedNodeStorage {
       if (_goEqualFoldAscii(entry.key, canonicalKey)) {
         found = true;
         lastKey = entry.key;
+        if (clearOnNull && entry.value == null) {
+          merged = null;
+          continue;
+        }
         final Map<String, dynamic>? extracted = _extractStringMap(entry.value);
         if (extracted != null) {
           merged ??= <String, dynamic>{};
