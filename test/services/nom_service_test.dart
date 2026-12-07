@@ -655,5 +655,77 @@ void main() {
         },
       );
     });
+
+    group('requireMatchingTokenMetadata', () {
+      test('returns token when metadata matches requested standard', () {
+        final Token znnToken = Token.fromJson(<String, dynamic>{
+          'name': 'Zenon',
+          'symbol': 'ZNN',
+          'domain': 'zenon.network',
+          'totalSupply': '100000000',
+          'decimals': 8,
+          'owner': ownedActive,
+          'tokenStandard': znnZts.toString(),
+          'maxSupply': '100000000',
+          'isBurnable': false,
+          'isMintable': false,
+          'isUtility': true,
+        });
+
+        expect(
+          NoMService.requireMatchingTokenMetadata(znnToken, znnZts),
+          same(znnToken),
+        );
+      });
+
+      test('throws ReownCoreError(5004) when token metadata is null', () {
+        expect(
+          () => NoMService.requireMatchingTokenMetadata(null, znnZts),
+          throwsA(
+            isA<ReownCoreError>().having(
+              (ReownCoreError e) => e.code,
+              'code',
+              5004,
+            ),
+          ),
+        );
+      });
+
+      test(
+        'throws ReownCoreError(5004) when returned token standard differs '
+        'from requested standard',
+        () {
+          final Token mismatchedToken = Token.fromJson(<String, dynamic>{
+            'name': 'Quasar',
+            'symbol': 'QSR',
+            'domain': 'zenon.network',
+            'totalSupply': '100000000',
+            'decimals': 6,
+            'owner': ownedActive,
+            'tokenStandard': qsrZts.toString(),
+            'maxSupply': '100000000',
+            'isBurnable': false,
+            'isMintable': false,
+            'isUtility': true,
+          });
+
+          expect(
+            () => NoMService.requireMatchingTokenMetadata(
+              mismatchedToken,
+              znnZts,
+            ),
+            throwsA(
+              isA<ReownCoreError>()
+                  .having((ReownCoreError e) => e.code, 'code', 5004)
+                  .having(
+                    (ReownCoreError e) => e.message,
+                    'message',
+                    contains(znnZts.toString()),
+                  ),
+            ),
+          );
+        },
+      );
+    });
   });
 }

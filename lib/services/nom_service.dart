@@ -905,6 +905,33 @@ class NoMService extends IChain {
     }
   }
 
+  /// Validates that [token] returned by `embedded.token.getByZts` is non-null
+  /// and matches [requestedStandard] before formatting amounts or displaying
+  /// the send confirmation dialog.
+  @visibleForTesting
+  static Token requireMatchingTokenMetadata(
+    Token? token,
+    TokenStandard requestedStandard,
+  ) {
+    if (token == null) {
+      // ReownCoreError does not implement Error/Exception upstream.
+      // ignore: only_throw_errors
+      throw ReownCoreError(
+        code: 5004,
+        message: 'Unknown token standard $requestedStandard',
+      );
+    }
+    if (token.tokenStandard.toString() != requestedStandard.toString()) {
+      // ReownCoreError does not implement Error/Exception upstream.
+      // ignore: only_throw_errors
+      throw ReownCoreError(
+        code: 5004,
+        message: 'Token metadata does not match $requestedStandard',
+      );
+    }
+    return token;
+  }
+
   Future<dynamic> _methodZnnSend(
     String topic,
     dynamic params, {
@@ -964,17 +991,13 @@ class NoMService extends IChain {
       accountBlock.toAddress.toString(),
     );
 
-    final Token? token = await zenon!.embedded.token.getByZts(
+    final Token? fetchedToken = await zenon!.embedded.token.getByZts(
       accountBlock.tokenStandard,
     );
-    if (token == null) {
-      // ReownCoreError does not implement Error/Exception upstream.
-      // ignore: only_throw_errors
-      throw ReownCoreError(
-        code: 5004,
-        message: 'Unknown token standard ${accountBlock.tokenStandard}',
-      );
-    }
+    final Token token = requireMatchingTokenMetadata(
+      fetchedToken,
+      accountBlock.tokenStandard,
+    );
 
     final String amount = accountBlock.amount.addDecimals(token.decimals);
 

@@ -4726,6 +4726,7 @@ class Web3WalletService extends IWeb3WalletService {
         return;
       }
 
+      final String previewChainId = _namespaceChainId;
       final List<String> availableAddresses = _availableWalletAddresses();
       final Set<String> selectedAddresses = _defaultApprovedAddresses(
         availableAddresses,
@@ -4830,13 +4831,6 @@ class Web3WalletService extends IWeb3WalletService {
         ),
       );
 
-      final Map<String, Namespace> approvedNamespaces = buildApprovedNamespaces(
-        event.params,
-        approvedAddresses: availableAddresses
-            .where(selectedAddresses.contains)
-            .toList(),
-      );
-
       if (_wcClient == null || _isDisposed) {
         return;
       }
@@ -4847,6 +4841,47 @@ class Web3WalletService extends IWeb3WalletService {
       }
 
       if (accepted ?? false) {
+        if (_namespaceChainId != previewChainId) {
+          _logger.warning(
+            'Rejecting WalletConnect session proposal ${event.id} because '
+            'active chain changed from $previewChainId to $_namespaceChainId '
+            'while awaiting user confirmation',
+          );
+          _approvedProposalIds.add(event.id);
+          try {
+            await _wcClient!.rejectSession(
+              id: event.id,
+              reason: Errors.getSdkError(
+                Errors.USER_REJECTED_CHAINS,
+              ).toSignError(),
+            );
+          } on Object catch (e, s) {
+            _logger.warning(
+              'Failed rejecting WalletConnect session after chain change',
+              e,
+              s,
+            );
+          } finally {
+            _reloadStores();
+          }
+          await NotificationUtils.sendNotificationError(
+            'The active network changed while confirming this connection '
+            '($previewChainId -> $_namespaceChainId). Please reconnect and '
+            'confirm again.',
+            'WalletConnect session approval cancelled',
+          );
+          return;
+        }
+
+        final Map<String, Namespace> approvedNamespaces =
+            applySelectedAccountsToPreviewNamespaces(
+              previewNamespaces,
+              approvedAddresses: availableAddresses
+                  .where(selectedAddresses.contains)
+                  .toList(),
+              expectedChainId: previewChainId,
+            );
+
         try {
           final ApproveResponse approveResponse = await approveSession(
             id: event.id,
@@ -5007,6 +5042,46 @@ class Web3WalletService extends IWeb3WalletService {
         accounts: _walletAccounts(approvedAddresses: approvedAddresses),
         methods: methods,
         events: events,
+      ),
+    };
+  }
+
+  /// Applies user-selected [approvedAddresses] onto [previewNamespaces] while
+  /// preserving the exact chain, methods, and events previewed in the approval
+  /// dialog.
+  ///
+  /// Throws [StateError] if the active chain no longer matches
+  /// [expectedChainId], preventing silent approval on a different network.
+  @visibleForTesting
+  Map<String, Namespace> applySelectedAccountsToPreviewNamespaces(
+    Map<String, Namespace> previewNamespaces, {
+    required List<String> approvedAddresses,
+    required String expectedChainId,
+  }) {
+    if (_namespaceChainId != expectedChainId) {
+      throw StateError(
+        'Active chain changed from $expectedChainId to $_namespaceChainId '
+        'while applying approved accounts',
+      );
+    }
+    final Namespace? preview = previewNamespaces[NoMService.namespace];
+    if (preview == null) {
+      return Map<String, Namespace>.from(previewNamespaces);
+    }
+    final List<String> previewChains =
+        preview.chains != null && preview.chains!.isNotEmpty
+        ? List<String>.from(preview.chains!)
+        : <String>[expectedChainId];
+    return <String, Namespace>{
+      ...previewNamespaces,
+      NoMService.namespace: Namespace(
+        chains: previewChains,
+        accounts: _walletAccounts(
+          approvedAddresses: approvedAddresses,
+          chainIdOverride: previewChains.first,
+        ),
+        methods: List<String>.from(preview.methods),
+        events: List<String>.from(preview.events),
       ),
     };
   }
@@ -5198,8 +5273,12 @@ class Web3WalletService extends IWeb3WalletService {
     return const <String>[];
   }
 
-  List<String> _walletAccounts({List<String>? approvedAddresses}) {
-    final int chainId = getChainIdentifier();
+  List<String> _walletAccounts({
+    List<String>? approvedAddresses,
+    String? chainIdOverride,
+  }) {
+    final String chainPrefix =
+        chainIdOverride ?? '$kZenonNameSpace:${getChainIdentifier()}';
     final List<String> available = _availableWalletAddresses();
     final List<String> chosen;
     if (approvedAddresses != null) {
@@ -5215,9 +5294,7 @@ class Web3WalletService extends IWeb3WalletService {
     } else {
       chosen = _defaultApprovedAddresses(available);
     }
-    return chosen
-        .map((String address) => '$kZenonNameSpace:$chainId:$address')
-        .toList();
+    return chosen.map((String address) => '$chainPrefix:$address').toList();
   }
 
   Widget _buildVerifyStatusBanner(WalletConnectVerifySummary summary) {
