@@ -239,7 +239,22 @@ jobs:
             syrius-alphanet-macos-universal.dmg \
             syrius-alphanet-linux-amd64.zip > SHA256CHECKSUMS.txt
           sha256sum --check SHA256CHECKSUMS.txt
-      - name: Upload files to a GitHub release
+      - name: Verify existing release assets and stage uploads
+        id: verify_release_assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY_VALUE: ${{ github.repository }}
+          SYRIUS_VERSION_VALUE: ${{ env.SYRIUS_VERSION }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/verify_release_assets.py \
+            --repo "${GITHUB_REPOSITORY_VALUE}" \
+            --tag "${SYRIUS_VERSION_VALUE}" \
+            --releases-dir releases \
+            --archive-staging-dir releases-to-upload-archives \
+            --checksum-staging-dir releases-to-upload-checksums
+      - name: Upload release archives to a GitHub release
+        if: steps.verify_release_assets.outputs.has_archive_uploads == 'true'
         uses: svenstaro/upload-release-action@04733e069f2d7f7f0b4aebc4fbdbce8613b03ccd # 2.9.0
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -247,6 +262,18 @@ jobs:
           prerelease: ${{ contains(env.SYRIUS_VERSION, '-') }}
           tag: ${{ env.SYRIUS_VERSION }}
           file_glob: true
-          file: releases/*
+          file: releases-to-upload-archives/*
+          overwrite: false
+          body: ${{ env.BODY }}
+      - name: Upload checksums to a GitHub release
+        if: steps.verify_release_assets.outputs.has_checksum_upload == 'true'
+        uses: svenstaro/upload-release-action@04733e069f2d7f7f0b4aebc4fbdbce8613b03ccd # 2.9.0
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          release_name: ${{ env.SYRIUS_VERSION }}
+          prerelease: ${{ contains(env.SYRIUS_VERSION, '-') }}
+          tag: ${{ env.SYRIUS_VERSION }}
+          file_glob: true
+          file: releases-to-upload-checksums/*
           overwrite: false
           body: ${{ env.BODY }}

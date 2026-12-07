@@ -41,6 +41,7 @@ class FusePlasmaBloc extends Bloc<FusePlasmaEvent, FusePlasmaState> {
           .createAccountBlock(
             transactionParams,
             'fuse ${kQsrCoin.symbol} for Plasma',
+            address: event.fromAddress,
             waitForRequiredPlasma: true,
           );
 

@@ -11,7 +11,10 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/splash/bloc/splash_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart'
-    show parsePositiveDeepLinkAmount, redactDeepLinkUriForDisplay;
+    show
+        parseDeepLinkAddress,
+        parsePositiveDeepLinkAmount,
+        redactDeepLinkUriForDisplay;
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 void main() {
@@ -404,6 +407,35 @@ void main() {
         expect(parsePositiveDeepLinkAmount('0', 8), isNull);
         expect(parsePositiveDeepLinkAmount('1.123456789', 8), isNull);
         expect(parsePositiveDeepLinkAmount('notanumber', 8), isNull);
+
+        // Comma inside a syrius:// deep-link query must not truncate
+        // redaction of subsequent query parameters.
+        const String commaUri =
+            'syrius://transfer?note=one,two&address='
+            'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7&amount=42';
+        final String redactedCommaUri = redactSensitiveLogText(commaUri);
+        expect(redactedCommaUri, 'syrius://transfer?[REDACTED]');
+        expect(
+          redactedCommaUri,
+          isNot(contains('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')),
+        );
+        expect(redactedCommaUri, isNot(contains('amount=42')));
+
+        // Bech32 deep-link destination addresses accept lowercase and
+        // all-uppercase forms (canonicalizing to lowercase) while rejecting
+        // mixed-case, wrong-HRP, and invalid-checksum inputs.
+        const String validLower = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        expect(parseDeepLinkAddress(validLower), validLower);
+        expect(parseDeepLinkAddress(validLower.toUpperCase()), validLower);
+        expect(
+          parseDeepLinkAddress('Z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7'),
+          isNull,
+        );
+        expect(
+          parseDeepLinkAddress('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww8'),
+          isNull,
+        );
+        expect(parseDeepLinkAddress('zts1znnxxxxxxxxxxxxx9z4ulx'), isNull);
       },
     );
 

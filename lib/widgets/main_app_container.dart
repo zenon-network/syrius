@@ -255,6 +255,31 @@ BigInt? parsePositiveDeepLinkAmount(String rawAmount, int decimals) {
   }
 }
 
+/// Parses and canonicalizes a Zenon Bech32 destination address from a deep
+/// link, accepting valid all-lowercase or all-uppercase Bech32 encodings while
+/// rejecting mixed-case, wrong-HRP, wrong-length, or invalid-checksum inputs.
+@visibleForTesting
+String? parseDeepLinkAddress(String rawAddress) {
+  final String trimmed = rawAddress.trim();
+  if (trimmed.isEmpty) {
+    return null;
+  }
+  try {
+    final Address parsed = Address.parse(trimmed);
+    if (parsed.hrp != Address.prefix ||
+        parsed.core?.length != Address.coreSize) {
+      return null;
+    }
+    final String canonical = parsed.toString();
+    if (canonical != trimmed.toLowerCase()) {
+      return null;
+    }
+    return canonical;
+  } on Object {
+    return null;
+  }
+}
+
 /// Returns whether an incoming deep link [uri] is permitted on the active
 /// platform.
 ///
@@ -1403,7 +1428,11 @@ class _MainAppContainerState extends State<MainAppContainer>
             type: NotificationType.paymentReceived,
           ),
         );
-        if (!mounted || kCurrentPage == Tabs.lock) return;
+        if (!mounted ||
+            kCurrentPage == Tabs.lock ||
+            kSelectedAddress != sourceAddress) {
+          return;
+        }
 
         Token? token;
         if (queryZTS.isNotEmpty) {
@@ -1415,19 +1444,25 @@ class _MainAppContainerState extends State<MainAppContainer>
             try {
               final TokenStandard parsedZts = TokenStandard.parse(queryZTS);
               token = await zenon!.embedded.token.getByZts(parsedZts);
-            } on Object catch (e, s) {
-              Logger('MainAppContainer').log(
-                Level.WARNING,
-                'Invalid token standard in transfer deep link',
-                e,
-                s,
+            } on Object catch (e) {
+              // Omit the exception object/message because Bech32 MixedCase
+              // embeds the raw rejected query value in its message (CWE-532).
+              Logger('MainAppContainer').warning(
+                'Invalid token standard in transfer deep link '
+                '(${e.runtimeType})',
               );
               return;
             }
           }
         }
-        if (!mounted || kCurrentPage == Tabs.lock || token == null) return;
-        if (!Address.isValid(queryAddress)) {
+        if (!mounted ||
+            kCurrentPage == Tabs.lock ||
+            token == null ||
+            kSelectedAddress != sourceAddress) {
+          return;
+        }
+        final String? destinationAddress = parseDeepLinkAddress(queryAddress);
+        if (destinationAddress == null) {
           Logger('MainAppContainer').warning(
             'Ignoring transfer deep link with invalid destination address',
           );
@@ -1457,12 +1492,16 @@ class _MainAppContainerState extends State<MainAppContainer>
               Text(
                 'Are you sure you want to transfer $displayAmount '
                 '${token.symbol} (${token.tokenStandard}) from '
-                '$sourceAddress to $queryAddress?',
+                '$sourceAddress to $destinationAddress?',
               ),
             ],
           ),
         );
-        if (!mounted || kCurrentPage == Tabs.lock) return;
+        if (!mounted ||
+            kCurrentPage == Tabs.lock ||
+            kSelectedAddress != sourceAddress) {
+          return;
+        }
 
         if (actionAccepted ?? false) {
           final SendTransactionBloc sendBloc = SendTransactionBloc();
@@ -1470,7 +1509,7 @@ class _MainAppContainerState extends State<MainAppContainer>
           sendBloc.add(
             SendTransactionInitiate(
               fromAddress: sourceAddress,
-              toAddress: queryAddress,
+              toAddress: destinationAddress,
               amount: transferAmount,
               token: token,
             ),
@@ -1485,7 +1524,11 @@ class _MainAppContainerState extends State<MainAppContainer>
             type: NotificationType.paymentReceived,
           ),
         );
-        if (!mounted || kCurrentPage == Tabs.lock) return;
+        if (!mounted ||
+            kCurrentPage == Tabs.lock ||
+            kSelectedAddress != sourceAddress) {
+          return;
+        }
 
         final BigInt? stakeAmount = parsePositiveDeepLinkAmount(
           queryAmount,
@@ -1521,7 +1564,11 @@ class _MainAppContainerState extends State<MainAppContainer>
             ],
           ),
         );
-        if (!mounted || kCurrentPage == Tabs.lock) return;
+        if (!mounted ||
+            kCurrentPage == Tabs.lock ||
+            kSelectedAddress != sourceAddress) {
+          return;
+        }
 
         if (actionAccepted ?? false) {
           final AccountBlockTemplate block = zenon!.embedded.stake.stake(
@@ -1548,7 +1595,11 @@ class _MainAppContainerState extends State<MainAppContainer>
             type: NotificationType.paymentReceived,
           ),
         );
-        if (!mounted || kCurrentPage == Tabs.lock) return;
+        if (!mounted ||
+            kCurrentPage == Tabs.lock ||
+            kSelectedAddress != sourceAddress) {
+          return;
+        }
         if (queryPillarName.isEmpty) {
           Logger('MainAppContainer').warning(
             'Ignoring delegate deep link with empty pillar name',
@@ -1573,7 +1624,11 @@ class _MainAppContainerState extends State<MainAppContainer>
             ],
           ),
         );
-        if (!mounted || kCurrentPage == Tabs.lock) return;
+        if (!mounted ||
+            kCurrentPage == Tabs.lock ||
+            kSelectedAddress != sourceAddress) {
+          return;
+        }
 
         if (actionAccepted ?? false) {
           final DelegationBloc delegationBloc = DelegationBloc(
@@ -1598,13 +1653,18 @@ class _MainAppContainerState extends State<MainAppContainer>
             type: NotificationType.paymentReceived,
           ),
         );
-        if (!mounted || kCurrentPage == Tabs.lock) return;
+        if (!mounted ||
+            kCurrentPage == Tabs.lock ||
+            kSelectedAddress != sourceAddress) {
+          return;
+        }
 
         final BigInt? fuseAmount = parsePositiveDeepLinkAmount(
           queryAmount,
           kQsrCoin.decimals,
         );
-        if (!Address.isValid(queryAddress) || fuseAmount == null) {
+        final String? beneficiaryAddress = parseDeepLinkAddress(queryAddress);
+        if (beneficiaryAddress == null || fuseAmount == null) {
           Logger('MainAppContainer').warning(
             'Ignoring fuse deep link with invalid address or amount',
           );
@@ -1626,12 +1686,16 @@ class _MainAppContainerState extends State<MainAppContainer>
               Text(
                 'Are you sure you want to fuse $displayFuseAmount '
                 '${kQsrCoin.symbol} from $sourceAddress for address '
-                '$queryAddress?',
+                '$beneficiaryAddress?',
               ),
             ],
           ),
         );
-        if (!mounted || kCurrentPage == Tabs.lock) return;
+        if (!mounted ||
+            kCurrentPage == Tabs.lock ||
+            kSelectedAddress != sourceAddress) {
+          return;
+        }
 
         if (actionAccepted ?? false) {
           final FusePlasmaBloc fusePlasmaBloc = FusePlasmaBloc(
@@ -1642,8 +1706,9 @@ class _MainAppContainerState extends State<MainAppContainer>
           _trackTransientDeepLinkBloc(fusePlasmaBloc);
           fusePlasmaBloc.add(
             FusePlasmaRequested(
-              beneficiaryAddress: queryAddress,
+              beneficiaryAddress: beneficiaryAddress,
               amount: fuseAmount,
+              fromAddress: Address.parse(sourceAddress),
             ),
           );
         }

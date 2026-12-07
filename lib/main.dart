@@ -72,7 +72,7 @@ final RegExp _wcUriLogPattern = RegExp(
   caseSensitive: false,
 );
 final RegExp _syriusUriQueryLogPattern = RegExp(
-  r'''(syrius://[^\s?"'}\],]+)\?[^\s"'}\],]+''',
+  r'''(syrius://[^\s?"'}\],]+)\?[^\s"'}\]]+''',
   caseSensitive: false,
 );
 final RegExp _sensitiveJsonLogPattern = RegExp(
