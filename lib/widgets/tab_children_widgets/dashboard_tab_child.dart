@@ -726,6 +726,17 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     if (selected == null || selected.isEmpty) {
       return;
     }
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    // Refresh unconfirmed reference timestamps on every snapshot before seen
+    // blocks are skipped so a later confirmation is recorded even if the block
+    // leaves the activity page before a subsequent zap arrives.
+    _refreshReferenceTimestampsFromSnapshot(
+      blocks,
+      selected,
+      uiPrefs: uiPrefs,
+      liveState: _activeZapModal,
+      nowMs: nowMs,
+    );
     if (_zapModalOpen) {
       _deferZapBlocks(selected, blocks);
       final _LiveZapModalState? activeModal = _activeZapModal;
@@ -826,7 +837,6 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       return;
     }
 
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
     String? senderAddress;
     int primaryTsMs = 0;
     List<String> groupHashes = const <String>[];

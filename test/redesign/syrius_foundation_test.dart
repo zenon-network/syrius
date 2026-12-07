@@ -3313,6 +3313,61 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Nice'), findsNothing);
 
+        // 6. Follow-up: Dismissed unconfirmed ZNN (ts == 0) confirms in a
+        //    subsequent snapshot while already seen, then leaves the activity
+        //    page. A QSR confirmed 3 minutes later (near nowMs) MUST NOT match
+        //    the stale zero reference and MUST open its own modal.
+        final AccountBlock unconfirmedDismissedZnn = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '0000000000000000000000000000010c',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Dismissed unconfirmed leg',
+          height: 22,
+          momentumTimestampSec: 0,
+        );
+        emitBlocks(<AccountBlock>[unconfirmedDismissedZnn]);
+        await tester.pumpAndSettle();
+        expect(find.text('Dismissed unconfirmed leg'), findsOneWidget);
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+
+        // Snapshot confirms that already-seen ZNN at nowSec - 180 (3m ago).
+        final AccountBlock confirmedDismissedZnn = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '0000000000000000000000000000010c',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: 'Dismissed unconfirmed leg',
+          height: 22,
+          momentumTimestampSec: nowSec - 180,
+        );
+        emitBlocks(<AccountBlock>[confirmedDismissedZnn]);
+        await tester.pumpAndSettle();
+        expect(find.text('Nice'), findsNothing);
+
+        // ZNN leaves the activity page; 3 minutes later (at nowSec), an
+        // unrelated QSR arrives and MUST open its own modal.
+        final AccountBlock laterSeparateQsr = _buildIncomingZapBlock(
+          hashHex:
+              '00000000000000000000000000000000'
+              '0000000000000000000000000000010d',
+          fromAddress: sender,
+          toAddress: selfAddress,
+          message: '',
+          height: 23,
+          token: kQsrCoin,
+          amountRaw: '700000000',
+          momentumTimestampSec: nowSec,
+        );
+        emitBlocks(<AccountBlock>[laterSeparateQsr]);
+        await tester.pumpAndSettle();
+        expect(find.text('7 QSR'), findsOneWidget);
+        await tester.tap(find.text('Nice'));
+        await tester.pumpAndSettle();
+
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
