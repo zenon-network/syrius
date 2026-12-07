@@ -1151,12 +1151,29 @@ void main() {
       expect(launch3.isUsingFallback, isFalse);
       expect(launch3.has('old_key'), isFalse);
       expect(launch3.get('post_reset'), equals(<String, dynamic>{'v': 2}));
+      expect(
+        jsonDecode(
+          keychain.data['${ReownConstants.CORE_STORAGE_PREFIX}post_reset']!,
+        ),
+        equals(<String, dynamic>{'v': 2}),
+      );
       expect(storage3.has(StickyFallbackSecureStore.fallbackFlagKey), isFalse);
       expect(storage3.has('post_reset'), isFalse);
       expect(
         storage3.deletedKeys.indexOf(StickyFallbackSecureStore.fallbackFlagKey),
         lessThan(storage3.deletedKeys.indexOf('post_reset')),
       );
+
+      // Launch 4 (fresh cold instance) confirms post_reset survived in OS
+      // keychain after replay and cleanup.
+      final StickyFallbackSecureStore launch4 = StickyFallbackSecureStore(
+        fallbackStorage: _ColdStartSharedPrefsStandIn(disk),
+        secureStorage: keychain,
+      );
+      await launch4.init();
+      expect(launch4.isUsingFallback, isFalse);
+      expect(launch4.has('old_key'), isFalse);
+      expect(launch4.get('post_reset'), equals(<String, dynamic>{'v': 2}));
     });
 
     test('retains full ownership manifest when restoring an earlier fallback '
@@ -2396,6 +2413,376 @@ void main() {
           relaunchedB.get('0.3//keychain'),
           equals(<String, dynamic>{'topicOnlyFb': 'secret-b'}),
         );
+      },
+    );
+
+    test(
+      'unreadable pending cleanup manifest at startup keeps store initialized, '
+      'warning banner active, and Retry OS Keychain reachable',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'topicB': 'fb-b',
+        });
+        await fallback.set(
+          StickyFallbackSecureStore.pendingFallbackCleanupKey,
+          <String, dynamic>{
+            'keys': <String>['leftover_key'],
+          },
+        );
+        await fallback.set('leftover_key', <String, dynamic>{'x': 1});
+        fallback.shouldFailOnGet = (String key) =>
+            key == StickyFallbackSecureStore.pendingFallbackCleanupKey;
+
+        final _FakeSecureStorage keychain = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'topicA': 'os-a',
+            }),
+          },
+        );
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: keychain,
+        );
+        // Must NOT throw and leave store uninitialized.
+        await store.init();
+        expect(store.isUsingFallback, isTrue);
+        expect(store.isUsingFallbackListenable.value, isTrue);
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{'topicB': 'fb-b'}),
+        );
+        expect(fallback.has('leftover_key'), isTrue);
+        expect(
+          fallback.has(StickyFallbackSecureStore.pendingFallbackCleanupKey),
+          isTrue,
+        );
+
+        // Once the manifest becomes readable, Retry OS Keychain completes
+        // reconciliation and cleans up both fallback copies.
+        fallback.shouldFailOnGet = null;
+        expect(await store.retrySecureStorage(), isTrue);
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{'topicA': 'os-a', 'topicB': 'fb-b'}),
+        );
+        expect(fallback.has('leftover_key'), isFalse);
+        expect(fallback.has('0.3//keychain'), isFalse);
+      },
+    );
+
+    test(
+      'startup merge persists write-ahead subkey ownership before OS write so '
+      'a later fallback update overrides provisional startup value without '
+      'overwriting existing OS keys',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _MemoryStore fallback = _MemoryStore();
+        final _FakeSecureStorage keychain = _FakeSecureStorage(
+          failReads: true,
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'topicA': 'os-a1',
+            }),
+          },
+        );
+
+        // Launch 1: keychain unreadable -> fallback writes topicB=b1.
+        final StickyFallbackSecureStore launch1 = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: keychain,
+        );
+        await launch1.init();
+        await launch1.set('0.3//keychain', <String, dynamic>{'topicB': 'b1'});
+
+        // Launch 2: keychain readable -> startup merges {topicA: os-a1,
+        // topicB: b1} to OS, then persisting cleanup manifest fails BEFORE
+        // fallbackFlagKey is retired.
+        keychain.failReads = false;
+        fallback.shouldFailOnSet = (String key) =>
+            key == StickyFallbackSecureStore.pendingFallbackCleanupKey;
+        final StickyFallbackSecureStore launch2 = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: keychain,
+        );
+        await expectLater(launch2.init(), throwsStateError);
+        expect(
+          jsonDecode(keychain.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'topicA': 'os-a1', 'topicB': 'b1'}),
+        );
+        expect(fallback.has(StickyFallbackSecureStore.fallbackFlagKey), isTrue);
+
+        // Launch 3: keychain unreadable again -> user updates topicB=b2 in
+        // fallback storage.
+        fallback.shouldFailOnSet = null;
+        keychain.failReads = true;
+        final StickyFallbackSecureStore launch3 = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: keychain,
+        );
+        await launch3.init();
+        await launch3.set('0.3//keychain', <String, dynamic>{'topicB': 'b2'});
+
+        // Next recovery MUST keep topicA=os-a1 and update topicB=b2!
+        keychain.failReads = false;
+        expect(await launch3.retrySecureStorage(), isTrue);
+        expect(
+          jsonDecode(keychain.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'topicA': 'os-a1', 'topicB': 'b2'}),
+        );
+        expect(
+          launch3.get('0.3//keychain'),
+          equals(<String, dynamic>{'topicA': 'os-a1', 'topicB': 'b2'}),
+        );
+      },
+    );
+
+    test(
+      'retrying init on the same instance after verified reset deletion and '
+      'failed flag removal discards stale OS entries from _map',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        const MethodChannel prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        final Map<String, Object> diskPrefs = <String, Object>{
+          'flutter.$prefix${StickyFallbackSecureStore.fallbackFlagKey}':
+              jsonEncode(<String, dynamic>{
+                'enabled': true,
+                'authoritative': false,
+                'keys': <String>[],
+                'clearedAll': true,
+              }),
+        };
+        final Map<String, Object> linuxPluginCache = <String, Object>{
+          ...diskPrefs,
+        };
+        bool failFlagRemove = true;
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(prefsChannel, (MethodCall call) async {
+              switch (call.method) {
+                case 'getAll':
+                case 'getAllWithParameters':
+                  return Map<String, Object>.from(linuxPluginCache);
+                case 'setString':
+                  final Map<Object?, Object?> args =
+                      call.arguments as Map<Object?, Object?>;
+                  linuxPluginCache[args['key']! as String] =
+                      args['value']! as String;
+                  diskPrefs
+                    ..clear()
+                    ..addAll(linuxPluginCache);
+                  return true;
+                case 'remove':
+                  final Map<Object?, Object?> args =
+                      call.arguments as Map<Object?, Object?>;
+                  final String key = args['key']! as String;
+                  linuxPluginCache.remove(key);
+                  if (failFlagRemove &&
+                      key.endsWith(StickyFallbackSecureStore.fallbackFlagKey)) {
+                    return false;
+                  }
+                  diskPrefs
+                    ..clear()
+                    ..addAll(linuxPluginCache);
+                  return true;
+                case 'clear':
+                case 'clearWithParameters':
+                  linuxPluginCache.clear();
+                  diskPrefs.clear();
+                  return true;
+                default:
+                  return null;
+              }
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(prefsChannel, null);
+        });
+
+        final SharedPrefsStores prefs = SharedPrefsStores();
+        await prefs.init();
+        await prefs.prefs.reload();
+        final _FakeSecureStorage keychain = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}deleted_bucket': jsonEncode(<String, dynamic>{'v': 1}),
+          },
+        );
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: prefs,
+          secureStorage: keychain,
+        );
+        // Attempt 1: deletes deleted_bucket in OS keychain, then flag remove
+        // returns false on Linux (evicting flag from Linux plugin cache).
+        await expectLater(store.init(), throwsStateError);
+        expect(keychain.data.containsKey('${prefix}deleted_bucket'), isFalse);
+
+        // Attempt 2 on the SAME instance: must rebuild _map from fresh
+        // readAll() so deleted_bucket cannot remain readable!
+        failFlagRemove = false;
+        await store.init();
+        expect(store.has('deleted_bucket'), isFalse);
+        expect(store.get('deleted_bucket'), isNull);
+      },
+    );
+
+    test(
+      'tracks failed fallback migration copies on Linux until cleanup succeeds '
+      'and avoids caching transport keys when pre-write manifest fails',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        const MethodChannel prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        final Map<String, Object> diskPrefs = <String, Object>{};
+        final Map<String, Object> linuxPluginCache = <String, Object>{};
+        bool failAllSets = false;
+        bool failKeychainSet = false;
+        bool failKeychainRemove = false;
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(prefsChannel, (MethodCall call) async {
+              switch (call.method) {
+                case 'getAll':
+                case 'getAllWithParameters':
+                  if (linuxPluginCache.isEmpty && diskPrefs.isNotEmpty) {
+                    linuxPluginCache.addAll(diskPrefs);
+                  }
+                  return Map<String, Object>.from(linuxPluginCache);
+                case 'setString':
+                  final Map<Object?, Object?> args =
+                      call.arguments as Map<Object?, Object?>;
+                  final String key = args['key']! as String;
+                  final String value = args['value']! as String;
+                  // Linux caches BEFORE attempting disk flush.
+                  linuxPluginCache[key] = value;
+                  if (failAllSets ||
+                      (failKeychainSet && key.endsWith('0.3//keychain'))) {
+                    return false;
+                  }
+                  diskPrefs
+                    ..clear()
+                    ..addAll(linuxPluginCache);
+                  return true;
+                case 'remove':
+                  final Map<Object?, Object?> args =
+                      call.arguments as Map<Object?, Object?>;
+                  final String key = args['key']! as String;
+                  linuxPluginCache.remove(key);
+                  if (failKeychainRemove && key.endsWith('0.3//keychain')) {
+                    return false;
+                  }
+                  diskPrefs
+                    ..clear()
+                    ..addAll(linuxPluginCache);
+                  return true;
+                case 'clear':
+                case 'clearWithParameters':
+                  linuxPluginCache.clear();
+                  diskPrefs.clear();
+                  return true;
+                default:
+                  return null;
+              }
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(prefsChannel, null);
+        });
+
+        // Case A: Disk already failing on pre-write cleanup manifest ->
+        // transport key is NEVER written to SharedPreferences or plugin cache.
+        final SharedPrefsStores prefsA = SharedPrefsStores();
+        await prefsA.init();
+        await prefsA.prefs.reload();
+        final StickyFallbackSecureStore storeA = StickyFallbackSecureStore(
+          fallbackStorage: prefsA,
+          secureStorage: _FakeSecureStorage(failWrites: true),
+        );
+        await storeA.init();
+        failAllSets = true;
+        await expectLater(
+          storeA.set('0.3//keychain', <String, dynamic>{'t': 'secret-a'}),
+          throwsStateError,
+        );
+        expect(
+          linuxPluginCache.keys.any((String k) => k.endsWith('0.3//keychain')),
+          isFalse,
+        );
+
+        // Case B: Pre-write manifest succeeds, then copying 0.3//keychain
+        // caches the key on Linux and fails disk write AND rollback remove
+        // returns false -> store MUST keep isUsingFallback true and track the
+        // key until cleanup succeeds.
+        failAllSets = false;
+        linuxPluginCache.clear();
+        diskPrefs.clear();
+        final SharedPrefsStores prefsB = SharedPrefsStores();
+        await prefsB.init();
+        await prefsB.prefs.reload();
+        final _FakeSecureStorage keychainB = _FakeSecureStorage(
+          failWrites: true,
+        );
+        final StickyFallbackSecureStore storeB = StickyFallbackSecureStore(
+          fallbackStorage: prefsB,
+          secureStorage: keychainB,
+        );
+        await storeB.init();
+        failKeychainSet = true;
+        failKeychainRemove = true;
+        await expectLater(
+          storeB.set('0.3//keychain', <String, dynamic>{'t': 'secret-b'}),
+          throwsStateError,
+        );
+        expect(storeB.isUsingFallback, isTrue);
+        expect(
+          diskPrefs.keys.any(
+            (String k) =>
+                k.endsWith(StickyFallbackSecureStore.pendingFallbackCleanupKey),
+          ),
+          isTrue,
+        );
+
+        // Simulate an unrelated core prefs write flushing disk while remove
+        // still fails: retrySecureStorage MUST return false (NOT report clean
+        // secure mode!).
+        keychainB.failWrites = false;
+        expect(await storeB.retrySecureStorage(), isFalse);
+        expect(storeB.isUsingFallback, isTrue);
+
+        // Once disk removal succeeds, retry cleans up and reports secure mode.
+        failKeychainSet = false;
+        failKeychainRemove = false;
+        expect(await storeB.retrySecureStorage(), isTrue);
+        expect(storeB.isUsingFallback, isFalse);
+        expect(
+          diskPrefs.keys.any((String k) => k.endsWith('0.3//keychain')),
+          isFalse,
+        );
+        expect(
+          diskPrefs.keys.any(
+            (String k) =>
+                k.endsWith(StickyFallbackSecureStore.pendingFallbackCleanupKey),
+          ),
+          isFalse,
+        );
+        expect(keychainB.data.containsKey('${prefix}0.3//keychain'), isFalse);
       },
     );
   });
