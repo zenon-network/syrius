@@ -71,6 +71,10 @@ final RegExp _wcUriLogPattern = RegExp(
   r'''wc:[^\s"'}\],]+''',
   caseSensitive: false,
 );
+final RegExp _syriusUriQueryLogPattern = RegExp(
+  r'''(syrius://[^\s?"'}\],]+)\?[^\s"'}\],]+''',
+  caseSensitive: false,
+);
 final RegExp _sensitiveJsonLogPattern = RegExp(
   r'''("(?:cipherData|ciphertext|mnemonic|entropy|password|passphrase|privateKey|secretKey|seed|symKey|nonce|salt)"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|\[[^\]]*\]|\{[^}]*\}|[^\s,}]+)''',
   caseSensitive: false,
@@ -81,11 +85,16 @@ final RegExp _sensitiveQueryLogPattern = RegExp(
 );
 
 /// Redacts sensitive wallet secrets, encrypted keystore JSON fields, and
-/// WalletConnect URIs before log entries are emitted to console or disk.
+/// WalletConnect / deep-link URIs before log entries are emitted to console or
+/// disk.
 @visibleForTesting
 String redactSensitiveLogText(String input) {
   return input
       .replaceAll(_wcUriLogPattern, 'wc:[REDACTED]')
+      .replaceAllMapped(
+        _syriusUriQueryLogPattern,
+        (Match match) => '${match.group(1)}?[REDACTED]',
+      )
       .replaceAllMapped(
         _sensitiveJsonLogPattern,
         (Match match) => '${match.group(1)}"[REDACTED]"',
