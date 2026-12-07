@@ -255,7 +255,7 @@ class InventoryTests(unittest.TestCase):
         res = run.check_inventory(
             run.ROOT, expected_oracle_ops=run.oracle_ops_by_domain()
         )
-        self.assertEqual(res["total_laws"], 404)
+        self.assertEqual(res["total_laws"], 405)
         self.assertEqual(
             sum(len(ops) for ops in res["oracle_ops_by_domain"].values()), 107
         )

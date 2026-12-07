@@ -65,7 +65,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     required this._afterInitCallback,
     Future<WalletFile> Function(String walletPath, String password)?
     decryptWallet,
-    Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
+    this._initWalletAfterDecryption,
     String? Function()? getWalletPath,
     Future<void> Function(String walletPath)? selectWalletPath,
     FutureOr<void> Function(WalletFile walletFile)? setWalletFile,
@@ -83,8 +83,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     this._fileExists,
     SharedPrefsService? prefsService,
   }) : _decryptWallet = decryptWallet ?? WalletUtils.decryptWalletFile,
-       _initWalletAfterDecryption =
-           initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
        _getWalletPath = getWalletPath ?? _defaultGetWalletPath,
        _selectWalletPath = selectWalletPath ?? WalletUtils.selectWalletPath,
        _setWalletFile = setWalletFile ?? _defaultSetWalletFile,
@@ -128,7 +126,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final void Function() _afterInitCallback;
   final Future<WalletFile> Function(String walletPath, String password)
   _decryptWallet;
-  final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
+  final Future<void> Function(List<int> cipherKey)? _initWalletAfterDecryption;
   final String? Function() _getWalletPath;
   final Future<void> Function(String walletPath) _selectWalletPath;
   final FutureOr<void> Function(WalletFile walletFile) _setWalletFile;
@@ -316,6 +314,22 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       failedAttempts: currentAttempts,
     );
 
+    if (state.status == WalletUnlockStatus.autoEraseTriggered ||
+        (autoEraseEnabled && currentAttempts >= limit)) {
+      await _safeClearBiometricCredential();
+      await _safeClearWalletBackupStatus();
+      emit(
+        WalletUnlockState(
+          status: WalletUnlockStatus.autoEraseTriggered,
+          remainingAttempts: 0,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+          selectedWalletPath: targetWalletPath,
+        ),
+      );
+      return;
+    }
+
     emit(
       WalletUnlockState(
         status: WalletUnlockStatus.decrypting,
@@ -326,6 +340,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       ),
     );
 
+    final int tentativeAttempts = currentAttempts + 1;
+    bool preIncrementedAttempts = false;
+
     try {
       final String? rawWalletPath = targetWalletPath;
       if (rawWalletPath == null) {
@@ -333,10 +350,23 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       }
       final String walletPath = _resolveWalletPathForDecryption(rawWalletPath);
 
+      // Fail closed: persist the incremented failed-attempt counter BEFORE
+      // running key derivation/decryption so killing the process mid-attempt or
+      // during notification cannot skip the increment.
+      if (!event.fromBiometrics) {
+        preIncrementedAttempts = true;
+        try {
+          await _writeNumFailedAttempts(targetWalletPath, tentativeAttempts);
+        } on Object catch (persistError, persistStackTrace) {
+          addError(persistError, persistStackTrace);
+        }
+      }
+
       final WalletFile walletFile = await _decryptWallet(
         walletPath,
         event.password,
       );
+      preIncrementedAttempts = false;
       await _setWalletFile(walletFile);
 
       if (!_isWalletInitCompleted()) {
@@ -349,9 +379,21 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
             selectedWalletPath: walletPath,
           ),
         );
-        await _initWalletAfterDecryption(
-          Crypto.digest(utf8.encode(event.password)),
+        final List<int> legacyPasswordKey = Crypto.digest(
+          utf8.encode(event.password),
         );
+        final List<int> dbCipherKey = walletFile.htlcDbKey ?? legacyPasswordKey;
+        final Future<void> Function(List<int> cipherKey)? customInit =
+            _initWalletAfterDecryption;
+        if (customInit != null) {
+          await customInit(dbCipherKey);
+        } else {
+          await InitUtils.initWalletAfterDecryption(
+            dbCipherKey,
+            walletPassword: event.password,
+            legacyHiveEncryptionKey: legacyPasswordKey,
+          );
+        }
         _onFetchBalances();
         _afterInitCallback();
         await _writeNumFailedAttempts(walletPath, 0);
@@ -389,17 +431,19 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         );
         return;
       }
-      await _safeSendErrorNotification(error, event.incorrectPasswordTitle);
-      final int updatedAttempts = currentAttempts + 1;
-      try {
-        await _writeNumFailedAttempts(targetWalletPath, updatedAttempts);
-      } on Object catch (persistError, persistStackTrace) {
-        addError(persistError, persistStackTrace);
+      final int updatedAttempts = tentativeAttempts;
+      if (!preIncrementedAttempts) {
+        try {
+          await _writeNumFailedAttempts(targetWalletPath, updatedAttempts);
+        } on Object catch (persistError, persistStackTrace) {
+          addError(persistError, persistStackTrace);
+        }
       }
       final int remaining = _computeRemainingAttempts(
         limit: limit,
         failedAttempts: updatedAttempts,
       );
+      await _safeSendErrorNotification(error, event.incorrectPasswordTitle);
       if (autoEraseEnabled && updatedAttempts >= limit) {
         await _safeClearBiometricCredential();
         await _safeClearWalletBackupStatus();
@@ -426,6 +470,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       }
     } on WalletFileReadException catch (error, stackTrace) {
       addError(error, stackTrace);
+      if (preIncrementedAttempts) {
+        await _safeRollbackFailedAttempts(targetWalletPath, currentAttempts);
+      }
       final Object reportedError =
           error.reason ==
               WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile
@@ -445,6 +492,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       );
     } on LedgerError catch (error, stackTrace) {
       addError(error, stackTrace);
+      if (preIncrementedAttempts) {
+        await _safeRollbackFailedAttempts(targetWalletPath, currentAttempts);
+      }
       await _safeSendErrorNotification(
         error,
         event.ledgerErrorTitleBuilder(error.toFriendlyString()),
@@ -460,6 +510,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       );
     } on Object catch (error, stackTrace) {
       addError(error, stackTrace);
+      if (preIncrementedAttempts) {
+        await _safeRollbackFailedAttempts(targetWalletPath, currentAttempts);
+      }
       await _safeSendErrorNotification(error, event.unlockFailedTitle);
       emit(
         WalletUnlockState(
@@ -470,6 +523,17 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
           selectedWalletPath: targetWalletPath,
         ),
       );
+    }
+  }
+
+  Future<void> _safeRollbackFailedAttempts(
+    String? walletPath,
+    int previousAttempts,
+  ) async {
+    try {
+      await _writeNumFailedAttempts(walletPath, previousAttempts);
+    } on Object catch (rollbackError, rollbackStackTrace) {
+      addError(rollbackError, rollbackStackTrace);
     }
   }
 

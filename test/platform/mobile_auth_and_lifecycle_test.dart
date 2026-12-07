@@ -1198,7 +1198,11 @@ void main() {
         ).thenAnswer((_) async {});
         when(storageApi.commitRekey).thenAnswer((_) async {});
         when(
-          () => walletFile.changePassword('OldPass1!', 'NewPass2!'),
+          () => walletFile.changePassword(
+            'OldPass1!',
+            'NewPass2!',
+            newHtlcDbKey: any(named: 'newHtlcDbKey'),
+          ),
         ).thenAnswer((_) async {});
 
         int biometricClearCalls = 0;

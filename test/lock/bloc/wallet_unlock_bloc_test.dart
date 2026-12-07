@@ -400,7 +400,7 @@ void main() {
           selectedWalletPath: '/tmp/wallet',
         ),
       ],
-      errors: () => <Matcher>[isA<StateError>()],
+      errors: () => <Matcher>[isA<StateError>(), isA<StateError>()],
       verify: (_) {
         expect(afterInitCalls, 1);
       },
@@ -432,8 +432,8 @@ void main() {
         ),
       ],
       errors: () => <Matcher>[
-        isA<IncorrectPasswordException>(),
         isA<StateError>(),
+        isA<IncorrectPasswordException>(),
       ],
     );
 
@@ -465,8 +465,8 @@ void main() {
         ),
       ],
       errors: () => <Matcher>[
-        isA<IncorrectPasswordException>(),
         isA<StateError>(),
+        isA<IncorrectPasswordException>(),
       ],
     );
 
@@ -880,6 +880,58 @@ void main() {
       expect(catchUpCalls, 1);
       expect(stalledCatchUp.isCompleted, isFalse);
     });
+
+    test(
+      'refuses to decrypt and re-triggers auto-erase when failedAttempts >= '
+      'limit (fail-closed)',
+      () async {
+        failedAttempts = 3;
+        autoEraseLimit = 3;
+        bool decryptCalled = false;
+        final WalletUnlockBloc bloc = buildBloc(
+          decryptWallet: (_, _) async {
+            decryptCalled = true;
+            return walletFile;
+          },
+        );
+        addTearDown(bloc.close);
+
+        final Future<WalletUnlockState> nextState = bloc.stream.first;
+        bloc.add(buildEvent('CorrectPassword1!'));
+        final WalletUnlockState state = await nextState;
+
+        expect(decryptCalled, isFalse);
+        expect(state.status, WalletUnlockStatus.autoEraseTriggered);
+        expect(state.remainingAttempts, 0);
+        expect(failedAttempts, 3);
+      },
+    );
+
+    test(
+      'persists incremented failed-attempt counter BEFORE decryption starts '
+      'and rolls it back on non-password I/O errors',
+      () async {
+        failedAttempts = 1;
+        autoEraseLimit = 3;
+        int? attemptsObservedInsideDecrypt;
+        final WalletUnlockBloc bloc = buildBloc(
+          decryptWallet: (_, _) async {
+            attemptsObservedInsideDecrypt = failedAttempts;
+            throw StateError('transient disk error');
+          },
+        );
+        addTearDown(bloc.close);
+
+        final Future<WalletUnlockState> done = bloc.stream.firstWhere(
+          (WalletUnlockState s) => s.status == WalletUnlockStatus.failure,
+        );
+        bloc.add(buildEvent('MyPass123!'));
+        await done;
+
+        expect(attemptsObservedInsideDecrypt, 2);
+        expect(failedAttempts, 1);
+      },
+    );
   });
 
   group('WalletUnlockBloc per-wallet failed-attempt isolation', () {

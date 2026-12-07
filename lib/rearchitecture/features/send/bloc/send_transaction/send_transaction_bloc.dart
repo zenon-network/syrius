@@ -1,23 +1,21 @@
 import 'dart:async';
 
+import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
-import 'package:json_annotation/json_annotation.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-part 'send_transaction_bloc.g.dart';
-
 part 'send_transaction_event.dart';
 
 part 'send_transaction_state.dart';
 
-/// A bloc that handles sending payments.
+/// A non-hydrated bloc that handles sending payments without persisting
+/// transaction blocks or cross-contaminating concurrent send instances.
 class SendTransactionBloc
-    extends HydratedBloc<SendTransactionEvent, SendTransactionState> {
+    extends Bloc<SendTransactionEvent, SendTransactionState> {
   /// Creates a new instance of [SendTransactionBloc].
   ///
   /// Initializes the Bloc with the initial state and sets up event handlers for
@@ -177,13 +175,6 @@ class SendTransactionBloc
       addError(error, stackTrace);
     }
   }
-
-  @override
-  SendTransactionState? fromJson(Map<String, dynamic> json) =>
-      SendTransactionState.fromJson(json);
-
-  @override
-  Map<String, dynamic>? toJson(SendTransactionState state) => state.toJson();
 
   @override
   void onError(Object error, StackTrace stackTrace) {

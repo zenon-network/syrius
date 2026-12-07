@@ -445,17 +445,20 @@ void main() {
             }
 
           case 'unlock_step':
-            int failedAttempts = requireInt(args, 'failed');
+            final int initialFailed = requireInt(args, 'failed');
+            int failedAttempts = initialFailed;
             final int limit = requireInt(args, 'limit');
             bool initCompleted = requireBool(args, 'init_completed');
             final String attempt = requireString(args, 'attempt');
             bool neededInit = false;
+            int decryptCalls = 0;
             final _MockWalletFile unlockedHandle = _MockWalletFile();
 
             final WalletUnlockBloc bloc = WalletUnlockBloc(
               afterUnlockCallback: (String _) async {},
               afterInitCallback: () {},
               decryptWallet: (String _, String _) async {
+                decryptCalls += 1;
                 return switch (attempt) {
                   'ok' => unlockedHandle,
                   'incorrect_password' => throw IncorrectPasswordException(),
@@ -510,6 +513,17 @@ void main() {
 
             final WalletUnlockState finalState = bloc.state;
             await bloc.close();
+
+            if (attempt == 'empty' ||
+                (limit > 0 && initialFailed >= limit)) {
+              expect(
+                decryptCalls,
+                0,
+                reason:
+                    'BEND_MISMATCH: decryptWallet must not be called for '
+                    '$caseId',
+              );
+            }
 
             expectBendMatch(
               domain: _kDomain,

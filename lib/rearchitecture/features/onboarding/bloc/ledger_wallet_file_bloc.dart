@@ -64,9 +64,11 @@ class LedgerWalletFileBloc
         walletName: event.walletName,
       );
       await _clearCachedAddresses();
-      await _initWalletAfterDecryption(
-        Crypto.digest(utf8.encode(event.password)),
-      );
+      final WalletFile? createdWalletFile = _getWalletFile();
+      final List<int> dbCipherKey =
+          createdWalletFile?.htlcDbKey ??
+          Crypto.digest(utf8.encode(event.password));
+      await _initWalletAfterDecryption(dbCipherKey);
       final WalletFile? walletFile = _getWalletFile();
       if (walletFile is! LedgerWalletFile) {
         throw StateError('Created wallet file is not a LedgerWalletFile');

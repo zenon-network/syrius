@@ -51,6 +51,7 @@ void main() {
           callLog.add('closeAndDeleteWalletFile');
           walletPath = null;
         },
+        clearHydratedStorage: () async => callLog.add('clearHydratedStorage'),
         getWalletPath: () => walletPath,
         getSelectedNode: () => selectedNode,
         exitApp: () => callLog.add('exitApp'),
@@ -162,6 +163,7 @@ void main() {
       ],
       verify: (_) {
         expect(callLog, <String>[
+          'clearHydratedStorage',
           'stopHtlcSwapSync',
           'closeHtlcSwapStorage',
           'closeHive',
@@ -199,7 +201,9 @@ void main() {
           'clearLastNotification',
           'stopWebSocketClient',
           'clearAutoReceivePool',
-          'deleteWeb3Cache',
+          'closeAndDeleteWalletFile',
+          'deleteKeyStoreBox',
+          'clearHydratedStorage',
           'stopHtlcSwapSync',
           'closeHtlcSwapStorage',
           'closeHive',
@@ -207,21 +211,30 @@ void main() {
             'deleteCacheBox:$box',
           'deleteHtlcDatabase',
           'deleteLegacyHtlcBoxes',
-          'deleteKeyStoreBox',
-          'closeAndDeleteWalletFile',
+          'deleteWeb3Cache',
           'initApp',
         ]);
       },
     );
 
     blocTest<SplashBloc, SplashState>(
-      'emits SplashFailure(failedWhileClearing: true) when deleteWeb3Cache '
-      'throws during resetWallet without deleting wallet files',
+      'deletes wallet keystore first (fail-closed) before deleteWeb3Cache '
+      'throws and still emits SplashFailure(failedWhileClearing: true)',
       build: () => SplashBloc(
         setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
         clearLastNotification: () async => callLog.add('clearLastNotification'),
         stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
         clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
+        closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
+        closeHive: () async => callLog.add('closeHive'),
+        deleteCacheBox: (String box) async =>
+            callLog.add('deleteCacheBox:$box'),
+        deleteHtlcDatabase: () async => callLog.add('deleteHtlcDatabase'),
+        deleteLegacyHtlcBoxes: () async => callLog.add('deleteLegacyHtlcBoxes'),
+        clearBiometricCredential: () async =>
+            callLog.add('clearBiometricCredential'),
+        clearHydratedStorage: () async => callLog.add('clearHydratedStorage'),
         deleteWeb3Cache: () => Future<void>.error(StateError('wc reset hung')),
         deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
         closeAndDeleteWalletFile: () async =>
@@ -249,8 +262,9 @@ void main() {
             ),
       ],
       verify: (_) {
-        expect(callLog, isNot(contains('deleteKeyStoreBox')));
-        expect(callLog, isNot(contains('closeAndDeleteWalletFile')));
+        expect(callLog, contains('closeAndDeleteWalletFile'));
+        expect(callLog, contains('deleteKeyStoreBox'));
+        expect(callLog, contains('clearHydratedStorage'));
       },
     );
 
@@ -328,10 +342,12 @@ void main() {
       expect(initCalls, 1);
     });
 
-    test('resetWallet keeps an unbacked Wallet A marked unbacked when '
-        'deleteWeb3Cache throws before deleting wallet files', () async {
+    test(
+      'resetWallet keeps an unbacked Wallet A marked unbacked and preserves '
+      'its failed-attempt counter when deleting the wallet file fails',
+      () async {
       final Directory tempDir = Directory.systemTemp.createTempSync(
-        'splash_web3_fail_preserve_unbacked_',
+        'splash_wallet_delete_fail_preserve_unbacked_',
       );
       final SharedPrefsService? previousPrefs = sharedPrefsService;
       final String? previousWalletPath = kWalletPath;
@@ -350,6 +366,7 @@ void main() {
       File(walletAPath).writeAsStringSync('{}');
       final WalletBackupStore backupStore = WalletBackupStore();
       await backupStore.markCreatedUnbacked(walletPath: walletAPath);
+      await WalletUnlockBloc.saveFailedAttemptsForWallet(walletAPath, 3);
       kWalletPath = walletAPath;
 
       final SplashBloc bloc = SplashBloc(
@@ -357,10 +374,10 @@ void main() {
         clearLastNotification: () async => callLog.add('clearLastNotification'),
         stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
         clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
-        deleteWeb3Cache: () => Future<void>.error(StateError('wc reset hung')),
+        deleteWeb3Cache: () async => callLog.add('deleteWeb3Cache'),
         deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
-        closeAndDeleteWalletFile: () async =>
-            callLog.add('closeAndDeleteWalletFile'),
+        closeAndDeleteWalletFile: () =>
+            Future<void>.error(const FileSystemException('file locked')),
         discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
         getWalletPath: () => kWalletPath,
       );
@@ -386,15 +403,15 @@ void main() {
               .having(
                 (SplashFailure s) => s.error.toString(),
                 'error',
-                contains('wc reset hung'),
+                contains('file locked'),
               ),
         ]),
       );
 
       expect(callLog, isNot(contains('deleteKeyStoreBox')));
-      expect(callLog, isNot(contains('closeAndDeleteWalletFile')));
       expect(File(walletAPath).existsSync(), isTrue);
       expect(backupStore.read(walletPath: walletAPath)?.isBackedUp, isFalse);
+      expect(WalletUnlockBloc.readFailedAttemptsForWallet(walletAPath), 3);
     });
 
     test('resetWallet waits for in-flight walletFile.access before deleting '
@@ -752,7 +769,7 @@ void main() {
                 ),
           ]),
         );
-        expect(deletedWalletFile, isFalse);
+        expect(deletedWalletFile, isTrue);
       },
     );
 
@@ -829,9 +846,9 @@ void main() {
           'clearLastNotification',
           'stopWebSocketClient',
           'clearAutoReceivePool',
+          'closeAndDeleteWalletFile',
           'stopHtlcSwapSync',
           'closeHtlcSwapStorage',
-          'closeAndDeleteWalletFile',
           'deleteSingleWalletHtlcDatabase:$addrA',
           'deleteSingleWalletAddresses:$addrA',
           'clearSingleWalletFailedAttempts:/tmp/wallets/WalletA',

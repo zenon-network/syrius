@@ -71,64 +71,38 @@ void main() {
     unawaited(sendTransactionBloc.close());
   });
 
-  group('fromJson/toJson', () {
-    test('can (de)serialize initial state', () {
-      const SendTransactionState initialState = SendTransactionState();
+  group('non-hydrated isolation', () {
+    test(
+      'separate instances start fresh without hydrating prior state or '
+      'writing to HydratedBloc.storage',
+      () async {
+        final SendTransactionBloc first = SendTransactionBloc(
+          accountBlockUtilsHelper: mockAccountBlockUtils,
+          zenonAddressUtils: mockZenonAddressUtils,
+        );
+        addTearDown(first.close);
 
-      final Map<String, dynamic>? serialized = sendTransactionBloc.toJson(
-        initialState,
-      );
-      final SendTransactionState? deserialized = sendTransactionBloc.fromJson(
-        serialized!,
-      );
+        first.add(
+          SendTransactionInitiateFromBlock(
+            block: testAccBlockTemplate,
+            fromAddress: testFromAddress,
+            reasonForGeneratingPlasma: 'send transaction',
+          ),
+        );
+        await first.stream.firstWhere(
+          (SendTransactionState s) => s.status == SendTransactionStatus.success,
+        );
 
-      expect(deserialized, equals(initialState));
-    });
+        final SendTransactionBloc second = SendTransactionBloc(
+          accountBlockUtilsHelper: mockAccountBlockUtils,
+          zenonAddressUtils: mockZenonAddressUtils,
+        );
+        addTearDown(second.close);
 
-    test('can (de)serialize loading state', () {
-      const SendTransactionState loadingState = SendTransactionState(
-        status: SendTransactionStatus.loading,
-      );
-
-      final Map<String, dynamic>? serialized = sendTransactionBloc.toJson(
-        loadingState,
-      );
-      final SendTransactionState? deserialized = sendTransactionBloc.fromJson(
-        serialized!,
-      );
-      expect(deserialized, equals(loadingState));
-    });
-
-    test('can (de)serialize success state', () {
-      final SendTransactionState successState = SendTransactionState(
-        status: SendTransactionStatus.success,
-        data: testAccBlockTemplate,
-      );
-
-      final Map<String, dynamic>? serialized = sendTransactionBloc.toJson(
-        successState,
-      );
-      final SendTransactionState? deserialized = sendTransactionBloc.fromJson(
-        serialized!,
-      );
-      expect(deserialized, isA<SendTransactionState>());
-      expect(deserialized!.status, equals(SendTransactionStatus.success));
-      expect(deserialized.data, isA<AccountBlockTemplate?>());
-    });
-
-    test('can (de)serialize failure state', () {
-      final SendTransactionState failureState = SendTransactionState(
-        status: SendTransactionStatus.failure,
-        error: exception,
-      );
-      final Map<String, dynamic>? serialized = sendTransactionBloc.toJson(
-        failureState,
-      );
-      final SendTransactionState? deserialized = sendTransactionBloc.fromJson(
-        serialized!,
-      );
-      expect(deserialized, equals(failureState));
-    });
+        expect(second.state, const SendTransactionState());
+        expect(second.state.data, isNull);
+      },
+    );
   });
 
   group('SendTransactionBloc', () {
@@ -303,18 +277,5 @@ void main() {
         ),
       ],
     );
-
-    test('toJson omits transient requestId', () {
-      final SendTransactionState tagged = SendTransactionState(
-        status: SendTransactionStatus.success,
-        data: testAccBlockTemplate,
-        requestId: 'req_transient',
-      );
-      final Map<String, dynamic>? json = sendTransactionBloc.toJson(tagged);
-      expect(json, isNotNull);
-      expect(json!.containsKey('requestId'), isFalse);
-      final SendTransactionState? restored = sendTransactionBloc.fromJson(json);
-      expect(restored?.requestId, isNull);
-    });
   });
 }

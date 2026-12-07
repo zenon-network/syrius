@@ -62,6 +62,9 @@ class _FakeKeyStoreWalletFile extends Fake implements KeyStoreWalletFile {
   bool get isClosed => false;
 
   @override
+  List<int>? get htlcDbKey => null;
+
+  @override
   Future<T> access<T>(Future<T> Function(Wallet) accessSection) async {
     return await accessSection(_FakeKeyStore(_kSampleMnemonic));
   }

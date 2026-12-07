@@ -3,8 +3,7 @@ import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:flutter/foundation.dart'
-    show kDebugMode, kIsWeb, visibleForTesting;
+import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -29,6 +28,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_chain.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/in_memory_hydrated_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/web3wallet_service.dart';
@@ -201,18 +201,15 @@ Future<void> main() async {
     customDirectoryName: _znnDataDirectoryName,
   );
 
-  final Directory hydratedStorageDirectory =
-      await resolveHydratedStorageDirectory(
-        capabilities: capabilities,
-        paths: znnPaths,
-        customDirectoryName: _znnDataDirectoryName,
-      );
-  // Init hydrated bloc storage
-  HydratedBloc.storage = await HydratedStorage.build(
-    storageDirectory: kIsWeb
-        ? HydratedStorageDirectory.web
-        : HydratedStorageDirectory(hydratedStorageDirectory.path),
+  // Scrub any legacy plaintext hydrated_bloc Hive files left on disk by earlier
+  // releases, then back HydratedBloc with wallet-scoped in-memory storage so
+  // financial state never touches disk in cleartext.
+  await purgeLegacyPlaintextHydratedStorage(
+    capabilities: capabilities,
+    paths: znnPaths,
+    customDirectoryName: _znnDataDirectoryName,
   );
+  HydratedBloc.storage = InMemoryHydratedStorage();
   Provider.debugCheckInvalidValueType = null;
 
   Hive.init(znnPaths.cache.path);

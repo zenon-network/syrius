@@ -37,14 +37,15 @@ void main() {
     late List<String> reportedErrorTitles;
 
     setUp(() {
-      oldKey = Crypto.digest(utf8.encode(currentPassword));
-      newKey = Crypto.digest(utf8.encode(newPassword));
+      oldKey = List<int>.generate(32, (int i) => i + 1);
+      newKey = List<int>.generate(32, (int i) => 200 + (i % 50));
       mockWalletFile = MockWalletFile();
       mockSyncService = MockHtlcSwapSyncService();
       mockStorageApi = MockHtlcSwapLocalStorageApi();
       mockMigrator = MockLegacyHtlcSwapsMigrator();
       reportedErrorTitles = <String>[];
 
+      when(() => mockWalletFile.htlcDbKey).thenReturn(oldKey);
       when(() => mockSyncService.stop()).thenAnswer((_) async {});
       when(() => mockSyncService.start()).thenReturn(null);
       when(
@@ -68,7 +69,11 @@ void main() {
       when(() => mockStorageApi.commitRekey()).thenAnswer((_) async {});
       when(() => mockStorageApi.rollbackRekey(any())).thenAnswer((_) async {});
       when(
-        () => mockWalletFile.changePassword(any(), any()),
+        () => mockWalletFile.changePassword(
+          any(),
+          any(),
+          newHtlcDbKey: any(named: 'newHtlcDbKey'),
+        ),
       ).thenAnswer((_) async {});
     });
 
@@ -83,6 +88,7 @@ void main() {
       syncService: mockSyncService,
       storageApi: mockStorageApi,
       legacyMigrator: mockMigrator,
+      generateHtlcDbKey: () => newKey,
       reportError: (Object error, String title) async {
         reportedErrorTitles.add(title);
       },
@@ -134,17 +140,24 @@ void main() {
         ChangeWalletPasswordSuccess(),
       ],
       verify: (_) {
+        final List<int> legacyHiveKey = Crypto.digest(
+          utf8.encode(currentPassword),
+        );
         verifyInOrder(<Object? Function()>[
           () => mockSyncService.stop(),
           () => mockMigrator.migrateIfNeeded(
             walletBaseAddress: baseAddress,
-            encryptionKey: oldKey,
+            encryptionKey: legacyHiveKey,
           ),
           () => mockStorageApi.beginRekey(
             oldEncryptionKey: oldKey,
             newEncryptionKey: newKey,
           ),
-          () => mockWalletFile.changePassword(currentPassword, newPassword),
+          () => mockWalletFile.changePassword(
+            currentPassword,
+            newPassword,
+            newHtlcDbKey: newKey,
+          ),
           () => mockStorageApi.commitRekey(),
           () => mockSyncService.start(),
         ]);
@@ -156,7 +169,11 @@ void main() {
       'rolls back rekey and restarts sync service if changePassword fails',
       setUp: () {
         when(
-          () => mockWalletFile.changePassword(any(), any()),
+          () => mockWalletFile.changePassword(
+            any(),
+            any(),
+            newHtlcDbKey: any(named: 'newHtlcDbKey'),
+          ),
         ).thenThrow(StateError('write failed'));
       },
       build: buildBloc,
@@ -173,17 +190,24 @@ void main() {
         isA<ChangeWalletPasswordFailure>(),
       ],
       verify: (_) {
+        final List<int> legacyHiveKey = Crypto.digest(
+          utf8.encode(currentPassword),
+        );
         verifyInOrder(<Object? Function()>[
           () => mockSyncService.stop(),
           () => mockMigrator.migrateIfNeeded(
             walletBaseAddress: baseAddress,
-            encryptionKey: oldKey,
+            encryptionKey: legacyHiveKey,
           ),
           () => mockStorageApi.beginRekey(
             oldEncryptionKey: oldKey,
             newEncryptionKey: newKey,
           ),
-          () => mockWalletFile.changePassword(currentPassword, newPassword),
+          () => mockWalletFile.changePassword(
+            currentPassword,
+            newPassword,
+            newHtlcDbKey: newKey,
+          ),
           () => mockStorageApi.rollbackRekey(oldKey),
           () => mockSyncService.start(),
         ]);
@@ -257,7 +281,11 @@ void main() {
 
         verify(() => mockSyncService.stop()).called(1);
         verify(
-          () => mockWalletFile.changePassword(currentPassword, newPassword),
+          () => mockWalletFile.changePassword(
+            currentPassword,
+            newPassword,
+            newHtlcDbKey: newKey,
+          ),
         ).called(1);
         verify(() => mockStorageApi.commitRekey()).called(1);
         verifyNever(() => mockStorageApi.rollbackRekey(any()));
@@ -354,7 +382,11 @@ void main() {
         when(tempWalletFile.close).thenAnswer((_) async {});
         when(mockWalletFile.close).thenAnswer((_) async {});
         when(
-          () => mockWalletFile.changePassword(any(), any()),
+          () => mockWalletFile.changePassword(
+            any(),
+            any(),
+            newHtlcDbKey: any(named: 'newHtlcDbKey'),
+          ),
         ).thenThrow(StateError('write failed'));
 
         final ChangeWalletPasswordBloc bloc = buildBloc(

@@ -83,14 +83,24 @@ law unlock_empty_password_noop:
   for +limit: Nat
   {M.unlock_step(s, limit, M.AttemptEmptyPassword{}) == s : M.UnlockState}
 
+law unlock_exhausted_refuses_and_erases:
+  for +s: M.UnlockState
+  for +limit: Nat
+  for +res: M.UnlockAttemptResult
+  for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == True{} : Bool}
+  for ne: {M.unlock_attempt_is_empty(res) == False{} : Bool}
+  {M.unlock_step(s, limit, res) == M.UnlockState{M.UnlockAutoErase{}, M.unlock_failed(s), 0n, M.unlock_init_completed(s), False{}} : M.UnlockState}
+
 law unlock_incorrect_increments_failed:
   for +s: M.UnlockState
   for +limit: Nat
+  for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == False{} : Bool}
   {M.unlock_failed(M.unlock_step(s, limit, M.AttemptIncorrectPassword{})) == 1n+M.unlock_failed(s) : Nat}
 
 law unlock_auto_erase_at_limit:
   for +s: M.UnlockState
   for +limit: Nat
+  for pos: {Nat.is_gt(limit, 0n) == True{} : Bool}
   for e: {Nat.is_ge(1n+M.unlock_failed(s), limit) == True{} : Bool}
   {(M.unlock_status(M.unlock_step(s, limit, M.AttemptIncorrectPassword{})), M.unlock_remaining(M.unlock_step(s, limit, M.AttemptIncorrectPassword{})))
     == (M.UnlockAutoErase{}, 0n) : M.UnlockStatus & Nat}
@@ -98,6 +108,7 @@ law unlock_auto_erase_at_limit:
 law unlock_below_limit_stays_failure:
   for +s: M.UnlockState
   for +limit: Nat
+  for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == False{} : Bool}
   for e: {Nat.is_lt(1n+M.unlock_failed(s), limit) == True{} : Bool}
   {(M.unlock_status(M.unlock_step(s, limit, M.AttemptIncorrectPassword{})), Nat.is_gt(M.unlock_remaining(M.unlock_step(s, limit, M.AttemptIncorrectPassword{})), 0n))
     == (M.UnlockFailure{}, True{}) : M.UnlockStatus & Bool}
@@ -105,24 +116,28 @@ law unlock_below_limit_stays_failure:
 law unlock_ledger_error_preserves_failed:
   for +s: M.UnlockState
   for +limit: Nat
+  for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == False{} : Bool}
   {(M.unlock_status(M.unlock_step(s, limit, M.AttemptLedgerError{})), M.unlock_failed(M.unlock_step(s, limit, M.AttemptLedgerError{})))
     == (M.UnlockFailure{}, M.unlock_failed(s)) : M.UnlockStatus & Nat}
 
 law unlock_io_error_preserves_failed:
   for +s: M.UnlockState
   for +limit: Nat
+  for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == False{} : Bool}
   {(M.unlock_status(M.unlock_step(s, limit, M.AttemptIoError{})), M.unlock_failed(M.unlock_step(s, limit, M.AttemptIoError{})))
     == (M.UnlockFailure{}, M.unlock_failed(s)) : M.UnlockStatus & Nat}
 
 law unlock_success_resets_and_marks_init:
   for +s: M.UnlockState
   for +limit: Nat
+  for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == False{} : Bool}
   {(M.unlock_status(M.unlock_step(s, limit, M.AttemptOk{})), (M.unlock_failed(M.unlock_step(s, limit, M.AttemptOk{})), (M.unlock_remaining(M.unlock_step(s, limit, M.AttemptOk{})), M.unlock_init_completed(M.unlock_step(s, limit, M.AttemptOk{})))))
     == (M.UnlockSuccess{}, (0n, (limit, True{}))) : M.UnlockStatus & (Nat & (Nat & Bool))}
 
 law unlock_first_vs_subsequent_init:
   for +s: M.UnlockState
   for +limit: Nat
+  for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == False{} : Bool}
   {M.unlock_last_needed_init(M.unlock_step(s, limit, M.AttemptOk{})) == Bool.not(M.unlock_init_completed(s)) : Bool}
 
 law unlock_remaining_conservation:

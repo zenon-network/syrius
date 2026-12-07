@@ -17,7 +17,6 @@ enum SendTransactionStatus {
 
 /// Holds the state for [SendTransactionBloc], including status, data,
 /// and error information.
-@JsonSerializable(explicitToJson: true)
 class SendTransactionState extends Equatable {
   /// Creates a new instance of [SendTransactionState].
   ///
@@ -28,10 +27,6 @@ class SendTransactionState extends Equatable {
     this.error,
     this.requestId,
   });
-
-  /// Creates a new instance from a JSON map.
-  factory SendTransactionState.fromJson(Map<String, dynamic> json) =>
-      _$SendTransactionStateFromJson(json);
 
   static const Object _unset = Object();
 
@@ -47,8 +42,7 @@ class SendTransactionState extends Equatable {
   final SyriusException? error;
 
   /// Transient in-memory correlation ID linking this state back to the
-  /// originating send request. Excluded from persisted JSON.
-  @JsonKey(includeFromJson: false, includeToJson: false)
+  /// originating send request.
   final String? requestId;
 
   /// {@macro state_copy_with}
@@ -67,9 +61,6 @@ class SendTransactionState extends Equatable {
           : requestId as String?,
     );
   }
-
-  /// {@macro state_to_json}
-  Map<String, dynamic> toJson() => _$SendTransactionStateToJson(this);
 
   @override
   List<Object?> get props => <Object?>[status, data, error, requestId];

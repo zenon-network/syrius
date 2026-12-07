@@ -12,6 +12,7 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/in_memory_hydrated_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -39,6 +40,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function()? deleteKeyStoreBox,
     Future<void> Function()? closeAndDeleteWalletFile,
     Future<void> Function()? clearBiometricCredential,
+    Future<void> Function()? clearHydratedStorage,
     this._readWalletFileEntry,
     this._clearWalletBackupStatus,
     Future<List<WalletFileMetadata>> Function(String deletingWalletPath)?
@@ -75,6 +77,8 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
            closeAndDeleteWalletFile ?? _defaultCloseAndDeleteWalletFile,
        _clearBiometricCredential =
            clearBiometricCredential ?? _defaultClearBiometricCredential,
+       _clearHydratedStorage =
+           clearHydratedStorage ?? clearHydratedBlocStorage,
        _discoverRemainingWallets =
            discoverRemainingWallets ??
            (closeAndDeleteWalletFile == null && deleteCacheBox == null
@@ -115,6 +119,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _deleteKeyStoreBox;
   final Future<void> Function() _closeAndDeleteWalletFile;
   final Future<void> Function() _clearBiometricCredential;
+  final Future<void> Function() _clearHydratedStorage;
   final Future<WalletFileEntry?> Function(String walletPath)?
   _readWalletFileEntry;
   final Future<void> Function()? _clearWalletBackupStatus;
@@ -233,29 +238,28 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         final String? targetBaseAddress = await _resolveResetTargetBaseAddress(
           deletingPath,
         );
-        // Snapshot surviving wallets' per-wallet metadata, surviving
-        // kAddressLabelsBox labels, AND the target wallet's backup status
-        // before _deleteCache() closes Hive and deletes kSharedPrefsBox and
-        // kAddressLabelsBox from disk. Keeping the target wallet's backup
-        // status in the snapshot guarantees an unbacked wallet remains
-        // unbacked if deleteWeb3Cache, cache deletion, or wallet file deletion
-        // fails.
+        // Snapshot surviving wallets' per-wallet metadata and address labels
+        // BEFORE deleting the keystore file and wiping kSharedPrefsBox.
         final _SurvivingWalletResetSnapshot survivingSnapshot =
             await _safeSnapshotSurvivingWalletData(
               deletingWalletPath: deletingPath,
               deletedBaseAddress: targetBaseAddress,
             );
+        // Fail closed: destroy the wallet keystore FIRST so any failure in
+        // Web3 disconnect, biometric cleanup, or cache deletion can never
+        // leave the keystore intact on disk after auto-erase or wallet reset.
+        await _closeAndDeleteWalletFile();
+        await _deleteKeyStoreBox();
+        await _clearHydratedStorage();
+        await _safeClearWalletBackupStatus(walletPath: deletingPath);
         try {
           await _deleteCache();
         } finally {
           await _restoreSurvivingWalletData(survivingSnapshot);
         }
         await _deleteHtlcSwapsData(walletBaseAddress: targetBaseAddress);
-        await _deleteWalletFile();
-        // Only clear the target wallet's backup status AFTER wallet file
-        // deletion succeeds so an aborted reset never drops an unbacked
-        // wallet's backup warning.
-        await _safeClearWalletBackupStatus(walletPath: deletingPath);
+        await _clearBiometricCredential();
+        await _deleteWeb3Cache();
       }
     }
 
@@ -266,21 +270,34 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   Future<void> _deleteSingleWalletOnly(
     _PendingSingleWalletReset pending,
   ) async {
-    await _stopHtlcSwapSync();
-    await _closeHtlcSwapStorage();
     if (!pending.baseAddressPeeked) {
-      pending.peekedBaseAddress = await _peekWalletBaseAddress(
-        pending.deletingPath,
-      );
+      try {
+        pending.peekedBaseAddress = await _peekWalletBaseAddress(
+          pending.deletingPath,
+        );
+      } on Object catch (error, stackTrace) {
+        Logger('SplashScreen').log(
+          Level.WARNING,
+          'Failed to peek wallet base address before single-wallet reset',
+          error,
+          stackTrace,
+        );
+      }
       pending.baseAddressPeeked = true;
     }
-    if (!pending.biometricCleared) {
-      await _clearBiometricCredential();
-      pending.biometricCleared = true;
-    }
+    // Fail closed: delete the target keystore file FIRST before secondary
+    // teardown steps so an error during HTLC or biometric cleanup never leaves
+    // the erased wallet intact on disk.
     if (!pending.fileDeleted) {
       await _closeAndDeleteWalletFile();
       pending.fileDeleted = true;
+    }
+    await _clearHydratedStorage();
+    await _stopHtlcSwapSync();
+    await _closeHtlcSwapStorage();
+    if (!pending.biometricCleared) {
+      await _clearBiometricCredential();
+      pending.biometricCleared = true;
     }
     if (!pending.backupStatusCleared) {
       await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
@@ -430,9 +447,10 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       }
       if (prefsBox != null) {
         final Set<String> excludedKeys = <String>{
-          // NOTE: Intentionally do NOT exclude deletingBackupKey here!
-          // Keep Wallet A's backup-status record in the snapshot until BOTH
-          // deleteWeb3Cache and _deleteWalletFile succeed, then clear it.
+          // Exclude the deleted target wallet's backup status and failed
+          // attempts counter: _deleteCache() only runs AFTER the target
+          // keystore file has already been deleted.
+          ?deletingBackupKey,
           ?unlockFailedAttemptsStorageKey(deletingWalletPath),
           if (normalizedDeletedBase != null &&
               normalizedDeletedBase.isNotEmpty) ...<String>[
@@ -634,6 +652,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   Future<void> _deleteCacheOnly() async {
+    await _clearHydratedStorage();
     await _stopHtlcSwapSync();
     await _closeHtlcSwapStorage();
     await _closeHive();
@@ -643,7 +662,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   Future<void> _deleteCache() async {
-    await _deleteWeb3Cache();
     await _stopHtlcSwapSync();
     await _closeHtlcSwapStorage();
     await _closeHive();
@@ -652,21 +670,20 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
-  Future<void> _deleteWalletFile() async {
-    await _clearBiometricCredential();
-    await _deleteKeyStoreBox();
-    await _closeAndDeleteWalletFile();
-  }
-
   static void _defaultSetWalletInitIncomplete() {
     kWalletInitCompleted = false;
   }
 
   static Future<void> _defaultClearLastNotification() async {
-    await sl.get<NotificationsBloc>().addNotification(null);
+    if (sl.isRegistered<NotificationsBloc>()) {
+      await sl.get<NotificationsBloc>().addNotification(null);
+    }
   }
 
   static void _defaultClearAutoReceivePool() {
+    if (!sl.isRegistered<AutoReceiveTxWorker>()) {
+      return;
+    }
     final AutoReceiveTxWorker worker = sl<AutoReceiveTxWorker>();
     if (worker.pool.isNotEmpty) {
       worker.clearPool();
@@ -674,11 +691,15 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   static Future<void> _defaultStopHtlcSwapSync() async {
-    await sl<HtlcSwapSyncService>().stop();
+    if (sl.isRegistered<HtlcSwapSyncService>()) {
+      await sl<HtlcSwapSyncService>().stop();
+    }
   }
 
   static Future<void> _defaultCloseHtlcSwapStorage() async {
-    await sl<HtlcSwapLocalStorageApi>().close(clearActiveFile: true);
+    if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+      await sl<HtlcSwapLocalStorageApi>().close(clearActiveFile: true);
+    }
   }
 
   static Future<void> _defaultDeleteWeb3Cache() async {
@@ -699,6 +720,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   static Future<void> _defaultDeleteHtlcDatabase({
     String? walletBaseAddress,
   }) async {
+    if (!sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+      return;
+    }
     await sl<HtlcSwapLocalStorageApi>().deleteDatabase(
       walletBaseAddress: walletBaseAddress,
       purgeOrphanedPerWalletDatabases: walletBaseAddress == null,
@@ -706,6 +730,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   static Future<void> _defaultDeleteLegacyHtlcBoxes() async {
+    if (!sl.isRegistered<LegacyHtlcSwapsMigrator>()) {
+      return;
+    }
     await sl<LegacyHtlcSwapsMigrator>().deleteLegacyBoxesOnReset();
   }
 

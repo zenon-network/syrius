@@ -153,9 +153,11 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
       }
       await _persistInitialBackupStatus(event);
       await _clearCachedAddresses();
-      await _initWalletAfterDecryption(
-        Crypto.digest(utf8.encode(event.password)),
-      );
+      final WalletFile? createdWalletFile = _getWalletFile();
+      final List<int> dbCipherKey =
+          createdWalletFile?.htlcDbKey ??
+          Crypto.digest(utf8.encode(event.password));
+      await _initWalletAfterDecryption(dbCipherKey);
       final WalletFile? walletFile = _getWalletFile();
       if (walletFile is! KeyStoreWalletFile) {
         throw StateError('Created wallet file is not a KeyStoreWalletFile');

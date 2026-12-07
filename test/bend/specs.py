@@ -578,6 +578,11 @@ def _wallet_lifecycle_cases(depth: int, seed: int) -> list[OracleCase]:
         ("incorrect_limit_1_erase", 0, 1, False, "incorrect_password"),
         ("ledger_err_preserves", 1, 3, True, "ledger_error"),
         ("io_err_preserves", 2, 3, False, "io_error"),
+        ("at_limit_ok_refused_erase", 3, 3, True, "ok"),
+        ("above_limit_ok_refused_erase", 5, 3, False, "ok"),
+        ("at_limit_incorrect_refused_erase", 3, 3, True, "incorrect_password"),
+        ("at_limit_io_err_refused_erase", 3, 3, False, "io_error"),
+        ("disabled_limit_incorrect_failure", 5, 0, True, "incorrect_password"),
     )
     for label, fl, lim, ic, att in unlock_inputs:
         cases.append(
@@ -3712,7 +3717,7 @@ MODEL_FAULTS: tuple[ModelFault, ...] = (
         ),
         expected_law="asset_cmp_irrefl",
     ),
-    # wallet_lifecycle (2 model faults)
+    # wallet_lifecycle (3 model faults)
     ModelFault(
         name="wl_closed_reopens_to_idle",
         domain="wallet_lifecycle",
@@ -3723,9 +3728,26 @@ MODEL_FAULTS: tuple[ModelFault, ...] = (
     ModelFault(
         name="wl_unlock_incorrect_skips_failed_increment",
         domain="wallet_lifecycle",
-        old="unlock_incorrect_branch(1n+failed, limit, init_done, Nat.is_ge(1n+failed, limit))",
-        new="unlock_incorrect_branch(failed, limit, init_done, Nat.is_ge(failed, limit))",
+        old="unlock_incorrect_branch(1n+failed, limit, init_done, Bool.and(Nat.is_gt(limit, 0n), Nat.is_ge(1n+failed, limit)))",
+        new="unlock_incorrect_branch(failed, limit, init_done, Bool.and(Nat.is_gt(limit, 0n), Nat.is_ge(failed, limit)))",
         expected_law="unlock_incorrect_increments_failed",
+    ),
+    ModelFault(
+        name="wl_unlock_exhausted_allows_decrypt",
+        domain="wallet_lifecycle",
+        old=(
+            "def unlock_step_guarded(exhausted: Bool, +failed: Nat, +init_done: Bool, +limit: Nat, res: UnlockAttemptResult) -> UnlockState:\n"
+            "  match exhausted:\n"
+            "    case True{}:\n"
+            "      UnlockState{UnlockAutoErase{}, failed, 0n, init_done, False{}}"
+        ),
+        new=(
+            "def unlock_step_guarded(exhausted: Bool, +failed: Nat, +init_done: Bool, +limit: Nat, res: UnlockAttemptResult) -> UnlockState:\n"
+            "  match exhausted:\n"
+            "    case True{}:\n"
+            "      unlock_step_active(failed, init_done, limit, res)"
+        ),
+        expected_law="unlock_exhausted_refuses_and_erases",
     ),
     # tx_pipeline (2 model faults)
     ModelFault(
@@ -3900,6 +3922,14 @@ DART_FAULTS: tuple[DartFault, ...] = (
         source_path="lib/rearchitecture/features/lock/bloc/wallet_unlock_bloc.dart",
         old="if (autoEraseEnabled && updatedAttempts >= limit) {",
         new="if (autoEraseEnabled && updatedAttempts > limit) {",
+        test_file="test/bend_conformance/wallet_lifecycle_conformance_test.dart",
+    ),
+    DartFault(
+        name="wl_unlock_exhausted_allows_decrypt_dart",
+        domain="wallet_lifecycle",
+        source_path="lib/rearchitecture/features/lock/bloc/wallet_unlock_bloc.dart",
+        old="(autoEraseEnabled && currentAttempts >= limit)) {",
+        new="(false && autoEraseEnabled && currentAttempts >= limit)) {",
         test_file="test/bend_conformance/wallet_lifecycle_conformance_test.dart",
     ),
     DartFault(

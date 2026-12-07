@@ -1,7 +1,6 @@
 @Tags(<String>['bend'])
 library;
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart'
@@ -292,8 +291,8 @@ Future<Map<String, Object>> _evalChangePasswordTxn({
 }) async {
   const String currentPwd = 'OldPassword1!';
   const String newPwd = 'NewPassword2@';
-  final List<int> oldKey = Crypto.digest(utf8.encode(currentPwd));
-  final List<int> newKey = Crypto.digest(utf8.encode(newPwd));
+  final List<int> oldKey = List<int>.generate(32, (int i) => i + 1);
+  final List<int> newKey = List<int>.generate(32, (int i) => 100 + i);
 
   final _MockWalletFile mockWallet = _MockWalletFile();
   final _MockHtlcSwapSyncService mockSync = _MockHtlcSwapSyncService();
@@ -307,6 +306,7 @@ Future<Map<String, Object>> _evalChangePasswordTxn({
   bool committed = false;
   bool rolledBack = false;
 
+  when(() => mockWallet.htlcDbKey).thenReturn(oldKey);
   when(mockSync.stop).thenAnswer((_) async {
     syncStopped = true;
   });
@@ -343,9 +343,13 @@ Future<Map<String, Object>> _evalChangePasswordTxn({
   when(() => mockStorage.rollbackRekey(oldKey)).thenAnswer((_) async {
     rolledBack = true;
   });
-  when(() => mockWallet.changePassword(currentPwd, newPwd)).thenAnswer((
-    _,
-  ) async {
+  when(
+    () => mockWallet.changePassword(
+      currentPwd,
+      newPwd,
+      newHtlcDbKey: newKey,
+    ),
+  ).thenAnswer((_) async {
     if (!walletPwdOk) {
       throw StateError('changePassword failed');
     }
@@ -359,6 +363,7 @@ Future<Map<String, Object>> _evalChangePasswordTxn({
     syncService: mockSync,
     storageApi: mockStorage,
     legacyMigrator: mockMigrator,
+    generateHtlcDbKey: () => newKey,
     reportError: (Object _, String _) async {},
   );
 
