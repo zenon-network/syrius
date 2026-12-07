@@ -93,6 +93,7 @@ class _SyriusGradientButtonState extends State<SyriusGradientButton>
           Flexible(
             child: Text(
               widget.label,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: widget.fontSize,
@@ -131,7 +132,10 @@ class _SyriusGradientButtonState extends State<SyriusGradientButton>
                         : SystemMouseCursors.forbidden,
                     child: Padding(
                       padding: widget.padding,
-                      child: Center(child: content),
+                      child: Center(
+                        widthFactor: widget.expanded ? null : 1,
+                        child: content,
+                      ),
                     ),
                   ),
                 ),

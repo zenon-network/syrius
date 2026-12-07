@@ -534,6 +534,198 @@ void main() {
     );
 
     testWidgets(
+      'SyriusModalShell keeps Cancel and primary SyriusGradientButton '
+      'side-by-side without stretching',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          _wrapThemed(
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: SyriusModalShell(
+                  title: 'Send 1 ZNN?',
+                  showCloseButton: false,
+                  actions: <Widget>[
+                    SyriusPillButton(
+                      key: const Key('modal_cancel_button'),
+                      label: 'Cancel',
+                      onPressed: () {},
+                    ),
+                    SyriusGradientButton(
+                      key: const Key('modal_send_button'),
+                      label: 'Send',
+                      height: 36,
+                      padding: const EdgeInsets.symmetric(horizontal: 22),
+                      onPressed: () {},
+                    ),
+                  ],
+                  child: const Text('Confirmation body'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+
+        final Rect modalRect = tester.getRect(find.byType(SyriusModalShell));
+        final Rect cancelRect = tester.getRect(
+          find.byKey(const Key('modal_cancel_button')),
+        );
+        final Rect sendRect = tester.getRect(
+          find.byKey(const Key('modal_send_button')),
+        );
+
+        // Both buttons share a single horizontal row (not stacked vertically).
+        expect(cancelRect.center.dy, closeTo(sendRect.center.dy, 1.0));
+        // Primary button sits to the right of Cancel with 8 px Wrap spacing.
+        expect(sendRect.left - cancelRect.right, closeTo(8.0, 0.5));
+        // Primary button uses intrinsic content width rather than full width.
+        expect(sendRect.width, lessThan(200));
+        // Footer row is right-aligned with 20 px modal padding (+1 px border).
+        expect(modalRect.right - sendRect.right, closeTo(21.0, 2.0));
+      },
+    );
+
+    testWidgets('SyriusGradientButton sizes intrinsically in Wrap/Column when '
+        'expanded is false and fills width when expanded is true', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        _wrapThemed(
+          SizedBox(
+            width: 400,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                SyriusGradientButton(
+                  key: const Key('compact_gradient_button'),
+                  label: 'Send',
+                  height: 36,
+                  onPressed: () {},
+                ),
+                const SizedBox(height: 8),
+                SyriusGradientButton(
+                  key: const Key('expanded_gradient_button'),
+                  label: 'Send',
+                  height: 36,
+                  expanded: true,
+                  onPressed: () {},
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: 240,
+                  child: SyriusGradientButton(
+                    key: const Key('tight_gradient_button'),
+                    label: 'Send',
+                    height: 36,
+                    onPressed: () {},
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    SyriusPillButton(
+                      key: const Key('wrap_cancel_button'),
+                      label: 'Cancel',
+                      onPressed: () {},
+                    ),
+                    SyriusGradientButton(
+                      key: const Key('wrap_loading_button'),
+                      label: 'Start swap',
+                      height: 36,
+                      isLoading: true,
+                      onPressed: () {},
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+
+      final Rect compactRect = tester.getRect(
+        find.byKey(const Key('compact_gradient_button')),
+      );
+      final Rect expandedRect = tester.getRect(
+        find.byKey(const Key('expanded_gradient_button')),
+      );
+      final Rect tightRect = tester.getRect(
+        find.byKey(const Key('tight_gradient_button')),
+      );
+      final Rect wrapCancelRect = tester.getRect(
+        find.byKey(const Key('wrap_cancel_button')),
+      );
+      final Rect wrapLoadingRect = tester.getRect(
+        find.byKey(const Key('wrap_loading_button')),
+      );
+
+      expect(compactRect.width, lessThan(200));
+      expect(expandedRect.width, closeTo(400.0, 0.5));
+      expect(tightRect.width, closeTo(240.0, 0.5));
+      expect(wrapCancelRect.center.dy, closeTo(wrapLoadingRect.center.dy, 1.0));
+      expect(wrapLoadingRect.left, greaterThanOrEqualTo(wrapCancelRect.right));
+      expect(wrapLoadingRect.width, lessThan(150));
+    });
+
+    testWidgets(
+      'SyriusModalShell wraps long actions cleanly on narrow widths without '
+      'overflow',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          _wrapThemed(
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 260),
+                child: SyriusModalShell(
+                  title: 'Confirm',
+                  actions: <Widget>[
+                    SyriusPillButton(
+                      key: const Key('narrow_cancel_button'),
+                      label: 'Keep data',
+                      onPressed: () {},
+                    ),
+                    SyriusGradientButton(
+                      key: const Key('narrow_confirm_button'),
+                      label: 'Resync',
+                      height: 36,
+                      onPressed: () {},
+                    ),
+                  ],
+                  child: const Text('Body'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+
+        final Rect modalRect = tester.getRect(find.byType(SyriusModalShell));
+        final Rect cancelRect = tester.getRect(
+          find.byKey(const Key('narrow_cancel_button')),
+        );
+        final Rect confirmRect = tester.getRect(
+          find.byKey(const Key('narrow_confirm_button')),
+        );
+
+        // When combined width exceeds the narrow modal, Wrap stacks cleanly
+        // without stretching the gradient button to the full inner width.
+        expect(confirmRect.top, greaterThanOrEqualTo(cancelRect.bottom));
+        expect(confirmRect.width, lessThan(modalRect.width - 42));
+      },
+    );
+
+    testWidgets(
       'SyriusPaginatedListView auto-requests more when viewport is unfilled '
       'and deduplicates requests until itemCount updates',
       (WidgetTester tester) async {
