@@ -101,6 +101,98 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
       '[L10N] embeddedNodeNotSupportedOnMobile';
 
   @override
+  String genesisFileRequiredForChain(int chainId, String path) =>
+      '[L10N] genesisFileRequiredForChain:$chainId:$path';
+
+  @override
+  String genesisFileNotFound(String path) => '[L10N] genesisFileNotFound:$path';
+
+  @override
+  String genesisFileNotRegularFile(String path) =>
+      '[L10N] genesisFileNotRegularFile:$path';
+
+  @override
+  String genesisFileExceedsMaxSize(int maxMb, String path) =>
+      '[L10N] genesisFileExceedsMaxSize:$maxMb:$path';
+
+  @override
+  String genesisFileInvalidJson(String path) =>
+      '[L10N] genesisFileInvalidJson:$path';
+
+  @override
+  String genesisFileMissingChainId(String path) =>
+      '[L10N] genesisFileMissingChainId:$path';
+
+  @override
+  String genesisFileChainIdMismatch(
+    int actualChainId,
+    int expectedChainId,
+    String path,
+  ) =>
+      '[L10N] genesisFileChainIdMismatch:$actualChainId:$expectedChainId:$path';
+
+  @override
+  String genesisFileFailedValidation(String reason, String path) =>
+      '[L10N] genesisFileFailedValidation:$reason:$path';
+
+  @override
+  String genesisFileInsideSyncDirectory(String path) =>
+      '[L10N] genesisFileInsideSyncDirectory:$path';
+
+  @override
+  String invalidSeederUrl(String seeder) => '[L10N] invalidSeederUrl:$seeder';
+
+  @override
+  String configFileInvalidJson(String path) =>
+      '[L10N] configFileInvalidJson:$path';
+
+  @override
+  String configFileStateConflict(String path) =>
+      '[L10N] configFileStateConflict:$path';
+
+  @override
+  String standaloneNodeConfigProtected(String path) =>
+      '[L10N] standaloneNodeConfigProtected:$path';
+
+  @override
+  String chainDataPathInvalidType(String path) =>
+      '[L10N] chainDataPathInvalidType:$path';
+
+  @override
+  String chainDataInUseByAnotherNode(String path) =>
+      '[L10N] chainDataInUseByAnotherNode:$path';
+
+  @override
+  String cannotWipeSymlinkPath(String path) =>
+      '[L10N] cannotWipeSymlinkPath:$path';
+
+  @override
+  String cannotWipeCustomDataPath(String path) =>
+      '[L10N] cannotWipeCustomDataPath:$path';
+
+  @override
+  String htlcCheckpointResetFailedAfterWipe(int chainId) =>
+      '[L10N] htlcCheckpointResetFailedAfterWipe:$chainId';
+
+  @override
+  String localNodePortAlreadyInUse(String url) =>
+      '[L10N] localNodePortAlreadyInUse:$url';
+
+  @override
+  String get embeddedNodeStillStopping => '[L10N] embeddedNodeStillStopping';
+
+  @override
+  String localNodeReportedUnexpectedChain(
+    int actualChainId,
+    int expectedChainId,
+  ) =>
+      '[L10N] localNodeReportedUnexpectedChain:$actualChainId:$expectedChainId';
+
+  @override
+  String activeChainChangedBeforeWipe(int expectedChainId, int actualChainId) =>
+      '[L10N] activeChainChangedBeforeWipe:$expectedChainId:$actualChainId';
+
+  @override
   String get hardwareWalletsNotSupportedOnMobile =>
       '[L10N] hardwareWalletsNotSupportedOnMobile';
 
@@ -186,6 +278,84 @@ void main() {
           SyriusErrorCode.depositLockedUntil =>
             LocalizedSyriusException.depositLockedUntil(
               expirationDate: '2026-01-01 12:00',
+            ),
+          SyriusErrorCode.embeddedNodeGenesisRequired =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{
+                'chainId': 73404,
+                'path': '/znn/chains/chain-73404/genesis.json',
+              },
+            ),
+          SyriusErrorCode.embeddedNodeGenesisTooLarge =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{
+                'maxMb': 10,
+                'path': '/znn/genesis.json',
+              },
+            ),
+          SyriusErrorCode.embeddedNodeGenesisChainIdMismatch =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{
+                'actualChainId': 1,
+                'expectedChainId': 73404,
+                'path': '/znn/genesis.json',
+              },
+            ),
+          SyriusErrorCode.embeddedNodeGenesisInvalidConfig =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{
+                'reason': 'missing SporkAddress',
+                'path': '/znn/genesis.json',
+              },
+            ),
+          SyriusErrorCode.embeddedNodeChainIdMismatch =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{
+                'actualChainId': 1,
+                'expectedChainId': 73404,
+              },
+            ),
+          SyriusErrorCode.embeddedNodeWipeChainMismatch =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{
+                'expectedChainId': 73404,
+                'actualChainId': 1,
+              },
+            ),
+          SyriusErrorCode.embeddedNodeInvalidSeeder => LocalizedSyriusException(
+            code,
+            arguments: const <String, Object>{'seeder': 'bad://url'},
+          ),
+          SyriusErrorCode.embeddedNodeHtlcCheckpointResetFailed =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{'chainId': 73404},
+            ),
+          SyriusErrorCode.embeddedNodePortInUse => LocalizedSyriusException(
+            code,
+            arguments: const <String, Object>{'url': 'ws://127.0.0.1:35998'},
+          ),
+          SyriusErrorCode.embeddedNodeGenesisNotFound ||
+          SyriusErrorCode.embeddedNodeGenesisNotRegularFile ||
+          SyriusErrorCode.embeddedNodeGenesisInvalidJson ||
+          SyriusErrorCode.embeddedNodeGenesisMissingChainId ||
+          SyriusErrorCode.embeddedNodeGenesisInsideWipedDir ||
+          SyriusErrorCode.embeddedNodeConfigInvalidJson ||
+          SyriusErrorCode.embeddedNodeConfigStateConflict ||
+          SyriusErrorCode.embeddedNodeExternalConfigProtected ||
+          SyriusErrorCode.embeddedNodeDataPathInvalidType ||
+          SyriusErrorCode.embeddedNodeDataInUse ||
+          SyriusErrorCode.embeddedNodeSymlinkBlocked ||
+          SyriusErrorCode.embeddedNodeCustomDataPathWipeBlocked =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{'path': '/znn/test'},
             ),
           _ => LocalizedSyriusException(code),
         };

@@ -205,6 +205,7 @@ final class NodeManagementChainIdChanged extends NodeManagementEvent {
     required this.successTitle,
     required this.successDetails,
     required this.errorTitle,
+    this.connectionUnavailableMessage,
   });
 
   /// Target client chain identifier.
@@ -219,12 +220,206 @@ final class NodeManagementChainIdChanged extends NodeManagementEvent {
   /// Localized error title on failure.
   final String errorTitle;
 
+  /// Optional localized error message if restarting the embedded node onto
+  /// [newChainId] fails to establish a WebSocket connection.
+  final String? connectionUnavailableMessage;
+
   @override
   List<Object?> get props => <Object?>[
     newChainId,
     successTitle,
     successDetails,
     errorTitle,
+    connectionUnavailableMessage,
+  ];
+}
+
+/// Wipes allowlisted sync databases for the confirmed [chainId] and optionally
+/// restarts the embedded node to resync cleanly from genesis.
+final class NodeManagementWipeEmbeddedNodeRequested
+    extends NodeManagementEvent {
+  /// Creates a [NodeManagementWipeEmbeddedNodeRequested] event.
+  const NodeManagementWipeEmbeddedNodeRequested({
+    required this.chainId,
+    required this.successTitle,
+    required this.successDetails,
+    required this.connectionUnavailableMessage,
+    required this.errorTitle,
+    this.wipedOnlySuccessTitle,
+    this.wipedOnlySuccessDetails,
+    this.restartAfterWipe = true,
+  });
+
+  /// Chain identifier confirmed by the user for wiping; aborted if the active
+  /// client chain changed before execution.
+  final int chainId;
+
+  /// Whether the user confirmed restarting the embedded node after wiping.
+  ///
+  /// The embedded node is restarted only when [restartAfterWipe] is `true`,
+  /// [kEmbeddedNode] was the confirmed node, and fresh pre-launch readiness
+  /// checks pass; if readiness fails before wiping on a restarting wipe, the
+  /// operation aborts without disconnecting or deleting sync data. When
+  /// `false`, a confirmed wipe-only request still wipes sync data even when
+  /// genesis is missing/invalid and never restarts the embedded node even if a
+  /// valid `genesis.json` is placed on disk while the confirmation dialog is
+  /// open.
+  final bool restartAfterWipe;
+
+  /// Localized notification title when wipe succeeded and embedded resync
+  /// restarted.
+  final String successTitle;
+
+  /// Localized notification details when wipe succeeded and embedded resync
+  /// restarted.
+  final String successDetails;
+
+  /// Optional localized notification title when sync data was wiped without
+  /// starting/restarting the embedded node (for example, while staying on a
+  /// remote node or when custom-chain genesis is missing).
+  final String? wipedOnlySuccessTitle;
+
+  /// Optional localized notification details when sync data was wiped without
+  /// starting/restarting the embedded node.
+  final String? wipedOnlySuccessDetails;
+
+  /// Localized error message if reconnecting to the restarted embedded node
+  /// fails.
+  final String connectionUnavailableMessage;
+
+  /// Localized error notification title on failure.
+  final String errorTitle;
+
+  @override
+  List<Object?> get props => <Object?>[
+    chainId,
+    restartAfterWipe,
+    successTitle,
+    successDetails,
+    wipedOnlySuccessTitle,
+    wipedOnlySuccessDetails,
+    connectionUnavailableMessage,
+    errorTitle,
+  ];
+}
+
+/// Restarts the embedded node on the active Chain ID without deleting synced
+/// chain data.
+final class NodeManagementRestartEmbeddedNodeRequested
+    extends NodeManagementEvent {
+  /// Creates a [NodeManagementRestartEmbeddedNodeRequested] event.
+  const NodeManagementRestartEmbeddedNodeRequested({
+    required this.successTitle,
+    required this.successDetails,
+    required this.connectionUnavailableMessage,
+    required this.errorTitle,
+  });
+
+  /// Localized notification title on success.
+  final String successTitle;
+
+  /// Localized notification details on success.
+  final String successDetails;
+
+  /// Localized error message if reconnecting to the restarted embedded node
+  /// fails.
+  final String connectionUnavailableMessage;
+
+  /// Localized error notification title on failure.
+  final String errorTitle;
+
+  @override
+  List<Object?> get props => <Object?>[
+    successTitle,
+    successDetails,
+    connectionUnavailableMessage,
+    errorTitle,
+  ];
+}
+
+/// Saves per-Chain-ID embedded node configuration (`genesis.json` path and
+/// optional P2P seeders), optionally restarting the embedded node if active.
+final class NodeManagementEmbeddedChainConfigSaved extends NodeManagementEvent {
+  /// Creates a [NodeManagementEmbeddedChainConfigSaved] event.
+  const NodeManagementEmbeddedChainConfigSaved({
+    required this.chainId,
+    required this.config,
+    required this.successTitle,
+    required this.successDetails,
+    required this.connectionUnavailableMessage,
+    required this.errorTitle,
+    this.restartIfActive = true,
+  });
+
+  /// Chain identifier whose embedded node configuration is being saved.
+  final int chainId;
+
+  /// Updated per-chain embedded node configuration.
+  final EmbeddedNodeChainConfig config;
+
+  /// Whether to restart the embedded node immediately when it is the active
+  /// node and [chainId] matches the current client chain ID.
+  final bool restartIfActive;
+
+  /// Localized notification title on success.
+  final String successTitle;
+
+  /// Localized notification details on success.
+  final String successDetails;
+
+  /// Localized error message if restarting the embedded node fails to connect.
+  final String connectionUnavailableMessage;
+
+  /// Localized error notification title on failure.
+  final String errorTitle;
+
+  @override
+  List<Object?> get props => <Object?>[
+    chainId,
+    config,
+    restartIfActive,
+    successTitle,
+    successDetails,
+    connectionUnavailableMessage,
+    errorTitle,
+  ];
+}
+
+/// Refreshes the active chain's embedded node data path and genesis validation
+/// status from storage/filesystem.
+final class NodeManagementEmbeddedStatusRefreshed extends NodeManagementEvent {
+  /// Creates a [NodeManagementEmbeddedStatusRefreshed] event.
+  const NodeManagementEmbeddedStatusRefreshed();
+}
+
+/// Persists explicit user approval to modify the detected standalone `znnd`
+/// `config.json` fingerprint and refreshes embedded node status.
+final class NodeManagementApproveExternalConfigRequested
+    extends NodeManagementEvent {
+  /// Creates a [NodeManagementApproveExternalConfigRequested] event.
+  const NodeManagementApproveExternalConfigRequested({
+    required this.expectedFingerprint,
+    this.errorTitle,
+    this.completer,
+  });
+
+  /// Exact standalone `config.json` fingerprint displayed to the user when
+  /// confirmation was requested.
+  final String expectedFingerprint;
+
+  /// Optional localized error notification title if persisting approval fails.
+  final String? errorTitle;
+
+  /// Optional completer resolved with `true` when approval persisted for
+  /// [expectedFingerprint], or `false` when the on-disk config changed or
+  /// approval failed.
+  final Completer<bool>? completer;
+
+  @override
+  List<Object?> get props => <Object?>[
+    expectedFingerprint,
+    errorTitle,
+    completer,
   ];
 }
 

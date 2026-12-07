@@ -214,6 +214,12 @@ abstract class AppLocalizations {
   /// **'Active'**
   String get active;
 
+  /// No description provided for @activeChainChangedBeforeWipe.
+  ///
+  /// In en, this message translates to:
+  /// **'Active chain changed from Chain {expectedChainId} to Chain {actualChainId} before wipe started. Please confirm again.'**
+  String activeChainChangedBeforeWipe(int expectedChainId, int actualChainId);
+
   /// No description provided for @activePillars.
   ///
   /// In en, this message translates to:
@@ -418,6 +424,18 @@ abstract class AppLocalizations {
   /// **'Approve'**
   String get approve;
 
+  /// No description provided for @approveAndContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Approve & continue'**
+  String get approveAndContinue;
+
+  /// No description provided for @approveConfigUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'Approve config updates'**
+  String get approveConfigUpdates;
+
   /// No description provided for @appWillCloseAfterEmbeddedNodeStops.
   ///
   /// In en, this message translates to:
@@ -477,6 +495,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Auto'**
   String get auto;
+
+  /// No description provided for @autoDetected.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-detected'**
+  String get autoDetected;
 
   /// No description provided for @autoEraseLimitChanged.
   ///
@@ -730,6 +754,12 @@ abstract class AppLocalizations {
   /// **'{count} blocks'**
   String blocksCount(int count);
 
+  /// No description provided for @browse.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse'**
+  String get browse;
+
   /// No description provided for @budget.
   ///
   /// In en, this message translates to:
@@ -862,6 +892,24 @@ abstract class AppLocalizations {
   /// **'If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.'**
   String get cannotReuseAddressForSentinel;
 
+  /// No description provided for @cannotWipeCustomDataPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot wipe Chain 1 sync data while standalone znnd uses custom DataPath {path}. Manage that directory manually.'**
+  String cannotWipeCustomDataPath(String path);
+
+  /// No description provided for @cannotWipeSymlinkPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot wipe chain data because {path} is a symbolic link. Remove the symbolic link and try again.'**
+  String cannotWipeSymlinkPath(String path);
+
+  /// No description provided for @chain.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain'**
+  String get chain;
+
   /// No description provided for @chainAndClientNumber.
   ///
   /// In en, this message translates to:
@@ -892,11 +940,59 @@ abstract class AppLocalizations {
   /// **'The chain identifier is used in transaction signing to prevent replay attacks'**
   String get chainIdentifierPreventsReplayAttacks;
 
+  /// No description provided for @chainConfigSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved embedded node configuration for Chain {chainId}'**
+  String chainConfigSaved(int chainId);
+
+  /// No description provided for @chainConfigSavedDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated genesis and P2P seeder settings for Chain {chainId}.'**
+  String chainConfigSavedDetails(int chainId);
+
+  /// No description provided for @chainDataInUseByAnotherNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot wipe chain data while another Zenon node process is using {path}. Stop the external node and try again.'**
+  String chainDataInUseByAnotherNode(String path);
+
+  /// No description provided for @chainDataPathInvalidType.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain data path is not a regular directory: {path}'**
+  String chainDataPathInvalidType(String path);
+
+  /// No description provided for @chainDataWipedAndResyncing.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain {chainId} data wiped; resyncing from genesis'**
+  String chainDataWipedAndResyncing(int chainId);
+
+  /// No description provided for @chainDataWipedDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleared sync databases for Chain {chainId} while preserving wallet files and other chains.'**
+  String chainDataWipedDetails(int chainId);
+
   /// No description provided for @chainNumber.
   ///
   /// In en, this message translates to:
   /// **'Chain {id}'**
   String chainNumber(int id);
+
+  /// No description provided for @chainOneSharesDefaultZnndDataDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Note: Chain 1 uses the same default data directory as a standalone znnd node.'**
+  String get chainOneSharesDefaultZnndDataDirectory;
+
+  /// No description provided for @chainSyncDataWiped.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain {chainId} sync data wiped'**
+  String chainSyncDataWiped(int chainId);
 
   /// No description provided for @change.
   ///
@@ -1168,6 +1264,36 @@ abstract class AppLocalizations {
   /// **'Completed'**
   String get completed;
 
+  /// No description provided for @configFileInvalidJson.
+  ///
+  /// In en, this message translates to:
+  /// **'Config file is not a valid JSON object: {path}'**
+  String configFileInvalidJson(String path);
+
+  /// No description provided for @configFileStateConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to reconcile interrupted config update with {path}. Review config.json and .syrius-config-state.json before continuing.'**
+  String configFileStateConflict(String path);
+
+  /// No description provided for @configUpdatesApproved.
+  ///
+  /// In en, this message translates to:
+  /// **'Config updates approved'**
+  String get configUpdatesApproved;
+
+  /// No description provided for @configureChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure chain'**
+  String get configureChain;
+
+  /// No description provided for @configureChainNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure Chain {chainId}'**
+  String configureChainNumber(int chainId);
+
   /// No description provided for @confirm.
   ///
   /// In en, this message translates to:
@@ -1221,6 +1347,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Confirm theme'**
   String get confirmTheme;
+
+  /// No description provided for @confirmUpdateSharedConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Your config.json contains standalone znnd settings ({settings}).\n\nContinuing will update config.json for this chain after saving a one-time backup at config.json.syrius-backup. Default Chain 1 leaves config.json untouched, and returning to default Chain 1 restores only the keys Syrius changed.'**
+  String confirmUpdateSharedConfig(String settings);
 
   /// No description provided for @confirmYourIdentity.
   ///
@@ -1371,6 +1503,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unable to enable screen capture protection. Recovery phrase will not be shown.'**
   String get couldNotEnableScreenProtection;
+
+  /// No description provided for @couldNotOpenDataFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open data folder'**
+  String get couldNotOpenDataFolder;
+
+  /// No description provided for @couldNotOpenFolderPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open folder: {path}'**
+  String couldNotOpenFolderPath(String path);
 
   /// No description provided for @couldNotReconnectToNode.
   ///
@@ -1600,11 +1744,29 @@ abstract class AppLocalizations {
   /// **'Current Sentinel Slot fee\n{coins} {kQsrCoinSymbol}'**
   String currentSentinelSlotFee(Object coins, Object kQsrCoinSymbol);
 
+  /// No description provided for @customDataPathWithValue.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom DataPath ({path})'**
+  String customDataPathWithValue(String path);
+
+  /// No description provided for @customGenesisAndSeedersHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave Genesis empty to auto-detect {defaultGenesisPath}. Enter one enode:// URL per line for optional custom P2P seeders.'**
+  String customGenesisAndSeedersHint(String defaultGenesisPath);
+
   /// No description provided for @customId.
   ///
   /// In en, this message translates to:
   /// **'Custom ID'**
   String get customId;
+
+  /// No description provided for @customWalletPathWithValue.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom WalletPath ({path})'**
+  String customWalletPathWithValue(String path);
 
   /// No description provided for @dark.
   ///
@@ -1660,11 +1822,23 @@ abstract class AppLocalizations {
   /// **'Decline'**
   String get decline;
 
+  /// No description provided for @defaultChainOneLeavesConfigUntouched.
+  ///
+  /// In en, this message translates to:
+  /// **'Default Chain 1 leaves config.json untouched. Switching to custom chains or overrides creates a one-time backup at config.json.syrius-backup.'**
+  String get defaultChainOneLeavesConfigUntouched;
+
   /// No description provided for @defaultLabel.
   ///
   /// In en, this message translates to:
   /// **'Default'**
   String get defaultLabel;
+
+  /// No description provided for @detectedSettingsList.
+  ///
+  /// In en, this message translates to:
+  /// **'Detected settings: {settings}.'**
+  String detectedSettingsList(String settings);
 
   /// No description provided for @delegateKey.
   ///
@@ -1743,6 +1917,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Delete cache'**
   String get deleteCache;
+
+  /// No description provided for @deleteLocalSyncDatabasesKeepRemote.
+  ///
+  /// In en, this message translates to:
+  /// **'This will delete only the local embedded node sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. Your current remote node connection will remain active; the embedded node will not start until you switch to it.'**
+  String deleteLocalSyncDatabasesKeepRemote(int chainId, String dataPath);
 
   /// No description provided for @deleteNode.
   ///
@@ -2236,6 +2416,24 @@ abstract class AppLocalizations {
   /// **'Embedded node is not supported on mobile'**
   String get embeddedNodeNotSupportedOnMobile;
 
+  /// No description provided for @embeddedNodeRestarted.
+  ///
+  /// In en, this message translates to:
+  /// **'Embedded node restarted'**
+  String get embeddedNodeRestarted;
+
+  /// No description provided for @embeddedNodeRestartedForChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Embedded node restarted on Chain {chainId}.'**
+  String embeddedNodeRestartedForChain(int chainId);
+
+  /// No description provided for @embeddedNodeStillStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'The embedded node is still stopping. Wait for it to stop and try again.'**
+  String get embeddedNodeStillStopping;
+
   /// No description provided for @embeddedNodeSyncExplanation.
   ///
   /// In en, this message translates to:
@@ -2638,6 +2836,18 @@ abstract class AppLocalizations {
   /// **'Error removing wallet file'**
   String get errorRemovingWalletFile;
 
+  /// No description provided for @errorRestartingEmbeddedNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Error restarting embedded node'**
+  String get errorRestartingEmbeddedNode;
+
+  /// No description provided for @errorSavingChainConfiguration.
+  ///
+  /// In en, this message translates to:
+  /// **'Error saving chain configuration'**
+  String get errorSavingChainConfiguration;
+
   /// No description provided for @errorSettingAutoReceivePreference.
   ///
   /// In en, this message translates to:
@@ -2781,6 +2991,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Error while withdrawing {kQsrCoinSymbol}'**
   String errorWhileWithdrawing(Object kQsrCoinSymbol);
+
+  /// No description provided for @errorWipingChainData.
+  ///
+  /// In en, this message translates to:
+  /// **'Error wiping chain data'**
+  String get errorWipingChainData;
 
   /// Displays a generic error prefix followed by the error message.
   ///
@@ -3070,6 +3286,76 @@ abstract class AppLocalizations {
   /// **'Generic wallet & network information'**
   String get genericWalletAndNetworkInfo;
 
+  /// No description provided for @genesis.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis'**
+  String get genesis;
+
+  /// No description provided for @genesisFileChainIdMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file chainIdentifier ({actualChainId}) does not match Chain {expectedChainId}: {path}'**
+  String genesisFileChainIdMismatch(
+    int actualChainId,
+    int expectedChainId,
+    String path,
+  );
+
+  /// No description provided for @genesisFileExceedsMaxSize.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file exceeds maximum size of {maxMb} MB: {path}'**
+  String genesisFileExceedsMaxSize(int maxMb, String path);
+
+  /// No description provided for @genesisFileFailedValidation.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file failed validation ({reason}): {path}'**
+  String genesisFileFailedValidation(String reason, String path);
+
+  /// No description provided for @genesisFileInsideSyncDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file cannot be placed inside a wiped sync directory (nom, consensus, network, log): {path}'**
+  String genesisFileInsideSyncDirectory(String path);
+
+  /// No description provided for @genesisFileInvalidJson.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file must be a valid JSON object: {path}'**
+  String genesisFileInvalidJson(String path);
+
+  /// No description provided for @genesisFileMissingChainId.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file is missing an integer chainIdentifier: {path}'**
+  String genesisFileMissingChainId(String path);
+
+  /// No description provided for @genesisFileNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file not found: {path}'**
+  String genesisFileNotFound(String path);
+
+  /// No description provided for @genesisFileNotRegularFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis path must be a regular file (symlinks and directories are not allowed): {path}'**
+  String genesisFileNotRegularFile(String path);
+
+  /// No description provided for @genesisFilePath.
+  ///
+  /// In en, this message translates to:
+  /// **'Genesis file path'**
+  String get genesisFilePath;
+
+  /// No description provided for @genesisFileRequiredForChain.
+  ///
+  /// In en, this message translates to:
+  /// **'A genesis.json file is required to run the embedded node on Chain {chainId}. Configure one in Settings or place it at {path}.'**
+  String genesisFileRequiredForChain(int chainId, String path);
+
   /// No description provided for @getStartedInSecondsBackUpAnytime.
   ///
   /// In en, this message translates to:
@@ -3189,6 +3475,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'How it works'**
   String get howItWorks;
+
+  /// No description provided for @htlcCheckpointResetFailedAfterWipe.
+  ///
+  /// In en, this message translates to:
+  /// **'Chain {chainId} sync data was wiped, but resetting the HTLC scan checkpoint failed. The embedded node was kept stopped — retry Wipe before syncing so rebuilt HTLC blocks are not skipped.'**
+  String htlcCheckpointResetFailedAfterWipe(int chainId);
 
   /// No description provided for @htlcFundingLocksOnlySentAmount.
   ///
@@ -3405,6 +3697,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Invalid secret'**
   String get invalidSecret;
+
+  /// No description provided for @invalidSeederUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid P2P seeder URL (expected enode://<128-char hex>@<ip>:<port>): {seeder}'**
+  String invalidSeederUrl(String seeder);
 
   /// No description provided for @invalidSwap.
   ///
@@ -3687,6 +3985,21 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Listens to the values passed to the clipboard and sends a notification when a WalletConnect URI has been copied'**
   String get listensClipboardForWalletConnectUri;
+
+  /// No description provided for @localNodePortAlreadyInUse.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot start the bundled embedded node because another process is already listening on {url}. Stop the external node and try again.'**
+  String localNodePortAlreadyInUse(String url);
+
+  /// No description provided for @localNodeReportedUnexpectedChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Local node reported Chain {actualChainId} instead of expected Chain {expectedChainId}. Another node may already be running on this port.'**
+  String localNodeReportedUnexpectedChain(
+    int actualChainId,
+    int expectedChainId,
+  );
 
   /// No description provided for @localTimeDiscrepancyDetected.
   ///
@@ -4430,6 +4743,12 @@ abstract class AppLocalizations {
   /// **'Not a valid keystore file'**
   String get notAValidKeystoreFile;
 
+  /// No description provided for @notConfigured.
+  ///
+  /// In en, this message translates to:
+  /// **'Not configured'**
+  String get notConfigured;
+
   /// No description provided for @notConnectedToNetwork.
   ///
   /// In en, this message translates to:
@@ -4645,6 +4964,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Owner {address}'**
   String ownerWithAddress(String address);
+
+  /// No description provided for @p2pSeedersOptional.
+  ///
+  /// In en, this message translates to:
+  /// **'P2P seeders (optional)'**
+  String get p2pSeedersOptional;
 
   /// No description provided for @p2pSwapCounterpartyAddressDescription.
   ///
@@ -5238,6 +5563,12 @@ abstract class AppLocalizations {
   /// **'Producer Address'**
   String get producerAddress;
 
+  /// No description provided for @producerSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Producer section'**
+  String get producerSection;
+
   /// No description provided for @producing.
   ///
   /// In en, this message translates to:
@@ -5729,6 +6060,30 @@ abstract class AppLocalizations {
   /// **'Reset wallet'**
   String get resetWallet;
 
+  /// No description provided for @restartEmbeddedNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart embedded node'**
+  String get restartEmbeddedNode;
+
+  /// No description provided for @restartEmbeddedNodeSwitchFromNode.
+  ///
+  /// In en, this message translates to:
+  /// **'This will restart the embedded node for Chain {chainId} and switch your active connection from {node} to the embedded node.'**
+  String restartEmbeddedNodeSwitchFromNode(int chainId, String node);
+
+  /// No description provided for @restartNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart node'**
+  String get restartNode;
+
+  /// No description provided for @restartingEmbeddedNodeForChain.
+  ///
+  /// In en, this message translates to:
+  /// **'Restarting embedded node for Chain {chainId}…'**
+  String restartingEmbeddedNodeForChain(int chainId);
+
   /// No description provided for @resolvingAddressConfirmOnDevice.
   ///
   /// In en, this message translates to:
@@ -5944,6 +6299,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Seed'**
   String get seed;
+
+  /// No description provided for @seeders.
+  ///
+  /// In en, this message translates to:
+  /// **'Seeders'**
+  String get seeders;
+
+  /// No description provided for @seedersCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{None} =1{1 seeder} other{{count} seeders}}'**
+  String seedersCount(int count);
 
   /// No description provided for @seedOrFile.
   ///
@@ -6537,6 +6904,18 @@ abstract class AppLocalizations {
   /// **'A standard 12-word recovery phrase is generated by default. Enable this option to generate a 24-word phrase instead.'**
   String get standardTwelveWordPhraseUsedByDefault;
 
+  /// No description provided for @standaloneNodeConfigProtected.
+  ///
+  /// In en, this message translates to:
+  /// **'Existing standalone znnd settings were detected in {path}. Approve updating config.json in Settings before launching a custom chain or override.'**
+  String standaloneNodeConfigProtected(String path);
+
+  /// No description provided for @standaloneZnndConfigDetected.
+  ///
+  /// In en, this message translates to:
+  /// **'Standalone znnd configuration detected'**
+  String get standaloneZnndConfigDetected;
+
   /// No description provided for @startProjectByCreatingPhase.
   ///
   /// In en, this message translates to:
@@ -6572,6 +6951,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Status'**
   String get status;
+
+  /// No description provided for @stopAndDeleteSyncDatabasesUntilGenesis.
+  ///
+  /// In en, this message translates to:
+  /// **'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. Because no valid genesis.json is configured for Chain {chainId}, the embedded node will remain stopped until you configure one.'**
+  String stopAndDeleteSyncDatabasesUntilGenesis(int chainId, String dataPath);
+
+  /// No description provided for @stopAndRestartEmbeddedNodeForChain.
+  ///
+  /// In en, this message translates to:
+  /// **'This will stop and restart the embedded node for Chain {chainId}, briefly interrupting the local RPC connection while it reconnects.'**
+  String stopAndRestartEmbeddedNodeForChain(int chainId);
 
   /// No description provided for @stopDelegatingToPillar.
   ///
@@ -7557,6 +7948,12 @@ abstract class AppLocalizations {
   /// **'Update Pillar settings'**
   String get updatePillarSettings;
 
+  /// No description provided for @updateSharedZnndConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Update shared znnd config?'**
+  String get updateSharedZnndConfig;
+
   /// No description provided for @updatedAddressesAndSharesNextMomentum.
   ///
   /// In en, this message translates to:
@@ -8126,6 +8523,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'I will securely store the Seed Vault & Seed Vault Key'**
   String get willSecurelyStoreSeedVault;
+
+  /// No description provided for @wipeAndResync.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe & resync'**
+  String get wipeAndResync;
+
+  /// No description provided for @wipeChainDataAndResyncTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe Chain {chainId} data & resync'**
+  String wipeChainDataAndResyncTitle(int chainId);
+
+  /// No description provided for @wipeChainDataConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. The embedded node will then resync Chain {chainId} from genesis.'**
+  String wipeChainDataConfirmation(int chainId, String dataPath);
+
+  /// No description provided for @wipeChainSyncData.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe Chain {chainId} sync data'**
+  String wipeChainSyncData(int chainId);
+
+  /// No description provided for @wipeData.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe data'**
+  String get wipeData;
+
+  /// No description provided for @wipingChainDataAndResyncing.
+  ///
+  /// In en, this message translates to:
+  /// **'Wiping Chain {chainId} data and resyncing…'**
+  String wipingChainDataAndResyncing(int chainId);
+
+  /// No description provided for @wipingChainSyncData.
+  ///
+  /// In en, this message translates to:
+  /// **'Wiping Chain {chainId} sync data…'**
+  String wipingChainSyncData(int chainId);
 
   /// No description provided for @withdraw.
   ///

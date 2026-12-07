@@ -63,6 +63,10 @@ int? kNumOfPillars;
 /// Whether the embedded full node isolate is currently running.
 bool kEmbeddedNodeRunning = false;
 
+/// Chain identifier that the currently running embedded node isolate was
+/// launched with, or `null` when the embedded node is stopped.
+int? kEmbeddedNodeChainId;
+
 /// Navigation tabs displayed with icon titles in the sidebar.
 final List<Tabs> kTabsWithIconTitles = <Tabs>[
   if (kWcProjectId.isNotEmpty) Tabs.walletConnect,

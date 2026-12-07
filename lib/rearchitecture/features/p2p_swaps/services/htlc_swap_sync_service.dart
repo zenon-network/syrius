@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:logging/logging.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/block_data.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/date_time_extension.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -34,6 +38,9 @@ class HtlcSwapSyncService {
     required this._swapRepository,
     required this._autoUnlockService,
     required this._zenon,
+    @visibleForTesting this._prefsService,
+    @visibleForTesting this._chainIdProvider,
+    @visibleForTesting this._wipeGenerationProvider,
   });
 
   final Logger _logger = Logger('HtlcSwapsHandler');
@@ -41,10 +48,16 @@ class HtlcSwapSyncService {
   final HtlcSwapRepository _swapRepository;
   final HtlcSwapAutoUnlockService _autoUnlockService;
   final Zenon _zenon;
+  final SharedPrefsService? _prefsService;
+  final int? Function()? _chainIdProvider;
+  final int Function(int chainId)? _wipeGenerationProvider;
 
   bool _isRunning = false;
   Timer? _timer;
   Future<void>? _currentRun;
+
+  /// Whether periodic HTLC swap synchronization is currently running.
+  bool get isRunning => _isRunning;
 
   /// Starts periodic synchronization.
   void start() {
@@ -107,12 +120,49 @@ class HtlcSwapSyncService {
   }
 
   Future<void> _processUnresolvedSwaps(List<HtlcSwap> swaps) async {
-    if (await _hasNewHtlcBlocks()) {
+    final bool checkpointReady =
+        await _ensurePendingHtlcCheckpointResetCleared();
+    if (checkpointReady && await _hasNewHtlcBlocks()) {
       final List<AccountBlock> newBlocks = await _getNewHtlcBlocks(swaps);
       await _processHtlcBlocks(newBlocks);
     }
     await _checkForExpiredSwaps();
     await _checkForAutoUnlockableSwaps();
+  }
+
+  Future<bool> _ensurePendingHtlcCheckpointResetCleared() async {
+    final int? activeChainId =
+        (_chainIdProvider ?? () => kNodeChainId ?? getChainIdentifier())();
+    if (activeChainId == null || activeChainId <= 0) {
+      return true;
+    }
+    final int requiredGeneration = _wipeGenerationProvider != null
+        ? _wipeGenerationProvider(activeChainId)
+        : EmbeddedNodeStorage.getChainWipeGeneration(
+            activeChainId,
+            prefs: _prefsService ?? sharedPrefsService,
+          );
+    if (requiredGeneration <= 0) {
+      return true;
+    }
+    try {
+      final int appliedGeneration = await _swapRepository
+          .getLastAppliedHtlcWipeGeneration(chainId: activeChainId);
+      if (appliedGeneration >= requiredGeneration) {
+        return true;
+      }
+      await _swapRepository.resetLastCheckedHtlcBlockHeightForGeneration(
+        chainId: activeChainId,
+        wipeGeneration: requiredGeneration,
+      );
+      return true;
+    } on Object catch (e) {
+      _logger.warning(
+        '_ensurePendingHtlcCheckpointResetCleared failed: '
+        '${formatSafeSwapErrorSummary(e)}',
+      );
+      return false;
+    }
   }
 
   void _scheduleNextRun() {

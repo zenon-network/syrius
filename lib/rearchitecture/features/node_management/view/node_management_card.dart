@@ -219,7 +219,7 @@ class _ViewState extends State<_View> {
           children: <Widget>[
             LoadingButton.settings(
               text: context.l10n.confirmNode,
-              onPressed: state.isConfirmingNode || state.isConfirmingChainId
+              onPressed: state.isNodeOperationInProgress
                   ? null
                   : () => _onConfirmNodePressed(context, state),
               key: _confirmNodeButtonKey,
@@ -235,7 +235,7 @@ class _ViewState extends State<_View> {
     NodeManagementState state,
     NodeChainIdMismatchPrompt prompt,
   ) {
-    final bool isBusy = state.isConfirmingNode || state.isConfirmingChainId;
+    final bool isBusy = state.isNodeOperationInProgress;
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
@@ -443,8 +443,7 @@ class _ViewState extends State<_View> {
   Widget _buildChainIdPanel(BuildContext context, NodeManagementState state) {
     final bool isAlphanet = state.clientChainId == 1;
     final bool canConfirm =
-        !state.isConfirmingNode &&
-        !state.isConfirmingChainId &&
+        !state.isNodeOperationInProgress &&
         _isChainIdValid(state.clientChainId);
 
     return Column(

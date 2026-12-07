@@ -195,15 +195,12 @@ class SyriusModalShell extends StatelessWidget {
                     if (actions.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: <Widget>[
-                            for (int i = 0; i < actions.length; i++)
-                              ...<Widget>[
-                                if (i > 0) const SizedBox(width: 8),
-                                actions[i],
-                              ],
-                          ],
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: actions,
                         ),
                       ),
                   ],

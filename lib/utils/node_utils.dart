@@ -11,12 +11,14 @@ import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node.dart';
+import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/input_validators.dart';
@@ -61,15 +63,27 @@ final class NodeConnectionSnapshot extends Equatable {
 /// short-lived WebSocket connection without mutating the live [zenon] client.
 final class NodeChainProbeResult extends Equatable {
   /// Independent probe succeeded and returned [chainId].
-  const NodeChainProbeResult.probed(int this.chainId)
+  const NodeChainProbeResult.probed(int this.chainId, {this.latencyMs})
     : reachable = true,
-      supported = true;
+      supported = true,
+      portOccupied = false;
 
   /// Independent probe could not reach the candidate endpoint.
   const NodeChainProbeResult.unreachable()
     : chainId = null,
       reachable = false,
-      supported = true;
+      supported = true,
+      portOccupied = false,
+      latencyMs = null;
+
+  /// Target TCP port is already occupied by a listener that rejected the
+  /// WebSocket upgrade or does not speak Zenon WebSocket RPC (for example, a
+  /// foreign HTTP or raw TCP service).
+  const NodeChainProbeResult.portOccupied({this.latencyMs})
+    : chainId = null,
+      reachable = false,
+      supported = true,
+      portOccupied = true;
 
   /// Independent probing is not applicable for this candidate (for example,
   /// a stopped embedded node or a mock repository); fall back to connecting
@@ -77,19 +91,45 @@ final class NodeChainProbeResult extends Equatable {
   const NodeChainProbeResult.unsupported()
     : chainId = null,
       reachable = false,
-      supported = false;
+      supported = false,
+      portOccupied = false,
+      latencyMs = null;
 
   /// Probed frontier momentum chain identifier, if [supported] and [reachable].
   final int? chainId;
 
-  /// Whether the independent probe reached the endpoint.
+  /// Whether the independent probe reached a Zenon WebSocket endpoint.
   final bool reachable;
 
   /// Whether independent probing was supported for this candidate.
   final bool supported;
 
+  /// Whether a foreign TCP/HTTP listener is already occupying the target port.
+  final bool portOccupied;
+
+  /// Optional round-trip probe latency in milliseconds.
+  final int? latencyMs;
+
   @override
-  List<Object?> get props => <Object?>[chainId, reachable, supported];
+  List<Object?> get props => <Object?>[
+    chainId,
+    reachable,
+    supported,
+    portOccupied,
+    latencyMs,
+  ];
+}
+
+final class _StandaloneLocalhostChainConsent {
+  const _StandaloneLocalhostChainConsent({
+    required this.endpoint,
+    required this.nodeChainId,
+    required this.clientChainId,
+  });
+
+  final String endpoint;
+  final int nodeChainId;
+  final int clientChainId;
 }
 
 /// Utilities for managing embedded and remote Zenon node connections.
@@ -117,6 +157,168 @@ class NodeUtils {
   static Future<void> Function()? _pendingOnboardingFailover;
   static String? _pendingOnboardingFailoverNode;
   static int _connectionSnapshotRevision = 0;
+
+  /// Optional override for the localhost safety probe performed by
+  /// [initWebSocketClient] and background reconnect attempts in unit tests.
+  @visibleForTesting
+  static Future<NodeChainProbeResult> Function(String url)?
+  debugLocalhostProbeForTesting;
+
+  static _StandaloneLocalhostChainConsent? _acceptedStandaloneLocalhostConsent;
+  static bool _standaloneLocalhostConsentClearedInSession = false;
+
+  /// Standalone localhost chain ID that the user explicitly accepted despite
+  /// mismatching the configured client chain ID, or `null` if none is cached
+  /// in memory.
+  static int? get acceptedStandaloneLocalhostChainId =>
+      _acceptedStandaloneLocalhostConsent?.nodeChainId;
+
+  static _StandaloneLocalhostChainConsent? _readPersistedStandaloneConsent({
+    SharedPrefsService? prefs,
+  }) {
+    final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
+    if (resolvedPrefs == null) {
+      return null;
+    }
+    final Object? raw = resolvedPrefs.get(
+      kAcceptedStandaloneLocalhostChainConsentKey,
+    );
+    if (raw == null) {
+      return null;
+    }
+    Object? decoded = raw;
+    if (raw is String) {
+      if (raw.trim().isEmpty) {
+        return null;
+      }
+      try {
+        decoded = json.decode(raw);
+      } on Object {
+        return null;
+      }
+    }
+    if (decoded is! Map<dynamic, dynamic>) {
+      return null;
+    }
+    final Object? endpoint = decoded['endpoint'];
+    final Object? nodeChainId = decoded['nodeChainId'];
+    final Object? clientChainId = decoded['clientChainId'];
+    if (endpoint is! String ||
+        endpoint != kLocalhostDefaultNodeUrl ||
+        nodeChainId is! int ||
+        nodeChainId <= 0 ||
+        clientChainId is! int ||
+        clientChainId <= 0) {
+      return null;
+    }
+    return _StandaloneLocalhostChainConsent(
+      endpoint: endpoint,
+      nodeChainId: nodeChainId,
+      clientChainId: clientChainId,
+    );
+  }
+
+  /// Returns `true` when the user has explicitly accepted connecting to a
+  /// standalone localhost node reporting [nodeChainId] while the configured
+  /// client chain ID is [clientChainId] (defaulting to the current configured
+  /// client chain ID) on [endpoint] (`ws://127.0.0.1:35998`).
+  static bool isStandaloneLocalhostChainAccepted(
+    int nodeChainId, {
+    String endpoint = kLocalhostDefaultNodeUrl,
+    int? clientChainId,
+    SharedPrefsService? prefs,
+  }) {
+    if (nodeChainId <= 0 || endpoint != kLocalhostDefaultNodeUrl) {
+      return false;
+    }
+    final int effectiveClientChainId =
+        clientChainId ?? _configuredClientChainId(prefs: prefs);
+    if (effectiveClientChainId <= 0) {
+      return false;
+    }
+    if (_standaloneLocalhostConsentClearedInSession &&
+        _acceptedStandaloneLocalhostConsent == null) {
+      return false;
+    }
+    final _StandaloneLocalhostChainConsent? consent =
+        _acceptedStandaloneLocalhostConsent ??
+        _readPersistedStandaloneConsent(prefs: prefs);
+    if (consent == null) {
+      return false;
+    }
+    return consent.endpoint == kLocalhostDefaultNodeUrl &&
+        consent.nodeChainId == nodeChainId &&
+        consent.clientChainId == effectiveClientChainId;
+  }
+
+  /// Records and persists explicit user consent to connect to a standalone
+  /// localhost node on [nodeChainId] while the client chain ID is
+  /// [clientChainId], scoped strictly to
+  /// `(endpoint, nodeChainId, clientChainId)`.
+  static Future<void> setAcceptedStandaloneLocalhostChainId(
+    int nodeChainId, {
+    String endpoint = kLocalhostDefaultNodeUrl,
+    int? clientChainId,
+    SharedPrefsService? prefs,
+  }) async {
+    if (nodeChainId <= 0 || endpoint != kLocalhostDefaultNodeUrl) {
+      await clearAcceptedStandaloneLocalhostChainId(prefs: prefs);
+      return;
+    }
+    final int effectiveClientChainId =
+        clientChainId ?? _configuredClientChainId(prefs: prefs);
+    if (effectiveClientChainId <= 0) {
+      await clearAcceptedStandaloneLocalhostChainId(prefs: prefs);
+      return;
+    }
+    final _StandaloneLocalhostChainConsent consent =
+        _StandaloneLocalhostChainConsent(
+          endpoint: kLocalhostDefaultNodeUrl,
+          nodeChainId: nodeChainId,
+          clientChainId: effectiveClientChainId,
+        );
+    _acceptedStandaloneLocalhostConsent = consent;
+    _standaloneLocalhostConsentClearedInSession = false;
+    final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
+    if (resolvedPrefs != null) {
+      await resolvedPrefs.put(
+        kAcceptedStandaloneLocalhostChainConsentKey,
+        json.encode(<String, Object>{
+          'endpoint': consent.endpoint,
+          'nodeChainId': consent.nodeChainId,
+          'clientChainId': consent.clientChainId,
+        }),
+      );
+    }
+  }
+
+  /// Clears both in-memory and persisted standalone localhost chain mismatch
+  /// consent.
+  static Future<void> clearAcceptedStandaloneLocalhostChainId({
+    SharedPrefsService? prefs,
+  }) async {
+    _acceptedStandaloneLocalhostConsent = null;
+    _standaloneLocalhostConsentClearedInSession = true;
+    final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
+    if (resolvedPrefs != null &&
+        resolvedPrefs.get(kAcceptedStandaloneLocalhostChainConsentKey) !=
+            null) {
+      await resolvedPrefs.put(
+        kAcceptedStandaloneLocalhostChainConsentKey,
+        null,
+      );
+    }
+    _standaloneLocalhostConsentClearedInSession = false;
+  }
+
+  /// Clears only the in-memory standalone localhost consent cache to simulate
+  /// an app restart in unit tests while preserving [SharedPrefsService].
+  @visibleForTesting
+  static void clearInMemoryStandaloneLocalhostConsentForTesting() {
+    _acceptedStandaloneLocalhostConsent = null;
+    _standaloneLocalhostConsentClearedInSession = false;
+  }
+
   static final ValueNotifier<NodeConnectionSnapshot> _connectionStateNotifier =
       ValueNotifier<NodeConnectionSnapshot>(
         NodeConnectionSnapshot(
@@ -151,6 +353,11 @@ class NodeUtils {
   /// Updates [kCurrentNode] and notifies [connectionStateListenable].
   static void setCurrentNode(String? node) {
     kCurrentNode = node;
+    final String resolvedUrl = resolveWebSocketUrl(node);
+    if (resolvedUrl.isNotEmpty && resolvedUrl != kLocalhostDefaultNodeUrl) {
+      _acceptedStandaloneLocalhostConsent = null;
+      unawaited(clearAcceptedStandaloneLocalhostChainId());
+    }
     notifyNodeStateChanged();
   }
 
@@ -169,6 +376,11 @@ class NodeUtils {
     bool updateChainId = true,
   }) {
     kCurrentNode = node;
+    final String resolvedUrl = resolveWebSocketUrl(node);
+    if (resolvedUrl.isNotEmpty && resolvedUrl != kLocalhostDefaultNodeUrl) {
+      _acceptedStandaloneLocalhostConsent = null;
+      unawaited(clearAcceptedStandaloneLocalhostChainId());
+    }
     if (updateChainId) {
       kNodeChainId = connectedNodeChainId;
     }
@@ -390,6 +602,8 @@ class NodeUtils {
     isAutoNodeFailoverInFlight = false;
     _pendingOnboardingFailover = null;
     _pendingOnboardingFailoverNode = null;
+    _acceptedStandaloneLocalhostConsent = null;
+    debugLocalhostProbeForTesting = null;
     _lastResponseBroadcaster = null;
     _wsRetryTimer?.cancel();
     _wsRetryTimer = null;
@@ -488,6 +702,82 @@ class NodeUtils {
     }
   }
 
+  static bool _isLoopbackHost(String host) {
+    final String normalized = host.trim().toLowerCase();
+    if (normalized == 'localhost' ||
+        normalized == '127.0.0.1' ||
+        normalized == '::1') {
+      return true;
+    }
+    final InternetAddress? parsed = InternetAddress.tryParse(normalized);
+    return parsed != null && parsed.isLoopback;
+  }
+
+  static Future<bool> _defaultProbeTcpPort(
+    String host,
+    int port, {
+    Duration timeout = const Duration(milliseconds: 500),
+  }) async {
+    Socket? tcpSocket;
+    try {
+      tcpSocket = await Socket.connect(host, port, timeout: timeout);
+      return true;
+    } on Object {
+      return false;
+    } finally {
+      try {
+        tcpSocket?.destroy();
+      } on Object catch (_) {}
+    }
+  }
+
+  static int _configuredClientChainId({SharedPrefsService? prefs}) {
+    final Object? rawChainId = (prefs ?? sharedPrefsService)?.get(
+      kChainIdKey,
+      defaultValue: kChainIdDefaultValue,
+    );
+    return rawChainId is int && rawChainId > 0
+        ? rawChainId
+        : getChainIdentifier();
+  }
+
+  static Future<bool> _isStandaloneLocalhostDialBlocked(
+    String url, {
+    Future<NodeChainProbeResult> Function(String url)? probeNodeChainId,
+  }) async {
+    if (url != kLocalhostDefaultNodeUrl || kEmbeddedNodeRunning) {
+      return false;
+    }
+    final int expectedChainId = _configuredClientChainId();
+    final NodeChainProbeResult probe =
+        await (probeNodeChainId ??
+            debugLocalhostProbeForTesting ??
+            probeNodeChainIdentifier)(url);
+    if (probe.portOccupied || !probe.supported) {
+      Logger('NodeUtils').warning(
+        'initWebSocketClient: $url is occupied by a non-Zenon or unsupported '
+        'listener; refusing to connect',
+      );
+      return true;
+    }
+    if (probe.reachable &&
+        probe.chainId != null &&
+        probe.chainId != expectedChainId &&
+        !isStandaloneLocalhostChainAccepted(
+          probe.chainId!,
+          endpoint: url,
+          clientChainId: expectedChainId,
+        )) {
+      Logger('NodeUtils').warning(
+        'initWebSocketClient: standalone node on $url reported Chain '
+        '${probe.chainId} instead of configured Chain $expectedChainId; '
+        'refusing to connect',
+      );
+      return true;
+    }
+    return false;
+  }
+
   /// Probes [node]'s frontier momentum chain identifier over an independent
   /// short-lived WebSocket connection without mutating the live [zenon]
   /// WebSocket client.
@@ -496,6 +786,8 @@ class NodeUtils {
     Duration connectTimeout = const Duration(seconds: 5),
     Duration responseTimeout = const Duration(seconds: 5),
     @visibleForTesting Future<WebSocket> Function(String url)? connectWebSocket,
+    @visibleForTesting
+    Future<bool> Function(String host, int port)? probeTcpPort,
   }) async {
     final String url = resolveWebSocketUrl(node);
     final Uri? uri = Uri.tryParse(url);
@@ -505,32 +797,62 @@ class NodeUtils {
       return const NodeChainProbeResult.unreachable();
     }
 
+    final Stopwatch stopwatch = Stopwatch()..start();
+    final int port = uri.hasPort ? uri.port : (uri.scheme == 'wss' ? 443 : 80);
+
+    Future<NodeChainProbeResult> checkLoopbackTcpOccupied() async {
+      if (!_isLoopbackHost(uri.host) ||
+          (connectWebSocket != null && probeTcpPort == null)) {
+        return const NodeChainProbeResult.unreachable();
+      }
+      final bool occupied = await (probeTcpPort ?? _defaultProbeTcpPort)(
+        uri.host,
+        port,
+      );
+      if (occupied) {
+        return NodeChainProbeResult.portOccupied(
+          latencyMs: stopwatch.elapsedMilliseconds,
+        );
+      }
+      return const NodeChainProbeResult.unreachable();
+    }
+
     WebSocket? socket;
     StreamSubscription<dynamic>? subscription;
+    bool wsUpgraded = false;
     try {
       final Future<WebSocket> connectFuture =
           (connectWebSocket ?? WebSocket.connect)(url);
+      final WebSocket connectedSocket;
       try {
-        socket = await connectFuture.timeout(connectTimeout);
+        connectedSocket = await connectFuture.timeout(connectTimeout);
+        socket = connectedSocket;
+        wsUpgraded = true;
       } on TimeoutException {
         unawaited(
           connectFuture
               .then((WebSocket lateSocket) => lateSocket.close())
               .catchError((Object _) {}),
         );
-        return const NodeChainProbeResult.unreachable();
+        return await checkLoopbackTcpOccupied();
+      } on WebSocketException {
+        return NodeChainProbeResult.portOccupied(
+          latencyMs: stopwatch.elapsedMilliseconds,
+        );
+      } on Object {
+        return await checkLoopbackTcpOccupied();
       }
 
-      final Completer<NodeChainProbeResult> completer =
-          Completer<NodeChainProbeResult>();
+      final Completer<NodeChainProbeResult?> completer =
+          Completer<NodeChainProbeResult?>();
 
-      void completeOnce(NodeChainProbeResult result) {
+      void completeOnce(NodeChainProbeResult? result) {
         if (!completer.isCompleted) {
           completer.complete(result);
         }
       }
 
-      subscription = socket.listen(
+      subscription = connectedSocket.listen(
         (dynamic data) {
           if (completer.isCompleted) {
             return;
@@ -555,11 +877,11 @@ class NodeUtils {
             completeOnce(const NodeChainProbeResult.unsupported());
           }
         },
-        onError: (_) => completeOnce(const NodeChainProbeResult.unreachable()),
-        onDone: () => completeOnce(const NodeChainProbeResult.unreachable()),
+        onError: (_) => completeOnce(null),
+        onDone: () => completeOnce(null),
       );
 
-      socket.add(
+      connectedSocket.add(
         json.encode(const <String, Object>{
           'jsonrpc': '2.0',
           'id': 1,
@@ -568,11 +890,34 @@ class NodeUtils {
         }),
       );
 
-      return await completer.future.timeout(
+      final NodeChainProbeResult? rpcResult = await completer.future.timeout(
         responseTimeout,
-        onTimeout: () => const NodeChainProbeResult.unreachable(),
+        onTimeout: () => null,
       );
+      if (rpcResult != null) {
+        return rpcResult;
+      }
+      try {
+        await subscription.cancel();
+      } on Object catch (_) {}
+      subscription = null;
+      try {
+        await connectedSocket.close();
+      } on Object catch (_) {}
+      socket = null;
+      return await checkLoopbackTcpOccupied();
     } on Object catch (_) {
+      try {
+        await subscription?.cancel();
+      } on Object catch (_) {}
+      subscription = null;
+      try {
+        await socket?.close();
+      } on Object catch (_) {}
+      socket = null;
+      if (wsUpgraded) {
+        return await checkLoopbackTcpOccupied();
+      }
       return const NodeChainProbeResult.unreachable();
     } finally {
       try {
@@ -645,6 +990,7 @@ class NodeUtils {
 
   static void _completePendingEmbeddedNodeStop(Completer<void> completer) {
     kEmbeddedNodeRunning = false;
+    kEmbeddedNodeChainId = null;
     if (!completer.isCompleted) {
       completer.complete();
     }
@@ -700,14 +1046,15 @@ class NodeUtils {
         _completePendingEmbeddedNodeStop(pending);
       } else {
         kEmbeddedNodeRunning = false;
+        kEmbeddedNodeChainId = null;
       }
       return;
     }
 
     // Release WakeLock
     try {
-      final bool enabled = await (isWakelockEnabled ??
-          () => WakelockPlus.enabled)();
+      final bool enabled =
+          await (isWakelockEnabled ?? () => WakelockPlus.enabled)();
       if (enabled) {
         unawaited((disableWakelock ?? WakelockPlus.disable)());
       }
@@ -986,6 +1333,24 @@ class NodeUtils {
       }
     } on Object catch (_) {}
 
+    final bool localhostDialBlocked = await _isStandaloneLocalhostDialBlocked(
+      url,
+    );
+    if (!_shouldContinueRetryLoop(
+      sessionGeneration: sessionGeneration,
+      url: url,
+    )) {
+      if (sessionGeneration == _wsSessionGeneration) {
+        _retryLoopActive = false;
+      }
+      return;
+    }
+    if (localhostDialBlocked) {
+      _retryLoopActive = false;
+      stopWebSocketClient();
+      return;
+    }
+
     bool connected = false;
     try {
       connected = await establishConnectionToNode(url);
@@ -1011,10 +1376,7 @@ class NodeUtils {
       return;
     }
 
-    _scheduleWebSocketRetry(
-      sessionGeneration: sessionGeneration,
-      url: url,
-    );
+    _scheduleWebSocketRetry(sessionGeneration: sessionGeneration, url: url);
   }
 
   /// Reconnects the active Zenon WebSocket client only when it is not already
@@ -1055,12 +1417,30 @@ class NodeUtils {
   /// Registers connection callbacks and connects the WebSocket client to the
   /// selected node, falling back to a cancellable generation-checked retry loop
   /// if initial connect fails — unless the wallet session was torn down,
-  /// [kCurrentNode] changed, or onboarding failover is actively running.
-  static Future<void> initWebSocketClient() async {
+  /// [kCurrentNode] changed, onboarding failover is actively running, or a
+  /// mismatched/foreign listener occupies localhost without explicit mismatch
+  /// acceptance.
+  static Future<void> initWebSocketClient({
+    @visibleForTesting
+    Future<NodeChainProbeResult> Function(String url)? probeNodeChainId,
+  }) async {
     final int sessionGeneration = _wsSessionGeneration;
     unawaited(addOnWebSocketConnectedCallback());
     final String url = resolveWebSocketUrl(kCurrentNode);
     if (url.isEmpty) {
+      return;
+    }
+    final bool localhostDialBlocked = await _isStandaloneLocalhostDialBlocked(
+      url,
+      probeNodeChainId: probeNodeChainId,
+    );
+    if (sessionGeneration != _wsSessionGeneration ||
+        resolveWebSocketUrl(kCurrentNode) != url) {
+      return;
+    }
+    if (localhostDialBlocked) {
+      _retryLoopActive = false;
+      stopWebSocketClient();
       return;
     }
     final bool hadStaleProbeConnecting = _lastProbeLeftStaleConnecting;
@@ -1094,10 +1474,7 @@ class NodeUtils {
           !wasAlreadyExternallyConnecting) {
         _retryLoopActive = true;
         _lastProbeLeftStaleConnecting = false;
-        _scheduleWebSocketRetry(
-          sessionGeneration: sessionGeneration,
-          url: url,
-        );
+        _scheduleWebSocketRetry(sessionGeneration: sessionGeneration, url: url);
       }
     }
   }
@@ -1172,6 +1549,24 @@ class NodeUtils {
           currentActiveUrl != null &&
           currentActiveUrl.isNotEmpty &&
           currentActiveUrl != currentExpectedUrl) {
+        return;
+      }
+      final int configuredChainId = _configuredClientChainId();
+      if (chainId != null &&
+          currentExpectedUrl == kLocalhostDefaultNodeUrl &&
+          !kEmbeddedNodeRunning &&
+          chainId != configuredChainId &&
+          !isStandaloneLocalhostChainAccepted(
+            chainId,
+            endpoint: currentExpectedUrl,
+            clientChainId: configuredChainId,
+          )) {
+        Logger('NodeUtils').warning(
+          '_handleWebSocketConnected: standalone localhost node reported '
+          'Chain $chainId instead of configured Chain '
+          '$configuredChainId; closing socket without subscribing',
+        );
+        stopWebSocketClient();
         return;
       }
       if (chainId != null) {
@@ -1449,6 +1844,15 @@ class NodeUtils {
     PlatformCapabilities? capabilities,
     List<String>? communityNodes,
     Random? random,
+    @visibleForTesting Directory? embeddedRootDir,
+    @visibleForTesting Future<void> Function(int chainId)? prepareConfig,
+    @visibleForTesting
+    Future<NodeChainProbeResult> Function(String url)? probeNodeChainId,
+    @visibleForTesting Future<bool> Function(String url)? establishConnection,
+    @visibleForTesting Future<void> Function()? spawnEmbeddedNode,
+    @visibleForTesting Future<bool> Function()? isWakelockEnabled,
+    @visibleForTesting Future<void> Function()? enableWakelock,
+    @visibleForTesting Duration? embeddedStopWaitTimeout,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     final String? savedNode = sharedPrefsService!.get(kSelectedNodeKey);
@@ -1476,32 +1880,164 @@ class NodeUtils {
 
     if (savedNode == kEmbeddedNode) {
       if (isEmbeddedNodeStopPending) {
-        final bool previousStopFinished =
-            await waitForPendingEmbeddedNodeStop();
+        final bool previousStopFinished = embeddedStopWaitTimeout != null
+            ? await waitForPendingEmbeddedNodeStop(
+                timeout: embeddedStopWaitTimeout,
+              )
+            : await waitForPendingEmbeddedNodeStop();
         if (!previousStopFinished) {
           return;
         }
       }
       if (!kEmbeddedNodeRunning) {
-        // First we need to check if the node is not already running
-        final bool isConnectionEstablished =
-            await NodeUtils.establishConnectionToNode(kLocalhostDefaultNodeUrl);
-        if (!isConnectionEstablished) {
-          // Acquire WakeLock
-          if (!await WakelockPlus.enabled) {
-            unawaited(WakelockPlus.enable());
+        final Object? rawChainId = sharedPrefsService?.get(
+          kChainIdKey,
+          defaultValue: kChainIdDefaultValue,
+        );
+        final int targetChainId = rawChainId is int && rawChainId > 0
+            ? rawChainId
+            : getChainIdentifier();
+
+        // Probe localhost before connecting so startup reuses a standalone
+        // node ONLY when its frontier chain matches targetChainId, and never
+        // binds a wrong-chain node or spawns a conflicting embedded isolate.
+        final Future<NodeChainProbeResult> Function(String url) probeLocalhost =
+            probeNodeChainId ?? NodeUtils.probeNodeChainIdentifier;
+        final NodeChainProbeResult probe = await probeLocalhost(
+          kLocalhostDefaultNodeUrl,
+        );
+        if (probe.supported && probe.reachable && probe.chainId != null) {
+          if (probe.chainId == targetChainId ||
+              isStandaloneLocalhostChainAccepted(
+                probe.chainId!,
+                clientChainId: targetChainId,
+              )) {
+            bool connected = false;
+            try {
+              connected =
+                  await (establishConnection ??
+                      NodeUtils.establishConnectionToNode)(
+                    kLocalhostDefaultNodeUrl,
+                  );
+            } on Object catch (error, stackTrace) {
+              Logger('NodeUtils').log(
+                Level.WARNING,
+                'setNode: live dial to $kLocalhostDefaultNodeUrl failed after '
+                'matching probe',
+                error,
+                stackTrace,
+              );
+              connected = false;
+            }
+            if (connected) {
+              return;
+            }
+            // Standalone node may have exited between probe and live dial;
+            // re-probe localhost to decide whether to launch bundled node.
+            final NodeChainProbeResult reprobe = await probeLocalhost(
+              kLocalhostDefaultNodeUrl,
+            );
+            if (reprobe.reachable ||
+                reprobe.portOccupied ||
+                !reprobe.supported) {
+              Logger('NodeUtils').warning(
+                'setNode: live dial to $kLocalhostDefaultNodeUrl failed and '
+                're-probe indicates localhost is still occupied ($reprobe); '
+                'leaving wallet disconnected without spawning embedded node',
+              );
+              kEmbeddedNodeRunning = false;
+              kEmbeddedNodeChainId = null;
+              return;
+            }
+          } else {
+            Logger('NodeUtils').warning(
+              'setNode: standalone node on $kLocalhostDefaultNodeUrl reported '
+              'Chain ${probe.chainId} instead of configured Chain '
+              '$targetChainId; leaving wallet disconnected without spawning '
+              'embedded node',
+            );
+            kEmbeddedNodeRunning = false;
+            kEmbeddedNodeChainId = null;
+            return;
           }
-          // Initialize local full node
+        } else if (probe.portOccupied || !probe.supported) {
+          Logger('NodeUtils').warning(
+            'setNode: $kLocalhostDefaultNodeUrl is already occupied by a '
+            'foreign or unsupported listener; leaving wallet disconnected '
+            'without spawning embedded node',
+          );
+          kEmbeddedNodeRunning = false;
+          kEmbeddedNodeChainId = null;
+          return;
+        }
+
+        try {
+          if (prepareConfig != null) {
+            await prepareConfig(targetChainId);
+          } else {
+            await EmbeddedNodeStorage.prepareConfigForChain(
+              targetChainId,
+              prefs: sharedPrefsService,
+              rootDir: embeddedRootDir,
+            );
+          }
+        } on Object catch (error, stackTrace) {
+          Logger('NodeUtils').log(
+            Level.WARNING,
+            'setNode: skipping embedded node launch for Chain $targetChainId '
+            'because embedded node config is missing, invalid, or protected',
+            error,
+            stackTrace,
+          );
+          kEmbeddedNodeRunning = false;
+          kEmbeddedNodeChainId = null;
+          return;
+        }
+
+        try {
+          await clearAcceptedStandaloneLocalhostChainId();
+        } on Object catch (error, stackTrace) {
+          Logger('NodeUtils').log(
+            Level.WARNING,
+            'setNode: failed to clear persisted standalone localhost chain '
+            'consent; continuing with in-memory consent invalidated',
+            error,
+            stackTrace,
+          );
+        }
+
+        // Acquire WakeLock
+        try {
+          final bool wakelockOn =
+              await (isWakelockEnabled ?? () => WakelockPlus.enabled)();
+          if (!wakelockOn) {
+            unawaited((enableWakelock ?? WakelockPlus.enable)());
+          }
+        } on Object catch (error, stackTrace) {
+          Logger('NodeUtils').log(
+            Level.WARNING,
+            'setNode: wakelock enable failed',
+            error,
+            stackTrace,
+          );
+        }
+
+        // Initialize local full node
+        if (spawnEmbeddedNode != null) {
+          await spawnEmbeddedNode();
+        } else {
           await Isolate.spawn(
             EmbeddedNode.runNode,
             <String>[''],
             onExit: sl<ReceivePort>(
               instanceName: 'embeddedStoppedPort',
             ).sendPort,
+            debugName: 'EmbeddedNodeIsolate',
           );
-
-          kEmbeddedNodeRunning = true;
         }
+
+        kEmbeddedNodeRunning = true;
+        kEmbeddedNodeChainId = targetChainId;
       }
     }
   }

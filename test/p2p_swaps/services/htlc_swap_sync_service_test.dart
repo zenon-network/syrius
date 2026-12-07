@@ -1,11 +1,30 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:sqlite3/sqlite3.dart';
+import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swaps_database.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
+  final Map<String, dynamic> store = <String, dynamic>{};
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) =>
+      store.containsKey(key) ? store[key] : defaultValue;
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    store[key] = value;
+  }
+}
 
 class MockHtlcSwapRepository extends Mock implements HtlcSwapRepository {}
 
@@ -229,5 +248,256 @@ void main() {
         );
       }
     });
+
+    test('exposes isRunning accurately across start and stop', () async {
+      final MockWsClient wsClient = MockWsClient();
+      when(() => zenon.wsClient).thenReturn(wsClient);
+      when(wsClient.isClosed).thenReturn(true);
+      when(
+        () => swapRepository.getSwapsByState(any()),
+      ).thenAnswer((_) async => <HtlcSwap>[]);
+
+      expect(handler.isRunning, isFalse);
+      handler.start();
+      expect(handler.isRunning, isTrue);
+      await handler.stop();
+      expect(handler.isRunning, isFalse);
+    });
+
+    test('blocks HTLC scanning while a wipe-generation checkpoint reset fails '
+        'and self-heals once atomic generation reset succeeds', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      final int gen = await EmbeddedNodeStorage.incrementChainWipeGeneration(
+        73404,
+        prefs: prefs,
+      );
+      expect(gen, 1);
+
+      final MockWsClient wsClient = MockWsClient();
+      final MockLedgerApi ledgerApi = MockLedgerApi();
+      final MockHtlcSwap unresolvedSwap = MockHtlcSwap();
+      when(
+        () => unresolvedSwap.direction,
+      ).thenReturn(P2pSwapDirection.outgoing);
+      when(() => unresolvedSwap.preimage).thenReturn(null);
+      when(() => zenon.wsClient).thenReturn(wsClient);
+      when(wsClient.isClosed).thenReturn(false);
+      when(() => zenon.ledger).thenReturn(ledgerApi);
+      when(
+        () => ledgerApi.getFrontierAccountBlock(htlcAddress),
+      ).thenAnswer((_) async => null);
+      when(
+        () => swapRepository.getLastCheckedHtlcBlockHeight(),
+      ).thenAnswer((_) async => 500);
+      when(() => swapRepository.getSwapsByState(any())).thenAnswer((
+        Invocation invocation,
+      ) {
+        final List<P2pSwapState> states =
+            invocation.positionalArguments.single as List<P2pSwapState>;
+        if (states.length == 3) {
+          return Future<List<HtlcSwap>>.value(<HtlcSwap>[unresolvedSwap]);
+        }
+        return Future<List<HtlcSwap>>.value(<HtlcSwap>[]);
+      });
+      when(() => autoUnlockService.unlockNext(any())).thenAnswer((_) async {});
+
+      int appliedGen = 0;
+      bool failReset = true;
+      when(
+        () => swapRepository.getLastAppliedHtlcWipeGeneration(chainId: 73404),
+      ).thenAnswer((_) async => appliedGen);
+      when(
+        () => swapRepository.resetLastCheckedHtlcBlockHeightForGeneration(
+          chainId: 73404,
+          wipeGeneration: 1,
+        ),
+      ).thenAnswer((_) async {
+        if (failReset) {
+          throw StateError('swap db locked');
+        }
+        appliedGen = 1;
+      });
+
+      final HtlcSwapSyncService guarded = HtlcSwapSyncService(
+        swapRepository: swapRepository,
+        autoUnlockService: autoUnlockService,
+        zenon: zenon,
+        prefsService: prefs,
+        chainIdProvider: () => 73404,
+      )..start();
+
+      // First tick: reset throws -> MUST skip HTLC scanning and keep gen
+      // unapplied.
+      await guarded.stop();
+
+      verify(
+        () => swapRepository.resetLastCheckedHtlcBlockHeightForGeneration(
+          chainId: 73404,
+          wipeGeneration: 1,
+        ),
+      ).called(1);
+      verifyNever(() => ledgerApi.getFrontierAccountBlock(any()));
+      verifyNever(() => swapRepository.getLastCheckedHtlcBlockHeight());
+      expect(
+        EmbeddedNodeStorage.getChainWipeGeneration(73404, prefs: prefs),
+        1,
+      );
+
+      // Second tick: reset succeeds -> records applied generation and resumes
+      // scan, while keeping global wipe generation intact for other wallets!
+      failReset = false;
+      guarded.start();
+      await guarded.stop();
+
+      verify(
+        () => swapRepository.resetLastCheckedHtlcBlockHeightForGeneration(
+          chainId: 73404,
+          wipeGeneration: 1,
+        ),
+      ).called(1);
+      verify(() => ledgerApi.getFrontierAccountBlock(htlcAddress)).called(1);
+      verify(() => swapRepository.getLastCheckedHtlcBlockHeight()).called(1);
+      expect(
+        EmbeddedNodeStorage.getChainWipeGeneration(73404, prefs: prefs),
+        1,
+      );
+
+      // Third tick: already applied -> does NOT reset again.
+      guarded.start();
+      await guarded.stop();
+      verifyNever(
+        () => swapRepository.resetLastCheckedHtlcBlockHeightForGeneration(
+          chainId: 73404,
+          wipeGeneration: any(named: 'wipeGeneration'),
+        ),
+      );
+    });
+
+    test(
+      'resets Wallet B checkpoint independently when Chain 1 was wiped while '
+      'Wallet A was open (separate per-wallet Drift DBs)',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'htlc_multi_wallet_wipe_gen_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        final HtlcSwapLocalStorageApi walletAApi = HtlcSwapLocalStorageApi(
+          databaseFile: File(path.join(tempDir.path, 'wallet_a.sqlite')),
+          openConnection: (File _, List<int> _) async =>
+              HtlcSwapsDatabase(NativeDatabase.memory()),
+        );
+        final HtlcSwapLocalStorageApi walletBApi = HtlcSwapLocalStorageApi(
+          databaseFile: File(path.join(tempDir.path, 'wallet_b.sqlite')),
+          openConnection: (File _, List<int> _) async =>
+              HtlcSwapsDatabase(NativeDatabase.memory()),
+        );
+        await walletAApi.open(List<int>.filled(32, 1));
+        await walletBApi.open(List<int>.filled(32, 2));
+        addTearDown(() async {
+          await walletAApi.close();
+          await walletBApi.close();
+        });
+
+        final HtlcSwapRepository repoA = HtlcSwapRepository(
+          chainIdProvider: () => 1,
+          dataProvider: walletAApi,
+        );
+        final HtlcSwapRepository repoB = HtlcSwapRepository(
+          chainIdProvider: () => 1,
+          dataProvider: walletBApi,
+        );
+
+        final int farFuture =
+            DateTime.now().millisecondsSinceEpoch ~/ 1000 + 36000;
+        HtlcSwap makeSwap(String id) => HtlcSwap(
+          hashLock: 'hash-lock-$id',
+          initialHtlcId: 'initial-htlc-$id',
+          initialHtlcExpirationTime: farFuture,
+          hashType: htlcHashTypeSha3,
+          id: id,
+          chainId: 1,
+          type: P2pSwapType.native,
+          direction: P2pSwapDirection.outgoing,
+          selfAddress: 'z1self',
+          counterpartyAddress: 'z1counterparty',
+          fromAmount: BigInt.from(100),
+          fromToken: kZnnCoin,
+          fromChain: P2pSwapChain.nom,
+          toChain: P2pSwapChain.nom,
+          startTime: 1,
+          state: P2pSwapState.active,
+          toAmount: BigInt.from(200),
+          toToken: kQsrCoin,
+        );
+
+        // Both Wallet A and Wallet B previously scanned up to height 500 on
+        // Chain 1 (wipeGeneration = 0).
+        await repoA.storeSwap(makeSwap('swap-a'));
+        await repoA.storeLastCheckedHtlcBlockHeight(500, chainId: 1);
+        await repoB.storeSwap(makeSwap('swap-b'));
+        await repoB.storeLastCheckedHtlcBlockHeight(500, chainId: 1);
+
+        // Chain 1 is wiped while Wallet A is open: generation increments to 1
+        // and Wallet A resets its own checkpoint to (0, gen=1).
+        final int wipeGen =
+            await EmbeddedNodeStorage.incrementChainWipeGeneration(
+              1,
+              prefs: prefs,
+            );
+        expect(wipeGen, 1);
+        await repoA.resetLastCheckedHtlcBlockHeightForGeneration(
+          chainId: 1,
+          wipeGeneration: wipeGen,
+        );
+        expect(await repoA.getLastCheckedHtlcBlockHeight(), 0);
+        expect(await repoA.getLastAppliedHtlcWipeGeneration(chainId: 1), 1);
+
+        // Wallet A advances normally to height 25 -> must keep wipeGen = 1!
+        await repoA.storeLastCheckedHtlcBlockHeight(25, chainId: 1);
+        expect(await repoA.getLastCheckedHtlcBlockHeight(), 25);
+        expect(await repoA.getLastAppliedHtlcWipeGeneration(chainId: 1), 1);
+
+        // Later, Wallet B opens with stale height 500 & appliedGeneration = 0!
+        expect(await repoB.getLastCheckedHtlcBlockHeight(), 500);
+        expect(await repoB.getLastAppliedHtlcWipeGeneration(chainId: 1), 0);
+
+        final MockWsClient wsClient = MockWsClient();
+        final MockLedgerApi ledgerApi = MockLedgerApi();
+        when(() => zenon.wsClient).thenReturn(wsClient);
+        when(wsClient.isClosed).thenReturn(false);
+        when(() => zenon.ledger).thenReturn(ledgerApi);
+        int? heightObservedAtFrontierCheck;
+        when(() => ledgerApi.getFrontierAccountBlock(htlcAddress)).thenAnswer((
+          _,
+        ) async {
+          heightObservedAtFrontierCheck = await repoB
+              .getLastCheckedHtlcBlockHeight();
+          return null;
+        });
+        when(
+          () => autoUnlockService.unlockNext(any()),
+        ).thenAnswer((_) async {});
+
+        final HtlcSwapSyncService walletBSync = HtlcSwapSyncService(
+          swapRepository: repoB,
+          autoUnlockService: autoUnlockService,
+          zenon: zenon,
+          prefsService: prefs,
+          chainIdProvider: () => 1,
+        )..start();
+        await walletBSync.stop();
+
+        // Wallet B MUST have been reset to (0, gen=1) BEFORE scanning!
+        expect(heightObservedAtFrontierCheck, 0);
+        expect(await repoB.getLastCheckedHtlcBlockHeight(), 0);
+        expect(await repoB.getLastAppliedHtlcWipeGeneration(chainId: 1), 1);
+      },
+    );
   });
 }

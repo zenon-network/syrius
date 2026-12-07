@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -6,12 +7,14 @@ import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node.dart';
+import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/auto_receive_tx.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_repository.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
@@ -45,6 +48,9 @@ abstract interface class NodeManagementRepository {
   /// Fetches the frontier momentum's chain identifier from the connected node.
   Future<int> getFrontierChainId();
 
+  /// Returns `true` when the live WebSocket client is currently open.
+  bool isWebSocketConnected();
+
   /// Returns `true` when the live WebSocket client is currently open and
   /// connected to [node].
   bool isConnectedToNode(String node);
@@ -59,7 +65,24 @@ abstract interface class NodeManagementRepository {
 
   /// Establishes a WebSocket connection to [node] (starting the embedded node
   /// when required).
-  Future<bool> connectToNode(String node);
+  ///
+  /// When [node] is [kEmbeddedNode]:
+  /// - [requireBundledLaunch] enforces a fresh Syrius-owned bundled embedded
+  ///   node launch and refuses to reuse an external localhost listener.
+  /// - [allowChainMismatchReuse] permits reusing an already-running standalone
+  ///   localhost node on a different chain ID only after the user explicitly
+  ///   confirmed a mismatch prompt.
+  /// - When [approvedMismatchChainId] is provided alongside
+  ///   [allowChainMismatchReuse], only a standalone node reporting that exact
+  ///   approved chain ID (or matching the configured client chain ID) is
+  ///   accepted; any other mismatched chain ID throws without persisting
+  ///   consent.
+  Future<bool> connectToNode(
+    String node, {
+    bool requireBundledLaunch = false,
+    bool allowChainMismatchReuse = false,
+    int? approvedMismatchChainId,
+  });
 
   /// Closes the active WebSocket connection and invalidates its session so
   /// stale RPC clients or timers are not used.
@@ -76,15 +99,76 @@ abstract interface class NodeManagementRepository {
   /// still stopping.
   Future<bool> waitForPendingEmbeddedStop();
 
+  /// Returns whether the embedded full node isolate is currently running.
+  bool? isEmbeddedNodeRunning();
+
+  /// Inspects per-chain embedded node storage path, saved configuration,
+  /// auto-detected `genesis.json`, and pre-launch validation state for
+  /// [chainId].
+  EmbeddedNodeChainStatus? getEmbeddedNodeChainStatus(int chainId);
+
+  /// Validates and persists per-chain embedded node [config] for [chainId].
+  Future<void> saveEmbeddedNodeChainConfig({
+    required int chainId,
+    required EmbeddedNodeChainConfig config,
+  });
+
+  /// Persists explicit user approval to modify the currently detected
+  /// standalone `znnd` `<defaultDataDir>/config.json` ONLY when its on-disk
+  /// fingerprint still matches [expectedFingerprint].
+  ///
+  /// Returns `true` when approval succeeded for [expectedFingerprint], or
+  /// `false` if the on-disk configuration changed before approval was
+  /// persisted.
+  Future<bool> approveEmbeddedExternalConfig({
+    required String expectedFingerprint,
+  });
+
+  /// Deletes ONLY the strict allowlist of `go-zenon` sync artifacts inside
+  /// the data directory for [chainId], preserving wallet files, app cache,
+  /// `config.json`, `genesis.json`, and sibling chain directories.
+  ///
+  /// Closes the active WebSocket client first only when
+  /// [disconnectActiveWebSocket] is `true` (confirmed node is
+  /// [kEmbeddedNode]), so a standalone localhost connection is never severed
+  /// by URL matching during a wipe-only operation.
+  Future<void> wipeEmbeddedNodeChainData({
+    required int chainId,
+    required bool disconnectActiveWebSocket,
+  });
+
   /// Persists [node] as the selected node and atomically updates [kCurrentNode]
   /// and [kNodeChainId] (using [verifiedChainId], or clearing [kNodeChainId] to
   /// `null` when unverified so a previous node's chain ID is never carried
   /// over).
   Future<void> saveSelectedNode(String node, {int? verifiedChainId});
 
-  /// Resets the last checked HTLC swap block height for [chainId] after
-  /// switching nodes.
-  Future<void> resetLastCheckedHtlcBlockHeight({required int chainId});
+  /// Stops [HtlcSwapSyncService] and awaits any in-flight HTLC block scan,
+  /// returning whether the service was running before stopping.
+  Future<bool> stopHtlcSwapSync();
+
+  /// Starts [HtlcSwapSyncService] if registered.
+  void startHtlcSwapSync();
+
+  /// Returns the persisted monotonic embedded-node wipe generation for
+  /// [chainId], or `0` if absent.
+  int getHtlcWipeGeneration(int chainId);
+
+  /// Increments and persists the monotonic embedded-node wipe generation for
+  /// [chainId] before deleting chain sync data.
+  Future<int> incrementHtlcWipeGeneration({required int chainId});
+
+  /// Returns whether the active wallet's applied HTLC wipe generation for
+  /// [chainId] lags behind the persisted global wipe generation.
+  Future<bool> isHtlcCheckpointResetPending({required int chainId});
+
+  /// Resets the last checked HTLC swap block height for [chainId] to `0`,
+  /// optionally recording [wipeGeneration] atomically in the active wallet's
+  /// checkpoint row.
+  Future<void> resetLastCheckedHtlcBlockHeight({
+    required int chainId,
+    int? wipeGeneration,
+  });
 
   /// Adds a custom [node] URL to Hive storage and reloads cached DB nodes.
   Future<void> addCustomNode(String node);
@@ -130,17 +214,32 @@ final class DefaultNodeManagementRepository
   DefaultNodeManagementRepository({
     this._prefsService,
     this._capabilities,
+    @visibleForTesting this._embeddedRootDir,
+    @visibleForTesting this._probeNodeChainIdentifier,
     @visibleForTesting this._spawnEmbeddedNode,
+    @visibleForTesting this._establishConnection,
     @visibleForTesting this._closeEmbeddedNode,
+    @visibleForTesting this._isWakelockEnabled,
+    @visibleForTesting this._enableWakelock,
     @visibleForTesting this._embeddedConnectionDelay,
+    @visibleForTesting this._embeddedConnectTimeout,
+    @visibleForTesting this._embeddedConnectPollInterval,
     @visibleForTesting this._embeddedStopWaitTimeout,
   });
 
   final SharedPrefsService? _prefsService;
   final PlatformCapabilities? _capabilities;
+  final Directory? _embeddedRootDir;
+  final Future<NodeChainProbeResult> Function(String url)?
+  _probeNodeChainIdentifier;
   final Future<void> Function()? _spawnEmbeddedNode;
+  final Future<bool> Function(String url)? _establishConnection;
   final Future<void> Function()? _closeEmbeddedNode;
+  final Future<bool> Function()? _isWakelockEnabled;
+  final Future<void> Function()? _enableWakelock;
   final Duration? _embeddedConnectionDelay;
+  final Duration? _embeddedConnectTimeout;
+  final Duration? _embeddedConnectPollInterval;
   final Duration? _embeddedStopWaitTimeout;
 
   PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
@@ -219,8 +318,13 @@ final class DefaultNodeManagementRepository
   }
 
   @override
-  int getClientChainId() =>
-      _prefs.get(kChainIdKey, defaultValue: kChainIdDefaultValue) as int;
+  int getClientChainId() {
+    final SharedPrefsService? prefs = _prefsService ?? sharedPrefsService;
+    if (prefs == null) {
+      return getChainIdentifier();
+    }
+    return prefs.get(kChainIdKey, defaultValue: kChainIdDefaultValue) as int;
+  }
 
   @override
   Future<int?> getNodeChainId() => NodeUtils.tryGetNodeChainIdentifier();
@@ -229,6 +333,20 @@ final class DefaultNodeManagementRepository
   Future<int> getFrontierChainId() async {
     final Momentum momentum = await zenon!.ledger.getFrontierMomentum();
     return momentum.chainIdentifier;
+  }
+
+  @override
+  bool isWebSocketConnected() {
+    final Zenon? client = zenon;
+    if (client == null) {
+      return false;
+    }
+    try {
+      return client.wsClient.status() == WebsocketStatus.running &&
+          !client.wsClient.isClosed();
+    } on Object {
+      return false;
+    }
   }
 
   @override
@@ -242,12 +360,17 @@ final class DefaultNodeManagementRepository
         SyriusErrorCode.embeddedNodeNotSupportedOnMobile,
       );
     }
-    if (node == kEmbeddedNode && NodeUtils.isEmbeddedNodeStopPending) {
+    if (node == kEmbeddedNode &&
+        (NodeUtils.isEmbeddedNodeStopPending ||
+            (kEmbeddedNodeRunning &&
+                kEmbeddedNodeChainId != getClientChainId()))) {
       return const NodeChainProbeResult.unsupported();
     }
     final String targetUrl = NodeUtils.resolveWebSocketUrl(node);
     final NodeChainProbeResult result =
-        await NodeUtils.probeNodeChainIdentifier(targetUrl);
+        await (_probeNodeChainIdentifier ?? NodeUtils.probeNodeChainIdentifier)(
+          targetUrl,
+        );
     if (node == kEmbeddedNode && !result.reachable) {
       return const NodeChainProbeResult.unsupported();
     }
@@ -263,69 +386,250 @@ final class DefaultNodeManagementRepository
     );
   }
 
+  Future<bool> _spawnAndConnectEmbeddedNode({
+    required String targetUrl,
+    required int targetChainId,
+    required Future<bool> Function(String url) establish,
+  }) async {
+    try {
+      final bool wakelockOn =
+          await (_isWakelockEnabled ?? () => WakelockPlus.enabled)();
+      if (!wakelockOn) {
+        await (_enableWakelock ?? WakelockPlus.enable)();
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('DefaultNodeManagementRepository').log(
+        Level.WARNING,
+        'connectToNode: wakelock enable failed',
+        error,
+        stackTrace,
+      );
+    }
+
+    bool spawnedByThisAttempt = false;
+    bool isConnectionEstablished = false;
+    try {
+      await NodeUtils.clearAcceptedStandaloneLocalhostChainId(
+        prefs: _prefsService ?? sharedPrefsService,
+      );
+      await (_spawnEmbeddedNode ?? _defaultSpawnEmbeddedNode)();
+      spawnedByThisAttempt = true;
+      kEmbeddedNodeRunning = true;
+      kEmbeddedNodeChainId = targetChainId;
+
+      if (_embeddedConnectionDelay != null && _embeddedConnectTimeout == null) {
+        await Future<void>.delayed(_embeddedConnectionDelay);
+        isConnectionEstablished = await establish(targetUrl);
+      } else {
+        final Duration timeout =
+            _embeddedConnectTimeout ?? kEmbeddedConnectionDelay;
+        final Duration pollInterval =
+            _embeddedConnectPollInterval ?? const Duration(milliseconds: 500);
+        final Stopwatch stopwatch = Stopwatch()..start();
+        while (!isConnectionEstablished) {
+          final Duration remaining = timeout - stopwatch.elapsed;
+          if (remaining <= Duration.zero) {
+            break;
+          }
+          final Duration step = remaining < pollInterval
+              ? remaining
+              : pollInterval;
+          await Future<void>.delayed(step);
+          isConnectionEstablished = await establish(targetUrl);
+        }
+      }
+      return isConnectionEstablished;
+    } finally {
+      if (spawnedByThisAttempt && !isConnectionEstablished) {
+        try {
+          await stopEmbeddedNode();
+        } on Object catch (closeError, closeStackTrace) {
+          Logger('DefaultNodeManagementRepository').log(
+            Level.WARNING,
+            'connectToNode: failed to stop tentatively started '
+            'embedded node',
+            closeError,
+            closeStackTrace,
+          );
+        }
+      }
+    }
+  }
+
   @override
-  Future<bool> connectToNode(String node) async {
+  Future<bool> connectToNode(
+    String node, {
+    bool requireBundledLaunch = false,
+    bool allowChainMismatchReuse = false,
+    int? approvedMismatchChainId,
+  }) async {
     if (!_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
       throw LocalizedSyriusException(
         SyriusErrorCode.embeddedNodeNotSupportedOnMobile,
       );
     }
 
+    final String targetUrl = NodeUtils.resolveWebSocketUrl(node);
+    final Future<bool> Function(String url) establish =
+        _establishConnection ?? NodeUtils.establishConnectionToNode;
+
     if (node == kEmbeddedNode) {
       final bool previousStopFinished = await waitForPendingEmbeddedStop();
       if (!previousStopFinished) {
         return false;
       }
-    }
 
-    if (_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
-      try {
-        if (!await WakelockPlus.enabled) {
-          await WakelockPlus.enable();
+      final int targetChainId = getClientChainId();
+      final bool runningForSameChain =
+          kEmbeddedNodeRunning && kEmbeddedNodeChainId == targetChainId;
+      final bool runningForDifferentChain =
+          kEmbeddedNodeRunning && kEmbeddedNodeChainId != targetChainId;
+      final Future<NodeChainProbeResult> Function(String url) probeLocalhost =
+          _probeNodeChainIdentifier ?? NodeUtils.probeNodeChainIdentifier;
+
+      if (requireBundledLaunch) {
+        await NodeUtils.resetWebSocketSession();
+        if (kEmbeddedNodeRunning) {
+          await stopEmbeddedNode();
+          if (NodeUtils.isEmbeddedNodeStopPending || kEmbeddedNodeRunning) {
+            return false;
+          }
         }
-      } on Object catch (error, stackTrace) {
-        Logger('DefaultNodeManagementRepository').log(
-          Level.WARNING,
-          'connectToNode: wakelock enable failed',
-          error,
-          stackTrace,
+
+        final NodeChainProbeResult localhostProbe = await probeLocalhost(
+          targetUrl,
+        );
+        if (localhostProbe.reachable ||
+            localhostProbe.portOccupied ||
+            !localhostProbe.supported) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodePortInUse,
+            arguments: <String, Object>{'url': targetUrl},
+          );
+        }
+
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          targetChainId,
+          prefs: _prefsService ?? sharedPrefsService,
+          rootDir: _embeddedRootDir,
+        );
+
+        return await _spawnAndConnectEmbeddedNode(
+          targetUrl: targetUrl,
+          targetChainId: targetChainId,
+          establish: establish,
         );
       }
+
+      if (runningForSameChain) {
+        await NodeUtils.resetWebSocketSession();
+        return await establish(targetUrl);
+      }
+
+      if (runningForDifferentChain) {
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          targetChainId,
+          prefs: _prefsService ?? sharedPrefsService,
+          rootDir: _embeddedRootDir,
+        );
+        await NodeUtils.resetWebSocketSession();
+        await stopEmbeddedNode();
+        if (NodeUtils.isEmbeddedNodeStopPending || kEmbeddedNodeRunning) {
+          return false;
+        }
+        final NodeChainProbeResult localhostProbe = await probeLocalhost(
+          targetUrl,
+        );
+        if (localhostProbe.reachable ||
+            localhostProbe.portOccupied ||
+            !localhostProbe.supported) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodePortInUse,
+            arguments: <String, Object>{'url': targetUrl},
+          );
+        }
+        return await _spawnAndConnectEmbeddedNode(
+          targetUrl: targetUrl,
+          targetChainId: targetChainId,
+          establish: establish,
+        );
+      }
+
+      // No bundled embedded isolate is currently running: probe localhost first
+      // so a usable standalone node can be reused without requiring local
+      // genesis files or mutating config.json.
+      final NodeChainProbeResult localhostProbe = await probeLocalhost(
+        targetUrl,
+      );
+      if (localhostProbe.supported &&
+          localhostProbe.reachable &&
+          localhostProbe.chainId != null) {
+        final int probedChainId = localhostProbe.chainId!;
+        if (approvedMismatchChainId != null &&
+            probedChainId != targetChainId &&
+            probedChainId != approvedMismatchChainId) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeChainIdMismatch,
+            arguments: <String, Object>{
+              'actualChainId': probedChainId,
+              'expectedChainId': targetChainId,
+            },
+          );
+        }
+        final bool previouslyAccepted =
+            NodeUtils.isStandaloneLocalhostChainAccepted(
+              probedChainId,
+              endpoint: targetUrl,
+              clientChainId: targetChainId,
+              prefs: _prefsService ?? sharedPrefsService,
+            );
+        if (probedChainId == targetChainId ||
+            allowChainMismatchReuse ||
+            previouslyAccepted) {
+          if (allowChainMismatchReuse &&
+              probedChainId != targetChainId &&
+              (approvedMismatchChainId == null ||
+                  probedChainId == approvedMismatchChainId)) {
+            await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+              probedChainId,
+              endpoint: targetUrl,
+              clientChainId: targetChainId,
+              prefs: _prefsService ?? sharedPrefsService,
+            );
+          }
+          await NodeUtils.resetWebSocketSession();
+          return await establish(targetUrl);
+        }
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeChainIdMismatch,
+          arguments: <String, Object>{
+            'actualChainId': probedChainId,
+            'expectedChainId': targetChainId,
+          },
+        );
+      }
+      if (localhostProbe.portOccupied || !localhostProbe.supported) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodePortInUse,
+          arguments: <String, Object>{'url': targetUrl},
+        );
+      }
+
+      await EmbeddedNodeStorage.prepareConfigForChain(
+        targetChainId,
+        prefs: _prefsService ?? sharedPrefsService,
+        rootDir: _embeddedRootDir,
+      );
+      await NodeUtils.resetWebSocketSession();
+      return await _spawnAndConnectEmbeddedNode(
+        targetUrl: targetUrl,
+        targetChainId: targetChainId,
+        establish: establish,
+      );
     }
 
     await NodeUtils.resetWebSocketSession();
-
-    final String targetUrl = NodeUtils.resolveWebSocketUrl(node);
-    bool isConnectionEstablished = await NodeUtils.establishConnectionToNode(
-      targetUrl,
-    );
-    if (node == kEmbeddedNode && !isConnectionEstablished) {
-      await (_spawnEmbeddedNode ?? _defaultSpawnEmbeddedNode)();
-      kEmbeddedNodeRunning = true;
-      try {
-        await Future<void>.delayed(
-          _embeddedConnectionDelay ?? kEmbeddedConnectionDelay,
-        );
-        isConnectionEstablished = await NodeUtils.establishConnectionToNode(
-          targetUrl,
-        );
-      } finally {
-        if (!isConnectionEstablished) {
-          try {
-            await (_closeEmbeddedNode ??
-                () => NodeUtils.closeEmbeddedNode(capabilities: _caps))();
-          } on Object catch (closeError, closeStackTrace) {
-            Logger('DefaultNodeManagementRepository').log(
-              Level.WARNING,
-              'connectToNode: failed to stop tentatively started embedded node',
-              closeError,
-              closeStackTrace,
-            );
-          }
-        }
-      }
-    }
-    return isConnectionEstablished;
+    return await establish(targetUrl);
   }
 
   @override
@@ -335,11 +639,86 @@ final class DefaultNodeManagementRepository
 
   @override
   Future<void> stopEmbeddedNode() =>
-      NodeUtils.closeEmbeddedNode(capabilities: _caps);
+      (_closeEmbeddedNode ??
+      () => NodeUtils.closeEmbeddedNode(capabilities: _caps))();
 
   @override
-  Future<bool> waitForPendingEmbeddedStop() =>
-      _embeddedStopWaitTimeout != null
+  bool isEmbeddedNodeRunning() => kEmbeddedNodeRunning;
+
+  @override
+  EmbeddedNodeChainStatus getEmbeddedNodeChainStatus(int chainId) =>
+      EmbeddedNodeStorage.inspectChainStatus(
+        chainId,
+        prefs: _prefsService ?? sharedPrefsService,
+        rootDir: _embeddedRootDir,
+      );
+
+  @override
+  Future<void> saveEmbeddedNodeChainConfig({
+    required int chainId,
+    required EmbeddedNodeChainConfig config,
+  }) async {
+    await EmbeddedNodeStorage.saveChainConfig(
+      chainId,
+      config,
+      prefs: _prefs,
+      rootDir: _embeddedRootDir,
+    );
+  }
+
+  @override
+  Future<bool> approveEmbeddedExternalConfig({
+    required String expectedFingerprint,
+  }) async {
+    final EmbeddedNodeExternalConfigInfo current =
+        EmbeddedNodeStorage.inspectExternalConfig(
+          prefs: _prefsService ?? sharedPrefsService,
+          rootDir: _embeddedRootDir,
+        );
+    if (current.fingerprint != expectedFingerprint) {
+      return false;
+    }
+    final EmbeddedNodeExternalConfigInfo updated =
+        await EmbeddedNodeStorage.approveExternalConfigModification(
+          expectedFingerprint: expectedFingerprint,
+          prefs: _prefs,
+          rootDir: _embeddedRootDir,
+        );
+    return !updated.requiresConfirmationBeforeRewrite &&
+        updated.fingerprint == expectedFingerprint;
+  }
+
+  @override
+  Future<void> wipeEmbeddedNodeChainData({
+    required int chainId,
+    required bool disconnectActiveWebSocket,
+  }) async {
+    if (!_caps.supportsEmbeddedNode) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeNotSupportedOnMobile,
+      );
+    }
+    if (disconnectActiveWebSocket) {
+      await NodeUtils.resetWebSocketSession();
+    }
+    if (NodeUtils.isEmbeddedNodeStopPending) {
+      final bool previousStopFinished = await waitForPendingEmbeddedStop();
+      if (!previousStopFinished) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeStillStopping,
+        );
+      }
+    } else if (kEmbeddedNodeRunning) {
+      await stopEmbeddedNode();
+    }
+    if (NodeUtils.isEmbeddedNodeStopPending || kEmbeddedNodeRunning) {
+      throw LocalizedSyriusException(SyriusErrorCode.embeddedNodeStillStopping);
+    }
+    await EmbeddedNodeStorage.wipeChainData(chainId, rootDir: _embeddedRootDir);
+  }
+
+  @override
+  Future<bool> waitForPendingEmbeddedStop() => _embeddedStopWaitTimeout != null
       ? NodeUtils.waitForPendingEmbeddedNodeStop(
           timeout: _embeddedStopWaitTimeout,
         )
@@ -347,6 +726,11 @@ final class DefaultNodeManagementRepository
 
   @override
   Future<void> saveSelectedNode(String node, {int? verifiedChainId}) async {
+    if (NodeUtils.resolveWebSocketUrl(node) != kLocalhostDefaultNodeUrl) {
+      await NodeUtils.clearAcceptedStandaloneLocalhostChainId(
+        prefs: _prefsService ?? sharedPrefsService,
+      );
+    }
     await _prefs.put(kSelectedNodeKey, node);
     NodeUtils.setCurrentNodeAndChainId(
       node,
@@ -359,7 +743,61 @@ final class DefaultNodeManagementRepository
   }
 
   @override
-  Future<void> resetLastCheckedHtlcBlockHeight({required int chainId}) async {
+  Future<bool> stopHtlcSwapSync() async {
+    if (!sl.isRegistered<HtlcSwapSyncService>()) {
+      return false;
+    }
+    final HtlcSwapSyncService service = sl<HtlcSwapSyncService>();
+    final bool wasRunning = service.isRunning;
+    await service.stop();
+    return wasRunning;
+  }
+
+  @override
+  void startHtlcSwapSync() {
+    if (sl.isRegistered<HtlcSwapSyncService>()) {
+      sl<HtlcSwapSyncService>().start();
+    }
+  }
+
+  @override
+  int getHtlcWipeGeneration(int chainId) =>
+      EmbeddedNodeStorage.getChainWipeGeneration(
+        chainId,
+        prefs: _prefsService ?? sharedPrefsService,
+      );
+
+  @override
+  Future<int> incrementHtlcWipeGeneration({required int chainId}) =>
+      EmbeddedNodeStorage.incrementChainWipeGeneration(chainId, prefs: _prefs);
+
+  @override
+  Future<bool> isHtlcCheckpointResetPending({required int chainId}) async {
+    final int requiredGeneration = getHtlcWipeGeneration(chainId);
+    if (requiredGeneration <= 0) {
+      return false;
+    }
+    if (!sl.isRegistered<HtlcSwapRepository>()) {
+      return true;
+    }
+    final int appliedGeneration = await sl<HtlcSwapRepository>()
+        .getLastAppliedHtlcWipeGeneration(chainId: chainId);
+    return appliedGeneration < requiredGeneration;
+  }
+
+  @override
+  Future<void> resetLastCheckedHtlcBlockHeight({
+    required int chainId,
+    int? wipeGeneration,
+  }) async {
+    if (wipeGeneration != null) {
+      await sl<HtlcSwapRepository>()
+          .resetLastCheckedHtlcBlockHeightForGeneration(
+            chainId: chainId,
+            wipeGeneration: wipeGeneration,
+          );
+      return;
+    }
     await sl<HtlcSwapRepository>().storeLastCheckedHtlcBlockHeight(
       0,
       chainId: chainId,

@@ -624,8 +624,24 @@ class $HtlcScanCheckpointsTable extends HtlcScanCheckpoints
     type: DriftSqlType.int,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _wipeGenerationMeta = const VerificationMeta(
+    'wipeGeneration',
+  );
   @override
-  List<GeneratedColumn> get $columns => [chainId, lastCheckedHeight];
+  late final GeneratedColumn<int> wipeGeneration = GeneratedColumn<int>(
+    'wipe_generation',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant<int>(0),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    chainId,
+    lastCheckedHeight,
+    wipeGeneration,
+  ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -655,6 +671,15 @@ class $HtlcScanCheckpointsTable extends HtlcScanCheckpoints
     } else if (isInserting) {
       context.missing(_lastCheckedHeightMeta);
     }
+    if (data.containsKey('wipe_generation')) {
+      context.handle(
+        _wipeGenerationMeta,
+        wipeGeneration.isAcceptableOrUnknown(
+          data['wipe_generation']!,
+          _wipeGenerationMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -672,6 +697,10 @@ class $HtlcScanCheckpointsTable extends HtlcScanCheckpoints
         DriftSqlType.int,
         data['${effectivePrefix}last_checked_height'],
       )!,
+      wipeGeneration: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}wipe_generation'],
+      )!,
     );
   }
 
@@ -688,15 +717,21 @@ class HtlcScanCheckpoint extends DataClass
 
   /// The last block height checked for HTLC updates.
   final int lastCheckedHeight;
+
+  /// The last embedded-node chain wipe generation applied to this wallet's
+  /// checkpoint for [chainId].
+  final int wipeGeneration;
   const HtlcScanCheckpoint({
     required this.chainId,
     required this.lastCheckedHeight,
+    required this.wipeGeneration,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['chain_id'] = Variable<int>(chainId);
     map['last_checked_height'] = Variable<int>(lastCheckedHeight);
+    map['wipe_generation'] = Variable<int>(wipeGeneration);
     return map;
   }
 
@@ -704,6 +739,7 @@ class HtlcScanCheckpoint extends DataClass
     return HtlcScanCheckpointsCompanion(
       chainId: Value(chainId),
       lastCheckedHeight: Value(lastCheckedHeight),
+      wipeGeneration: Value(wipeGeneration),
     );
   }
 
@@ -715,6 +751,7 @@ class HtlcScanCheckpoint extends DataClass
     return HtlcScanCheckpoint(
       chainId: serializer.fromJson<int>(json['chainId']),
       lastCheckedHeight: serializer.fromJson<int>(json['lastCheckedHeight']),
+      wipeGeneration: serializer.fromJson<int>(json['wipeGeneration']),
     );
   }
   @override
@@ -723,20 +760,28 @@ class HtlcScanCheckpoint extends DataClass
     return <String, dynamic>{
       'chainId': serializer.toJson<int>(chainId),
       'lastCheckedHeight': serializer.toJson<int>(lastCheckedHeight),
+      'wipeGeneration': serializer.toJson<int>(wipeGeneration),
     };
   }
 
-  HtlcScanCheckpoint copyWith({int? chainId, int? lastCheckedHeight}) =>
-      HtlcScanCheckpoint(
-        chainId: chainId ?? this.chainId,
-        lastCheckedHeight: lastCheckedHeight ?? this.lastCheckedHeight,
-      );
+  HtlcScanCheckpoint copyWith({
+    int? chainId,
+    int? lastCheckedHeight,
+    int? wipeGeneration,
+  }) => HtlcScanCheckpoint(
+    chainId: chainId ?? this.chainId,
+    lastCheckedHeight: lastCheckedHeight ?? this.lastCheckedHeight,
+    wipeGeneration: wipeGeneration ?? this.wipeGeneration,
+  );
   HtlcScanCheckpoint copyWithCompanion(HtlcScanCheckpointsCompanion data) {
     return HtlcScanCheckpoint(
       chainId: data.chainId.present ? data.chainId.value : this.chainId,
       lastCheckedHeight: data.lastCheckedHeight.present
           ? data.lastCheckedHeight.value
           : this.lastCheckedHeight,
+      wipeGeneration: data.wipeGeneration.present
+          ? data.wipeGeneration.value
+          : this.wipeGeneration,
     );
   }
 
@@ -744,49 +789,58 @@ class HtlcScanCheckpoint extends DataClass
   String toString() {
     return (StringBuffer('HtlcScanCheckpoint(')
           ..write('chainId: $chainId, ')
-          ..write('lastCheckedHeight: $lastCheckedHeight')
+          ..write('lastCheckedHeight: $lastCheckedHeight, ')
+          ..write('wipeGeneration: $wipeGeneration')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(chainId, lastCheckedHeight);
+  int get hashCode => Object.hash(chainId, lastCheckedHeight, wipeGeneration);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is HtlcScanCheckpoint &&
           other.chainId == this.chainId &&
-          other.lastCheckedHeight == this.lastCheckedHeight);
+          other.lastCheckedHeight == this.lastCheckedHeight &&
+          other.wipeGeneration == this.wipeGeneration);
 }
 
 class HtlcScanCheckpointsCompanion extends UpdateCompanion<HtlcScanCheckpoint> {
   final Value<int> chainId;
   final Value<int> lastCheckedHeight;
+  final Value<int> wipeGeneration;
   const HtlcScanCheckpointsCompanion({
     this.chainId = const Value.absent(),
     this.lastCheckedHeight = const Value.absent(),
+    this.wipeGeneration = const Value.absent(),
   });
   HtlcScanCheckpointsCompanion.insert({
     this.chainId = const Value.absent(),
     required int lastCheckedHeight,
+    this.wipeGeneration = const Value.absent(),
   }) : lastCheckedHeight = Value(lastCheckedHeight);
   static Insertable<HtlcScanCheckpoint> custom({
     Expression<int>? chainId,
     Expression<int>? lastCheckedHeight,
+    Expression<int>? wipeGeneration,
   }) {
     return RawValuesInsertable({
       if (chainId != null) 'chain_id': chainId,
       if (lastCheckedHeight != null) 'last_checked_height': lastCheckedHeight,
+      if (wipeGeneration != null) 'wipe_generation': wipeGeneration,
     });
   }
 
   HtlcScanCheckpointsCompanion copyWith({
     Value<int>? chainId,
     Value<int>? lastCheckedHeight,
+    Value<int>? wipeGeneration,
   }) {
     return HtlcScanCheckpointsCompanion(
       chainId: chainId ?? this.chainId,
       lastCheckedHeight: lastCheckedHeight ?? this.lastCheckedHeight,
+      wipeGeneration: wipeGeneration ?? this.wipeGeneration,
     );
   }
 
@@ -799,6 +853,9 @@ class HtlcScanCheckpointsCompanion extends UpdateCompanion<HtlcScanCheckpoint> {
     if (lastCheckedHeight.present) {
       map['last_checked_height'] = Variable<int>(lastCheckedHeight.value);
     }
+    if (wipeGeneration.present) {
+      map['wipe_generation'] = Variable<int>(wipeGeneration.value);
+    }
     return map;
   }
 
@@ -806,7 +863,8 @@ class HtlcScanCheckpointsCompanion extends UpdateCompanion<HtlcScanCheckpoint> {
   String toString() {
     return (StringBuffer('HtlcScanCheckpointsCompanion(')
           ..write('chainId: $chainId, ')
-          ..write('lastCheckedHeight: $lastCheckedHeight')
+          ..write('lastCheckedHeight: $lastCheckedHeight, ')
+          ..write('wipeGeneration: $wipeGeneration')
           ..write(')'))
         .toString();
   }
@@ -1154,11 +1212,13 @@ typedef $$HtlcScanCheckpointsTableCreateCompanionBuilder =
     HtlcScanCheckpointsCompanion Function({
       Value<int> chainId,
       required int lastCheckedHeight,
+      Value<int> wipeGeneration,
     });
 typedef $$HtlcScanCheckpointsTableUpdateCompanionBuilder =
     HtlcScanCheckpointsCompanion Function({
       Value<int> chainId,
       Value<int> lastCheckedHeight,
+      Value<int> wipeGeneration,
     });
 
 class $$HtlcScanCheckpointsTableFilterComposer
@@ -1177,6 +1237,11 @@ class $$HtlcScanCheckpointsTableFilterComposer
 
   ColumnFilters<int> get lastCheckedHeight => $composableBuilder(
     column: $table.lastCheckedHeight,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get wipeGeneration => $composableBuilder(
+    column: $table.wipeGeneration,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1199,6 +1264,11 @@ class $$HtlcScanCheckpointsTableOrderingComposer
     column: $table.lastCheckedHeight,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<int> get wipeGeneration => $composableBuilder(
+    column: $table.wipeGeneration,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$HtlcScanCheckpointsTableAnnotationComposer
@@ -1215,6 +1285,11 @@ class $$HtlcScanCheckpointsTableAnnotationComposer
 
   GeneratedColumn<int> get lastCheckedHeight => $composableBuilder(
     column: $table.lastCheckedHeight,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get wipeGeneration => $composableBuilder(
+    column: $table.wipeGeneration,
     builder: (column) => column,
   );
 }
@@ -1264,17 +1339,21 @@ class $$HtlcScanCheckpointsTableTableManager
               ({
                 Value<int> chainId = const Value.absent(),
                 Value<int> lastCheckedHeight = const Value.absent(),
+                Value<int> wipeGeneration = const Value.absent(),
               }) => HtlcScanCheckpointsCompanion(
                 chainId: chainId,
                 lastCheckedHeight: lastCheckedHeight,
+                wipeGeneration: wipeGeneration,
               ),
           createCompanionCallback:
               ({
                 Value<int> chainId = const Value.absent(),
                 required int lastCheckedHeight,
+                Value<int> wipeGeneration = const Value.absent(),
               }) => HtlcScanCheckpointsCompanion.insert(
                 chainId: chainId,
                 lastCheckedHeight: lastCheckedHeight,
+                wipeGeneration: wipeGeneration,
               ),
           withReferenceMapper: (p0) => p0
               .map((e) => (e.readTable(table), BaseReferences(db, table, e)))

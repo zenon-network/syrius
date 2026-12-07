@@ -45,8 +45,8 @@ class InitUtils {
     if (sl.isRegistered<AppUiPreferencesNotifier>()) {
       sl<AppUiPreferencesNotifier>().loadFromPrefs();
     }
-    await NodeUtils.setNode();
     _setChainId();
+    await NodeUtils.setNode();
     await NodeUtils.loadDbNodes();
     await _openFavoriteTokensBox();
     await _openNotificationsBox();

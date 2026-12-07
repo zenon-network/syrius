@@ -82,6 +82,88 @@ enum SyriusErrorCode {
   /// Embedded full node operation was requested on a mobile platform.
   embeddedNodeNotSupportedOnMobile,
 
+  /// A custom (non-mainnet) Chain ID requires a configured or auto-detected
+  /// `genesis.json` before launching the embedded node.
+  embeddedNodeGenesisRequired,
+
+  /// The configured `genesis.json` file does not exist on disk.
+  embeddedNodeGenesisNotFound,
+
+  /// The configured `genesis.json` path is a symlink, directory, or other
+  /// non-regular filesystem entity.
+  embeddedNodeGenesisNotRegularFile,
+
+  /// The configured `genesis.json` exceeds the allowed maximum size.
+  embeddedNodeGenesisTooLarge,
+
+  /// The configured `genesis.json` could not be parsed as a JSON object.
+  embeddedNodeGenesisInvalidJson,
+
+  /// The configured `genesis.json` is missing an integer `chainIdentifier`.
+  embeddedNodeGenesisMissingChainId,
+
+  /// The configured `genesis.json` specifies a different `chainIdentifier`
+  /// than the active Chain ID.
+  embeddedNodeGenesisChainIdMismatch,
+
+  /// The configured `genesis.json` failed `go-zenon` `CheckGenesis` schema or
+  /// balance invariants.
+  embeddedNodeGenesisInvalidConfig,
+
+  /// The configured `genesis.json` resolves inside an allowlisted wiped sync
+  /// directory (`nom`, `consensus`, `network`, or `log`).
+  embeddedNodeGenesisInsideWipedDir,
+
+  /// A custom P2P seeder URL does not match
+  /// `enode://<128-char hex>@<ip>:<port>`.
+  embeddedNodeInvalidSeeder,
+
+  /// An existing `<defaultDataDir>/config.json` is not a valid JSON object.
+  embeddedNodeConfigInvalidJson,
+
+  /// An interrupted 2-phase update in `.syrius-config-state.json` matches
+  /// neither the previously committed nor pending snapshot of `config.json`.
+  embeddedNodeConfigStateConflict,
+
+  /// An existing `<defaultDataDir>/config.json` contains standalone `znnd`
+  /// settings (such as `Producer` or custom `DataPath`/`WalletPath`) and the
+  /// user has not yet approved modifying it.
+  embeddedNodeExternalConfigProtected,
+
+  /// A chain data path is not a regular directory (for example, a symlink).
+  embeddedNodeDataPathInvalidType,
+
+  /// An external Zenon node process currently holds an OS lock on the chain's
+  /// sync data directory.
+  embeddedNodeDataInUse,
+
+  /// An allowlisted sync artifact inside the chain data directory is a
+  /// symbolic link, so wiping was aborted without deleting any files.
+  embeddedNodeSymlinkBlocked,
+
+  /// Chain 1 uses a standalone `znnd` custom `DataPath`, so wiping
+  /// `<defaultDataDir>` was blocked to avoid deleting the wrong directory.
+  embeddedNodeCustomDataPathWipeBlocked,
+
+  /// Chain data was wiped, but resetting the HTLC scan checkpoint failed, so
+  /// the embedded node was kept stopped until the user retries.
+  embeddedNodeHtlcCheckpointResetFailed,
+
+  /// Another process is already listening on the local embedded RPC endpoint,
+  /// preventing a bundled embedded node launch.
+  embeddedNodePortInUse,
+
+  /// The embedded node isolate is still stopping and has not yet exited.
+  embeddedNodeStillStopping,
+
+  /// The local RPC endpoint answered with a different frontier chain ID than
+  /// the expected embedded node chain ID.
+  embeddedNodeChainIdMismatch,
+
+  /// The active client chain ID changed between wipe confirmation and wipe
+  /// execution.
+  embeddedNodeWipeChainMismatch,
+
   /// A hardware wallet (Ledger) operation or file was opened on mobile.
   hardwareWalletsNotSupportedOnMobile,
 }
@@ -230,6 +312,74 @@ class LocalizedSyriusException extends SyriusException {
         l10n.unableToAddDepositAddressToWallet,
       SyriusErrorCode.embeddedNodeNotSupportedOnMobile =>
         l10n.embeddedNodeNotSupportedOnMobile,
+      SyriusErrorCode.embeddedNodeGenesisRequired =>
+        l10n.genesisFileRequiredForChain(
+          _intArg(arguments, 'chainId'),
+          _stringArg(arguments, 'path'),
+        ),
+      SyriusErrorCode.embeddedNodeGenesisNotFound => l10n.genesisFileNotFound(
+        _stringArg(arguments, 'path'),
+      ),
+      SyriusErrorCode.embeddedNodeGenesisNotRegularFile =>
+        l10n.genesisFileNotRegularFile(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeGenesisTooLarge =>
+        l10n.genesisFileExceedsMaxSize(
+          _intArg(arguments, 'maxMb'),
+          _stringArg(arguments, 'path'),
+        ),
+      SyriusErrorCode.embeddedNodeGenesisInvalidJson =>
+        l10n.genesisFileInvalidJson(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeGenesisMissingChainId =>
+        l10n.genesisFileMissingChainId(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeGenesisChainIdMismatch =>
+        l10n.genesisFileChainIdMismatch(
+          _intArg(arguments, 'actualChainId'),
+          _intArg(arguments, 'expectedChainId'),
+          _stringArg(arguments, 'path'),
+        ),
+      SyriusErrorCode.embeddedNodeGenesisInvalidConfig =>
+        l10n.genesisFileFailedValidation(
+          _stringArg(arguments, 'reason'),
+          _stringArg(arguments, 'path'),
+        ),
+      SyriusErrorCode.embeddedNodeGenesisInsideWipedDir =>
+        l10n.genesisFileInsideSyncDirectory(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeInvalidSeeder => l10n.invalidSeederUrl(
+        _stringArg(arguments, 'seeder'),
+      ),
+      SyriusErrorCode.embeddedNodeConfigInvalidJson =>
+        l10n.configFileInvalidJson(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeConfigStateConflict =>
+        l10n.configFileStateConflict(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeExternalConfigProtected =>
+        l10n.standaloneNodeConfigProtected(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeDataPathInvalidType =>
+        l10n.chainDataPathInvalidType(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeDataInUse => l10n.chainDataInUseByAnotherNode(
+        _stringArg(arguments, 'path'),
+      ),
+      SyriusErrorCode.embeddedNodeSymlinkBlocked => l10n.cannotWipeSymlinkPath(
+        _stringArg(arguments, 'path'),
+      ),
+      SyriusErrorCode.embeddedNodeCustomDataPathWipeBlocked =>
+        l10n.cannotWipeCustomDataPath(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeHtlcCheckpointResetFailed =>
+        l10n.htlcCheckpointResetFailedAfterWipe(_intArg(arguments, 'chainId')),
+      SyriusErrorCode.embeddedNodePortInUse => l10n.localNodePortAlreadyInUse(
+        _stringArg(arguments, 'url'),
+      ),
+      SyriusErrorCode.embeddedNodeStillStopping =>
+        l10n.embeddedNodeStillStopping,
+      SyriusErrorCode.embeddedNodeChainIdMismatch =>
+        l10n.localNodeReportedUnexpectedChain(
+          _intArg(arguments, 'actualChainId'),
+          _intArg(arguments, 'expectedChainId'),
+        ),
+      SyriusErrorCode.embeddedNodeWipeChainMismatch =>
+        l10n.activeChainChangedBeforeWipe(
+          _intArg(arguments, 'expectedChainId'),
+          _intArg(arguments, 'actualChainId'),
+        ),
       SyriusErrorCode.hardwareWalletsNotSupportedOnMobile =>
         l10n.hardwareWalletsNotSupportedOnMobile,
     };

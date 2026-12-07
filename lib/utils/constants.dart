@@ -415,6 +415,31 @@ const bool kAutoReceiveDefaultValue = true;
 /// Shared preferences key for the configured Zenon chain identifier.
 const String kChainIdKey = 'chain_id';
 
+/// Shared preferences key storing per-Chain-ID embedded node configuration
+/// (custom `genesis.json` paths and P2P seeders).
+const String kEmbeddedNodeChainConfigsKey = 'embedded_node_chain_configs_v1';
+
+/// Shared preferences key storing the approved fingerprint of an existing
+/// standalone `znnd` `config.json` that the user explicitly allowed Syrius to
+/// modify (with a one-time backup).
+const String kEmbeddedNodeExternalConfigApprovedKey =
+    'embedded_node_external_config_approved_v1';
+
+/// Shared preferences key storing a JSON map of Chain IDs to monotonic
+/// embedded-node wipe generation counters (`{"<chainId>": <int generation>}`).
+///
+/// Each wallet's HTLC swap database tracks its own last-applied wipe generation
+/// per chain so wiping sync data under one wallet still forces every other
+/// wallet to reset its HTLC checkpoint to `0` before scanning that chain.
+const String kEmbeddedNodeChainWipeGenerationsKey =
+    'embedded_node_chain_wipe_generations_v1';
+
+/// Shared preferences key storing explicit user consent to connect to a
+/// standalone localhost node reporting a different chain ID than the configured
+/// client chain ID, scoped to `(endpoint, nodeChainId, clientChainId)`.
+const String kAcceptedStandaloneLocalhostChainConsentKey =
+    'accepted_standalone_localhost_chain_consent_v1';
+
 /// Default Zenon chain identifier (`1` corresponds to Alphanet).
 const int kChainIdDefaultValue = 1;
 
