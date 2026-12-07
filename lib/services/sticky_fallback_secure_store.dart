@@ -12,6 +12,7 @@ import 'package:reown_core/relay_client/relay_client.dart';
 import 'package:reown_core/reown_core.dart';
 import 'package:reown_core/store/generic_store.dart';
 import 'package:reown_core/store/i_store.dart';
+import 'package:reown_core/store/shared_prefs_store.dart';
 import 'package:reown_walletkit/reown_walletkit.dart' show Event, EventArgs;
 
 /// Creates a [ReownCore] instance configured with [StickyFallbackSecureStore],
@@ -40,15 +41,14 @@ ReownCore createDesktopReownCore({
     secureStorage: secureStorage,
   );
   core.secureStorage = stickyStore;
-  core.crypto = Crypto(
-    core: core,
-    keyChain: GenericStore<String>(
-      storage: stickyStore,
-      context: StoreVersions.CONTEXT_KEYCHAIN,
-      version: StoreVersions.VERSION_KEYCHAIN,
-      fromJson: (dynamic value) => value as String,
-    ),
+  final GenericStore<String> keyChain = GenericStore<String>(
+    storage: stickyStore,
+    context: StoreVersions.CONTEXT_KEYCHAIN,
+    version: StoreVersions.VERSION_KEYCHAIN,
+    fromJson: (dynamic value) => value as String,
   );
+  stickyStore.attachedKeyChain = keyChain;
+  core.crypto = Crypto(core: core, keyChain: keyChain);
   final RelayClient defaultRelayClient = core.relayClient as RelayClient;
   core.relayClient = ConfirmingRelayClient(
     core: core,
@@ -522,6 +522,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   static const String _fallbackDeletedKeysField = 'deletedKeys';
   static const String _fallbackReplacedKeysField = 'replacedKeys';
   static const String _fallbackClearedAllField = 'clearedAll';
+  static const String _fallbackRetrySubKeysField = 'retrySubKeys';
 
   final Logger _logger = Logger('StickyFallbackSecureStore');
   final FlutterSecureStorage _secureStorage;
@@ -530,7 +531,13 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   final Set<String> _ownedFallbackKeys = <String>{};
   final Set<String> _transientDeletedKeys = <String>{};
   final Set<String> _transientReplacedKeys = <String>{};
+  final Map<String, Set<String>> _transientRetryWrittenSubKeys =
+      <String, Set<String>>{};
   final Set<String> _pendingFallbackCleanupKeys = <String>{};
+
+  /// Reown's attached live Crypto keychain store, refreshed automatically on
+  /// cutover from fallback storage back to OS secure storage.
+  GenericStore<String>? attachedKeyChain;
 
   final ValueNotifier<bool> _isUsingFallbackNotifier = ValueNotifier<bool>(
     false,
@@ -544,6 +551,115 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   bool _isLegacyFallbackMarker = false;
   bool _transientClearedAll = false;
   bool _hasPendingCleanupMarker = false;
+
+  void _refreshAttachedKeyChain({
+    required Set<String> preRetryFallbackSubKeys,
+  }) {
+    final GenericStore<String>? keyChain = attachedKeyChain;
+    if (keyChain == null) {
+      return;
+    }
+    final Map<String, dynamic>? latest = _map[_addPrefix(keyChain.storageKey)];
+    if (latest == null) {
+      keyChain.data.removeWhere(
+        (String k, _) => preRetryFallbackSubKeys.contains(k),
+      );
+      return;
+    }
+    keyChain.data.removeWhere(
+      (String k, _) =>
+          preRetryFallbackSubKeys.contains(k) && !latest.containsKey(k),
+    );
+    for (final MapEntry<String, dynamic> entry in latest.entries) {
+      final bool isNewlyAddedInFlight =
+          keyChain.data.containsKey(entry.key) &&
+          !preRetryFallbackSubKeys.contains(entry.key);
+      if (isNewlyAddedInFlight) {
+        continue;
+      }
+      try {
+        keyChain.data[entry.key] = keyChain.fromJson(entry.value);
+      } on Object catch (e) {
+        _logger.warning(
+          'Failed to hydrate live WalletConnect keychain entry ${entry.key} '
+          'after OS recovery (${e.runtimeType})',
+        );
+      }
+    }
+  }
+
+  /// Persists a value into [_fallbackStorage], checking the boolean return
+  /// value of `SharedPreferences.setString` on non-memory [SharedPrefsStores]
+  /// so failed disk writes fail closed instead of silently succeeding.
+  Future<void> _setFallbackEntryPersistently(
+    String key,
+    Map<String, dynamic> value,
+  ) async {
+    final IStore<Map<String, dynamic>> fallback = _fallbackStorage;
+    if (fallback is SharedPrefsStores && !fallback.memoryStore) {
+      final String prefixedKey = _addPrefix(key);
+      final bool saved = await fallback.prefs.setString(
+        prefixedKey,
+        jsonEncode(value),
+      );
+      if (!saved) {
+        throw StateError('SharedPreferences.setString returned false for $key');
+      }
+      fallback.map[prefixedKey] = value;
+      return;
+    }
+    await fallback.set(key, value);
+  }
+
+  /// Removes a key from [_fallbackStorage] persistently, checking the boolean
+  /// return value of `SharedPreferences.remove` on non-memory
+  /// [SharedPrefsStores] so a failed disk write on Linux/Windows never clears
+  /// pending cleanup state while the plaintext copy remains on disk.
+  Future<void> _deleteFallbackEntryPersistently(String key) async {
+    final IStore<Map<String, dynamic>> fallback = _fallbackStorage;
+    if (fallback is SharedPrefsStores && !fallback.memoryStore) {
+      final String prefixedKey = _addPrefix(key);
+      final bool removed = await fallback.prefs.remove(prefixedKey);
+      if (!removed) {
+        try {
+          await fallback.prefs.reload();
+        } on Object {
+          // Best-effort cache refresh after failed disk write.
+        }
+        throw StateError('SharedPreferences.remove returned false for $key');
+      }
+      fallback.map.remove(prefixedKey);
+      return;
+    }
+    await fallback.delete(key);
+  }
+
+  static bool _retrySubKeysEqual(
+    Map<String, Set<String>> a,
+    Map<String, Set<String>> b,
+  ) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (final MapEntry<String, Set<String>> entry in a.entries) {
+      final Set<String>? other = b[entry.key];
+      if (other == null ||
+          other.length != entry.value.length ||
+          !other.containsAll(entry.value)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static Map<String, Set<String>> _cloneRetrySubKeys(
+    Map<String, Set<String>> source,
+  ) {
+    return <String, Set<String>>{
+      for (final MapEntry<String, Set<String>> entry in source.entries)
+        if (entry.value.isNotEmpty) entry.key: Set<String>.from(entry.value),
+    };
+  }
 
   bool get _hasPendingFallbackCleanup =>
       _pendingFallbackCleanupKeys.isNotEmpty || _hasPendingCleanupMarker;
@@ -593,9 +709,43 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       return false;
     }
 
-    // 1. Resolve every owned fallback entry BEFORE mutating OS storage or
-    // deleting any fallback copy. If any owned key cannot be read, abort with
-    // all fallback copies and metadata intact.
+    // 1. Resolve every owned fallback entry AND any existing pending cleanup
+    // manifest BEFORE mutating OS storage or deleting any fallback copy. If
+    // any owned entry or existing cleanup manifest cannot be read, abort with
+    // all fallback copies and recovery metadata intact.
+    final Set<String> existingCleanupKeys = <String>{};
+    if (_fallbackStorage.has(pendingFallbackCleanupKey)) {
+      try {
+        final Map<String, dynamic>? existingCleanup = _fallbackStorage.get(
+          pendingFallbackCleanupKey,
+        );
+        if (existingCleanup == null) {
+          _logger.warning(
+            'Pending fallback cleanup manifest exists but returned null during '
+            'OS keychain retry; aborting migration',
+          );
+          return false;
+        }
+        existingCleanupKeys.addAll(
+          _extractStringListField(existingCleanup, _fallbackKeysField),
+        );
+      } on Object catch (e) {
+        _logger.warning(
+          'Failed to read existing pending cleanup manifest during OS keychain '
+          'retry (${e.runtimeType}); aborting migration',
+        );
+        return false;
+      }
+    }
+
+    final Set<String> preRetryKeyChainSubKeys = attachedKeyChain == null
+        ? const <String>{}
+        : Set<String>.from(
+            (_map[_addPrefix(attachedKeyChain!.storageKey)] ??
+                    const <String, dynamic>{})
+                .keys,
+          );
+
     final Set<String> ownedKeys =
         <String>{..._ownedFallbackKeys, ..._map.keys.map(_removePrefix)}
           ..remove(fallbackFlagKey)
@@ -692,6 +842,11 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     final Map<String, Map<String, dynamic>> osEntriesToWrite =
         <String, Map<String, dynamic>>{};
     final Set<String> osKeysToDelete = <String>{};
+    final Set<String> nextTransientReplacedKeys = Set<String>.from(
+      _transientReplacedKeys,
+    );
+    final Map<String, Set<String>> nextTransientRetrySubKeys =
+        _cloneRetrySubKeys(_transientRetryWrittenSubKeys);
 
     if (_fallbackAuthoritative) {
       reconciledMap = <String, Map<String, dynamic>>{
@@ -732,7 +887,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         if (undecodableOsKeys.contains(prefixedKey) &&
             !_transientClearedAll &&
             !_transientDeletedKeys.contains(unprefixedKey) &&
-            !_transientReplacedKeys.contains(unprefixedKey)) {
+            !nextTransientReplacedKeys.contains(unprefixedKey)) {
           _logger.warning(
             'Cannot safely merge fallback entry $unprefixedKey with '
             'undecodable OS entry; aborting migration',
@@ -741,36 +896,106 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         }
         final Map<String, dynamic>? existingValue = reconciledMap[prefixedKey];
         if (existingValue == null ||
-            _transientReplacedKeys.contains(unprefixedKey)) {
+            nextTransientReplacedKeys.contains(unprefixedKey)) {
           final Map<String, dynamic> copy = Map<String, dynamic>.from(
             fallbackValue,
           );
           reconciledMap[prefixedKey] = copy;
           osEntriesToWrite[prefixedKey] = copy;
           osKeysToDelete.remove(prefixedKey);
+          if (!ownedOsKeys.contains(prefixedKey)) {
+            // Record full-bucket fallback ownership before writing to OS so an
+            // interrupted retry cannot turn this bucket into an authoritative
+            // OS merge input on a later retry.
+            nextTransientReplacedKeys.add(unprefixedKey);
+          }
         } else {
           final Map<String, dynamic> merged = Map<String, dynamic>.from(
             existingValue,
           );
-          bool addedEntries = false;
+          final Set<String> priorRetrySubKeys =
+              nextTransientRetrySubKeys[unprefixedKey] ?? <String>{};
+          final Set<String> updatedRetrySubKeys = Set<String>.from(
+            priorRetrySubKeys,
+          );
+          bool changedEntries = false;
           for (final MapEntry<String, dynamic> subEntry
               in fallbackValue.entries) {
             if (!merged.containsKey(subEntry.key)) {
               merged[subEntry.key] = subEntry.value;
-              addedEntries = true;
+              updatedRetrySubKeys.add(subEntry.key);
+              changedEntries = true;
+            } else if (priorRetrySubKeys.contains(subEntry.key)) {
+              if (jsonEncode(merged[subEntry.key]) !=
+                  jsonEncode(subEntry.value)) {
+                merged[subEntry.key] = subEntry.value;
+                changedEntries = true;
+              }
             }
           }
-          if (addedEntries) {
+          for (final String staleSubKey in List<String>.from(
+            priorRetrySubKeys,
+          )) {
+            if (!fallbackValue.containsKey(staleSubKey) &&
+                merged.containsKey(staleSubKey)) {
+              merged.remove(staleSubKey);
+              changedEntries = true;
+            }
+          }
+          if (updatedRetrySubKeys.isNotEmpty) {
+            nextTransientRetrySubKeys[unprefixedKey] = updatedRetrySubKeys;
+          }
+          if (changedEntries) {
             reconciledMap[prefixedKey] = merged;
             osEntriesToWrite[prefixedKey] = merged;
           }
         }
       }
+
+      // Persist write-ahead retry ownership metadata into fallbackFlagKey
+      // BEFORE mutating OS storage so if the process exits after an OS write
+      // and before fallbackFlagKey is deleted, a later fallback write to those
+      // sub-keys still wins over the unacknowledged OS write.
+      final bool intentChanged =
+          nextTransientReplacedKeys.length != _transientReplacedKeys.length ||
+          !nextTransientReplacedKeys.containsAll(_transientReplacedKeys) ||
+          !_retrySubKeysEqual(
+            nextTransientRetrySubKeys,
+            _transientRetryWrittenSubKeys,
+          );
+      if (intentChanged && osEntriesToWrite.isNotEmpty) {
+        try {
+          await _persistFallbackFlag(
+            ownedKeys,
+            authoritative: false,
+            deletedKeys: _transientDeletedKeys,
+            replacedKeys: nextTransientReplacedKeys,
+            retryWrittenSubKeys: nextTransientRetrySubKeys,
+            clearedAll: _transientClearedAll,
+          );
+          _fallbackPersisted = true;
+          _transientReplacedKeys
+            ..clear()
+            ..addAll(nextTransientReplacedKeys);
+          _transientRetryWrittenSubKeys
+            ..clear()
+            ..addAll(_cloneRetrySubKeys(nextTransientRetrySubKeys));
+        } on Object catch (e, s) {
+          _logger.warning(
+            'Failed to persist retry write-ahead intent before OS keychain '
+            'migration; aborting migration',
+            e,
+            s,
+          );
+          return false;
+        }
+      }
     }
 
-    // 4. Write & verify all reconciled OS entries FIRST, then apply OS deletes.
-    // On any failure, roll back partial OS changes to the pre-retry snapshot so
-    // earlier OS buckets are never left destructively overwritten.
+    // 4. Write & verify all reconciled OS entries FIRST, then apply & verify
+    // OS deletes. On any failure, roll back partial OS changes to the
+    // pre-retry snapshot so earlier OS buckets are never left destructively
+    // overwritten.
     final List<String> writtenOsKeys = <String>[];
     final List<String> deletedOsKeys = <String>[];
 
@@ -814,6 +1039,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       for (final String prefixedKey in osKeysToDelete) {
         await _secureStorage.delete(key: prefixedKey);
         deletedOsKeys.add(prefixedKey);
+        if (await _secureStorage.read(key: prefixedKey) != null) {
+          await rollbackOsChanges();
+          return false;
+        }
       }
     } on Object catch (e, s) {
       await rollbackOsChanges();
@@ -825,29 +1054,18 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       return false;
     }
 
-    // 5. Record owned plaintext fallback copies for crash-safe cleanup, then
-    // retire fallbackFlagKey so OS keychain becomes authoritative immediately.
+    // 5. Persist the cleanup manifest BEFORE retiring fallbackFlagKey so a
+    // crash before plaintext deletion completes never orphans plaintext copies.
+    // If persisting the manifest or deleting fallbackFlagKey fails, roll back
+    // provisional OS changes and remain on fallback storage.
     final Set<String> keysToClean =
-        <String>{...ownedKeys, ..._pendingFallbackCleanupKeys}
+        <String>{
+            ...ownedKeys,
+            ..._pendingFallbackCleanupKeys,
+            ...existingCleanupKeys,
+          }
           ..remove(fallbackFlagKey)
           ..remove(pendingFallbackCleanupKey);
-    if (_fallbackStorage.has(pendingFallbackCleanupKey)) {
-      try {
-        final Map<String, dynamic>? existingCleanup = _fallbackStorage.get(
-          pendingFallbackCleanupKey,
-        );
-        if (existingCleanup != null) {
-          keysToClean.addAll(
-            _extractStringListField(existingCleanup, _fallbackKeysField),
-          );
-        }
-      } on Object catch (e) {
-        _logger.warning(
-          'Failed to merge existing pending cleanup manifest during retry '
-          '(${e.runtimeType})',
-        );
-      }
-    }
 
     bool persistedCleanupMarker = false;
     if (keysToClean.isNotEmpty) {
@@ -855,38 +1073,46 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         await _persistPendingFallbackCleanup(keysToClean);
         persistedCleanupMarker = true;
       } on Object catch (e, s) {
+        await rollbackOsChanges();
         _logger.warning(
           'Failed to persist pending fallback cleanup manifest before '
-          'retiring fallback marker',
+          'retiring fallback marker; rolled back OS migration',
           e,
           s,
         );
+        return false;
       }
     }
 
     try {
-      if (_fallbackStorage.has(fallbackFlagKey)) {
-        await _fallbackStorage.delete(fallbackFlagKey);
+      if (_fallbackPersisted || _fallbackStorage.has(fallbackFlagKey)) {
+        await _deleteFallbackEntryPersistently(fallbackFlagKey);
       }
     } on Object catch (e, s) {
+      await rollbackOsChanges();
       if (persistedCleanupMarker) {
         try {
-          await _fallbackStorage.delete(pendingFallbackCleanupKey);
+          if (existingCleanupKeys.isEmpty) {
+            await _deleteFallbackEntryPersistently(pendingFallbackCleanupKey);
+          } else {
+            await _persistPendingFallbackCleanup(existingCleanupKeys);
+          }
         } on Object {
-          // Best-effort cleanup of unused cleanup marker.
+          // Best-effort restore of previous cleanup manifest state.
         }
       }
       _logger.warning(
-        'Migrated entries to OS keychain but failed clearing fallback marker',
+        'Migrated entries to OS keychain but failed clearing fallback marker; '
+        'rolled back OS migration',
         e,
         s,
       );
       return false;
     }
 
-    // OS keychain is now authoritative. Update in-memory state immediately so
-    // subsequent operations target OS storage and restart never replays stale
-    // fallback data even if plaintext-copy deletion fails below.
+    // OS keychain is now authoritative. Update in-memory state and refresh any
+    // attached Reown Crypto GenericStore cache immediately so live reads and
+    // subsequent writes observe merged OS keys without a restart.
     _map
       ..clear()
       ..addAll(reconciledMap);
@@ -899,13 +1125,13 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     _ownedFallbackKeys.clear();
     _transientDeletedKeys.clear();
     _transientReplacedKeys.clear();
+    _transientRetryWrittenSubKeys.clear();
+    _refreshAttachedKeyChain(preRetryFallbackSubKeys: preRetryKeyChainSubKeys);
 
     final Set<String> failedCleanupKeys = <String>{};
     for (final String unprefixedKey in keysToClean) {
       try {
-        if (_fallbackStorage.has(unprefixedKey)) {
-          await _fallbackStorage.delete(unprefixedKey);
-        }
+        await _deleteFallbackEntryPersistently(unprefixedKey);
       } on Object catch (e, s) {
         _logger.warning(
           'Failed to delete plaintext fallback copy for $unprefixedKey after '
@@ -942,7 +1168,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         _hasPendingCleanupMarker ||
         _fallbackStorage.has(pendingFallbackCleanupKey)) {
       try {
-        await _fallbackStorage.delete(pendingFallbackCleanupKey);
+        await _deleteFallbackEntryPersistently(pendingFallbackCleanupKey);
         _hasPendingCleanupMarker = false;
       } on Object catch (e, s) {
         _hasPendingCleanupMarker = true;
@@ -971,11 +1197,14 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         final Map<String, dynamic>? cleanupData = _fallbackStorage.get(
           pendingFallbackCleanupKey,
         );
-        if (cleanupData != null) {
-          _pendingFallbackCleanupKeys.addAll(
-            _extractStringListField(cleanupData, _fallbackKeysField),
-          );
+        if (cleanupData == null) {
+          _hasPendingCleanupMarker = true;
+          _syncFallbackNotifier();
+          return false;
         }
+        _pendingFallbackCleanupKeys.addAll(
+          _extractStringListField(cleanupData, _fallbackKeysField),
+        );
       } on Object catch (e) {
         _logger.warning(
           'Failed to read pending fallback cleanup manifest (${e.runtimeType})',
@@ -992,9 +1221,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         continue;
       }
       try {
-        if (_fallbackStorage.has(key)) {
-          await _fallbackStorage.delete(key);
-        }
+        await _deleteFallbackEntryPersistently(key);
       } on Object catch (e, s) {
         _logger.warning(
           'Retry deleting plaintext fallback copy for $key failed',
@@ -1027,7 +1254,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     if (_hasPendingCleanupMarker ||
         _fallbackStorage.has(pendingFallbackCleanupKey)) {
       try {
-        await _fallbackStorage.delete(pendingFallbackCleanupKey);
+        await _deleteFallbackEntryPersistently(pendingFallbackCleanupKey);
         _hasPendingCleanupMarker = false;
       } on Object catch (e, s) {
         _hasPendingCleanupMarker = true;
@@ -1076,9 +1303,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
   Future<void> _persistPendingFallbackCleanup(Set<String> pendingKeys) async {
     final List<String> sortedKeys = pendingKeys.toList()..sort();
-    await _fallbackStorage.set(pendingFallbackCleanupKey, <String, dynamic>{
-      _fallbackKeysField: sortedKeys,
-    });
+    await _setFallbackEntryPersistently(
+      pendingFallbackCleanupKey,
+      <String, dynamic>{_fallbackKeysField: sortedKeys},
+    );
   }
 
   @override
@@ -1186,6 +1414,8 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         existingFlag,
         _fallbackReplacedKeysField,
       );
+      final Map<String, Set<String>> retryWrittenSubKeys =
+          _extractRetrySubKeysField(existingFlag);
       final bool clearedAll =
           (existingFlag[_fallbackClearedAllField] as bool?) ?? false;
       final bool keychainHadEntries = _map.isNotEmpty;
@@ -1193,11 +1423,13 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       if (keychainHadEntries ||
           clearedAll ||
           deletedKeys.isNotEmpty ||
-          replacedKeys.isNotEmpty) {
+          replacedKeys.isNotEmpty ||
+          retryWrittenSubKeys.isNotEmpty) {
         await _reconcileTransientFallbackIntoSecureStorage(
           transientKeys: transientKeys,
           deletedKeys: deletedKeys,
           replacedKeys: replacedKeys,
+          retryWrittenSubKeys: retryWrittenSubKeys,
           clearedAll: clearedAll,
         );
       } else if (transientKeys.isNotEmpty) {
@@ -1325,6 +1557,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             authoritative: _fallbackAuthoritative,
             deletedKeys: nextDeletedKeys,
             replacedKeys: nextReplacedKeys,
+            retryWrittenSubKeys: _transientRetryWrittenSubKeys,
             clearedAll: _transientClearedAll,
           );
           _fallbackPersisted = true;
@@ -1386,6 +1619,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       final Set<String> nextReplacedKeys = Set<String>.from(
         _transientReplacedKeys,
       )..remove(key);
+      final Map<String, Set<String>> nextRetrySubKeys = _cloneRetrySubKeys(
+        _transientRetryWrittenSubKeys,
+      )..remove(key);
       if (!_fallbackAuthoritative) {
         nextDeletedKeys.add(key);
       }
@@ -1396,6 +1632,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             !_hasFallbackKeyManifest ||
             _ownedFallbackKeys.contains(key) ||
             _transientReplacedKeys.contains(key) ||
+            _transientRetryWrittenSubKeys.containsKey(key) ||
             !_fallbackAuthoritative;
         if (needsFlagWrite) {
           await _persistFallbackFlag(
@@ -1403,6 +1640,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             authoritative: _fallbackAuthoritative,
             deletedKeys: nextDeletedKeys,
             replacedKeys: nextReplacedKeys,
+            retryWrittenSubKeys: nextRetrySubKeys,
             clearedAll: _transientClearedAll,
           );
           _fallbackPersisted = true;
@@ -1414,6 +1652,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       if (!_fallbackAuthoritative) {
         _transientDeletedKeys.add(key);
         _transientReplacedKeys.remove(key);
+        _transientRetryWrittenSubKeys.remove(key);
       }
       _map.remove(keyWithPrefix);
       return;
@@ -1449,6 +1688,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         _fallbackPersisted = true;
         _isLegacyFallbackMarker = false;
         _transientReplacedKeys.clear();
+        _transientRetryWrittenSubKeys.clear();
       } else {
         await _persistFallbackFlag(
           const <String>{},
@@ -1459,6 +1699,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         _transientClearedAll = true;
         _transientDeletedKeys.clear();
         _transientReplacedKeys.clear();
+        _transientRetryWrittenSubKeys.clear();
       }
       _hasFallbackKeyManifest = true;
       _ownedFallbackKeys.clear();
@@ -1536,11 +1777,42 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         .toList();
   }
 
+  Map<String, Set<String>> _extractRetrySubKeysField(
+    Map<String, dynamic> flagData,
+  ) {
+    final Object? rawMap = flagData[_fallbackRetrySubKeysField];
+    if (rawMap is! Map) {
+      return <String, Set<String>>{};
+    }
+    final Map<String, Set<String>> result = <String, Set<String>>{};
+    for (final MapEntry<dynamic, dynamic> entry in rawMap.entries) {
+      if (entry.key is! String || entry.value is! List) {
+        continue;
+      }
+      final String bucketKey = entry.key as String;
+      if (bucketKey.isEmpty ||
+          bucketKey == fallbackFlagKey ||
+          bucketKey == pendingFallbackCleanupKey) {
+        continue;
+      }
+      final Set<String> subKeys = (entry.value as List<dynamic>)
+          .whereType<String>()
+          .where((String k) => k.isNotEmpty)
+          .toSet();
+      if (subKeys.isNotEmpty) {
+        result[bucketKey] = subKeys;
+      }
+    }
+    return result;
+  }
+
   Future<void> _reconcileTransientFallbackIntoSecureStorage({
     required List<String> transientKeys,
     required List<String> deletedKeys,
     required List<String> replacedKeys,
     required bool clearedAll,
+    Map<String, Set<String>> retryWrittenSubKeys =
+        const <String, Set<String>>{},
   }) async {
     // 1. Compute the fully reconciled state in memory first so any subsequent
     // OS keychain write/delete failure can cleanly promote the reconciled view
@@ -1602,15 +1874,27 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         final Map<String, dynamic> merged = Map<String, dynamic>.from(
           existingValue,
         );
-        bool addedEntries = false;
+        final Set<String> retrySubKeys =
+            retryWrittenSubKeys[transientKey] ?? const <String>{};
+        bool changedEntries = false;
         for (final MapEntry<String, dynamic> subEntry
             in transientValue.entries) {
-          if (!merged.containsKey(subEntry.key)) {
+          if (!merged.containsKey(subEntry.key) ||
+              (retrySubKeys.contains(subEntry.key) &&
+                  jsonEncode(merged[subEntry.key]) !=
+                      jsonEncode(subEntry.value))) {
             merged[subEntry.key] = subEntry.value;
-            addedEntries = true;
+            changedEntries = true;
           }
         }
-        if (addedEntries) {
+        for (final String staleSubKey in retrySubKeys) {
+          if (!transientValue.containsKey(staleSubKey) &&
+              merged.containsKey(staleSubKey)) {
+            merged.remove(staleSubKey);
+            changedEntries = true;
+          }
+        }
+        if (changedEntries) {
           reconciledMap[prefixedKey] = merged;
           osEntriesToWrite[prefixedKey] = merged;
         }
@@ -1664,6 +1948,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     _transientClearedAll = false;
     _transientDeletedKeys.clear();
     _transientReplacedKeys.clear();
+    _transientRetryWrittenSubKeys.clear();
   }
 
   Future<void> _clearTransientFallbackData(
@@ -1728,6 +2013,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         ..addAll(
           _extractStringListField(resolvedFlag, _fallbackReplacedKeysField),
         );
+      _transientRetryWrittenSubKeys
+        ..clear()
+        ..addAll(_extractRetrySubKeysField(resolvedFlag));
 
       // Register the entire manifest in _ownedFallbackKeys before reading any
       // value so a per-entry read error cannot drop later keys from ownership.
@@ -1812,6 +2100,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     _transientClearedAll = false;
     _transientDeletedKeys.clear();
     _transientReplacedKeys.clear();
+    _transientRetryWrittenSubKeys.clear();
     _ownedFallbackKeys
       ..clear()
       ..addAll(nextOwnedKeys);
@@ -1829,9 +2118,18 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     required bool authoritative,
     Set<String> deletedKeys = const <String>{},
     Set<String> replacedKeys = const <String>{},
+    Map<String, Set<String>> retryWrittenSubKeys =
+        const <String, Set<String>>{},
     bool clearedAll = false,
   }) async {
     final List<String> sortedKeys = ownedKeys.toList()..sort();
+    final Map<String, List<String>> encodedRetrySubKeys =
+        <String, List<String>>{
+          for (final MapEntry<String, Set<String>> entry
+              in retryWrittenSubKeys.entries)
+            if (entry.value.isNotEmpty)
+              entry.key: (entry.value.toList()..sort()),
+        };
     final Map<String, dynamic> payload = <String, dynamic>{
       'enabled': true,
       _fallbackAuthoritativeField: authoritative,
@@ -1840,10 +2138,12 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         _fallbackDeletedKeysField: (deletedKeys.toList()..sort()),
       if (!authoritative && replacedKeys.isNotEmpty)
         _fallbackReplacedKeysField: (replacedKeys.toList()..sort()),
+      if (!authoritative && encodedRetrySubKeys.isNotEmpty)
+        _fallbackRetrySubKeysField: encodedRetrySubKeys,
       if (!authoritative && clearedAll) _fallbackClearedAllField: true,
     };
     try {
-      await _fallbackStorage.set(fallbackFlagKey, payload);
+      await _setFallbackEntryPersistently(fallbackFlagKey, payload);
     } on Object catch (e, s) {
       _logger.warning('Failed to persist secure storage fallback marker', e, s);
       rethrow;
