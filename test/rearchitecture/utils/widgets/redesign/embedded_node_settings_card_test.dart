@@ -7,6 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as path;
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -41,6 +42,10 @@ class _MockLedgerApi extends Mock implements LedgerApi {}
 class _MockMultipleBalanceBloc
     extends MockBloc<MultipleBalanceEvent, MultipleBalanceState>
     implements MultipleBalanceBloc {}
+
+class _MockNotificationsBloc
+    extends MockBloc<NotificationsEvent, NotificationsState>
+    implements NotificationsBloc {}
 
 class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
@@ -104,6 +109,7 @@ void main() {
     Future<
       ({
         _MockNodeManagementRepository repo,
+        NodeManagementBloc nodeBloc,
         _MockNodeSyncStatusCubit syncCubit,
         _MockStatsApi mockStats,
       })
@@ -205,9 +211,9 @@ void main() {
       when(repo.getAutoReceive).thenReturn(true);
       when(repo.isEmbeddedNodeRunning).thenReturn(activeNode == kEmbeddedNode);
       when(() => repo.isDefaultNode(kEmbeddedNode)).thenReturn(true);
-      when(() => repo.isDefaultNode(activeNode)).thenReturn(
-        activeNode == kEmbeddedNode,
-      );
+      when(
+        () => repo.isDefaultNode(activeNode),
+      ).thenReturn(activeNode == kEmbeddedNode);
       when(() => repo.isCommunityNode(any())).thenReturn(false);
       when(
         () => repo.getEmbeddedNodeChainStatus(any()),
@@ -216,7 +222,11 @@ void main() {
       when(repo.stopEmbeddedNode).thenAnswer((_) async {});
       when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
       when(
-        () => repo.connectToNode(kEmbeddedNode),
+        () => repo.connectToNode(
+          any(),
+          requireBundledLaunch: any(named: 'requireBundledLaunch'),
+          allowChainMismatchReuse: any(named: 'allowChainMismatchReuse'),
+        ),
       ).thenAnswer((_) async => true);
       when(
         () => repo.saveSelectedNode(
@@ -230,7 +240,10 @@ void main() {
         ),
       ).thenAnswer((_) async {});
       when(
-        () => repo.wipeEmbeddedNodeChainData(chainId: any(named: 'chainId')),
+        () => repo.wipeEmbeddedNodeChainData(
+          chainId: any(named: 'chainId'),
+          disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
+        ),
       ).thenAnswer((_) async {});
       when(
         () => repo.saveEmbeddedNodeChainConfig(
@@ -346,7 +359,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      return (repo: repo, syncCubit: syncCubit, mockStats: mockStats);
+      return (
+        repo: repo,
+        nodeBloc: nodeBloc,
+        syncCubit: syncCubit,
+        mockStats: mockStats,
+      );
     }
 
     testWidgets(
@@ -356,6 +374,7 @@ void main() {
         const String chain1DataPath = '/custom/znn';
         final ({
           _MockStatsApi mockStats,
+          NodeManagementBloc nodeBloc,
           _MockNodeManagementRepository repo,
           _MockNodeSyncStatusCubit syncCubit,
         })
@@ -402,6 +421,7 @@ void main() {
         verifyNever(
           () => harness.repo.wipeEmbeddedNodeChainData(
             chainId: any(named: 'chainId'),
+            disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
           ),
         );
 
@@ -415,12 +435,20 @@ void main() {
         await tester.pumpAndSettle();
 
         verify(
-          () => harness.repo.wipeEmbeddedNodeChainData(chainId: 1),
+          () => harness.repo.wipeEmbeddedNodeChainData(
+            chainId: 1,
+            disconnectActiveWebSocket: true,
+          ),
         ).called(1);
         verify(
           () => harness.repo.resetLastCheckedHtlcBlockHeight(chainId: 1),
         ).called(1);
-        verify(() => harness.repo.connectToNode(kEmbeddedNode)).called(1);
+        verify(
+          () => harness.repo.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: true,
+          ),
+        ).called(1);
         verify(harness.syncCubit.resetForNodeSwitch).called(1);
         verify(harness.mockStats.networkInfo).called(greaterThanOrEqualTo(1));
 
@@ -437,42 +465,75 @@ void main() {
 
         await tester.tap(find.byKey(const Key('dialog_cancel_button')));
         await tester.pumpAndSettle();
-        verifyNever(() => harness.repo.connectToNode(kEmbeddedNode));
+        verifyNever(
+          () => harness.repo.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: any(named: 'requireBundledLaunch'),
+          ),
+        );
 
         await tester.tap(find.byKey(const Key('embedded_node_restart_button')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('dialog_confirm_button')));
         await tester.pumpAndSettle();
 
-        verify(() => harness.repo.connectToNode(kEmbeddedNode)).called(1);
+        verify(
+          () => harness.repo.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: true,
+          ),
+        ).called(1);
         verifyNever(
           () => harness.repo.wipeEmbeddedNodeChainData(
             chainId: any(named: 'chainId'),
+            disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
           ),
         );
       },
     );
 
     testWidgets(
-      'shows remote-node wipe copy without claiming resync when connected to '
-      'a remote node',
+      'shows remote-node wipe and restart copy when connected to a remote node',
       (WidgetTester tester) async {
+        const String remoteNode = 'wss://remote.example:35998';
         const String chain1DataPath = '/custom/znn';
         final ({
           _MockStatsApi mockStats,
+          NodeManagementBloc nodeBloc,
           _MockNodeManagementRepository repo,
           _MockNodeSyncStatusCubit syncCubit,
         })
         harness = await pumpSettingsNodePane(
           tester,
           clientChainId: 1,
-          activeNode: 'wss://remote.example:35998',
+          activeNode: remoteNode,
           chainStatus: const EmbeddedNodeChainStatus(
             chainId: 1,
             dataPath: chain1DataPath,
           ),
         );
 
+        // Restart dialog from remote node explains switching active connection
+        // from remoteNode to the embedded node.
+        await tester.tap(find.byKey(const Key('embedded_node_restart_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Restart embedded node'), findsOneWidget);
+        expect(
+          find.textContaining(
+            'switch your active connection from $remoteNode to the embedded '
+            'node',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('briefly interrupting the local RPC connection'),
+          findsNothing,
+        );
+        await tester.tap(find.byKey(const Key('dialog_cancel_button')));
+        await tester.pumpAndSettle();
+
+        // Wipe dialog from remote node keeps remote connection active.
         await tester.tap(
           find.byKey(const Key('embedded_node_wipe_resync_button')),
         );
@@ -494,15 +555,161 @@ void main() {
         await tester.pumpAndSettle();
 
         verify(
-          () => harness.repo.wipeEmbeddedNodeChainData(chainId: 1),
+          () => harness.repo.wipeEmbeddedNodeChainData(
+            chainId: 1,
+            disconnectActiveWebSocket: false,
+          ),
         ).called(1);
-        verifyNever(() => harness.repo.connectToNode(kEmbeddedNode));
+        verifyNever(
+          () => harness.repo.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: any(named: 'requireBundledLaunch'),
+          ),
+        );
         final VerificationResult notifyCall = verify(
           () => harness.repo.addNotification(captureAny()),
         )..called(1);
         final WalletNotification notification =
             notifyCall.captured.single as WalletNotification;
         expect(notification.title, 'Chain 1 sync data wiped');
+      },
+    );
+
+    testWidgets(
+      'Settings listener reconciles 1 -> 42 -> 1 connectedNodeChainId '
+      'transitions during a busy non-restarting config save',
+      (WidgetTester tester) async {
+        const String remoteNode = 'wss://remote.example:35998';
+        final String chain73404Path = path.join(
+          tempDir.path,
+          'chains',
+          'chain-73404',
+        );
+        final ({
+          _MockStatsApi mockStats,
+          NodeManagementBloc nodeBloc,
+          _MockNodeManagementRepository repo,
+          _MockNodeSyncStatusCubit syncCubit,
+        })
+        harness = await pumpSettingsNodePane(
+          tester,
+          clientChainId: 1,
+          activeNode: remoteNode,
+          chainStatus: EmbeddedNodeChainStatus(
+            chainId: 1,
+            dataPath: tempDir.path,
+          ),
+        );
+
+        final Completer<void> saveCompleter = Completer<void>();
+        when(
+          () => harness.repo.saveEmbeddedNodeChainConfig(
+            chainId: 73404,
+            config: any(named: 'config'),
+          ),
+        ).thenAnswer((_) => saveCompleter.future);
+
+        harness.nodeBloc.add(
+          NodeManagementEmbeddedChainConfigSaved(
+            chainId: 73404,
+            config: EmbeddedNodeChainConfig(
+              genesisFilePath: path.join(chain73404Path, 'genesis.json'),
+            ),
+            successTitle: 'Saved',
+            successDetails: 'Saved',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Save failed',
+          ),
+        );
+        await tester.pump();
+        expect(harness.nodeBloc.state.isSavingEmbeddedChainConfig, isTrue);
+
+        // Live node connection flips 1 -> 42 -> 1 while save is in flight.
+        NodeUtils.setConnectedNodeChainId(42);
+        await tester.pump();
+        NodeUtils.setConnectedNodeChainId(1);
+        await tester.pump();
+
+        saveCompleter.complete();
+        await tester.pumpAndSettle();
+
+        expect(harness.nodeBloc.state.isSavingEmbeddedChainConfig, isFalse);
+        expect(harness.nodeBloc.state.connectedNodeChainId, 1);
+      },
+    );
+
+    testWidgets(
+      'tapping embedded data path falls back to parent on non-done OpenResult '
+      'and reports error notification when both fail',
+      (WidgetTester tester) async {
+        final Directory chainDir = Directory(
+          path.join(tempDir.path, 'chains', 'chain-1'),
+        )..createSync(recursive: true);
+
+        final _MockNotificationsBloc mockNotifications =
+            _MockNotificationsBloc();
+        when(
+          () => mockNotifications.addErrorNotification(any(), any()),
+        ).thenAnswer((_) async {});
+        final bool hadNotifications = sl.isRegistered<NotificationsBloc>();
+        if (hadNotifications) {
+          await sl.unregister<NotificationsBloc>();
+        }
+        sl.registerSingleton<NotificationsBloc>(mockNotifications);
+        addTearDown(() async {
+          debugOpenEmbeddedDataPath = null;
+          if (sl.isRegistered<NotificationsBloc>()) {
+            await sl.unregister<NotificationsBloc>();
+          }
+        });
+
+        await pumpSettingsNodePane(
+          tester,
+          clientChainId: 1,
+          chainStatus: EmbeddedNodeChainStatus(
+            chainId: 1,
+            dataPath: chainDir.path,
+          ),
+        );
+
+        // 1. Primary path returns non-done -> falls back to parent -> succeeds
+        //    without posting an error notification.
+        final List<String> openedPaths = <String>[];
+        debugOpenEmbeddedDataPath = (String p) async {
+          openedPaths.add(p);
+          if (p == chainDir.path) {
+            return OpenResult(type: ResultType.error, message: 'dir failed');
+          }
+          return OpenResult();
+        };
+
+        await tester.tap(find.byKey(const Key('embedded_node_data_path')));
+        await tester.pumpAndSettle();
+
+        expect(openedPaths, <String>[chainDir.path, chainDir.parent.path]);
+        verifyNever(() => mockNotifications.addErrorNotification(any(), any()));
+
+        // 2. Both primary path and parent return non-done -> error notification
+        //    is posted so the user gets feedback.
+        openedPaths.clear();
+        debugOpenEmbeddedDataPath = (String p) async {
+          openedPaths.add(p);
+          return OpenResult(
+            type: ResultType.noAppToOpen,
+            message: 'no handler',
+          );
+        };
+
+        await tester.tap(find.byKey(const Key('embedded_node_data_path')));
+        await tester.pumpAndSettle();
+
+        expect(openedPaths, <String>[chainDir.path, chainDir.parent.path]);
+        verify(
+          () => mockNotifications.addErrorNotification(
+            'no handler',
+            'Could not open data folder',
+          ),
+        ).called(1);
       },
     );
 
@@ -530,6 +737,7 @@ void main() {
 
         final ({
           _MockStatsApi mockStats,
+          NodeManagementBloc nodeBloc,
           _MockNodeManagementRepository repo,
           _MockNodeSyncStatusCubit syncCubit,
         })

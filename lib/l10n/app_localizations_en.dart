@@ -486,6 +486,11 @@ class AppLocalizationsEn extends AppLocalizations {
       'If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.';
 
   @override
+  String cannotWipeSymlinkPath(String path) {
+    return 'Cannot wipe chain data because $path is a symbolic link. Remove the symbolic link and try again.';
+  }
+
+  @override
   String get chain => 'Chain';
 
   @override
@@ -832,6 +837,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'Unable to enable screen capture protection. Recovery phrase will not be shown.';
 
   @override
+  String get couldNotOpenDataFolder => 'Could not open data folder';
+
+  @override
+  String couldNotOpenFolderPath(String path) {
+    return 'Could not open folder: $path';
+  }
+
+  @override
   String couldNotReconnectToNode(String node) {
     return 'Could not reconnect to $node';
   }
@@ -1070,7 +1083,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String deleteLocalSyncDatabasesKeepRemote(int chainId, String dataPath) {
-    return 'This will delete only the local embedded node sync databases (nom, consensus, network, log, network-private-key, LOCK, .lock) for Chain $chainId inside:\n\n$dataPath\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. Your current remote node connection will remain active; the embedded node will not start until you switch to it.';
+    return 'This will delete only the local embedded node sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain $chainId inside:\n\n$dataPath\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. Your current remote node connection will remain active; the embedded node will not start until you switch to it.';
   }
 
   @override
@@ -2014,6 +2027,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get howItWorks => 'How it works';
 
   @override
+  String htlcCheckpointResetFailedAfterWipe(int chainId) {
+    return 'Chain $chainId sync data was wiped, but resetting the HTLC scan checkpoint failed. The embedded node was kept stopped — retry Wipe before syncing so rebuilt HTLC blocks are not skipped.';
+  }
+
+  @override
   String get htlcFundingLocksOnlySentAmount =>
       'Funding only locks your sent amount in an HTLC. It does not enforce what the counterparty deposits — verify their HTLC before completing the swap.';
 
@@ -2328,6 +2346,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get listensClipboardForWalletConnectUri =>
       'Listens to the values passed to the clipboard and sends a notification when a WalletConnect URI has been copied';
+
+  @override
+  String localNodePortAlreadyInUse(String url) {
+    return 'Cannot start the bundled embedded node because another process is already listening on $url. Stop the external node and try again.';
+  }
 
   @override
   String localNodeReportedUnexpectedChain(
@@ -3513,6 +3536,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get restartEmbeddedNode => 'Restart embedded node';
 
   @override
+  String restartEmbeddedNodeSwitchFromNode(int chainId, String node) {
+    return 'This will restart the embedded node for Chain $chainId and switch your active connection from $node to the embedded node.';
+  }
+
+  @override
   String get restartNode => 'Restart node';
 
   @override
@@ -4037,7 +4065,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String stopAndDeleteSyncDatabasesUntilGenesis(int chainId, String dataPath) {
-    return 'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK, .lock) for Chain $chainId inside:\n\n$dataPath\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. Because no valid genesis.json is configured for Chain $chainId, the embedded node will remain stopped until you configure one.';
+    return 'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain $chainId inside:\n\n$dataPath\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. Because no valid genesis.json is configured for Chain $chainId, the embedded node will remain stopped until you configure one.';
   }
 
   @override
@@ -4979,7 +5007,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String wipeChainDataConfirmation(int chainId, String dataPath) {
-    return 'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK, .lock) for Chain $chainId inside:\n\n$dataPath\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. The embedded node will then resync Chain $chainId from genesis.';
+    return 'This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain $chainId inside:\n\n$dataPath\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains\' data will be preserved. The embedded node will then resync Chain $chainId from genesis.';
   }
 
   @override

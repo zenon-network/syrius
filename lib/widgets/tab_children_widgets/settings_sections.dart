@@ -5,6 +5,11 @@ part of 'settings_tab_child.dart';
 @visibleForTesting
 bool Function(String pathA, String pathB)? debugWalletRenameIdenticalCheck;
 
+/// Optional folder-open override used by tests to verify [OpenResult]
+/// fallback and error reporting in `_openEmbeddedDataPath`.
+@visibleForTesting
+Future<OpenResult> Function(String path)? debugOpenEmbeddedDataPath;
+
 String _formatRelativeAge(BuildContext context, int timestampMs) {
   final Duration diff = DateTime.now().difference(
     DateTime.fromMillisecondsSinceEpoch(timestampMs),
@@ -935,7 +940,8 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     }
     try {
       final NodeManagementBloc bloc = context.read<NodeManagementBloc>();
-      if (bloc.state.connectedNodeChainId != liveNodeChainId) {
+      if (bloc.state.connectedNodeChainId != liveNodeChainId ||
+          bloc.state.isNodeOperationInProgress) {
         bloc.add(
           NodeManagementConnectedChainIdSynced(chainId: liveNodeChainId),
         );
@@ -1233,19 +1239,50 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     );
   }
 
-  Future<void> _openEmbeddedDataPath(String dataPath) async {
+  Future<void> _openEmbeddedDataPath(
+    BuildContext context,
+    String dataPath,
+  ) async {
+    final String errorTitle = context.l10n.couldNotOpenDataFolder;
+    final String fallbackErrorDetails = context.l10n.couldNotOpenFolderPath(
+      dataPath,
+    );
+    final Future<OpenResult> Function(String path) openPath =
+        debugOpenEmbeddedDataPath ?? OpenFilex.open;
+    Object lastError;
+
     try {
       final Directory dir = Directory(dataPath);
       if (!dir.existsSync()) {
         await dir.create(recursive: true);
       }
-      await OpenFilex.open(dir.path);
-    } on Object catch (_) {
-      final Directory parent = Directory(dataPath).parent;
-      if (parent.existsSync()) {
-        await OpenFilex.open(parent.path);
+      final OpenResult result = await openPath(dir.path);
+      if (result.type == ResultType.done) {
+        return;
+      }
+      lastError = result.message.trim().isNotEmpty
+          ? result.message.trim()
+          : fallbackErrorDetails;
+    } on Object catch (error) {
+      lastError = error;
+    }
+
+    final Directory parent = Directory(dataPath).parent;
+    if (parent.path != dataPath && parent.existsSync()) {
+      try {
+        final OpenResult fallbackResult = await openPath(parent.path);
+        if (fallbackResult.type == ResultType.done) {
+          return;
+        }
+        if (fallbackResult.message.trim().isNotEmpty) {
+          lastError = fallbackResult.message.trim();
+        }
+      } on Object catch (fallbackError) {
+        lastError = fallbackError;
       }
     }
+
+    await NotificationUtils.sendNotificationError(lastError, errorTitle);
   }
 
   Future<void> _showEmbeddedChainConfigDialog(
@@ -1320,11 +1357,18 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     NodeManagementState nodeState,
   ) async {
     final int chainId = nodeState.clientChainId;
+    final bool isOnEmbeddedNode = nodeState.confirmedNode == kEmbeddedNode;
+    final String description = isOnEmbeddedNode
+        ? context.l10n.stopAndRestartEmbeddedNodeForChain(chainId)
+        : context.l10n.restartEmbeddedNodeSwitchFromNode(
+            chainId,
+            nodeState.confirmedNode,
+          );
     final bool confirmed = await showWarningDialog(
       context: context,
       title: context.l10n.restartEmbeddedNode,
       buttonText: context.l10n.restartNode,
-      description: context.l10n.stopAndRestartEmbeddedNodeForChain(chainId),
+      description: description,
     );
     if (!confirmed || !context.mounted) {
       return;
@@ -2012,7 +2056,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                                 value: InkWell(
                                   key: const Key('embedded_node_data_path'),
                                   onTap: () => unawaited(
-                                    _openEmbeddedDataPath(dataPath),
+                                    _openEmbeddedDataPath(context, dataPath),
                                   ),
                                   child: Row(
                                     children: <Widget>[
@@ -2266,7 +2310,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                                 SyriusGhostButton(
                                   label: context.l10n.openDataFolder,
                                   onPressed: () => unawaited(
-                                    _openEmbeddedDataPath(dataPath),
+                                    _openEmbeddedDataPath(context, dataPath),
                                   ),
                                 ),
                               ],
@@ -4213,34 +4257,34 @@ class _AppsSettingsPane extends StatelessWidget {
                             SettingsWalletOptionsBloc,
                             SettingsWalletOptionsState
                           >(
-                          builder:
-                              (
-                                BuildContext context,
-                                SettingsWalletOptionsState wState,
-                              ) {
-                                return Row(
-                                  children: <Widget>[
-                                    Expanded(
-                                      child: Text(
-                                        context.l10n.enableClipboardWatcher,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          color: tokens.textSecondary,
+                            builder:
+                                (
+                                  BuildContext context,
+                                  SettingsWalletOptionsState wState,
+                                ) {
+                                  return Row(
+                                    children: <Widget>[
+                                      Expanded(
+                                        child: Text(
+                                          context.l10n.enableClipboardWatcher,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: tokens.textSecondary,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    Switch(
-                                      value: wState.enableClipboardWatcher,
-                                      onChanged: (bool enabled) =>
-                                          _toggleClipboardWatcher(
-                                            context,
-                                            enabled: enabled,
-                                          ),
-                                    ),
-                                  ],
-                                );
-                              },
-                        ),
+                                      Switch(
+                                        value: wState.enableClipboardWatcher,
+                                        onChanged: (bool enabled) =>
+                                            _toggleClipboardWatcher(
+                                              context,
+                                              enabled: enabled,
+                                            ),
+                                      ),
+                                    ],
+                                  );
+                                },
+                          ),
                         if (pState.pairings.isNotEmpty) ...<Widget>[
                           Divider(height: 20, color: tokens.border),
                           for (final PairingInfo pairing in pState.pairings)

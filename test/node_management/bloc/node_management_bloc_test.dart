@@ -100,9 +100,13 @@ void main() {
         final String node = inv.positionalArguments.first as String;
         return (connectedNodeOverride ?? currentNode) == node;
       });
-      when(() => repository.connectToNode(any())).thenAnswer((
-        Invocation inv,
-      ) async {
+      when(
+        () => repository.connectToNode(
+          any(),
+          requireBundledLaunch: any(named: 'requireBundledLaunch'),
+          allowChainMismatchReuse: any(named: 'allowChainMismatchReuse'),
+        ),
+      ).thenAnswer((Invocation inv) async {
         disconnectedOverride = false;
         connectedNodeOverride = inv.positionalArguments.first as String;
         return true;
@@ -1807,67 +1811,64 @@ void main() {
       },
     );
 
-    test(
-      'discards stale NodeManagementChainIdLoaded result if a node switch '
-      'commits while the RPC is in flight',
-      () async {
-        nodes = <String>[kEmbeddedNode, customNode];
-        clientChainId = 73404;
-        kNodeChainId = 1;
-        final Completer<int?> staleLoad = Completer<int?>();
-        when(
-          () => repository.getNodeChainId(),
-        ).thenAnswer((_) => staleLoad.future);
-        when(() => repository.probeNodeChainId(customNode)).thenAnswer(
-          (_) async => const NodeChainProbeResult.probed(73404),
-        );
-        when(
-          () => repository.getFrontierChainId(),
-        ).thenAnswer((_) async => 73404);
+    test('discards stale NodeManagementChainIdLoaded result if a node switch '
+        'commits while the RPC is in flight', () async {
+      nodes = <String>[kEmbeddedNode, customNode];
+      clientChainId = 73404;
+      kNodeChainId = 1;
+      final Completer<int?> staleLoad = Completer<int?>();
+      when(
+        () => repository.getNodeChainId(),
+      ).thenAnswer((_) => staleLoad.future);
+      when(
+        () => repository.probeNodeChainId(customNode),
+      ).thenAnswer((_) async => const NodeChainProbeResult.probed(73404));
+      when(
+        () => repository.getFrontierChainId(),
+      ).thenAnswer((_) async => 73404);
 
-        final NodeManagementBloc bloc = buildBloc();
-        addTearDown(bloc.close);
+      final NodeManagementBloc bloc = buildBloc();
+      addTearDown(bloc.close);
 
-        // Start slow initial chain-ID load on kEmbeddedNode.
-        bloc.add(const NodeManagementChainIdLoaded());
-        await Future<void>.delayed(Duration.zero);
+      // Start slow initial chain-ID load on kEmbeddedNode.
+      bloc.add(const NodeManagementChainIdLoaded());
+      await Future<void>.delayed(Duration.zero);
 
-        // Switch to customNode on chain 73404 while stale load is pending.
-        bloc
-          ..add(const NodeManagementNodeSelected(node: customNode))
-          ..add(
-            const NodeManagementConfirmNodeRequested(
-              successTitle: 'Connected',
-              successDetails: 'Connected',
-              connectionUnavailableMessage: 'Failed',
-              connectionFailedTitle: 'Connection failed',
-            ),
-          );
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            isA<NodeManagementState>()
-                .having(
-                  (NodeManagementState s) => s.confirmedNode,
-                  'switched node',
-                  customNode,
-                )
-                .having(
-                  (NodeManagementState s) => s.connectedNodeChainId,
-                  'new chain 73404',
-                  73404,
-                ),
+      // Switch to customNode on chain 73404 while stale load is pending.
+      bloc
+        ..add(const NodeManagementNodeSelected(node: customNode))
+        ..add(
+          const NodeManagementConfirmNodeRequested(
+            successTitle: 'Connected',
+            successDetails: 'Connected',
+            connectionUnavailableMessage: 'Failed',
+            connectionFailedTitle: 'Connection failed',
           ),
         );
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<NodeManagementState>()
+              .having(
+                (NodeManagementState s) => s.confirmedNode,
+                'switched node',
+                customNode,
+              )
+              .having(
+                (NodeManagementState s) => s.connectedNodeChainId,
+                'new chain 73404',
+                73404,
+              ),
+        ),
+      );
 
-        // Stale load from old node finally returns 1 -> must be discarded!
-        staleLoad.complete(1);
-        await Future<void>.delayed(Duration.zero);
+      // Stale load from old node finally returns 1 -> must be discarded!
+      staleLoad.complete(1);
+      await Future<void>.delayed(Duration.zero);
 
-        expect(bloc.state.connectedNodeChainId, 73404);
-        expect(kNodeChainId, 73404);
-      },
-    );
+      expect(bloc.state.connectedNodeChainId, 73404);
+      expect(kNodeChainId, 73404);
+    });
 
     test(
       're-dials target node on Proceed if live socket is no longer connected '
@@ -1935,9 +1936,9 @@ void main() {
       'connection to previousNode dropped while the dialog was open',
       () async {
         nodes = <String>[kEmbeddedNode, customNode];
-        when(() => repository.probeNodeChainId(customNode)).thenAnswer(
-          (_) async => const NodeChainProbeResult.probed(73404),
-        );
+        when(
+          () => repository.probeNodeChainId(customNode),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(73404));
         when(
           () => repository.connectToNode(kEmbeddedNode),
         ).thenAnswer((_) async => false);
@@ -2002,9 +2003,9 @@ void main() {
       '(and marks disconnected if restoring previousNode also fails)',
       () async {
         nodes = <String>[kEmbeddedNode, customNode];
-        when(() => repository.probeNodeChainId(customNode)).thenAnswer(
-          (_) async => const NodeChainProbeResult.probed(1),
-        );
+        when(
+          () => repository.probeNodeChainId(customNode),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(1));
         when(
           () => repository.connectToNode(customNode),
         ).thenAnswer((_) async => false);
@@ -2088,96 +2089,93 @@ void main() {
       },
     );
 
-    test(
-      'waits for in-flight embedded node stop before probing or connecting '
-      'when immediately switching back to kEmbeddedNode',
-      () async {
-        nodes = <String>[kEmbeddedNode, customNode];
-        final Completer<void> embeddedStopCompleter = Completer<void>();
-        final List<String> order = <String>[];
+    test('waits for in-flight embedded node stop before probing or connecting '
+        'when immediately switching back to kEmbeddedNode', () async {
+      nodes = <String>[kEmbeddedNode, customNode];
+      final Completer<void> embeddedStopCompleter = Completer<void>();
+      final List<String> order = <String>[];
 
-        when(() => repository.stopEmbeddedNode()).thenAnswer((_) async {
-          order.add('stop_start');
-          await embeddedStopCompleter.future;
-          order.add('stop_done');
-        });
-        when(() => repository.probeNodeChainId(any())).thenAnswer((
-          Invocation inv,
-        ) async {
-          order.add('probe:${inv.positionalArguments.first}');
-          return const NodeChainProbeResult.unsupported();
-        });
-        when(() => repository.connectToNode(any())).thenAnswer((
-          Invocation inv,
-        ) async {
-          final String node = inv.positionalArguments.first as String;
-          order.add('connect:$node');
-          connectedNodeOverride = node;
-          return true;
-        });
+      when(() => repository.stopEmbeddedNode()).thenAnswer((_) async {
+        order.add('stop_start');
+        await embeddedStopCompleter.future;
+        order.add('stop_done');
+      });
+      when(() => repository.probeNodeChainId(any())).thenAnswer((
+        Invocation inv,
+      ) async {
+        order.add('probe:${inv.positionalArguments.first}');
+        return const NodeChainProbeResult.unsupported();
+      });
+      when(() => repository.connectToNode(any())).thenAnswer((
+        Invocation inv,
+      ) async {
+        final String node = inv.positionalArguments.first as String;
+        order.add('connect:$node');
+        connectedNodeOverride = node;
+        return true;
+      });
 
-        final NodeManagementBloc bloc = buildBloc();
-        addTearDown(bloc.close);
+      final NodeManagementBloc bloc = buildBloc();
+      addTearDown(bloc.close);
 
-        // Switch from embedded -> remote: commits remote, starts async
-        // stopEmbeddedNode().
-        bloc
-          ..add(const NodeManagementNodeSelected(node: customNode))
-          ..add(
-            const NodeManagementConfirmNodeRequested(
-              successTitle: 'Connected',
-              successDetails: 'Connected',
-              connectionUnavailableMessage: 'Failed',
-              connectionFailedTitle: 'Connection failed',
-            ),
-          );
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            isA<NodeManagementState>().having(
-              (NodeManagementState s) => s.confirmedNode,
-              'switched to remote',
-              customNode,
-            ),
+      // Switch from embedded -> remote: commits remote, starts async
+      // stopEmbeddedNode().
+      bloc
+        ..add(const NodeManagementNodeSelected(node: customNode))
+        ..add(
+          const NodeManagementConfirmNodeRequested(
+            successTitle: 'Connected',
+            successDetails: 'Connected',
+            connectionUnavailableMessage: 'Failed',
+            connectionFailedTitle: 'Connection failed',
           ),
         );
-        expect(order, contains('stop_start'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<NodeManagementState>().having(
+            (NodeManagementState s) => s.confirmedNode,
+            'switched to remote',
+            customNode,
+          ),
+        ),
+      );
+      expect(order, contains('stop_start'));
 
-        // Immediately switch back to kEmbeddedNode while stopEmbeddedNode is
-        // still finishing: must NOT probe or connect to kEmbeddedNode yet!
-        bloc
-          ..add(const NodeManagementNodeSelected(node: kEmbeddedNode))
-          ..add(
-            const NodeManagementConfirmNodeRequested(
-              successTitle: 'Connected',
-              successDetails: 'Connected',
-              connectionUnavailableMessage: 'Failed',
-              connectionFailedTitle: 'Connection failed',
-            ),
-          );
-        await Future<void>.delayed(Duration.zero);
-
-        expect(order, isNot(contains('probe:$kEmbeddedNode')));
-        expect(order, isNot(contains('connect:$kEmbeddedNode')));
-
-        // Once embedded stop finishes, switch-back proceeds and commits.
-        embeddedStopCompleter.complete();
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            isA<NodeManagementState>().having(
-              (NodeManagementState s) => s.confirmedNode,
-              'switched back to embedded',
-              kEmbeddedNode,
-            ),
+      // Immediately switch back to kEmbeddedNode while stopEmbeddedNode is
+      // still finishing: must NOT probe or connect to kEmbeddedNode yet!
+      bloc
+        ..add(const NodeManagementNodeSelected(node: kEmbeddedNode))
+        ..add(
+          const NodeManagementConfirmNodeRequested(
+            successTitle: 'Connected',
+            successDetails: 'Connected',
+            connectionUnavailableMessage: 'Failed',
+            connectionFailedTitle: 'Connection failed',
           ),
         );
-        expect(
-          order.indexOf('stop_done'),
-          lessThan(order.indexOf('connect:$kEmbeddedNode')),
-        );
-      },
-    );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(order, isNot(contains('probe:$kEmbeddedNode')));
+      expect(order, isNot(contains('connect:$kEmbeddedNode')));
+
+      // Once embedded stop finishes, switch-back proceeds and commits.
+      embeddedStopCompleter.complete();
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<NodeManagementState>().having(
+            (NodeManagementState s) => s.confirmedNode,
+            'switched back to embedded',
+            kEmbeddedNode,
+          ),
+        ),
+      );
+      expect(
+        order.indexOf('stop_done'),
+        lessThan(order.indexOf('connect:$kEmbeddedNode')),
+      );
+    });
 
     test(
       'NodeManagementConnectedChainIdSynced updates state without RPC and is '
@@ -2275,9 +2273,9 @@ void main() {
         when(
           () => repository.waitForPendingEmbeddedStop(),
         ).thenAnswer((_) async => true);
-        when(() => repository.probeNodeChainId(kEmbeddedNode)).thenAnswer(
-          (_) async => const NodeChainProbeResult.probed(73404),
-        );
+        when(
+          () => repository.probeNodeChainId(kEmbeddedNode),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(73404));
 
         bloc
           ..add(const NodeManagementNodeSelected(node: kEmbeddedNode))
@@ -2388,130 +2386,117 @@ void main() {
       }
     });
 
-    test(
-      'stops tentatively started embedded isolate if second dial throws or '
-      'returns false, and keeps it running on success',
-      () async {
-        final _MockZenon mockZenon = _MockZenon();
-        final _MockWsClient mockWs = _MockWsClient();
-        when(() => mockZenon.wsClient).thenReturn(mockWs);
-        when(mockWs.status).thenReturn(WebsocketStatus.stopped);
-        when(mockWs.stop).thenReturn(null);
-        zenon = mockZenon;
+    test('stops tentatively started embedded isolate if second dial throws or '
+        'returns false, and keeps it running on success', () async {
+      final _MockZenon mockZenon = _MockZenon();
+      final _MockWsClient mockWs = _MockWsClient();
+      when(() => mockZenon.wsClient).thenReturn(mockWs);
+      when(mockWs.status).thenReturn(WebsocketStatus.stopped);
+      when(mockWs.stop).thenReturn(null);
+      zenon = mockZenon;
 
-        // Case 1: second dial throws -> must stop newly spawned isolate and
-        // rethrow the original error.
-        int dialCalls = 0;
-        int spawnCalls = 0;
-        int closeCalls = 0;
-        when(
-          () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
-        ).thenAnswer((_) async {
-          dialCalls += 1;
-          if (dialCalls == 1) {
-            return false;
-          }
-          throw StateError('handshake boom');
-        });
+      // Case 1: post-spawn dial throws -> must stop newly spawned isolate and
+      // rethrow the original error.
+      int spawnCalls = 0;
+      int closeCalls = 0;
+      when(
+        () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
+      ).thenAnswer((_) async => throw StateError('handshake boom'));
 
-        final DefaultNodeManagementRepository throwingRepo =
-            DefaultNodeManagementRepository(
-              capabilities: const RuntimePlatformCapabilities.macOS(),
-              embeddedRootDir: tempRoot,
-              embeddedConnectionDelay: Duration.zero,
-              spawnEmbeddedNode: () async => spawnCalls += 1,
-              closeEmbeddedNode: () async {
-                closeCalls += 1;
-                kEmbeddedNodeRunning = false;
-                kEmbeddedNodeChainId = null;
-              },
-            );
+      final DefaultNodeManagementRepository throwingRepo =
+          DefaultNodeManagementRepository(
+            capabilities: const RuntimePlatformCapabilities.macOS(),
+            embeddedRootDir: tempRoot,
+            probeNodeChainIdentifier: (_) async =>
+                const NodeChainProbeResult.unreachable(),
+            embeddedConnectionDelay: Duration.zero,
+            spawnEmbeddedNode: () async => spawnCalls += 1,
+            closeEmbeddedNode: () async {
+              closeCalls += 1;
+              kEmbeddedNodeRunning = false;
+              kEmbeddedNodeChainId = null;
+            },
+          );
 
-        await expectLater(
-          () => throwingRepo.connectToNode(kEmbeddedNode),
-          throwsStateError,
-        );
-        expect(spawnCalls, 1);
-        expect(closeCalls, 1);
-        expect(kEmbeddedNodeRunning, isFalse);
+      await expectLater(
+        () => throwingRepo.connectToNode(kEmbeddedNode),
+        throwsStateError,
+      );
+      expect(spawnCalls, 1);
+      expect(closeCalls, 1);
+      expect(kEmbeddedNodeRunning, isFalse);
 
-        // Case 2: second dial returns true -> keeps spawned isolate running.
-        dialCalls = 0;
-        spawnCalls = 0;
-        closeCalls = 0;
-        when(
-          () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
-        ).thenAnswer((_) async {
-          dialCalls += 1;
-          return dialCalls == 2;
-        });
+      // Case 2: post-spawn dial returns true -> keeps spawned isolate running.
+      spawnCalls = 0;
+      closeCalls = 0;
+      when(
+        () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
+      ).thenAnswer((_) async => true);
 
-        final bool ok = await throwingRepo.connectToNode(kEmbeddedNode);
-        expect(ok, isTrue);
-        expect(spawnCalls, 1);
-        expect(closeCalls, 0);
-        expect(kEmbeddedNodeRunning, isTrue);
-      },
-    );
+      final bool ok = await throwingRepo.connectToNode(kEmbeddedNode);
+      expect(ok, isTrue);
+      expect(spawnCalls, 1);
+      expect(closeCalls, 0);
+      expect(kEmbeddedNodeRunning, isTrue);
+    });
 
-    test(
-      'connectToNode(kEmbeddedNode) waits for pending embedded stop before '
-      'dialing and returns false if stop times out',
-      () async {
-        final _MockZenon mockZenon = _MockZenon();
-        final _MockWsClient mockWs = _MockWsClient();
-        when(() => mockZenon.wsClient).thenReturn(mockWs);
-        when(mockWs.status).thenReturn(WebsocketStatus.stopped);
-        when(mockWs.stop).thenReturn(null);
-        when(
-          () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
-        ).thenAnswer((_) async => true);
-        zenon = mockZenon;
+    test('connectToNode(kEmbeddedNode) waits for pending embedded stop before '
+        'dialing and returns false if stop times out', () async {
+      final _MockZenon mockZenon = _MockZenon();
+      final _MockWsClient mockWs = _MockWsClient();
+      when(() => mockZenon.wsClient).thenReturn(mockWs);
+      when(mockWs.status).thenReturn(WebsocketStatus.stopped);
+      when(mockWs.stop).thenReturn(null);
+      when(
+        () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
+      ).thenAnswer((_) async => true);
+      zenon = mockZenon;
 
-        final StreamController<dynamic> stoppedController =
-            StreamController<dynamic>.broadcast();
-        addTearDown(stoppedController.close);
+      final StreamController<dynamic> stoppedController =
+          StreamController<dynamic>.broadcast();
+      addTearDown(stoppedController.close);
 
-        // Trigger a timed-out stop so a pending embedded stop remains active.
-        kEmbeddedNodeRunning = true;
-        await NodeUtils.closeEmbeddedNode(
-          capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
-          embeddedStoppedStream: stoppedController.stream,
-          stopNode: () => true,
-          stopTimeout: const Duration(milliseconds: 15),
-        );
-        expect(NodeUtils.isEmbeddedNodeStopPending, isTrue);
+      // Trigger a timed-out stop so a pending embedded stop remains active.
+      kEmbeddedNodeRunning = true;
+      await NodeUtils.closeEmbeddedNode(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        isWakelockEnabled: () async => false,
+        disableWakelock: () async {},
+        embeddedStoppedStream: stoppedController.stream,
+        stopNode: () => true,
+        stopTimeout: const Duration(milliseconds: 15),
+      );
+      expect(NodeUtils.isEmbeddedNodeStopPending, isTrue);
 
-        final DefaultNodeManagementRepository repo =
-            DefaultNodeManagementRepository(
-              capabilities: const RuntimePlatformCapabilities.macOS(),
-              embeddedRootDir: tempRoot,
-              embeddedConnectionDelay: Duration.zero,
-              embeddedStopWaitTimeout: const Duration(milliseconds: 20),
-            );
+      final DefaultNodeManagementRepository repo =
+          DefaultNodeManagementRepository(
+            capabilities: const RuntimePlatformCapabilities.macOS(),
+            embeddedRootDir: tempRoot,
+            probeNodeChainIdentifier: (_) async =>
+                const NodeChainProbeResult.probed(1),
+            embeddedConnectionDelay: Duration.zero,
+            embeddedStopWaitTimeout: const Duration(milliseconds: 20),
+          );
 
-        // Probe must return unsupported rather than probing the dying isolate.
-        expect(
-          await repo.probeNodeChainId(kEmbeddedNode),
-          const NodeChainProbeResult.unsupported(),
-        );
+      // Probe must return unsupported rather than probing the dying isolate.
+      expect(
+        await repo.probeNodeChainId(kEmbeddedNode),
+        const NodeChainProbeResult.unsupported(),
+      );
 
-        // connectToNode returns false without dialing while isolate is still
-        // stopping.
-        expect(await repo.connectToNode(kEmbeddedNode), isFalse);
-        verifyNever(() => mockWs.initialize(any(), retry: false));
+      // connectToNode returns false without dialing while isolate is still
+      // stopping.
+      expect(await repo.connectToNode(kEmbeddedNode), isFalse);
+      verifyNever(() => mockWs.initialize(any(), retry: false));
 
-        // Once the isolate exit arrives, connectToNode proceeds cleanly.
-        stoppedController.add(null);
-        await Future<void>.delayed(Duration.zero);
-        expect(await repo.connectToNode(kEmbeddedNode), isTrue);
-        verify(
-          () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
-        ).called(1);
-      },
-    );
+      // Once the isolate exit arrives, connectToNode proceeds cleanly.
+      stoppedController.add(null);
+      await Future<void>.delayed(Duration.zero);
+      expect(await repo.connectToNode(kEmbeddedNode), isTrue);
+      verify(
+        () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
+      ).called(1);
+    });
 
     test(
       'NodeManagementBloc with DefaultNodeManagementRepository leaves healthy '
@@ -2625,179 +2610,168 @@ void main() {
       },
     );
 
-    test(
-      'DefaultNodeManagementRepository.saveSelectedNode publishes node and '
-      'verified chain ID atomically without emitting a mixed (newNode, '
-      'oldChainId) snapshot',
-      () async {
-        const String nodeA = 'wss://node-a.example:35998';
-        const String nodeB = 'wss://node-b.example:35998';
-        const String nodeC = 'wss://node-c.example:35998';
-        final String? savedCurrentNode = kCurrentNode;
-        final int? savedNodeChainId = kNodeChainId;
-        addTearDown(() {
-          kCurrentNode = savedCurrentNode;
-          kNodeChainId = savedNodeChainId;
-          NodeUtils.notifyNodeStateChanged();
-        });
+    test('DefaultNodeManagementRepository.saveSelectedNode publishes node and '
+        'verified chain ID atomically without emitting a mixed (newNode, '
+        'oldChainId) snapshot', () async {
+      const String nodeA = 'wss://node-a.example:35998';
+      const String nodeB = 'wss://node-b.example:35998';
+      const String nodeC = 'wss://node-c.example:35998';
+      final String? savedCurrentNode = kCurrentNode;
+      final int? savedNodeChainId = kNodeChainId;
+      addTearDown(() {
+        kCurrentNode = savedCurrentNode;
+        kNodeChainId = savedNodeChainId;
+        NodeUtils.notifyNodeStateChanged();
+      });
 
-        zenon = null;
-        final MockSharedPrefsService prefs = MockSharedPrefsService();
-        when(() => prefs.put(kSelectedNodeKey, any())).thenAnswer((_) async {});
+      zenon = null;
+      final MockSharedPrefsService prefs = MockSharedPrefsService();
+      when(() => prefs.put(kSelectedNodeKey, any())).thenAnswer((_) async {});
 
-        final DefaultNodeManagementRepository repo =
-            DefaultNodeManagementRepository(prefsService: prefs);
+      final DefaultNodeManagementRepository repo =
+          DefaultNodeManagementRepository(prefsService: prefs);
 
-        NodeUtils.setCurrentNodeAndChainId(nodeA, connectedNodeChainId: 1);
+      NodeUtils.setCurrentNodeAndChainId(nodeA, connectedNodeChainId: 1);
 
-        final List<NodeConnectionSnapshot> snapshots =
-            <NodeConnectionSnapshot>[];
-        void listener() {
-          snapshots.add(NodeUtils.connectionStateListenable.value);
-        }
+      final List<NodeConnectionSnapshot> snapshots = <NodeConnectionSnapshot>[];
+      void listener() {
+        snapshots.add(NodeUtils.connectionStateListenable.value);
+      }
 
-        NodeUtils.connectionStateListenable.addListener(listener);
-        addTearDown(
-          () => NodeUtils.connectionStateListenable.removeListener(listener),
-        );
+      NodeUtils.connectionStateListenable.addListener(listener);
+      addTearDown(
+        () => NodeUtils.connectionStateListenable.removeListener(listener),
+      );
 
-        // Verified switch from nodeA (chain 1) -> nodeB (chain 73404).
-        await repo.saveSelectedNode(nodeB, verifiedChainId: 73404);
-        expect(snapshots.length, 1);
-        expect(snapshots.single.currentNode, nodeB);
-        expect(snapshots.single.connectedNodeChainId, 73404);
+      // Verified switch from nodeA (chain 1) -> nodeB (chain 73404).
+      await repo.saveSelectedNode(nodeB, verifiedChainId: 73404);
+      expect(snapshots.length, 1);
+      expect(snapshots.single.currentNode, nodeB);
+      expect(snapshots.single.connectedNodeChainId, 73404);
 
-        // Unverified switch from nodeB (chain 73404) -> nodeC (unknown chain):
-        // must publish (nodeC, null) rather than carrying over 73404.
-        await repo.saveSelectedNode(nodeC);
-        expect(snapshots.length, 2);
-        expect(snapshots.last.currentNode, nodeC);
-        expect(snapshots.last.connectedNodeChainId, isNull);
-        expect(
-          snapshots.where(
-            (NodeConnectionSnapshot s) =>
-                (s.currentNode == nodeB && s.connectedNodeChainId == 1) ||
-                (s.currentNode == nodeC && s.connectedNodeChainId == 73404),
-          ),
-          isEmpty,
-        );
-      },
-    );
+      // Unverified switch from nodeB (chain 73404) -> nodeC (unknown chain):
+      // must publish (nodeC, null) rather than carrying over 73404.
+      await repo.saveSelectedNode(nodeC);
+      expect(snapshots.length, 2);
+      expect(snapshots.last.currentNode, nodeC);
+      expect(snapshots.last.connectedNodeChainId, isNull);
+      expect(
+        snapshots.where(
+          (NodeConnectionSnapshot s) =>
+              (s.currentNode == nodeB && s.connectedNodeChainId == 1) ||
+              (s.currentNode == nodeC && s.connectedNodeChainId == 73404),
+        ),
+        isEmpty,
+      );
+    });
 
-    test(
-      'NodeManagementBloc._finalizeNodeSwitch publishes switched node and '
-      'verified chain ID atomically in a single connectionStateListenable '
-      'notification',
-      () async {
-        const String nodeA = 'wss://node-a.example:35998';
-        const String nodeB = 'wss://node-b.example:35998';
-        final String? savedCurrentNode = kCurrentNode;
-        final int? savedNodeChainId = kNodeChainId;
-        addTearDown(() {
-          kCurrentNode = savedCurrentNode;
-          kNodeChainId = savedNodeChainId;
-          NodeUtils.notifyNodeStateChanged();
-        });
+    test('NodeManagementBloc._finalizeNodeSwitch publishes switched node and '
+        'verified chain ID atomically in a single connectionStateListenable '
+        'notification', () async {
+      const String nodeA = 'wss://node-a.example:35998';
+      const String nodeB = 'wss://node-b.example:35998';
+      final String? savedCurrentNode = kCurrentNode;
+      final int? savedNodeChainId = kNodeChainId;
+      addTearDown(() {
+        kCurrentNode = savedCurrentNode;
+        kNodeChainId = savedNodeChainId;
+        NodeUtils.notifyNodeStateChanged();
+      });
 
-        zenon = null;
-        final MockSharedPrefsService prefs = MockSharedPrefsService();
-        when(() => prefs.put(kSelectedNodeKey, any())).thenAnswer((_) async {});
-        when(
-          () => prefs.get(kChainIdKey, defaultValue: kChainIdDefaultValue),
-        ).thenReturn(73404);
-        when(
-          () => prefs.get(
-            kAutoReceiveKey,
-            defaultValue: kAutoReceiveDefaultValue,
-          ),
-        ).thenReturn(true);
+      zenon = null;
+      final MockSharedPrefsService prefs = MockSharedPrefsService();
+      when(() => prefs.put(kSelectedNodeKey, any())).thenAnswer((_) async {});
+      when(
+        () => prefs.get(kChainIdKey, defaultValue: kChainIdDefaultValue),
+      ).thenReturn(73404);
+      when(
+        () =>
+            prefs.get(kAutoReceiveKey, defaultValue: kAutoReceiveDefaultValue),
+      ).thenReturn(true);
 
-        final DefaultNodeManagementRepository defaultRepo =
-            DefaultNodeManagementRepository(prefsService: prefs);
-        final MockNodeManagementRepository repo =
-            MockNodeManagementRepository();
-        String activeNode = nodeA;
-        when(repo.shuffleCommunityNodes).thenReturn(null);
-        when(repo.getAvailableNodes).thenReturn(<String>[nodeA, nodeB]);
-        when(
-          () => repo.getCurrentNode(fallback: any(named: 'fallback')),
-        ).thenAnswer((_) => activeNode);
-        when(repo.getClientChainId).thenReturn(73404);
-        when(repo.getAutoReceive).thenReturn(true);
-        when(() => repo.probeNodeChainId(nodeB)).thenAnswer(
-          (_) async => const NodeChainProbeResult.probed(73404),
-        );
-        when(() => repo.connectToNode(nodeB)).thenAnswer((_) async => true);
-        when(repo.getFrontierChainId).thenAnswer((_) async => 73404);
-        when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
-        when(repo.stopEmbeddedNode).thenAnswer((_) async {});
-        when(() => repo.addNotification(any())).thenAnswer((_) async {});
-        when(() => repo.reportError(any(), any())).thenAnswer((_) async {});
-        when(
-          () => repo.saveSelectedNode(
-            any(),
-            verifiedChainId: any(named: 'verifiedChainId'),
-          ),
-        ).thenAnswer((Invocation inv) async {
-          final String node = inv.positionalArguments.first as String;
-          final int? chainId = inv.namedArguments[#verifiedChainId] as int?;
-          activeNode = node;
-          await defaultRepo.saveSelectedNode(node, verifiedChainId: chainId);
-        });
+      final DefaultNodeManagementRepository defaultRepo =
+          DefaultNodeManagementRepository(prefsService: prefs);
+      final MockNodeManagementRepository repo = MockNodeManagementRepository();
+      String activeNode = nodeA;
+      when(repo.shuffleCommunityNodes).thenReturn(null);
+      when(repo.getAvailableNodes).thenReturn(<String>[nodeA, nodeB]);
+      when(
+        () => repo.getCurrentNode(fallback: any(named: 'fallback')),
+      ).thenAnswer((_) => activeNode);
+      when(repo.getClientChainId).thenReturn(73404);
+      when(repo.getAutoReceive).thenReturn(true);
+      when(
+        () => repo.probeNodeChainId(nodeB),
+      ).thenAnswer((_) async => const NodeChainProbeResult.probed(73404));
+      when(() => repo.connectToNode(nodeB)).thenAnswer((_) async => true);
+      when(repo.getFrontierChainId).thenAnswer((_) async => 73404);
+      when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);
+      when(repo.stopEmbeddedNode).thenAnswer((_) async {});
+      when(() => repo.addNotification(any())).thenAnswer((_) async {});
+      when(() => repo.reportError(any(), any())).thenAnswer((_) async {});
+      when(
+        () => repo.saveSelectedNode(
+          any(),
+          verifiedChainId: any(named: 'verifiedChainId'),
+        ),
+      ).thenAnswer((Invocation inv) async {
+        final String node = inv.positionalArguments.first as String;
+        final int? chainId = inv.namedArguments[#verifiedChainId] as int?;
+        activeNode = node;
+        await defaultRepo.saveSelectedNode(node, verifiedChainId: chainId);
+      });
 
-        NodeUtils.setCurrentNodeAndChainId(nodeA, connectedNodeChainId: 1);
+      NodeUtils.setCurrentNodeAndChainId(nodeA, connectedNodeChainId: 1);
 
-        final List<NodeConnectionSnapshot> snapshots =
-            <NodeConnectionSnapshot>[];
-        void listener() {
-          snapshots.add(NodeUtils.connectionStateListenable.value);
-        }
+      final List<NodeConnectionSnapshot> snapshots = <NodeConnectionSnapshot>[];
+      void listener() {
+        snapshots.add(NodeUtils.connectionStateListenable.value);
+      }
 
-        NodeUtils.connectionStateListenable.addListener(listener);
-        addTearDown(
-          () => NodeUtils.connectionStateListenable.removeListener(listener),
-        );
+      NodeUtils.connectionStateListenable.addListener(listener);
+      addTearDown(
+        () => NodeUtils.connectionStateListenable.removeListener(listener),
+      );
 
-        final NodeManagementBloc bloc = NodeManagementBloc(
-          repository: repo,
-          checkChainIdMismatch: true,
-          resetHtlcBlockHeightOnChange: false,
-          shuffleCommunityNodes: false,
-        );
-        addTearDown(bloc.close);
+      final NodeManagementBloc bloc = NodeManagementBloc(
+        repository: repo,
+        checkChainIdMismatch: true,
+        resetHtlcBlockHeightOnChange: false,
+        shuffleCommunityNodes: false,
+      );
+      addTearDown(bloc.close);
 
-        bloc
-          ..add(const NodeManagementNodeSelected(node: nodeB))
-          ..add(
-            const NodeManagementConfirmNodeRequested(
-              successTitle: 'Connected',
-              successDetails: 'Connected',
-              connectionUnavailableMessage: 'Failed',
-              connectionFailedTitle: 'Connection failed',
-            ),
-          );
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            isA<NodeManagementState>()
-                .having(
-                  (NodeManagementState s) => s.confirmedNode,
-                  'confirmedNode',
-                  nodeB,
-                )
-                .having(
-                  (NodeManagementState s) => s.connectedNodeChainId,
-                  'connectedNodeChainId',
-                  73404,
-                ),
+      bloc
+        ..add(const NodeManagementNodeSelected(node: nodeB))
+        ..add(
+          const NodeManagementConfirmNodeRequested(
+            successTitle: 'Connected',
+            successDetails: 'Connected',
+            connectionUnavailableMessage: 'Failed',
+            connectionFailedTitle: 'Connection failed',
           ),
         );
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<NodeManagementState>()
+              .having(
+                (NodeManagementState s) => s.confirmedNode,
+                'confirmedNode',
+                nodeB,
+              )
+              .having(
+                (NodeManagementState s) => s.connectedNodeChainId,
+                'connectedNodeChainId',
+                73404,
+              ),
+        ),
+      );
 
-        expect(snapshots.length, 1);
-        expect(snapshots.single.currentNode, nodeB);
-        expect(snapshots.single.connectedNodeChainId, 73404);
-      },
-    );
+      expect(snapshots.length, 1);
+      expect(snapshots.single.currentNode, nodeB);
+      expect(snapshots.single.connectedNodeChainId, 73404);
+    });
   });
 
   group('DefaultNodeManagementRepository.probeNodeChainId', () {
@@ -3132,10 +3106,16 @@ void main() {
         when(
           () => repository.waitForPendingEmbeddedStop(),
         ).thenAnswer((_) async => true);
-        when(() => repository.connectToNode(kEmbeddedNode)).thenAnswer((
-          _,
-        ) async {
-          embeddedRunning = true;
+        when(
+          () => repository.connectToNode(
+            any(),
+            requireBundledLaunch: any(named: 'requireBundledLaunch'),
+            allowChainMismatchReuse: any(named: 'allowChainMismatchReuse'),
+          ),
+        ).thenAnswer((Invocation inv) async {
+          if (inv.positionalArguments.first == kEmbeddedNode) {
+            embeddedRunning = true;
+          }
           return true;
         });
         when(
@@ -3154,6 +3134,7 @@ void main() {
         when(
           () => repository.wipeEmbeddedNodeChainData(
             chainId: any(named: 'chainId'),
+            disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
           ),
         ).thenAnswer((_) async {});
         when(
@@ -3208,7 +3189,10 @@ void main() {
             embeddedRunning = false;
           });
           when(
-            () => repository.wipeEmbeddedNodeChainData(chainId: 1),
+            () => repository.wipeEmbeddedNodeChainData(
+              chainId: 1,
+              disconnectActiveWebSocket: true,
+            ),
           ).thenAnswer((_) async {
             callOrder.add('wipe');
           });
@@ -3217,9 +3201,12 @@ void main() {
           ).thenAnswer((_) async {
             callOrder.add('resetHtlc');
           });
-          when(() => repository.connectToNode(kEmbeddedNode)).thenAnswer((
-            _,
-          ) async {
+          when(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: true,
+            ),
+          ).thenAnswer((_) async {
             callOrder.add('connect');
             embeddedRunning = true;
             return true;
@@ -3245,10 +3232,8 @@ void main() {
           expect(bloc.state.isDisconnected, isFalse);
           expect(bloc.state.nodeConfirmedNonce, 1);
           verify(
-            () => repository.saveSelectedNode(
-              kEmbeddedNode,
-              verifiedChainId: 1,
-            ),
+            () =>
+                repository.saveSelectedNode(kEmbeddedNode, verifiedChainId: 1),
           ).called(1);
           verify(() => repository.addNotification(any())).called(1);
           verifyNever(() => repository.reportError(any(), any()));
@@ -3259,12 +3244,15 @@ void main() {
           'cleanly without leaving isWipingEmbeddedNode stuck', () async {
         final Completer<void> wipeCompleter = Completer<void>();
         int wipeCalls = 0;
-        when(() => repository.wipeEmbeddedNodeChainData(chainId: 1)).thenAnswer(
-          (_) {
-            wipeCalls += 1;
-            return wipeCompleter.future;
-          },
-        );
+        when(
+          () => repository.wipeEmbeddedNodeChainData(
+            chainId: 1,
+            disconnectActiveWebSocket: true,
+          ),
+        ).thenAnswer((_) {
+          wipeCalls += 1;
+          return wipeCompleter.future;
+        });
 
         final NodeManagementBloc bloc = buildBloc();
         addTearDown(bloc.close);
@@ -3298,7 +3286,12 @@ void main() {
         expect(bloc.state.isWipingEmbeddedNode, isFalse);
         expect(bloc.state.isDisconnected, isTrue);
         verify(() => repository.reportError(any(), 'Wipe failed')).called(1);
-        verifyNever(() => repository.connectToNode(kEmbeddedNode));
+        verifyNever(
+          () => repository.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: any(named: 'requireBundledLaunch'),
+          ),
+        );
       });
 
       test(
@@ -3321,7 +3314,12 @@ void main() {
           expect(bloc.state.isDisconnected, isFalse);
           expect(bloc.state.nodeConfirmedNonce, 1);
           verify(() => repository.stopEmbeddedNode()).called(1);
-          verify(() => repository.connectToNode(kEmbeddedNode)).called(1);
+          verify(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: true,
+            ),
+          ).called(1);
           verify(() => repository.addNotification(any())).called(1);
         },
       );
@@ -3345,7 +3343,12 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 20));
 
           expect(bloc.state.isRestartingEmbeddedNode, isFalse);
-          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          verifyNever(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: any(named: 'requireBundledLaunch'),
+            ),
+          );
           verify(
             () => repository.reportError(
               isA<EmbeddedNodeGenesisRequiredException>(),
@@ -3381,7 +3384,12 @@ void main() {
           );
           expect(bloc.state.nodeConfirmedNonce, 1);
           verify(() => repository.stopEmbeddedNode()).called(1);
-          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          verifyNever(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: any(named: 'requireBundledLaunch'),
+            ),
+          );
         },
       );
 
@@ -3417,7 +3425,12 @@ void main() {
           expect(bloc.state.embeddedNodeConfigError, isNull);
           expect(bloc.state.nodeConfirmedNonce, 1);
           verify(() => repository.stopEmbeddedNode()).called(1);
-          verify(() => repository.connectToNode(kEmbeddedNode)).called(1);
+          verify(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: true,
+            ),
+          ).called(1);
           verify(
             () => repository.resetLastCheckedHtlcBlockHeight(chainId: 73404),
           ).called(1);
@@ -3465,7 +3478,12 @@ void main() {
             config: newConfig,
           ),
         ).called(1);
-        verify(() => repository.connectToNode(kEmbeddedNode)).called(1);
+        verify(
+          () => repository.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: true,
+          ),
+        ).called(1);
         verify(() => repository.addNotification(any())).called(1);
       });
 
@@ -3517,6 +3535,9 @@ void main() {
           verifyNever(
             () => repository.wipeEmbeddedNodeChainData(
               chainId: any(named: 'chainId'),
+              disconnectActiveWebSocket: any(
+                named: 'disconnectActiveWebSocket',
+              ),
             ),
           );
           verifyNever(
@@ -3524,7 +3545,12 @@ void main() {
               chainId: any(named: 'chainId'),
             ),
           );
-          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          verifyNever(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: any(named: 'requireBundledLaunch'),
+            ),
+          );
           verify(
             () => repository.reportError(
               isA<LocalizedSyriusException>().having(
@@ -3538,87 +3564,87 @@ void main() {
         },
       );
 
-      test(
-        'wipe & resync awaits an in-flight post-commit embedded stop before '
-        'wiping chain data',
-        () async {
-          final List<String> order = <String>[];
-          final Completer<void> postCommitStopCompleter = Completer<void>();
-          int stopCalls = 0;
+      test('wipe & resync awaits an in-flight post-commit embedded stop before '
+          'wiping chain data', () async {
+        final List<String> order = <String>[];
+        final Completer<void> postCommitStopCompleter = Completer<void>();
+        int stopCalls = 0;
 
-          when(
-            () => repository.connectToNode(kLocalhostDefaultNodeUrl),
-          ).thenAnswer((_) async => true);
-          when(() => repository.stopEmbeddedNode()).thenAnswer((_) async {
-            stopCalls += 1;
-            if (stopCalls == 1) {
-              order.add('post_commit_stop_start');
-              await postCommitStopCompleter.future;
-              embeddedRunning = false;
-              order.add('post_commit_stop_done');
-              return;
-            }
-            order.add('wipe_stop_check');
-          });
-          when(
-            () => repository.wipeEmbeddedNodeChainData(chainId: 1),
-          ).thenAnswer((_) async {
-            order.add('wipe');
-          });
+        when(
+          () => repository.connectToNode(kLocalhostDefaultNodeUrl),
+        ).thenAnswer((_) async => true);
+        when(() => repository.stopEmbeddedNode()).thenAnswer((_) async {
+          stopCalls += 1;
+          if (stopCalls == 1) {
+            order.add('post_commit_stop_start');
+            await postCommitStopCompleter.future;
+            embeddedRunning = false;
+            order.add('post_commit_stop_done');
+            return;
+          }
+          order.add('wipe_stop_check');
+        });
+        when(
+          () => repository.wipeEmbeddedNodeChainData(
+            chainId: 1,
+            disconnectActiveWebSocket: false,
+          ),
+        ).thenAnswer((_) async {
+          order.add('wipe');
+        });
 
-          final NodeManagementBloc bloc = buildBloc();
-          addTearDown(bloc.close);
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
 
-          bloc
-            ..add(
-              const NodeManagementNodeSelected(node: kLocalhostDefaultNodeUrl),
-            )
-            ..add(
-              const NodeManagementConfirmNodeRequested(
-                successTitle: 'Switched',
-                successDetails: 'Switched',
-                connectionUnavailableMessage: 'Unavailable',
-                connectionFailedTitle: 'Switch failed',
-              ),
-            );
-          await expectLater(
-            bloc.stream,
-            emitsThrough(
-              isA<NodeManagementState>().having(
-                (NodeManagementState s) => s.confirmedNode,
-                'confirmed remote node',
-                kLocalhostDefaultNodeUrl,
-              ),
-            ),
-          );
-
-          // Trigger wipe while post-commit embedded stop is still running.
-          bloc.add(
-            const NodeManagementWipeEmbeddedNodeRequested(
-              chainId: 1,
-              successTitle: 'Wiped',
-              successDetails: 'Cleared',
-              wipedOnlySuccessTitle: 'Chain 1 sync data wiped',
+        bloc
+          ..add(
+            const NodeManagementNodeSelected(node: kLocalhostDefaultNodeUrl),
+          )
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Switched',
+              successDetails: 'Switched',
               connectionUnavailableMessage: 'Unavailable',
-              errorTitle: 'Wipe failed',
+              connectionFailedTitle: 'Switch failed',
             ),
           );
-          await Future<void>.delayed(Duration.zero);
-          expect(order, <String>['post_commit_stop_start']);
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            isA<NodeManagementState>().having(
+              (NodeManagementState s) => s.confirmedNode,
+              'confirmed remote node',
+              kLocalhostDefaultNodeUrl,
+            ),
+          ),
+        );
 
-          postCommitStopCompleter.complete();
-          await Future<void>.delayed(const Duration(milliseconds: 30));
+        // Trigger wipe while post-commit embedded stop is still running.
+        bloc.add(
+          const NodeManagementWipeEmbeddedNodeRequested(
+            chainId: 1,
+            successTitle: 'Wiped',
+            successDetails: 'Cleared',
+            wipedOnlySuccessTitle: 'Chain 1 sync data wiped',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Wipe failed',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(order, <String>['post_commit_stop_start']);
 
-          expect(order, <String>[
-            'post_commit_stop_start',
-            'post_commit_stop_done',
-            'wipe_stop_check',
-            'wipe',
-          ]);
-          expect(bloc.state.isWipingEmbeddedNode, isFalse);
-          verifyNever(() => repository.reportError(any(), any()));
-        },
-      );
+        postCommitStopCompleter.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(order, <String>[
+          'post_commit_stop_start',
+          'post_commit_stop_done',
+          'wipe_stop_check',
+          'wipe',
+        ]);
+        expect(bloc.state.isWipingEmbeddedNode, isFalse);
+        verifyNever(() => repository.reportError(any(), any()));
+      });
 
       test(
         'chain ID switch discards stale NodeManagementChainIdLoaded result and '
@@ -3684,7 +3710,12 @@ void main() {
           expect(bloc.state.clientChainId, 73404);
           expect(bloc.state.connectedNodeChainId, 1);
           expect(bloc.state.isDisconnected, isTrue);
-          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          verifyNever(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: any(named: 'requireBundledLaunch'),
+            ),
+          );
           verify(
             () => repository.reportError(
               isA<LocalizedSyriusException>().having(
@@ -3698,49 +3729,87 @@ void main() {
         },
       );
 
-      test(
-        'reconciles deferred NodeManagementConnectedChainIdSynced arriving '
-        'during a non-restarting embedded chain config save',
-        () async {
-          currentNode = kLocalhostDefaultNodeUrl;
-          embeddedRunning = false;
-          final Completer<void> saveCompleter = Completer<void>();
-          when(
-            () => repository.saveEmbeddedNodeChainConfig(
-              chainId: 73404,
-              config: any(named: 'config'),
+      test('reconciles deferred NodeManagementConnectedChainIdSynced arriving '
+          'during a non-restarting embedded chain config save (1 -> 42 and '
+          '1 -> 42 -> 1)', () async {
+        currentNode = kLocalhostDefaultNodeUrl;
+        embeddedRunning = false;
+        Completer<void> saveCompleter = Completer<void>();
+        when(
+          () => repository.saveEmbeddedNodeChainConfig(
+            chainId: 73404,
+            config: any(named: 'config'),
+          ),
+        ).thenAnswer((_) => saveCompleter.future);
+
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        // Case 1: 1 -> 42 during busy config save settles at 42.
+        bloc.add(
+          const NodeManagementEmbeddedChainConfigSaved(
+            chainId: 73404,
+            config: EmbeddedNodeChainConfig(
+              genesisFilePath: '/custom/testnet-genesis.json',
             ),
-          ).thenAnswer((_) => saveCompleter.future);
+            successTitle: 'Saved',
+            successDetails: 'Saved for 73404',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Save failed',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(bloc.state.isSavingEmbeddedChainConfig, isTrue);
 
-          final NodeManagementBloc bloc = buildBloc();
-          addTearDown(bloc.close);
+        bloc.add(const NodeManagementConnectedChainIdSynced(chainId: 42));
+        await Future<void>.delayed(Duration.zero);
 
-          bloc.add(
-            const NodeManagementEmbeddedChainConfigSaved(
-              chainId: 73404,
-              config: EmbeddedNodeChainConfig(
-                genesisFilePath: '/custom/testnet-genesis.json',
-              ),
-              successTitle: 'Saved',
-              successDetails: 'Saved for 73404',
-              connectionUnavailableMessage: 'Unavailable',
-              errorTitle: 'Save failed',
+        saveCompleter.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(bloc.state.isSavingEmbeddedChainConfig, isFalse);
+        expect(bloc.state.connectedNodeChainId, 42);
+
+        // Reset to 1, then exercise 1 -> 42 -> 1 during a second busy save
+        // both via events and live NodeUtils snapshot updates.
+        NodeUtils.setCurrentNodeAndChainId(
+          kLocalhostDefaultNodeUrl,
+          connectedNodeChainId: 1,
+        );
+        bloc.add(const NodeManagementConnectedChainIdSynced(chainId: 1));
+        await Future<void>.delayed(Duration.zero);
+        expect(bloc.state.connectedNodeChainId, 1);
+
+        saveCompleter = Completer<void>();
+        bloc.add(
+          const NodeManagementEmbeddedChainConfigSaved(
+            chainId: 73404,
+            config: EmbeddedNodeChainConfig(
+              genesisFilePath: '/custom/testnet-genesis-2.json',
             ),
-          );
-          await Future<void>.delayed(Duration.zero);
-          expect(bloc.state.isSavingEmbeddedChainConfig, isTrue);
+            successTitle: 'Saved',
+            successDetails: 'Saved for 73404',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Save failed',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(bloc.state.isSavingEmbeddedChainConfig, isTrue);
 
-          // Live connected chain ID update arrives while config save is busy.
-          bloc.add(const NodeManagementConnectedChainIdSynced(chainId: 42));
-          await Future<void>.delayed(Duration.zero);
+        NodeUtils.setConnectedNodeChainId(42);
+        bloc.add(const NodeManagementConnectedChainIdSynced(chainId: 42));
+        await Future<void>.delayed(Duration.zero);
 
-          saveCompleter.complete();
-          await Future<void>.delayed(const Duration(milliseconds: 20));
+        NodeUtils.setConnectedNodeChainId(1);
+        bloc.add(const NodeManagementConnectedChainIdSynced(chainId: 1));
+        await Future<void>.delayed(Duration.zero);
 
-          expect(bloc.state.isSavingEmbeddedChainConfig, isFalse);
-          expect(bloc.state.connectedNodeChainId, 42);
-        },
-      );
+        saveCompleter.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(bloc.state.isSavingEmbeddedChainConfig, isFalse);
+        expect(bloc.state.connectedNodeChainId, 1);
+      });
 
       test(
         'rejects mismatching localhost frontier chain ID before committing '
@@ -3945,9 +4014,17 @@ void main() {
           expect(bloc.state.isDisconnected, isFalse);
           expect(bloc.state.confirmedNode, kLocalhostDefaultNodeUrl);
           verifyNever(() => repository.disconnectFromNode());
-          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          verifyNever(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: any(named: 'requireBundledLaunch'),
+            ),
+          );
           verify(
-            () => repository.wipeEmbeddedNodeChainData(chainId: 73404),
+            () => repository.wipeEmbeddedNodeChainData(
+              chainId: 73404,
+              disconnectActiveWebSocket: false,
+            ),
           ).called(1);
           final VerificationResult notifyCall = verify(
             () => repository.addNotification(captureAny()),
@@ -3989,7 +4066,12 @@ void main() {
 
           expect(bloc.state.isWipingEmbeddedNode, isFalse);
           expect(bloc.state.isDisconnected, isTrue);
-          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          verifyNever(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: any(named: 'requireBundledLaunch'),
+            ),
+          );
           final VerificationResult notifyCall = verify(
             () => repository.addNotification(captureAny()),
           )..called(1);
@@ -4005,9 +4087,9 @@ void main() {
         'config save on active Chain 1 uses strict stop path and does not '
         'connectToNode or report false success when stopping fails',
         () async {
-          when(() => repository.stopEmbeddedNode()).thenThrow(
-            StateError('stop failed'),
-          );
+          when(
+            () => repository.stopEmbeddedNode(),
+          ).thenThrow(StateError('stop failed'));
 
           final NodeManagementBloc bloc = buildBloc();
           addTearDown(bloc.close);
@@ -4031,7 +4113,12 @@ void main() {
           expect(bloc.state.embeddedChainConfig, updatedConfig);
           expect(bloc.state.embeddedChainConfigSavedNonce, 1);
           expect(bloc.state.isDisconnected, isTrue);
-          verifyNever(() => repository.connectToNode(kEmbeddedNode));
+          verifyNever(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: any(named: 'requireBundledLaunch'),
+            ),
+          );
           verifyNever(() => repository.addNotification(any()));
           verify(
             () => repository.reportError(isA<StateError>(), 'Save failed'),
@@ -4063,6 +4150,9 @@ void main() {
           verifyNever(
             () => repository.wipeEmbeddedNodeChainData(
               chainId: any(named: 'chainId'),
+              disconnectActiveWebSocket: any(
+                named: 'disconnectActiveWebSocket',
+              ),
             ),
           );
           verify(
@@ -4081,6 +4171,226 @@ void main() {
                       'actualChainId': 73404,
                     },
                   ),
+              'Wipe failed',
+            ),
+          ).called(1);
+        },
+      );
+
+      test('wipe aborts restart and keeps embedded node stopped when resetting '
+          'HTLC checkpoint fails after wipe', () async {
+        when(
+          () => repository.resetLastCheckedHtlcBlockHeight(chainId: 1),
+        ).thenThrow(StateError('sqlite busy'));
+
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        bloc.add(
+          const NodeManagementWipeEmbeddedNodeRequested(
+            chainId: 1,
+            successTitle: 'Wiped',
+            successDetails: 'Resyncing',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Wipe failed',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(bloc.state.isWipingEmbeddedNode, isFalse);
+        expect(bloc.state.isDisconnected, isTrue);
+        expect(bloc.state.nodeConfirmedNonce, 1);
+        verify(
+          () => repository.wipeEmbeddedNodeChainData(
+            chainId: 1,
+            disconnectActiveWebSocket: true,
+          ),
+        ).called(1);
+        verifyNever(
+          () => repository.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: any(named: 'requireBundledLaunch'),
+          ),
+        );
+        verifyNever(
+          () => repository.saveSelectedNode(
+            any(),
+            verifiedChainId: any(named: 'verifiedChainId'),
+          ),
+        );
+        verifyNever(() => repository.addNotification(any()));
+        verify(
+          () => repository.reportError(
+            isA<LocalizedSyriusException>()
+                .having(
+                  (LocalizedSyriusException e) => e.code,
+                  'code',
+                  SyriusErrorCode.embeddedNodeHtlcCheckpointResetFailed,
+                )
+                .having(
+                  (LocalizedSyriusException e) => e.arguments,
+                  'arguments',
+                  const <String, Object>{'chainId': 1},
+                ),
+            'Wipe failed',
+          ),
+        ).called(1);
+      });
+
+      test(
+        'restart initiated from a remote node restores the remote connection '
+        'when bundled embedded launch fails',
+        () async {
+          const String remoteNode = 'wss://remote.example:35998';
+          currentNode = remoteNode;
+          embeddedRunning = false;
+          when(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: true,
+            ),
+          ).thenThrow(
+            LocalizedSyriusException(
+              SyriusErrorCode.embeddedNodePortInUse,
+              arguments: const <String, Object>{
+                'url': kLocalhostDefaultNodeUrl,
+              },
+            ),
+          );
+          when(
+            () => repository.connectToNode(remoteNode),
+          ).thenAnswer((_) async => true);
+
+          final NodeManagementBloc bloc = buildBloc();
+          addTearDown(bloc.close);
+
+          bloc.add(
+            const NodeManagementRestartEmbeddedNodeRequested(
+              successTitle: 'Restarted',
+              successDetails: 'Chain 1',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Restart failed',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(bloc.state.isRestartingEmbeddedNode, isFalse);
+          expect(bloc.state.isDisconnected, isFalse);
+          expect(bloc.state.confirmedNode, remoteNode);
+          expect(bloc.state.selectedNode, remoteNode);
+          expect(bloc.state.connectedNodeChainId, 1);
+          verify(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: true,
+            ),
+          ).called(1);
+          verify(() => repository.connectToNode(remoteNode)).called(1);
+          verifyNever(
+            () => repository.saveSelectedNode(
+              any(),
+              verifiedChainId: any(named: 'verifiedChainId'),
+            ),
+          );
+          verifyNever(() => repository.addNotification(any()));
+          verify(
+            () => repository.reportError(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodePortInUse,
+              ),
+              'Restart failed',
+            ),
+          ).called(1);
+        },
+      );
+
+      test('restart initiated from a remote node marks disconnected when both '
+          'bundled embedded launch and remote rollback fail', () async {
+        const String remoteNode = 'wss://remote.example:35998';
+        currentNode = remoteNode;
+        embeddedRunning = false;
+        when(
+          () => repository.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: true,
+          ),
+        ).thenAnswer((_) async => false);
+        when(
+          () => repository.connectToNode(remoteNode),
+        ).thenAnswer((_) async => false);
+
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        bloc.add(
+          const NodeManagementRestartEmbeddedNodeRequested(
+            successTitle: 'Restarted',
+            successDetails: 'Chain 1',
+            connectionUnavailableMessage: 'Embedded unavailable',
+            errorTitle: 'Restart failed',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(bloc.state.isRestartingEmbeddedNode, isFalse);
+        expect(bloc.state.isDisconnected, isTrue);
+        expect(bloc.state.confirmedNode, remoteNode);
+        expect(bloc.state.selectedNode, remoteNode);
+        expect(bloc.state.nodeConfirmedNonce, 1);
+        verify(() => repository.connectToNode(remoteNode)).called(1);
+        verifyNever(() => repository.addNotification(any()));
+      });
+
+      test(
+        'wipe & resync surfaces embeddedNodePortInUse without committing when '
+        'bundled launch detects an external localhost listener',
+        () async {
+          when(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: true,
+            ),
+          ).thenThrow(
+            LocalizedSyriusException(
+              SyriusErrorCode.embeddedNodePortInUse,
+              arguments: const <String, Object>{
+                'url': kLocalhostDefaultNodeUrl,
+              },
+            ),
+          );
+
+          final NodeManagementBloc bloc = buildBloc();
+          addTearDown(bloc.close);
+
+          bloc.add(
+            const NodeManagementWipeEmbeddedNodeRequested(
+              chainId: 1,
+              successTitle: 'Wiped',
+              successDetails: 'Resyncing',
+              connectionUnavailableMessage: 'Unavailable',
+              errorTitle: 'Wipe failed',
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          expect(bloc.state.isWipingEmbeddedNode, isFalse);
+          expect(bloc.state.isDisconnected, isTrue);
+          verifyNever(
+            () => repository.saveSelectedNode(
+              any(),
+              verifiedChainId: any(named: 'verifiedChainId'),
+            ),
+          );
+          verifyNever(() => repository.addNotification(any()));
+          verify(
+            () => repository.reportError(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodePortInUse,
+              ),
               'Wipe failed',
             ),
           ).called(1);
@@ -4146,6 +4456,8 @@ void main() {
                 prefsService: prefs,
                 capabilities: const RuntimePlatformCapabilities.macOS(),
                 embeddedRootDir: tempRoot,
+                probeNodeChainIdentifier: (_) async =>
+                    const NodeChainProbeResult.unreachable(),
                 closeEmbeddedNode: () async {
                   events.add('close');
                   kEmbeddedNodeRunning = false;
@@ -4188,31 +4500,201 @@ void main() {
         },
       );
 
+      test('connectToNode(kEmbeddedNode) throws missing-genesis exception for '
+          'custom chain when localhost is unreachable without stopping or '
+          'spawning', () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kChainIdKey] = 73404;
+
+        int spawns = 0;
+        final DefaultNodeManagementRepository repository =
+            DefaultNodeManagementRepository(
+              prefsService: prefs,
+              capabilities: const RuntimePlatformCapabilities.macOS(),
+              embeddedRootDir: tempRoot,
+              probeNodeChainIdentifier: (_) async =>
+                  const NodeChainProbeResult.unreachable(),
+              spawnEmbeddedNode: () async => spawns += 1,
+              establishConnection: (_) async => false,
+            );
+
+        await expectLater(
+          () => repository.connectToNode(kEmbeddedNode),
+          throwsA(isA<EmbeddedNodeGenesisRequiredException>()),
+        );
+        expect(spawns, 0);
+        expect(kEmbeddedNodeRunning, isFalse);
+        expect(kEmbeddedNodeChainId, isNull);
+      });
+
       test(
-        'connectToNode(kEmbeddedNode) throws missing-genesis exception for '
-        'custom chain without genesis without stopping or spawning',
+        'ordinary connectToNode(kEmbeddedNode) reuses a standalone Chain 73404 '
+        'localhost node without requiring local genesis or touching '
+        'config.json',
         () async {
           final _InMemorySharedPrefsService prefs =
               _InMemorySharedPrefsService();
           prefs.store[kChainIdKey] = 73404;
 
           int spawns = 0;
+          final List<String> connectedUrls = <String>[];
           final DefaultNodeManagementRepository repository =
               DefaultNodeManagementRepository(
                 prefsService: prefs,
                 capabilities: const RuntimePlatformCapabilities.macOS(),
                 embeddedRootDir: tempRoot,
+                probeNodeChainIdentifier: (_) async =>
+                    const NodeChainProbeResult.probed(73404),
                 spawnEmbeddedNode: () async => spawns += 1,
-                establishConnection: (_) async => false,
+                establishConnection: (String url) async {
+                  connectedUrls.add(url);
+                  return true;
+                },
+              );
+
+          final bool connected = await repository.connectToNode(kEmbeddedNode);
+          expect(connected, isTrue);
+          expect(connectedUrls, <String>[kLocalhostDefaultNodeUrl]);
+          expect(spawns, 0);
+          expect(kEmbeddedNodeRunning, isFalse);
+          expect(
+            File(path.join(tempRoot.path, 'config.json')).existsSync(),
+            isFalse,
+          );
+        },
+      );
+
+      test(
+        'ordinary connectToNode(kEmbeddedNode) refuses wrong-chain localhost '
+        'unless allowChainMismatchReuse is true',
+        () async {
+          final _InMemorySharedPrefsService prefs =
+              _InMemorySharedPrefsService();
+          prefs.store[kChainIdKey] = 73404;
+
+          int spawns = 0;
+          int establishCalls = 0;
+          final DefaultNodeManagementRepository repository =
+              DefaultNodeManagementRepository(
+                prefsService: prefs,
+                capabilities: const RuntimePlatformCapabilities.macOS(),
+                embeddedRootDir: tempRoot,
+                probeNodeChainIdentifier: (_) async =>
+                    const NodeChainProbeResult.probed(1),
+                spawnEmbeddedNode: () async => spawns += 1,
+                establishConnection: (_) async {
+                  establishCalls += 1;
+                  return true;
+                },
               );
 
           await expectLater(
             () => repository.connectToNode(kEmbeddedNode),
-            throwsA(isA<EmbeddedNodeGenesisRequiredException>()),
+            throwsA(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodeChainIdMismatch,
+              ),
+            ),
+          );
+          expect(establishCalls, 0);
+          expect(spawns, 0);
+
+          final bool connectedOnOverride = await repository.connectToNode(
+            kEmbeddedNode,
+            allowChainMismatchReuse: true,
+          );
+          expect(connectedOnOverride, isTrue);
+          expect(establishCalls, 1);
+          expect(spawns, 0);
+        },
+      );
+
+      test(
+        'connectToNode(kEmbeddedNode, requireBundledLaunch: true) rejects an '
+        'external localhost listener on the same Chain ID with '
+        'embeddedNodePortInUse instead of reusing or spawning',
+        () async {
+          final _InMemorySharedPrefsService prefs =
+              _InMemorySharedPrefsService();
+          prefs.store[kChainIdKey] = 1;
+
+          int spawns = 0;
+          int establishCalls = 0;
+          final DefaultNodeManagementRepository repository =
+              DefaultNodeManagementRepository(
+                prefsService: prefs,
+                capabilities: const RuntimePlatformCapabilities.macOS(),
+                embeddedRootDir: tempRoot,
+                probeNodeChainIdentifier: (_) async =>
+                    const NodeChainProbeResult.probed(1),
+                spawnEmbeddedNode: () async => spawns += 1,
+                establishConnection: (_) async {
+                  establishCalls += 1;
+                  return true;
+                },
+              );
+
+          await expectLater(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              requireBundledLaunch: true,
+            ),
+            throwsA(
+              isA<LocalizedSyriusException>().having(
+                (LocalizedSyriusException e) => e.code,
+                'code',
+                SyriusErrorCode.embeddedNodePortInUse,
+              ),
+            ),
           );
           expect(spawns, 0);
+          expect(establishCalls, 0);
           expect(kEmbeddedNodeRunning, isFalse);
-          expect(kEmbeddedNodeChainId, isNull);
+          expect(
+            File(path.join(tempRoot.path, 'config.json')).existsSync(),
+            isFalse,
+          );
+        },
+      );
+
+      test(
+        'connectToNode(kEmbeddedNode) neither duplicates nor stops an '
+        'already-running Chain 1 isolate when reconnect dial fails',
+        () async {
+          final _InMemorySharedPrefsService prefs =
+              _InMemorySharedPrefsService();
+          prefs.store[kChainIdKey] = 1;
+
+          kEmbeddedNodeRunning = true;
+          kEmbeddedNodeChainId = 1;
+
+          int spawns = 0;
+          int closes = 0;
+          int establishCalls = 0;
+          final DefaultNodeManagementRepository repository =
+              DefaultNodeManagementRepository(
+                prefsService: prefs,
+                capabilities: const RuntimePlatformCapabilities.macOS(),
+                embeddedRootDir: tempRoot,
+                probeNodeChainIdentifier: (_) async =>
+                    const NodeChainProbeResult.unreachable(),
+                closeEmbeddedNode: () async => closes += 1,
+                spawnEmbeddedNode: () async => spawns += 1,
+                establishConnection: (_) async {
+                  establishCalls += 1;
+                  return false;
+                },
+              );
+
+          final bool connected = await repository.connectToNode(kEmbeddedNode);
+          expect(connected, isFalse);
+          expect(establishCalls, 1);
+          expect(spawns, 0);
+          expect(closes, 0);
+          expect(kEmbeddedNodeRunning, isTrue);
+          expect(kEmbeddedNodeChainId, 1);
         },
       );
 
@@ -4245,12 +4727,57 @@ void main() {
                 },
               );
 
-          await repository.wipeEmbeddedNodeChainData(chainId: 1);
+          await repository.wipeEmbeddedNodeChainData(
+            chainId: 1,
+            disconnectActiveWebSocket: true,
+          );
 
           expect(closes, 1);
           expect(kEmbeddedNodeRunning, isFalse);
           expect(nomDb.existsSync(), isFalse);
           expect(walletFile.existsSync(), isTrue);
+        },
+      );
+
+      test(
+        'wipeEmbeddedNodeChainData with disconnectActiveWebSocket=false '
+        'leaves an active standalone localhost WebSocket completely untouched',
+        () async {
+          final Zenon? originalZenon = zenon;
+          addTearDown(() => zenon = originalZenon);
+
+          final _MockZenon mockZenon = _MockZenon();
+          final _MockWsClient mockWs = _MockWsClient();
+          when(() => mockZenon.wsClient).thenReturn(mockWs);
+          when(mockWs.status).thenReturn(WebsocketStatus.running);
+          when(mockWs.isClosed).thenReturn(false);
+          when(() => mockWs.url).thenReturn(kLocalhostDefaultNodeUrl);
+          when(mockWs.stop).thenReturn(null);
+
+          zenon = mockZenon;
+          kCurrentNode = kLocalhostDefaultNodeUrl;
+          kEmbeddedNodeRunning = false;
+
+          final File nomDb = File(path.join(tempRoot.path, 'nom', 'ldb'))
+            ..parent.createSync(recursive: true)
+            ..writeAsStringSync('stale-embedded-data');
+
+          final int sessionGenBefore = NodeUtils.webSocketSessionGeneration;
+          final DefaultNodeManagementRepository repository =
+              DefaultNodeManagementRepository(
+                prefsService: _InMemorySharedPrefsService(),
+                capabilities: const RuntimePlatformCapabilities.macOS(),
+                embeddedRootDir: tempRoot,
+              );
+
+          await repository.wipeEmbeddedNodeChainData(
+            chainId: 1,
+            disconnectActiveWebSocket: false,
+          );
+
+          expect(nomDb.existsSync(), isFalse);
+          expect(NodeUtils.webSocketSessionGeneration, sessionGenBefore);
+          verifyNever(mockWs.stop);
         },
       );
 
@@ -4294,7 +4821,10 @@ void main() {
               );
 
           await expectLater(
-            () => repository.wipeEmbeddedNodeChainData(chainId: 1),
+            () => repository.wipeEmbeddedNodeChainData(
+              chainId: 1,
+              disconnectActiveWebSocket: true,
+            ),
             throwsA(
               isA<LocalizedSyriusException>().having(
                 (LocalizedSyriusException e) => e.code,
@@ -4313,7 +4843,10 @@ void main() {
           expect(kEmbeddedNodeRunning, isFalse);
           expect(kEmbeddedNodeChainId, isNull);
 
-          await repository.wipeEmbeddedNodeChainData(chainId: 1);
+          await repository.wipeEmbeddedNodeChainData(
+            chainId: 1,
+            disconnectActiveWebSocket: true,
+          );
           expect(nomDb.existsSync(), isFalse);
         },
       );
@@ -4346,6 +4879,8 @@ void main() {
                 prefsService: prefs,
                 capabilities: const RuntimePlatformCapabilities.macOS(),
                 embeddedRootDir: tempRoot,
+                probeNodeChainIdentifier: (_) async =>
+                    const NodeChainProbeResult.unreachable(),
                 closeEmbeddedNode: () async {
                   await NodeUtils.closeEmbeddedNode(
                     capabilities: const RuntimePlatformCapabilities.macOS(),

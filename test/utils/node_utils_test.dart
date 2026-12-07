@@ -306,9 +306,9 @@ void main() {
 
         when(() => mockZenon.wsClient).thenReturn(mockWs);
         when(mockWs.status).thenAnswer((_) => wsStatus);
-        when(mockWs.isClosed).thenAnswer(
-          (_) => wsStatus != WebsocketStatus.running,
-        );
+        when(
+          mockWs.isClosed,
+        ).thenAnswer((_) => wsStatus != WebsocketStatus.running);
         when(() => mockWs.url).thenAnswer((_) => activeUrl);
         when(mockWs.stop).thenAnswer((_) {
           events.add('stop:$activeUrl:$wsStatus');
@@ -390,9 +390,14 @@ void main() {
           NodeUtils.isWebSocketConnectedToNode('wss://node-a.example:35998'),
           isFalse,
         );
-        expect(events, isNot(contains('dial_start:wss://node-b.example:35998')));
         expect(
-          events.indexOf('stop:wss://node-a.example:35998:WebsocketStatus.running'),
+          events,
+          isNot(contains('dial_start:wss://node-b.example:35998')),
+        );
+        expect(
+          events.indexOf(
+            'stop:wss://node-a.example:35998:WebsocketStatus.running',
+          ),
           lessThan(events.indexOf('dial_start:wss://node-c.example:35998')),
         );
       },
@@ -627,31 +632,28 @@ void main() {
       },
     );
 
-    test(
-      'clears stale kEmbeddedNodeRunning immediately when initial stopNode '
-      'reports no registered isolate port',
-      () async {
-        final StreamController<dynamic> stoppedController =
-            StreamController<dynamic>.broadcast();
-        addTearDown(stoppedController.close);
+    test('clears stale kEmbeddedNodeRunning immediately when initial stopNode '
+        'reports no registered isolate port', () async {
+      final StreamController<dynamic> stoppedController =
+          StreamController<dynamic>.broadcast();
+      addTearDown(stoppedController.close);
 
-        kEmbeddedNodeRunning = true;
-        expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
+      kEmbeddedNodeRunning = true;
+      expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
 
-        await NodeUtils.closeEmbeddedNode(
-          capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
-          embeddedStoppedStream: stoppedController.stream,
-          stopNode: () => false,
-          stopTimeout: const Duration(seconds: 5),
-        );
+      await NodeUtils.closeEmbeddedNode(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        isWakelockEnabled: () async => false,
+        disableWakelock: () async {},
+        embeddedStoppedStream: stoppedController.stream,
+        stopNode: () => false,
+        stopTimeout: const Duration(seconds: 5),
+      );
 
-        expect(kEmbeddedNodeRunning, isFalse);
-        expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
-        expect(stoppedController.hasListener, isFalse);
-      },
-    );
+      expect(kEmbeddedNodeRunning, isFalse);
+      expect(NodeUtils.isEmbeddedNodeStopPending, isFalse);
+      expect(stoppedController.hasListener, isFalse);
+    });
 
     test(
       'keeps pending timed-out embedded stop active when retry stopNode sees '
@@ -1002,6 +1004,7 @@ void main() {
       await NodeUtils.setNode(
         capabilities: const RuntimePlatformCapabilities.macOS(),
         embeddedRootDir: tempRoot,
+        probeNodeChainId: (_) async => const NodeChainProbeResult.unreachable(),
         establishConnection: (_) async => false,
         isWakelockEnabled: () async => true,
         enableWakelock: () async {},
@@ -1042,6 +1045,7 @@ void main() {
       await NodeUtils.setNode(
         capabilities: const RuntimePlatformCapabilities.macOS(),
         embeddedRootDir: tempRoot,
+        probeNodeChainId: (_) async => const NodeChainProbeResult.unreachable(),
         establishConnection: (_) async => false,
         isWakelockEnabled: () async => true,
         enableWakelock: () async {},
@@ -1077,6 +1081,7 @@ void main() {
       await NodeUtils.setNode(
         capabilities: const RuntimePlatformCapabilities.macOS(),
         embeddedRootDir: tempRoot,
+        probeNodeChainId: (_) async => const NodeChainProbeResult.unreachable(),
         establishConnection: (_) async => false,
         isWakelockEnabled: () async => true,
         enableWakelock: () async {},
@@ -1139,6 +1144,8 @@ void main() {
           embeddedRootDir: tempRoot,
           embeddedStopWaitTimeout: const Duration(milliseconds: 20),
           prepareConfig: (_) async => prepareCalls += 1,
+          probeNodeChainId: (_) async =>
+              const NodeChainProbeResult.unreachable(),
           establishConnection: (_) async => false,
           isWakelockEnabled: () async => true,
           enableWakelock: () async {},
@@ -1161,6 +1168,8 @@ void main() {
           embeddedRootDir: tempRoot,
           embeddedStopWaitTimeout: const Duration(milliseconds: 20),
           prepareConfig: (_) async => prepareCalls += 1,
+          probeNodeChainId: (_) async =>
+              const NodeChainProbeResult.unreachable(),
           establishConnection: (_) async => false,
           isWakelockEnabled: () async => true,
           enableWakelock: () async {},
@@ -1172,5 +1181,86 @@ void main() {
         expect(kEmbeddedNodeChainId, 1);
       },
     );
+
+    test(
+      'reuses standalone localhost node directly when probed Chain ID matches '
+      'configured Chain ID without touching config.json or spawning',
+      () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+        prefs.store[kChainIdKey] = 73404;
+        sharedPrefsService = prefs;
+
+        final List<String> connectedUrls = <String>[];
+        int prepareCalls = 0;
+        int spawns = 0;
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          probeNodeChainId: (_) async =>
+              const NodeChainProbeResult.probed(73404),
+          prepareConfig: (_) async => prepareCalls += 1,
+          establishConnection: (String url) async {
+            connectedUrls.add(url);
+            return true;
+          },
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async => spawns += 1,
+        );
+
+        expect(connectedUrls, <String>[kLocalhostDefaultNodeUrl]);
+        expect(prepareCalls, 0);
+        expect(spawns, 0);
+        expect(kEmbeddedNodeRunning, isFalse);
+        expect(kEmbeddedNodeChainId, isNull);
+        expect(
+          File(path.join(tempRoot.path, 'config.json')).existsSync(),
+          isFalse,
+        );
+      },
+    );
+
+    test('does NOT connect or spawn when standalone localhost node reports a '
+        'different Chain ID or unsupported response on startup', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+      prefs.store[kChainIdKey] = 73404;
+      sharedPrefsService = prefs;
+
+      for (final NodeChainProbeResult probeResult
+          in const <NodeChainProbeResult>[
+            NodeChainProbeResult.probed(1),
+            NodeChainProbeResult.unsupported(),
+          ]) {
+        int establishCalls = 0;
+        int prepareCalls = 0;
+        int spawns = 0;
+
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          probeNodeChainId: (_) async => probeResult,
+          prepareConfig: (_) async => prepareCalls += 1,
+          establishConnection: (_) async {
+            establishCalls += 1;
+            return true;
+          },
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async => spawns += 1,
+        );
+
+        expect(
+          establishCalls,
+          0,
+          reason: 'Must not bind wsClient for $probeResult',
+        );
+        expect(prepareCalls, 0);
+        expect(spawns, 0);
+        expect(kEmbeddedNodeRunning, isFalse);
+        expect(kEmbeddedNodeChainId, isNull);
+      }
+    });
   });
 }

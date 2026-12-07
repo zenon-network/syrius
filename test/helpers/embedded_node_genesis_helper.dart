@@ -23,8 +23,11 @@ Map<String, dynamic> buildValidGoZenonGenesisJson({
   required int chainId,
   bool camelCaseKeys = false,
   bool stringBigInts = false,
+  bool stringBalanceListAmounts = false,
 }) {
   Object encodeAmount(int value) => stringBigInts ? value.toString() : value;
+  Object encodeBalanceAmount(int value) =>
+      stringBalanceListAmounts ? value.toString() : value;
 
   const int pillarStakeZnn = 1500000000000;
   const int userZnn = 8500000000000;
@@ -81,27 +84,27 @@ Map<String, dynamic> buildValidGoZenonGenesisJson({
           <String, dynamic>{
             'address': pillarAddress.toString(),
             'balanceList': <String, dynamic>{
-              znnTokenStandard: encodeAmount(pillarStakeZnn),
+              znnTokenStandard: encodeBalanceAmount(pillarStakeZnn),
             },
           },
           <String, dynamic>{
             'address': plasmaAddress.toString(),
             'balanceList': <String, dynamic>{
-              qsrTokenStandard: encodeAmount(plasmaFusionQsr),
+              qsrTokenStandard: encodeBalanceAmount(plasmaFusionQsr),
             },
           },
           <String, dynamic>{
             'address': swapAddress.toString(),
             'balanceList': <String, dynamic>{
-              znnTokenStandard: encodeAmount(0),
-              qsrTokenStandard: encodeAmount(0),
+              znnTokenStandard: encodeBalanceAmount(0),
+              qsrTokenStandard: encodeBalanceAmount(0),
             },
           },
           <String, dynamic>{
             'address': kTestGenesisUserAddress,
             'balanceList': <String, dynamic>{
-              znnTokenStandard: encodeAmount(userZnn),
-              qsrTokenStandard: encodeAmount(userQsr),
+              znnTokenStandard: encodeBalanceAmount(userZnn),
+              qsrTokenStandard: encodeBalanceAmount(userQsr),
             },
           },
         ],
@@ -152,27 +155,27 @@ Map<String, dynamic> buildValidGoZenonGenesisJson({
         <String, dynamic>{
           'Address': pillarAddress.toString(),
           'BalanceList': <String, dynamic>{
-            znnTokenStandard: encodeAmount(pillarStakeZnn),
+            znnTokenStandard: encodeBalanceAmount(pillarStakeZnn),
           },
         },
         <String, dynamic>{
           'Address': plasmaAddress.toString(),
           'BalanceList': <String, dynamic>{
-            qsrTokenStandard: encodeAmount(plasmaFusionQsr),
+            qsrTokenStandard: encodeBalanceAmount(plasmaFusionQsr),
           },
         },
         <String, dynamic>{
           'Address': swapAddress.toString(),
           'BalanceList': <String, dynamic>{
-            znnTokenStandard: encodeAmount(0),
-            qsrTokenStandard: encodeAmount(0),
+            znnTokenStandard: encodeBalanceAmount(0),
+            qsrTokenStandard: encodeBalanceAmount(0),
           },
         },
         <String, dynamic>{
           'Address': kTestGenesisUserAddress,
           'BalanceList': <String, dynamic>{
-            znnTokenStandard: encodeAmount(userZnn),
-            qsrTokenStandard: encodeAmount(userQsr),
+            znnTokenStandard: encodeBalanceAmount(userZnn),
+            qsrTokenStandard: encodeBalanceAmount(userQsr),
           },
         },
       ],
@@ -186,6 +189,7 @@ File writeValidGoZenonGenesisFile(
   required int chainId,
   bool camelCaseKeys = false,
   bool stringBigInts = false,
+  bool stringBalanceListAmounts = false,
 }) {
   final File file = File(filePath);
   file.parent.createSync(recursive: true);
@@ -195,6 +199,7 @@ File writeValidGoZenonGenesisFile(
         chainId: chainId,
         camelCaseKeys: camelCaseKeys,
         stringBigInts: stringBigInts,
+        stringBalanceListAmounts: stringBalanceListAmounts,
       ),
     ),
   );

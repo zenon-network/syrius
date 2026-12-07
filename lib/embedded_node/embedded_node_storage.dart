@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
@@ -56,6 +57,38 @@ final class _PosixFlockBindings {
   int flock(int fd, int operation) => _flock(fd, operation);
 
   int close(int fd) => _close(fd);
+}
+
+final class _ExclusiveFileLock {
+  _ExclusiveFileLock._([this._posixFd = -1, this._raf]);
+
+  int _posixFd;
+  RandomAccessFile? _raf;
+
+  void release() {
+    final RandomAccessFile? raf = _raf;
+    _raf = null;
+    if (raf != null) {
+      try {
+        raf.unlockSync();
+      } on Object catch (_) {}
+      try {
+        raf.closeSync();
+      } on Object catch (_) {}
+    }
+
+    final int fd = _posixFd;
+    _posixFd = -1;
+    if (fd >= 0) {
+      final _PosixFlockBindings posix = _PosixFlockBindings.instance;
+      try {
+        posix.flock(fd, _PosixFlockBindings.lockUn);
+      } on Object catch (_) {}
+      try {
+        posix.close(fd);
+      } on Object catch (_) {}
+    }
+  }
 }
 
 /// Exception thrown when a non-mainnet Chain ID has no configured or
@@ -215,11 +248,20 @@ class EmbeddedNodeStorage {
 
   /// Exact `go-zenon` chain sync files eligible for deletion during a
   /// wipe-and-resync operation.
+  ///
+  /// `<chainDataDir>/.lock` is intentionally excluded because it is held
+  /// exclusively across the entire wipe (matching `go-zenon`, which leaves
+  /// `.lock` in place on shutdown) so another process cannot acquire a fresh
+  /// `.lock` inode mid-wipe.
   static const List<String> wipeableFiles = <String>[
     'network-private-key',
     'LOCK',
-    '.lock',
   ];
+
+  static final RegExp _managedChainDirRegex = RegExp(
+    r'^chain-[0-9]+$',
+    caseSensitive: !(Platform.isWindows || Platform.isMacOS),
+  );
 
   /// Maximum permitted size in megabytes for a custom `genesis.json` file.
   static const int maxGenesisFileMegabytes = 10;
@@ -465,18 +507,39 @@ class EmbeddedNodeStorage {
   }) {
     final String canonicalGenesis = _canonicalizePath(genesisPath);
     final Set<String> candidateBases = <String>{};
+    final Set<String> candidateRoots = <String>{};
+
     if (chainDataPath != null && chainDataPath.trim().isNotEmpty) {
-      candidateBases.add(chainDataPath.trim());
-    } else {
-      candidateBases.add(
-        dataPathForChainId(expectedChainId, rootDir: rootDir),
+      final String normalizedChainData = path.normalize(
+        File(chainDataPath.trim()).absolute.path,
       );
+      candidateBases.add(normalizedChainData);
+      if (rootDir == null) {
+        if (expectedChainId != kChainIdDefaultValue &&
+            path.equals(
+              path.basename(normalizedChainData),
+              'chain-$expectedChainId',
+            ) &&
+            path.equals(
+              path.basename(path.dirname(normalizedChainData)),
+              'chains',
+            )) {
+          candidateRoots.add(path.dirname(path.dirname(normalizedChainData)));
+        } else if (expectedChainId == kChainIdDefaultValue) {
+          candidateRoots.add(normalizedChainData);
+        }
+      }
+    } else {
+      candidateBases.add(dataPathForChainId(expectedChainId, rootDir: rootDir));
     }
+
     if (rootDir != null) {
-      candidateBases.add(rootDir.absolute.path);
-    } else if (chainDataPath == null) {
-      candidateBases.add(znnDefaultPaths.main.absolute.path);
+      candidateRoots.add(rootDir.absolute.path);
+    } else if (candidateRoots.isEmpty) {
+      candidateRoots.add(znnDefaultPaths.main.absolute.path);
     }
+    candidateBases.addAll(candidateRoots);
+
     for (final String baseDir in candidateBases) {
       for (final String wipeDir in wipeableDirectories) {
         final String canonicalWipeDir = _canonicalizePath(
@@ -484,6 +547,40 @@ class EmbeddedNodeStorage {
         );
         if (path.isWithin(canonicalWipeDir, canonicalGenesis) ||
             path.equals(canonicalWipeDir, canonicalGenesis)) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeGenesisInsideWipedDir,
+            arguments: <String, Object>{'path': genesisPath},
+          );
+        }
+      }
+    }
+
+    for (final String rootPath in candidateRoots) {
+      final String canonicalChainsDir = _canonicalizePath(
+        path.join(rootPath, 'chains'),
+      );
+      if (!path.isWithin(canonicalChainsDir, canonicalGenesis)) {
+        continue;
+      }
+      final List<String> relativeParts = path.split(
+        path.relative(canonicalGenesis, from: canonicalChainsDir),
+      );
+      if (relativeParts.length < 2 ||
+          !_managedChainDirRegex.hasMatch(relativeParts.first)) {
+        continue;
+      }
+      final String firstSubdir = path.join(
+        canonicalChainsDir,
+        relativeParts[0],
+        relativeParts[1],
+      );
+      for (final String wipeDir in wipeableDirectories) {
+        final String candidateWipeDir = path.join(
+          canonicalChainsDir,
+          relativeParts[0],
+          wipeDir,
+        );
+        if (path.equals(firstSubdir, candidateWipeDir)) {
           throw LocalizedSyriusException(
             SyriusErrorCode.embeddedNodeGenesisInsideWipedDir,
             arguments: <String, Object>{'path': genesisPath},
@@ -558,10 +655,7 @@ class EmbeddedNodeStorage {
   }) {
     final ({bool found, Object? value}) field = _lookupJsonField(parent, key);
     if (!field.found || field.value is! Map<String, dynamic>) {
-      _throwInvalidGenesisConfig(
-        filePath,
-        '$fieldLabel must be a JSON object',
-      );
+      _throwInvalidGenesisConfig(filePath, '$fieldLabel must be a JSON object');
     }
     return field.value! as Map<String, dynamic>;
   }
@@ -630,6 +724,26 @@ class EmbeddedNodeStorage {
         '$fieldLabel is not a valid token standard',
       );
     }
+  }
+
+  static BigInt _parseUnquotedNonNegativeBigInt(
+    Object? raw, {
+    required String filePath,
+    required String fieldLabel,
+  }) {
+    if (raw is int) {
+      if (raw < 0) {
+        _throwInvalidGenesisConfig(
+          filePath,
+          '$fieldLabel must be non-negative',
+        );
+      }
+      return BigInt.from(raw);
+    }
+    _throwInvalidGenesisConfig(
+      filePath,
+      '$fieldLabel must be an unquoted non-negative integer',
+    );
   }
 
   static BigInt _parseNonNegativeBigInt(
@@ -810,7 +924,7 @@ class EmbeddedNodeStorage {
             filePath: filePath,
             fieldLabel: 'GenesisBlocks.Blocks[$i].BalanceList key',
           );
-          final BigInt amount = _parseNonNegativeBigInt(
+          final BigInt amount = _parseUnquotedNonNegativeBigInt(
             entry.value,
             filePath: filePath,
             fieldLabel: 'GenesisBlocks.Blocks[$i].BalanceList[$zts]',
@@ -1368,26 +1482,26 @@ class EmbeddedNodeStorage {
     );
     final Map<String, dynamic> configMap = _readExistingConfigMap(configPath);
 
+    _removeCaseInsensitiveKeys(configMap, 'DataPath');
+    _removeCaseInsensitiveKeys(configMap, 'WalletPath');
+    _removeCaseInsensitiveKeys(configMap, 'GenesisFile');
     configMap['DataPath'] = chainDataPath;
     configMap['WalletPath'] = walletPath;
     configMap['GenesisFile'] = effectiveGenesisFile;
 
-    final Map<String, dynamic>? existingNet = _extractStringMap(
-      configMap['Net'],
-    );
+    final Map<String, dynamic>? existingNet =
+        _extractAndRemoveCaseInsensitiveMap(configMap, 'Net');
+    if (existingNet != null) {
+      _removeCaseInsensitiveKeys(existingNet, 'Seeders');
+    }
     if (chainId == kChainIdDefaultValue) {
       if (validatedSeeders.isNotEmpty) {
         final Map<String, dynamic> updatedNet =
             existingNet ?? <String, dynamic>{};
         updatedNet['Seeders'] = List<String>.of(validatedSeeders);
         configMap['Net'] = updatedNet;
-      } else if (existingNet != null) {
-        existingNet.remove('Seeders');
-        if (existingNet.isEmpty) {
-          configMap.remove('Net');
-        } else {
-          configMap['Net'] = existingNet;
-        }
+      } else if (existingNet != null && existingNet.isNotEmpty) {
+        configMap['Net'] = existingNet;
       }
     } else {
       final Map<String, dynamic> updatedNet =
@@ -1419,12 +1533,20 @@ class EmbeddedNodeStorage {
   /// Deletes ONLY the strict allowlist of `go-zenon` chain sync artifacts
   /// inside [dataPathForChainId] for [chainId]:
   /// - Directories: `nom`, `consensus`, `network`, `log`
-  /// - Files: `network-private-key`, `LOCK`, `.lock`
+  /// - Files: `network-private-key`, `LOCK`
   ///
-  /// Before deleting any file or directory, probes all existing `go-zenon` /
-  /// `goleveldb` lock files for an active external OS lock and aborts with
-  /// [SyriusErrorCode.embeddedNodeDataInUse] without modifying disk state if
-  /// any lock is held.
+  /// Before deleting any file or directory:
+  /// 1. Pre-flight checks all allowlisted sync entries (and `.lock`) so any
+  ///    symbolic link aborts immediately with
+  ///    [SyriusErrorCode.embeddedNodeSymlinkBlocked] without deleting anything.
+  /// 2. Acquires and holds an exclusive non-blocking OS lock on
+  ///    `<chainDataDir>/.lock` for the entire duration of the wipe (leaving
+  ///    `.lock` in place, matching `go-zenon`), preventing another node process
+  ///    from starting mid-wipe.
+  /// 3. Probes all secondary `go-zenon` / `goleveldb` lock files (`LOCK`,
+  ///    `nom/LOCK`, `consensus/LOCK`, `network/LOCK`, direct `log/` locks) and
+  ///    aborts with [SyriusErrorCode.embeddedNodeDataInUse] without modifying
+  ///    disk state if any lock is held.
   ///
   /// Never follows symlinks and never touches `wallet`, `cache`, `config.json`,
   /// `genesis.json`, `chains`, or any other user/application file.
@@ -1434,6 +1556,8 @@ class EmbeddedNodeStorage {
     int maxLockRetries = 10,
     Duration lockRetryDelay = const Duration(milliseconds: 100),
     @visibleForTesting bool Function(String lockFilePath)? lockProbe,
+    @visibleForTesting
+    FutureOr<void> Function(String chainDirPath)? onBeforeDelete,
   }) async {
     _requireValidChainId(chainId);
     final Directory rootDirectory = rootDir ?? znnDefaultPaths.main;
@@ -1460,59 +1584,101 @@ class EmbeddedNodeStorage {
       );
     }
 
-    final bool Function(String) probe = lockProbe ?? _isFileExternallyLocked;
-    for (final String lockPath in _collectExistingLockFiles(chainDirPath)) {
-      if (probe(lockPath)) {
-        throw LocalizedSyriusException(
-          SyriusErrorCode.embeddedNodeDataInUse,
-          arguments: <String, Object>{'path': chainDirPath},
-        );
-      }
-    }
+    _rejectAllowlistedSymlinks(chainDirPath);
 
-    for (final String dirName in wipeableDirectories) {
-      final String entryPath = path.join(chainDirPath, dirName);
-      final FileSystemEntityType entryType = FileSystemEntity.typeSync(
-        entryPath,
-        followLinks: false,
-      );
-      if (entryType == FileSystemEntityType.notFound) {
-        continue;
-      }
-      if (entryType != FileSystemEntityType.directory) {
-        _logger.warning(
-          'wipeChainData: skipping non-directory entry $entryPath ($entryType)',
-        );
-        continue;
-      }
-      await _retryOnLockError(
-        () => _deleteDirectorySafely(Directory(entryPath)),
-        maxRetries: maxLockRetries,
-        delay: lockRetryDelay,
+    final String dotLockPath = path.join(chainDirPath, '.lock');
+    if (lockProbe != null &&
+        FileSystemEntity.typeSync(dotLockPath, followLinks: false) ==
+            FileSystemEntityType.file &&
+        lockProbe(dotLockPath)) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeDataInUse,
+        arguments: <String, Object>{'path': chainDirPath},
       );
     }
 
-    for (final String fileName in wipeableFiles) {
-      final String entryPath = path.join(chainDirPath, fileName);
-      final FileSystemEntityType entryType = FileSystemEntity.typeSync(
-        entryPath,
-        followLinks: false,
+    final _ExclusiveFileLock? dirLock = _tryAcquireDirectoryLock(dotLockPath);
+    if (dirLock == null) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeDataInUse,
+        arguments: <String, Object>{'path': chainDirPath},
       );
-      if (entryType == FileSystemEntityType.notFound) {
-        continue;
+    }
+
+    try {
+      final bool Function(String) probe = lockProbe ?? _isFileExternallyLocked;
+      for (final String lockPath in _collectSecondaryLockFiles(chainDirPath)) {
+        if (probe(lockPath)) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeDataInUse,
+            arguments: <String, Object>{'path': chainDirPath},
+          );
+        }
       }
-      if (entryType != FileSystemEntityType.file) {
-        _logger.warning(
-          'wipeChainData: skipping non-regular file entry $entryPath '
-          '($entryType)',
+
+      if (onBeforeDelete != null) {
+        await onBeforeDelete(chainDirPath);
+      }
+
+      for (final String dirName in wipeableDirectories) {
+        final String entryPath = path.join(chainDirPath, dirName);
+        final FileSystemEntityType entryType = FileSystemEntity.typeSync(
+          entryPath,
+          followLinks: false,
         );
-        continue;
+        if (entryType == FileSystemEntityType.notFound) {
+          continue;
+        }
+        if (entryType == FileSystemEntityType.link) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeSymlinkBlocked,
+            arguments: <String, Object>{'path': entryPath},
+          );
+        }
+        if (entryType != FileSystemEntityType.directory) {
+          _logger.warning(
+            'wipeChainData: skipping non-directory entry $entryPath '
+            '($entryType)',
+          );
+          continue;
+        }
+        await _retryOnLockError(
+          () => _deleteDirectorySafely(Directory(entryPath)),
+          maxRetries: maxLockRetries,
+          delay: lockRetryDelay,
+        );
       }
-      await _retryOnLockError(
-        () => File(entryPath).delete(),
-        maxRetries: maxLockRetries,
-        delay: lockRetryDelay,
-      );
+
+      for (final String fileName in wipeableFiles) {
+        final String entryPath = path.join(chainDirPath, fileName);
+        final FileSystemEntityType entryType = FileSystemEntity.typeSync(
+          entryPath,
+          followLinks: false,
+        );
+        if (entryType == FileSystemEntityType.notFound) {
+          continue;
+        }
+        if (entryType == FileSystemEntityType.link) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeSymlinkBlocked,
+            arguments: <String, Object>{'path': entryPath},
+          );
+        }
+        if (entryType != FileSystemEntityType.file) {
+          _logger.warning(
+            'wipeChainData: skipping non-regular file entry $entryPath '
+            '($entryType)',
+          );
+          continue;
+        }
+        await _retryOnLockError(
+          () => File(entryPath).delete(),
+          maxRetries: maxLockRetries,
+          delay: lockRetryDelay,
+        );
+      }
+    } finally {
+      dirLock.release();
     }
   }
 
@@ -1593,6 +1759,51 @@ class EmbeddedNodeStorage {
     return Map<String, dynamic>.of(decoded);
   }
 
+  static void _removeCaseInsensitiveKeys(
+    Map<String, dynamic> map,
+    String canonicalKey,
+  ) {
+    final String targetLower = canonicalKey.toLowerCase();
+    map.removeWhere(
+      (String key, dynamic _) => key.toLowerCase() == targetLower,
+    );
+  }
+
+  static Map<String, dynamic>? _extractAndRemoveCaseInsensitiveMap(
+    Map<String, dynamic> map,
+    String canonicalKey,
+  ) {
+    final String targetLower = canonicalKey.toLowerCase();
+    final List<String> matchingKeys = <String>[
+      for (final String key in map.keys)
+        if (key.toLowerCase() == targetLower) key,
+    ];
+    if (matchingKeys.isEmpty) {
+      return null;
+    }
+    Map<String, dynamic>? merged;
+    for (final String key in matchingKeys) {
+      if (key == canonicalKey) {
+        continue;
+      }
+      final Map<String, dynamic>? extracted = _extractStringMap(
+        map.remove(key),
+      );
+      if (extracted != null) {
+        merged = <String, dynamic>{...?merged, ...extracted};
+      }
+    }
+    if (map.containsKey(canonicalKey)) {
+      final Map<String, dynamic>? extracted = _extractStringMap(
+        map.remove(canonicalKey),
+      );
+      if (extracted != null) {
+        merged = <String, dynamic>{...?merged, ...extracted};
+      }
+    }
+    return merged;
+  }
+
   static Map<String, dynamic>? _extractStringMap(Object? raw) {
     if (raw is! Map<dynamic, dynamic>) {
       return null;
@@ -1603,23 +1814,70 @@ class EmbeddedNodeStorage {
     };
   }
 
+  static void _rejectAllowlistedSymlinks(String chainDirPath) {
+    for (final String dirName in wipeableDirectories) {
+      final String entryPath = path.join(chainDirPath, dirName);
+      final FileSystemEntityType entryType = FileSystemEntity.typeSync(
+        entryPath,
+        followLinks: false,
+      );
+      if (entryType == FileSystemEntityType.link) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeSymlinkBlocked,
+          arguments: <String, Object>{'path': entryPath},
+        );
+      }
+      if (entryType == FileSystemEntityType.directory) {
+        _rejectNestedSymlinks(Directory(entryPath));
+      }
+    }
+
+    for (final String fileName in <String>[...wipeableFiles, '.lock']) {
+      final String entryPath = path.join(chainDirPath, fileName);
+      if (FileSystemEntity.typeSync(entryPath, followLinks: false) ==
+          FileSystemEntityType.link) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeSymlinkBlocked,
+          arguments: <String, Object>{'path': entryPath},
+        );
+      }
+    }
+  }
+
+  static void _rejectNestedSymlinks(Directory directory) {
+    for (final FileSystemEntity child in directory.listSync(
+      followLinks: false,
+    )) {
+      final FileSystemEntityType childType = FileSystemEntity.typeSync(
+        child.path,
+        followLinks: false,
+      );
+      if (childType == FileSystemEntityType.link) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeSymlinkBlocked,
+          arguments: <String, Object>{'path': child.path},
+        );
+      }
+      if (childType == FileSystemEntityType.directory) {
+        _rejectNestedSymlinks(Directory(child.path));
+      }
+    }
+  }
+
   static Future<void> _deleteDirectorySafely(Directory directory) async {
     final List<FileSystemEntity> children = directory.listSync(
       followLinks: false,
     );
-    bool skippedSymlink = false;
     for (final FileSystemEntity child in children) {
       final FileSystemEntityType childType = FileSystemEntity.typeSync(
         child.path,
         followLinks: false,
       );
       if (childType == FileSystemEntityType.link) {
-        skippedSymlink = true;
-        _logger.warning(
-          'wipeChainData: refusing to follow symlink inside allowlisted dir: '
-          '${child.path}',
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeSymlinkBlocked,
+          arguments: <String, Object>{'path': child.path},
         );
-        continue;
       }
       if (childType == FileSystemEntityType.directory) {
         await _deleteDirectorySafely(Directory(child.path));
@@ -1627,8 +1885,7 @@ class EmbeddedNodeStorage {
         await File(child.path).delete();
       }
     }
-    if (!skippedSymlink &&
-        directory.existsSync() &&
+    if (directory.existsSync() &&
         directory.listSync(followLinks: false).isEmpty) {
       await directory.delete();
     }
@@ -1655,7 +1912,118 @@ class EmbeddedNodeStorage {
     return total;
   }
 
-  static List<String> _collectExistingLockFiles(String chainDirPath) {
+  static _ExclusiveFileLock? _tryAcquireDirectoryLock(String dotLockPath) {
+    final FileSystemEntityType initialType = FileSystemEntity.typeSync(
+      dotLockPath,
+      followLinks: false,
+    );
+    if (initialType == FileSystemEntityType.notFound) {
+      try {
+        File(dotLockPath).createSync(exclusive: true);
+      } on FileSystemException {
+        // Another process may have created `.lock` concurrently; re-verify
+        // its entity type below before opening.
+      }
+    }
+
+    final FileSystemEntityType currentType = FileSystemEntity.typeSync(
+      dotLockPath,
+      followLinks: false,
+    );
+    if (currentType == FileSystemEntityType.link) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeSymlinkBlocked,
+        arguments: <String, Object>{'path': dotLockPath},
+      );
+    }
+    if (currentType != FileSystemEntityType.file) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeDataPathInvalidType,
+        arguments: <String, Object>{'path': dotLockPath},
+      );
+    }
+
+    if (Platform.isMacOS || Platform.isLinux) {
+      final _PosixFlockBindings posix = _PosixFlockBindings.instance;
+      final ffi.Pointer<pkg_ffi.Utf8> cPath = dotLockPath.toNativeUtf8();
+      int fd = -1;
+      try {
+        fd = posix.open(cPath, _PosixFlockBindings.oRdwr);
+        if (fd < 0) {
+          fd = posix.open(cPath, _PosixFlockBindings.oRdonly);
+          if (fd < 0) {
+            return null;
+          }
+        }
+
+        int rc;
+        do {
+          rc = posix.flock(
+            fd,
+            _PosixFlockBindings.lockEx | _PosixFlockBindings.lockNb,
+          );
+        } while (rc != 0 && posix.errno == _PosixFlockBindings.eintr);
+
+        if (rc != 0) {
+          posix.close(fd);
+          fd = -1;
+          return null;
+        }
+      } finally {
+        pkg_ffi.calloc.free(cPath);
+      }
+
+      // On macOS (XNU), BSD flock(2) and fcntl(2) share a single vnode lock
+      // table, so holding flock(fd, LOCK_EX) already blocks both flock and
+      // fcntl callers (and calling raf.lockSync() on a second fd in this
+      // process would self-conflict with EAGAIN). On Linux they are separate
+      // tables, so acquire fcntl too.
+      if (Platform.isMacOS) {
+        return _ExclusiveFileLock._(fd);
+      }
+
+      RandomAccessFile? raf;
+      try {
+        raf = File(dotLockPath).openSync(mode: FileMode.append)..lockSync();
+        return _ExclusiveFileLock._(fd, raf);
+      } on FileSystemException catch (error) {
+        _logger.warning(
+          'wipeChainData: failed to acquire fcntl lock on $dotLockPath: $error',
+        );
+        try {
+          raf?.closeSync();
+        } on Object catch (_) {}
+        try {
+          posix.flock(fd, _PosixFlockBindings.lockUn);
+        } on Object catch (_) {}
+        try {
+          posix.close(fd);
+        } on Object catch (_) {}
+        return null;
+      }
+    }
+
+    if (Platform.isWindows) {
+      RandomAccessFile? raf;
+      try {
+        raf = File(dotLockPath).openSync(mode: FileMode.append)..lockSync();
+        return _ExclusiveFileLock._(-1, raf);
+      } on FileSystemException catch (error) {
+        _logger.warning(
+          'wipeChainData: failed to acquire exclusive lock on $dotLockPath: '
+          '$error',
+        );
+        try {
+          raf?.closeSync();
+        } on Object catch (_) {}
+        return null;
+      }
+    }
+
+    return _ExclusiveFileLock._();
+  }
+
+  static List<String> _collectSecondaryLockFiles(String chainDirPath) {
     final List<String> lockFiles = <String>[];
 
     void addIfRegularFile(String candidatePath) {
@@ -1665,7 +2033,6 @@ class EmbeddedNodeStorage {
       }
     }
 
-    addIfRegularFile(path.join(chainDirPath, '.lock'));
     addIfRegularFile(path.join(chainDirPath, 'LOCK'));
 
     for (final String dbDir in const <String>['nom', 'consensus', 'network']) {

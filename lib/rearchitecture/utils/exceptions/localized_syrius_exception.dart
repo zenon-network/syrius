@@ -128,6 +128,18 @@ enum SyriusErrorCode {
   /// sync data directory.
   embeddedNodeDataInUse,
 
+  /// An allowlisted sync artifact inside the chain data directory is a
+  /// symbolic link, so wiping was aborted without deleting any files.
+  embeddedNodeSymlinkBlocked,
+
+  /// Chain data was wiped, but resetting the HTLC scan checkpoint failed, so
+  /// the embedded node was kept stopped until the user retries.
+  embeddedNodeHtlcCheckpointResetFailed,
+
+  /// Another process is already listening on the local embedded RPC endpoint,
+  /// preventing a bundled embedded node launch.
+  embeddedNodePortInUse,
+
   /// The embedded node isolate is still stopping and has not yet exited.
   embeddedNodeStillStopping,
 
@@ -328,6 +340,14 @@ class LocalizedSyriusException extends SyriusException {
         l10n.chainDataPathInvalidType(_stringArg(arguments, 'path')),
       SyriusErrorCode.embeddedNodeDataInUse => l10n.chainDataInUseByAnotherNode(
         _stringArg(arguments, 'path'),
+      ),
+      SyriusErrorCode.embeddedNodeSymlinkBlocked => l10n.cannotWipeSymlinkPath(
+        _stringArg(arguments, 'path'),
+      ),
+      SyriusErrorCode.embeddedNodeHtlcCheckpointResetFailed =>
+        l10n.htlcCheckpointResetFailedAfterWipe(_intArg(arguments, 'chainId')),
+      SyriusErrorCode.embeddedNodePortInUse => l10n.localNodePortAlreadyInUse(
+        _stringArg(arguments, 'url'),
       ),
       SyriusErrorCode.embeddedNodeStillStopping =>
         l10n.embeddedNodeStillStopping,

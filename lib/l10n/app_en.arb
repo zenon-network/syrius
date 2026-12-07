@@ -259,6 +259,14 @@
   "cannotJoinOwnSwap": "Cannot join a swap that you have started.",
   "cannotJoinSwapExpiresTooSoon": "Cannot join swap. The swap will expire too soon for a safe swap.",
   "cannotReuseAddressForSentinel": "If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.",
+  "cannotWipeSymlinkPath": "Cannot wipe chain data because {path} is a symbolic link. Remove the symbolic link and try again.",
+  "@cannotWipeSymlinkPath": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "chain": "Chain",
   "chainAndClientNumber": "Chain {nodeChainId} · Client {clientChainId}",
   "@chainAndClientNumber": {
@@ -529,6 +537,15 @@
   "copyPaymentLink": "Copy payment link",
   "copyPaymentRequest": "Copy payment request",
   "couldNotEnableScreenProtection": "Unable to enable screen capture protection. Recovery phrase will not be shown.",
+  "couldNotOpenDataFolder": "Could not open data folder",
+  "couldNotOpenFolderPath": "Could not open folder: {path}",
+  "@couldNotOpenFolderPath": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "couldNotReconnectToNode": "Could not reconnect to {node}",
   "@couldNotReconnectToNode": {
     "placeholders": {
@@ -683,7 +700,7 @@
   "delete": "Delete",
   "deleteAllNotificationsCannotBeUndone": "Are you sure you want to delete all notifications? This action cannot be undone.",
   "deleteCache": "Delete cache",
-  "deleteLocalSyncDatabasesKeepRemote": "This will delete only the local embedded node sync databases (nom, consensus, network, log, network-private-key, LOCK, .lock) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains' data will be preserved. Your current remote node connection will remain active; the embedded node will not start until you switch to it.",
+  "deleteLocalSyncDatabasesKeepRemote": "This will delete only the local embedded node sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains' data will be preserved. Your current remote node connection will remain active; the embedded node will not start until you switch to it.",
   "@deleteLocalSyncDatabasesKeepRemote": {
     "placeholders": {
       "chainId": {
@@ -1197,6 +1214,14 @@
     }
   },
   "howItWorks": "How it works",
+  "htlcCheckpointResetFailedAfterWipe": "Chain {chainId} sync data was wiped, but resetting the HTLC scan checkpoint failed. The embedded node was kept stopped — retry Wipe before syncing so rebuilt HTLC blocks are not skipped.",
+  "@htlcCheckpointResetFailedAfterWipe": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      }
+    }
+  },
   "htlcFundingLocksOnlySentAmount": "Funding only locks your sent amount in an HTLC. It does not enforce what the counterparty deposits — verify their HTLC before completing the swap.",
   "huge": "Huge",
   "icons": "Icons",
@@ -1402,6 +1427,14 @@
   "linksFollowChainNoneOffChainOne": "Links follow the chain. None off chain 1.",
   "listContainsAllProjects": "This card displays a list that contains all the projects",
   "listensClipboardForWalletConnectUri": "Listens to the values passed to the clipboard and sends a notification when a WalletConnect URI has been copied",
+  "localNodePortAlreadyInUse": "Cannot start the bundled embedded node because another process is already listening on {url}. Stop the external node and try again.",
+  "@localNodePortAlreadyInUse": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
   "localNodeReportedUnexpectedChain": "Local node reported Chain {actualChainId} instead of expected Chain {expectedChainId}. Another node may already be running on this port.",
   "@localNodeReportedUnexpectedChain": {
     "placeholders": {
@@ -1977,6 +2010,17 @@
   "reset": "Reset",
   "resetWallet": "Reset wallet",
   "restartEmbeddedNode": "Restart embedded node",
+  "restartEmbeddedNodeSwitchFromNode": "This will restart the embedded node for Chain {chainId} and switch your active connection from {node} to the embedded node.",
+  "@restartEmbeddedNodeSwitchFromNode": {
+    "placeholders": {
+      "chainId": {
+        "type": "int"
+      },
+      "node": {
+        "type": "String"
+      }
+    }
+  },
   "restartNode": "Restart node",
   "restartingEmbeddedNodeForChain": "Restarting embedded node for Chain {chainId}…",
   "@restartingEmbeddedNodeForChain": {
@@ -2199,7 +2243,7 @@
   "starting": "Starting",
   "startingSwapPleaseWait": "Starting swap. This will take a moment.",
   "status": "Status",
-  "stopAndDeleteSyncDatabasesUntilGenesis": "This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK, .lock) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains' data will be preserved. Because no valid genesis.json is configured for Chain {chainId}, the embedded node will remain stopped until you configure one.",
+  "stopAndDeleteSyncDatabasesUntilGenesis": "This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains' data will be preserved. Because no valid genesis.json is configured for Chain {chainId}, the embedded node will remain stopped until you configure one.",
   "@stopAndDeleteSyncDatabasesUntilGenesis": {
     "placeholders": {
       "chainId": {
@@ -2736,7 +2780,7 @@
       }
     }
   },
-  "wipeChainDataConfirmation": "This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK, .lock) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains' data will be preserved. The embedded node will then resync Chain {chainId} from genesis.",
+  "wipeChainDataConfirmation": "This will stop the embedded node and delete only the chain sync databases (nom, consensus, network, log, network-private-key, LOCK) for Chain {chainId} inside:\n\n{dataPath}\n\nYour wallet files, app cache, config.json, genesis.json, and all other chains' data will be preserved. The embedded node will then resync Chain {chainId} from genesis.",
   "@wipeChainDataConfirmation": {
     "placeholders": {
       "chainId": {

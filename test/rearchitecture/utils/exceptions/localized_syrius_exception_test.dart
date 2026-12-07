@@ -155,6 +155,18 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
       '[L10N] chainDataInUseByAnotherNode:$path';
 
   @override
+  String cannotWipeSymlinkPath(String path) =>
+      '[L10N] cannotWipeSymlinkPath:$path';
+
+  @override
+  String htlcCheckpointResetFailedAfterWipe(int chainId) =>
+      '[L10N] htlcCheckpointResetFailedAfterWipe:$chainId';
+
+  @override
+  String localNodePortAlreadyInUse(String url) =>
+      '[L10N] localNodePortAlreadyInUse:$url';
+
+  @override
   String get embeddedNodeStillStopping => '[L10N] embeddedNodeStillStopping';
 
   @override
@@ -165,10 +177,7 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
       '[L10N] localNodeReportedUnexpectedChain:$actualChainId:$expectedChainId';
 
   @override
-  String activeChainChangedBeforeWipe(
-    int expectedChainId,
-    int actualChainId,
-  ) =>
+  String activeChainChangedBeforeWipe(int expectedChainId, int actualChainId) =>
       '[L10N] activeChainChangedBeforeWipe:$expectedChainId:$actualChainId';
 
   @override
@@ -311,6 +320,15 @@ void main() {
             code,
             arguments: const <String, Object>{'seeder': 'bad://url'},
           ),
+          SyriusErrorCode.embeddedNodeHtlcCheckpointResetFailed =>
+            LocalizedSyriusException(
+              code,
+              arguments: const <String, Object>{'chainId': 73404},
+            ),
+          SyriusErrorCode.embeddedNodePortInUse => LocalizedSyriusException(
+            code,
+            arguments: const <String, Object>{'url': 'ws://127.0.0.1:35998'},
+          ),
           SyriusErrorCode.embeddedNodeGenesisNotFound ||
           SyriusErrorCode.embeddedNodeGenesisNotRegularFile ||
           SyriusErrorCode.embeddedNodeGenesisInvalidJson ||
@@ -318,7 +336,8 @@ void main() {
           SyriusErrorCode.embeddedNodeGenesisInsideWipedDir ||
           SyriusErrorCode.embeddedNodeConfigInvalidJson ||
           SyriusErrorCode.embeddedNodeDataPathInvalidType ||
-          SyriusErrorCode.embeddedNodeDataInUse =>
+          SyriusErrorCode.embeddedNodeDataInUse ||
+          SyriusErrorCode.embeddedNodeSymlinkBlocked =>
             LocalizedSyriusException(
               code,
               arguments: const <String, Object>{'path': '/znn/test'},
