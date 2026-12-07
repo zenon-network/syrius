@@ -4458,6 +4458,7 @@ class _AppsSettingsPane extends StatelessWidget {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
+                  const WalletConnectFallbackBanner(),
                   _buildConnectedCard(context, tokens, sState),
                   const SizedBox(height: 14),
                   _SettingsCollapsibleCard(

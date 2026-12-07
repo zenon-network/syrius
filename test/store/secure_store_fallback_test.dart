@@ -1279,5 +1279,58 @@ void main() {
       );
       expect(fallback.has(StickyFallbackSecureStore.fallbackFlagKey), isFalse);
     });
+
+    test(
+      'notifies isUsingFallbackListenable on fallback and migrates keys back '
+      'to OS keychain on explicit retrySecureStorage (F5)',
+      () async {
+        final _MemoryStore fallback = _MemoryStore();
+        final _FakeSecureStorage keychain = _FakeSecureStorage(
+          failWrites: true,
+        );
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: keychain,
+        );
+        final List<bool> states = <bool>[];
+        store.isUsingFallbackListenable.addListener(() {
+          states.add(store.isUsingFallbackListenable.value);
+        });
+
+        await store.init();
+        expect(store.isUsingFallback, isFalse);
+
+        await store.set('0.3//keychain', <String, dynamic>{
+          'topic1': 'symkey-1',
+        });
+        expect(store.isUsingFallback, isTrue);
+        expect(states, <bool>[true]);
+
+        // Retry fails while OS keychain writes are still broken.
+        expect(await store.retrySecureStorage(), isFalse);
+        expect(store.isUsingFallback, isTrue);
+        expect(fallback.has(StickyFallbackSecureStore.fallbackFlagKey), isTrue);
+
+        // Once OS keychain recovers, explicit user retry migrates keys back
+        // and clears plaintext fallback entries and marker.
+        keychain.failWrites = false;
+        expect(await store.retrySecureStorage(), isTrue);
+        expect(store.isUsingFallback, isFalse);
+        expect(states, <bool>[true, false]);
+        expect(
+          fallback.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isFalse,
+        );
+        expect(fallback.has('0.3//keychain'), isFalse);
+        expect(
+          keychain.data['${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain'],
+          contains('symkey-1'),
+        );
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{'topic1': 'symkey-1'}),
+        );
+      },
+    );
   });
 }

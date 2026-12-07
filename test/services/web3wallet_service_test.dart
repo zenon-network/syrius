@@ -683,7 +683,7 @@ void main() {
         await service.init();
 
         await service.emitAddressChangeEvent(
-          'z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz',
+          'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
         );
 
         verify(
@@ -700,6 +700,19 @@ void main() {
             event: any(named: 'event'),
           ),
         ).called(1);
+
+        // Unauthorized addresses must NOT be broadcast to sessions that did
+        // not approve them (F4).
+        await service.emitAddressChangeEvent(
+          'z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz',
+        );
+        verifyNever(
+          () => walletKit.emitSessionEvent(
+            topic: any(named: 'topic'),
+            chainId: any(named: 'chainId'),
+            event: any(named: 'event'),
+          ),
+        );
       },
     );
 
@@ -1903,6 +1916,51 @@ void main() {
         expect(approved['zenon']!.methods, isEmpty);
         expect(approved['zenon']!.events, isEmpty);
       });
+
+      test(
+        'defaults approved accounts to only the selected address instead of '
+        'exposing all wallet addresses (F4)',
+        () {
+          final String? prevSelected = kSelectedAddress;
+          final Map<String, String> prevLabels = Map<String, String>.from(
+            kAddressLabelMap,
+          );
+          final List<String?> prevList = List<String?>.from(
+            kDefaultAddressList,
+          );
+          addTearDown(() {
+            kSelectedAddress = prevSelected;
+            kAddressLabelMap = prevLabels;
+            kDefaultAddressList = prevList;
+          });
+
+          const String addr1 = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+          const String addr2 = 'z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz';
+          kAddressLabelMap = <String, String>{addr1: 'Main', addr2: 'Savings'};
+          kDefaultAddressList = <String?>[addr1, addr2];
+          kSelectedAddress = addr2;
+
+          final Web3WalletService service = buildService();
+          addTearDown(service.onDispose);
+
+          final Map<String, Namespace> defaultApproved = service
+              .buildApprovedNamespaces(buildProposal());
+          expect(
+            defaultApproved['zenon']!.accounts,
+            equals(<String>['zenon:1:$addr2']),
+          );
+
+          final Map<String, Namespace> explicitApproved = service
+              .buildApprovedNamespaces(
+                buildProposal(),
+                approvedAddresses: <String>[addr1, addr2],
+              );
+          expect(
+            explicitApproved['zenon']!.accounts,
+            equals(<String>['zenon:1:$addr1', 'zenon:1:$addr2']),
+          );
+        },
+      );
     });
 
     test('overlapping disconnectEverything during startup reset does not leave '

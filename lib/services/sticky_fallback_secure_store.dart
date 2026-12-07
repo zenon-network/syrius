@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logging/logging.dart';
 import 'package:reown_core/crypto/crypto.dart';
@@ -524,6 +525,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   final Set<String> _transientDeletedKeys = <String>{};
   final Set<String> _transientReplacedKeys = <String>{};
 
+  final ValueNotifier<bool> _isUsingFallbackNotifier = ValueNotifier<bool>(
+    false,
+  );
   Future<void> _mutationQueue = Future<void>.value();
   bool _initialized = false;
   bool _useFallbackStorage = false;
@@ -534,8 +538,103 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   bool _transientClearedAll = false;
 
   /// Whether this store has switched to [_fallbackStorage].
-  @visibleForTesting
   bool get isUsingFallback => _useFallbackStorage;
+
+  /// Reactive notification whenever [isUsingFallback] changes (either because
+  /// OS secure storage failed or because [retrySecureStorage] succeeded).
+  ValueListenable<bool> get isUsingFallbackListenable =>
+      _isUsingFallbackNotifier;
+
+  void _syncFallbackNotifier() {
+    if (_isUsingFallbackNotifier.value != _useFallbackStorage) {
+      _isUsingFallbackNotifier.value = _useFallbackStorage;
+    }
+  }
+
+  /// Explicitly probes OS secure storage on user request and, if working,
+  /// migrates all stored entries back from plaintext fallback storage into the
+  /// OS keychain, retiring [fallbackFlagKey] only after every entry is verified
+  /// persisted in OS secure storage.
+  ///
+  /// Automatic initialization remains sticky-forever to preserve crash-safety
+  /// invariants; this method is only invoked on explicit user action.
+  Future<bool> retrySecureStorage() => _synchronized(_retrySecureStorageLocked);
+
+  Future<bool> _retrySecureStorageLocked() async {
+    if (!_initialized) {
+      await _initLocked();
+    }
+    if (!_useFallbackStorage) {
+      return true;
+    }
+
+    final String probeKey = '${storagePrefix}secure_store_probe';
+    const String probeValue = 'ok';
+    try {
+      await _secureStorage.write(key: probeKey, value: probeValue);
+      final String? readBack = await _secureStorage.read(key: probeKey);
+      await _secureStorage.delete(key: probeKey);
+      if (readBack != probeValue) {
+        return false;
+      }
+
+      for (final MapEntry<String, Map<String, dynamic>> entry in _map.entries) {
+        final String encoded = jsonEncode(entry.value);
+        await _secureStorage.write(key: entry.key, value: encoded);
+        final String? verified = await _secureStorage.read(key: entry.key);
+        if (verified != encoded) {
+          return false;
+        }
+      }
+    } on Object catch (e, s) {
+      _logger.warning(
+        'User-initiated OS keychain retry failed; remaining on fallback store',
+        e,
+        s,
+      );
+      return false;
+    }
+
+    final Set<String> keysToClean = <String>{
+      ..._ownedFallbackKeys,
+      ..._map.keys.map(_removePrefix),
+    };
+    try {
+      await _fallbackStorage.delete(fallbackFlagKey);
+    } on Object catch (e, s) {
+      _logger.warning(
+        'Migrated entries to OS keychain but failed clearing fallback marker',
+        e,
+        s,
+      );
+      return false;
+    }
+    for (final String unprefixedKey in keysToClean) {
+      if (unprefixedKey == fallbackFlagKey) {
+        continue;
+      }
+      try {
+        await _fallbackStorage.delete(unprefixedKey);
+      } on Object {
+        // Best-effort cleanup of fallback copies after OS migration committed.
+      }
+    }
+
+    _useFallbackStorage = false;
+    _fallbackPersisted = false;
+    _fallbackAuthoritative = false;
+    _hasFallbackKeyManifest = false;
+    _isLegacyFallbackMarker = false;
+    _transientClearedAll = false;
+    _ownedFallbackKeys.clear();
+    _transientDeletedKeys.clear();
+    _transientReplacedKeys.clear();
+    _syncFallbackNotifier();
+    _logger.info(
+      'Migrated WalletConnect secure store entries back to OS keychain',
+    );
+    return true;
+  }
 
   @override
   Map<String, Map<String, dynamic>> get map => _map;
@@ -600,6 +699,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       _fallbackAuthoritative = true;
       await _restoreFromFallback(flagData: existingFlag);
       _initialized = true;
+      _syncFallbackNotifier();
       return;
     }
 
@@ -673,6 +773,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
 
     _initialized = true;
+    _syncFallbackNotifier();
   }
 
   @override
@@ -1262,6 +1363,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         in extraEntries.entries) {
       _map[_addPrefix(entry.key)] = entry.value;
     }
+    _syncFallbackNotifier();
   }
 
   Future<void> _persistFallbackFlag(

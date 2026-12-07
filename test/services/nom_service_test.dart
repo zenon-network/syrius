@@ -552,6 +552,44 @@ void main() {
           );
         },
       );
+
+      test(
+        'rejects wallet-owned fromAddress outside session accounts and bounds '
+        'default address to session accounts (F4)',
+        () {
+          final Set<String> sessionAccounts = <String>{ownedActive};
+
+          expect(
+            () => nomService.resolveSignerAddress(
+              activeAddress: ownedActive,
+              requestedFromAddress: ownedSecondary,
+              method: 'znn_sign',
+              topic: 'topic-1',
+              sessionAccounts: sessionAccounts,
+            ),
+            throwsA(
+              isA<ReownCoreError>().having(
+                (ReownCoreError e) => e.code,
+                'code',
+                Errors.getSdkError(Errors.UNSUPPORTED_ACCOUNTS).code,
+              ),
+            ),
+          );
+
+          // When activeAddress was switched outside sessionAccounts, omitted
+          // fromAddress falls back to the session's approved wallet-owned addr.
+          expect(
+            nomService.resolveSignerAddress(
+              activeAddress: ownedSecondary,
+              requestedFromAddress: null,
+              method: 'znn_info',
+              topic: 'topic-1',
+              sessionAccounts: sessionAccounts,
+            ),
+            ownedActive,
+          );
+        },
+      );
     });
 
     group('single-flight request execution', () {
