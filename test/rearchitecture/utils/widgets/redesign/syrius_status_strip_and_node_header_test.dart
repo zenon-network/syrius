@@ -480,6 +480,14 @@ void main() {
           () => repo.connectToNode(remoteNode),
         ).thenAnswer((_) async => true);
         when(() => repo.isConnectedToNode(any())).thenReturn(true);
+        when(repo.isWebSocketConnected).thenReturn(true);
+        when(() => repo.getHtlcWipeGeneration(any())).thenReturn(0);
+        when(
+          () =>
+              repo.isHtlcCheckpointResetPending(chainId: any(named: 'chainId')),
+        ).thenAnswer((_) async => false);
+        when(repo.stopHtlcSwapSync).thenAnswer((_) async => false);
+        when(repo.startHtlcSwapSync).thenReturn(null);
         when(repo.disconnectFromNode).thenReturn(null);
         when(repo.stopEmbeddedNode).thenAnswer((_) async {});
         when(repo.waitForPendingEmbeddedStop).thenAnswer((_) async => true);

@@ -137,6 +137,10 @@ enum SyriusErrorCode {
   /// symbolic link, so wiping was aborted without deleting any files.
   embeddedNodeSymlinkBlocked,
 
+  /// Chain 1 uses a standalone `znnd` custom `DataPath`, so wiping
+  /// `<defaultDataDir>` was blocked to avoid deleting the wrong directory.
+  embeddedNodeCustomDataPathWipeBlocked,
+
   /// Chain data was wiped, but resetting the HTLC scan checkpoint failed, so
   /// the embedded node was kept stopped until the user retries.
   embeddedNodeHtlcCheckpointResetFailed,
@@ -351,6 +355,8 @@ class LocalizedSyriusException extends SyriusException {
       SyriusErrorCode.embeddedNodeSymlinkBlocked => l10n.cannotWipeSymlinkPath(
         _stringArg(arguments, 'path'),
       ),
+      SyriusErrorCode.embeddedNodeCustomDataPathWipeBlocked =>
+        l10n.cannotWipeCustomDataPath(_stringArg(arguments, 'path')),
       SyriusErrorCode.embeddedNodeHtlcCheckpointResetFailed =>
         l10n.htlcCheckpointResetFailedAfterWipe(_intArg(arguments, 'chainId')),
       SyriusErrorCode.embeddedNodePortInUse => l10n.localNodePortAlreadyInUse(

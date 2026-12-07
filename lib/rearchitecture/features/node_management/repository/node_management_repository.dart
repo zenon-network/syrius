@@ -48,6 +48,9 @@ abstract interface class NodeManagementRepository {
   /// Fetches the frontier momentum's chain identifier from the connected node.
   Future<int> getFrontierChainId();
 
+  /// Returns `true` when the live WebSocket client is currently open.
+  bool isWebSocketConnected();
+
   /// Returns `true` when the live WebSocket client is currently open and
   /// connected to [node].
   bool isConnectedToNode(String node);
@@ -105,8 +108,15 @@ abstract interface class NodeManagementRepository {
   });
 
   /// Persists explicit user approval to modify the currently detected
-  /// standalone `znnd` `<defaultDataDir>/config.json` fingerprint.
-  Future<void> approveEmbeddedExternalConfig();
+  /// standalone `znnd` `<defaultDataDir>/config.json` ONLY when its on-disk
+  /// fingerprint still matches [expectedFingerprint].
+  ///
+  /// Returns `true` when approval succeeded for [expectedFingerprint], or
+  /// `false` if the on-disk configuration changed before approval was
+  /// persisted.
+  Future<bool> approveEmbeddedExternalConfig({
+    required String expectedFingerprint,
+  });
 
   /// Deletes ONLY the strict allowlist of `go-zenon` sync artifacts inside
   /// the data directory for [chainId], preserving wallet files, app cache,
@@ -127,27 +137,32 @@ abstract interface class NodeManagementRepository {
   /// over).
   Future<void> saveSelectedNode(String node, {int? verifiedChainId});
 
-  /// Stops [HtlcSwapSyncService] if it is currently running and awaits any
-  /// in-flight HTLC block scan, returning whether the service was running
-  /// before stopping.
+  /// Stops [HtlcSwapSyncService] and awaits any in-flight HTLC block scan,
+  /// returning whether the service was running before stopping.
   Future<bool> stopHtlcSwapSync();
 
   /// Starts [HtlcSwapSyncService] if registered.
   void startHtlcSwapSync();
 
-  /// Returns whether [chainId] has a pending HTLC checkpoint reset recorded
-  /// after wiping chain sync data.
-  bool isHtlcCheckpointResetPending(int chainId);
+  /// Returns the persisted monotonic embedded-node wipe generation for
+  /// [chainId], or `0` if absent.
+  int getHtlcWipeGeneration(int chainId);
 
-  /// Persists [chainId] as pending an HTLC checkpoint reset to `0`.
-  Future<void> markHtlcCheckpointResetPending(int chainId);
+  /// Increments and persists the monotonic embedded-node wipe generation for
+  /// [chainId] before deleting chain sync data.
+  Future<int> incrementHtlcWipeGeneration({required int chainId});
 
-  /// Clears [chainId] from the persisted pending HTLC checkpoint reset set.
-  Future<void> clearHtlcCheckpointResetPending(int chainId);
+  /// Returns whether the active wallet's applied HTLC wipe generation for
+  /// [chainId] lags behind the persisted global wipe generation.
+  Future<bool> isHtlcCheckpointResetPending({required int chainId});
 
-  /// Resets the last checked HTLC swap block height for [chainId] after
-  /// switching nodes.
-  Future<void> resetLastCheckedHtlcBlockHeight({required int chainId});
+  /// Resets the last checked HTLC swap block height for [chainId] to `0`,
+  /// optionally recording [wipeGeneration] atomically in the active wallet's
+  /// checkpoint row.
+  Future<void> resetLastCheckedHtlcBlockHeight({
+    required int chainId,
+    int? wipeGeneration,
+  });
 
   /// Adds a custom [node] URL to Hive storage and reloads cached DB nodes.
   Future<void> addCustomNode(String node);
@@ -315,6 +330,20 @@ final class DefaultNodeManagementRepository
   }
 
   @override
+  bool isWebSocketConnected() {
+    final Zenon? client = zenon;
+    if (client == null) {
+      return false;
+    }
+    try {
+      return client.wsClient.status() == WebsocketStatus.running &&
+          !client.wsClient.isClosed();
+    } on Object {
+      return false;
+    }
+  }
+
+  @override
   bool isConnectedToNode(String node) =>
       NodeUtils.isWebSocketConnectedToNode(node);
 
@@ -374,7 +403,9 @@ final class DefaultNodeManagementRepository
     bool spawnedByThisAttempt = false;
     bool isConnectionEstablished = false;
     try {
-      NodeUtils.acceptedStandaloneLocalhostChainId = null;
+      await NodeUtils.clearAcceptedStandaloneLocalhostChainId(
+        prefs: _prefsService ?? sharedPrefsService,
+      );
       await (_spawnEmbeddedNode ?? _defaultSpawnEmbeddedNode)();
       spawnedByThisAttempt = true;
       kEmbeddedNodeRunning = true;
@@ -527,9 +558,23 @@ final class DefaultNodeManagementRepository
           localhostProbe.reachable &&
           localhostProbe.chainId != null) {
         final int probedChainId = localhostProbe.chainId!;
-        if (probedChainId == targetChainId || allowChainMismatchReuse) {
+        final bool previouslyAccepted =
+            NodeUtils.isStandaloneLocalhostChainAccepted(
+              probedChainId,
+              endpoint: targetUrl,
+              clientChainId: targetChainId,
+              prefs: _prefsService ?? sharedPrefsService,
+            );
+        if (probedChainId == targetChainId ||
+            allowChainMismatchReuse ||
+            previouslyAccepted) {
           if (allowChainMismatchReuse && probedChainId != targetChainId) {
-            NodeUtils.acceptedStandaloneLocalhostChainId = probedChainId;
+            await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+              probedChainId,
+              endpoint: targetUrl,
+              clientChainId: targetChainId,
+              prefs: _prefsService ?? sharedPrefsService,
+            );
           }
           await NodeUtils.resetWebSocketSession();
           return await establish(targetUrl);
@@ -601,11 +646,25 @@ final class DefaultNodeManagementRepository
   }
 
   @override
-  Future<void> approveEmbeddedExternalConfig() async {
-    await EmbeddedNodeStorage.approveExternalConfigModification(
-      prefs: _prefs,
-      rootDir: _embeddedRootDir,
-    );
+  Future<bool> approveEmbeddedExternalConfig({
+    required String expectedFingerprint,
+  }) async {
+    final EmbeddedNodeExternalConfigInfo current =
+        EmbeddedNodeStorage.inspectExternalConfig(
+          prefs: _prefsService ?? sharedPrefsService,
+          rootDir: _embeddedRootDir,
+        );
+    if (current.fingerprint != expectedFingerprint) {
+      return false;
+    }
+    final EmbeddedNodeExternalConfigInfo updated =
+        await EmbeddedNodeStorage.approveExternalConfigModification(
+          expectedFingerprint: expectedFingerprint,
+          prefs: _prefs,
+          rootDir: _embeddedRootDir,
+        );
+    return !updated.requiresConfirmationBeforeRewrite &&
+        updated.fingerprint == expectedFingerprint;
   }
 
   @override
@@ -647,6 +706,11 @@ final class DefaultNodeManagementRepository
   @override
   Future<void> saveSelectedNode(String node, {int? verifiedChainId}) async {
     await _prefs.put(kSelectedNodeKey, node);
+    if (NodeUtils.resolveWebSocketUrl(node) != kLocalhostDefaultNodeUrl) {
+      await NodeUtils.clearAcceptedStandaloneLocalhostChainId(
+        prefs: _prefsService ?? sharedPrefsService,
+      );
+    }
     NodeUtils.setCurrentNodeAndChainId(
       node,
       connectedNodeChainId: verifiedChainId,
@@ -664,9 +728,7 @@ final class DefaultNodeManagementRepository
     }
     final HtlcSwapSyncService service = sl<HtlcSwapSyncService>();
     final bool wasRunning = service.isRunning;
-    if (wasRunning) {
-      await service.stop();
-    }
+    await service.stop();
     return wasRunning;
   }
 
@@ -678,28 +740,43 @@ final class DefaultNodeManagementRepository
   }
 
   @override
-  bool isHtlcCheckpointResetPending(int chainId) =>
-      EmbeddedNodeStorage.isHtlcCheckpointResetPending(
+  int getHtlcWipeGeneration(int chainId) =>
+      EmbeddedNodeStorage.getChainWipeGeneration(
         chainId,
         prefs: _prefsService ?? sharedPrefsService,
       );
 
   @override
-  Future<void> markHtlcCheckpointResetPending(int chainId) =>
-      EmbeddedNodeStorage.markHtlcCheckpointResetPending(
-        chainId,
-        prefs: _prefsService ?? sharedPrefsService,
-      );
+  Future<int> incrementHtlcWipeGeneration({required int chainId}) =>
+      EmbeddedNodeStorage.incrementChainWipeGeneration(chainId, prefs: _prefs);
 
   @override
-  Future<void> clearHtlcCheckpointResetPending(int chainId) =>
-      EmbeddedNodeStorage.clearHtlcCheckpointResetPending(
-        chainId,
-        prefs: _prefsService ?? sharedPrefsService,
-      );
+  Future<bool> isHtlcCheckpointResetPending({required int chainId}) async {
+    final int requiredGeneration = getHtlcWipeGeneration(chainId);
+    if (requiredGeneration <= 0) {
+      return false;
+    }
+    if (!sl.isRegistered<HtlcSwapRepository>()) {
+      return true;
+    }
+    final int appliedGeneration = await sl<HtlcSwapRepository>()
+        .getLastAppliedHtlcWipeGeneration(chainId: chainId);
+    return appliedGeneration < requiredGeneration;
+  }
 
   @override
-  Future<void> resetLastCheckedHtlcBlockHeight({required int chainId}) async {
+  Future<void> resetLastCheckedHtlcBlockHeight({
+    required int chainId,
+    int? wipeGeneration,
+  }) async {
+    if (wipeGeneration != null) {
+      await sl<HtlcSwapRepository>()
+          .resetLastCheckedHtlcBlockHeightForGeneration(
+            chainId: chainId,
+            wipeGeneration: wipeGeneration,
+          );
+      return;
+    }
     await sl<HtlcSwapRepository>().storeLastCheckedHtlcBlockHeight(
       0,
       chainId: chainId,

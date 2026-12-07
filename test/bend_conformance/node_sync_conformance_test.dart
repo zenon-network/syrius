@@ -146,8 +146,16 @@ Future<Map<String, Object>> _runNodeMgmtConfirmFlow({
   when(repo.clearAutoReceivePool).thenReturn(null);
   when(repo.triggerAutoReceive).thenAnswer((_) async {});
   when(() => repo.reportError(any(), any())).thenAnswer((_) async {});
+  when(repo.isWebSocketConnected).thenReturn(true);
+  when(() => repo.getHtlcWipeGeneration(any())).thenReturn(0);
   when(
-    () => repo.resetLastCheckedHtlcBlockHeight(chainId: any(named: 'chainId')),
+    () => repo.isHtlcCheckpointResetPending(chainId: any(named: 'chainId')),
+  ).thenAnswer((_) async => false);
+  when(
+    () => repo.resetLastCheckedHtlcBlockHeight(
+      chainId: any(named: 'chainId'),
+      wipeGeneration: any(named: 'wipeGeneration'),
+    ),
   ).thenAnswer((_) async {});
 
   when(() => repo.connectToNode(_kTargetNode)).thenAnswer((_) async {
@@ -741,7 +749,13 @@ void main() {
         when(
           () => repo.probeNodeChainId(any()),
         ).thenAnswer((_) async => const NodeChainProbeResult.unsupported());
+        when(repo.isWebSocketConnected).thenReturn(true);
         when(() => repo.isConnectedToNode(any())).thenReturn(true);
+        when(() => repo.getHtlcWipeGeneration(any())).thenReturn(0);
+        when(
+          () =>
+              repo.isHtlcCheckpointResetPending(chainId: any(named: 'chainId')),
+        ).thenAnswer((_) async => false);
         when(() => repo.connectToNode(any())).thenAnswer((_) {
           connectCalls += 1;
           return pendingConnect.future;

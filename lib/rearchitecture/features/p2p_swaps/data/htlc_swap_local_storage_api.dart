@@ -808,6 +808,23 @@ class HtlcSwapLocalStorageApi {
     (HtlcSwapsDao dao) => dao.readLastCheckedHtlcBlockHeight(chainId),
   );
 
+  /// Returns the last applied embedded-node wipe generation for [chainId].
+  Future<int> readLastAppliedWipeGeneration(int chainId) => _withDao(
+    (HtlcSwapsDao dao) => dao.readLastAppliedWipeGeneration(chainId),
+  );
+
+  /// Atomically resets the last scanned HTLC block height to `0` and records
+  /// [wipeGeneration] for [chainId].
+  Future<void> resetLastCheckedHtlcBlockHeightForGeneration({
+    required int chainId,
+    required int wipeGeneration,
+  }) => _withDao(
+    (HtlcSwapsDao dao) => dao.resetLastCheckedHtlcBlockHeightForGeneration(
+      chainId: chainId,
+      wipeGeneration: wipeGeneration,
+    ),
+  );
+
   /// Stores [entry] and prunes eligible history beyond [maximumStoredSwaps].
   Future<void> writeSwapEntry(
     HtlcSwapEntry entry, {

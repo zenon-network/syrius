@@ -307,6 +307,8 @@ final class _SyriusConfigState {
     required this.netExistedOriginally,
     this.netOriginalKey,
     this.fields = const <String, _SyriusConfigFieldState>{},
+    this.hasCommitted = true,
+    this.pending,
   });
 
   factory _SyriusConfigState.fromJson(Map<String, dynamic> json) {
@@ -329,6 +331,14 @@ final class _SyriusConfigState {
         }
       }
     }
+    _SyriusConfigState? parsedPending;
+    final Object? rawPending = json['pending'];
+    if (rawPending is Map<dynamic, dynamic>) {
+      parsedPending = _SyriusConfigState.fromJson(<String, dynamic>{
+        for (final MapEntry<dynamic, dynamic> item in rawPending.entries)
+          item.key.toString(): item.value,
+      });
+    }
     return _SyriusConfigState(
       createdConfigFile: json['createdConfigFile'] == true,
       netExistedOriginally: json['netExistedOriginally'] == true,
@@ -336,6 +346,9 @@ final class _SyriusConfigState {
           ? json['netOriginalKey'] as String
           : null,
       fields: Map<String, _SyriusConfigFieldState>.unmodifiable(parsedFields),
+      hasCommitted:
+          json['hasCommitted'] is! bool || json['hasCommitted'] as bool,
+      pending: parsedPending,
     );
   }
 
@@ -350,9 +363,20 @@ final class _SyriusConfigState {
   final bool netExistedOriginally;
   final String? netOriginalKey;
   final Map<String, _SyriusConfigFieldState> fields;
+  final bool hasCommitted;
+  final _SyriusConfigState? pending;
+
+  _SyriusConfigState withoutPending() => _SyriusConfigState(
+    createdConfigFile: createdConfigFile,
+    netExistedOriginally: netExistedOriginally,
+    netOriginalKey: netOriginalKey,
+    fields: fields,
+    hasCommitted: hasCommitted,
+  );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-    'version': 1,
+    'version': 2,
+    'hasCommitted': hasCommitted,
     'createdConfigFile': createdConfigFile,
     'netExistedOriginally': netExistedOriginally,
     if (netOriginalKey != null) 'netOriginalKey': netOriginalKey,
@@ -362,6 +386,7 @@ final class _SyriusConfigState {
         if (_allowedManagedFieldKeys.contains(entry.key))
           entry.key: entry.value.toJson(),
     },
+    if (pending != null) 'pending': pending!.withoutPending().toJson(),
   };
 }
 
@@ -534,104 +559,91 @@ class EmbeddedNodeStorage {
     ),
   );
 
-  /// Loads the persisted set of Chain IDs awaiting an HTLC scan checkpoint
-  /// reset to `0` after wiping embedded node sync data.
-  static Set<int> getPendingHtlcCheckpointResetChains({
-    SharedPrefsService? prefs,
-  }) {
+  /// Loads the persisted map of Chain IDs to monotonic embedded-node wipe
+  /// generation counters (`{"<chainId>": <int generation>}`).
+  static Map<int, int> getChainWipeGenerations({SharedPrefsService? prefs}) {
     final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
     if (resolvedPrefs == null) {
-      return const <int>{};
+      return const <int, int>{};
     }
-    final Object? raw = resolvedPrefs.get(kPendingHtlcCheckpointResetChainsKey);
+    final Object? raw = resolvedPrefs.get(kEmbeddedNodeChainWipeGenerationsKey);
     if (raw == null) {
-      return const <int>{};
+      return const <int, int>{};
     }
     Object? decoded = raw;
     if (raw is String) {
       if (raw.trim().isEmpty) {
-        return const <int>{};
+        return const <int, int>{};
       }
       try {
         decoded = json.decode(raw);
       } on Object catch (error, stackTrace) {
         _logger.log(
           Level.WARNING,
-          'getPendingHtlcCheckpointResetChains: failed to decode persisted set',
+          'getChainWipeGenerations: failed to decode persisted map',
           error,
           stackTrace,
         );
-        return const <int>{};
+        return const <int, int>{};
       }
     }
-    if (decoded is! Iterable<dynamic>) {
-      return const <int>{};
+    if (decoded is! Map<dynamic, dynamic>) {
+      return const <int, int>{};
     }
-    final Set<int> chains = <int>{};
-    for (final Object? entry in decoded) {
-      final int? id = entry is int
-          ? entry
-          : int.tryParse(entry?.toString() ?? '');
-      if (id != null && id > 0) {
-        chains.add(id);
+    final Map<int, int> generations = <int, int>{};
+    for (final MapEntry<dynamic, dynamic> entry in decoded.entries) {
+      final int? id = entry.key is int
+          ? entry.key as int
+          : int.tryParse(entry.key.toString());
+      final int? gen = entry.value is int
+          ? entry.value as int
+          : int.tryParse(entry.value?.toString() ?? '');
+      if (id != null && id > 0 && gen != null && gen > 0) {
+        generations[id] = gen;
       }
     }
-    return Set<int>.unmodifiable(chains);
+    return Map<int, int>.unmodifiable(generations);
   }
 
-  /// Whether [chainId] has a pending HTLC checkpoint reset after a sync wipe.
-  static bool isHtlcCheckpointResetPending(
-    int chainId, {
-    SharedPrefsService? prefs,
-  }) {
+  /// Returns the monotonic wipe generation for [chainId], or `0` if absent.
+  static int getChainWipeGeneration(int chainId, {SharedPrefsService? prefs}) {
     if (chainId <= 0) {
-      return false;
+      return 0;
     }
-    return getPendingHtlcCheckpointResetChains(prefs: prefs).contains(chainId);
+    return getChainWipeGenerations(prefs: prefs)[chainId] ?? 0;
   }
 
-  /// Persists [chainId] as requiring an HTLC checkpoint reset before scanning
-  /// or restarting.
-  static Future<void> markHtlcCheckpointResetPending(
+  /// Increments and persists the monotonic wipe generation for [chainId]
+  /// before deleting chain sync data, returning the new generation counter.
+  ///
+  /// Throws a [StateError] if [SharedPrefsService] is unavailable, or rethrows
+  /// any persistence failure so callers abort before touching sync databases.
+  static Future<int> incrementChainWipeGeneration(
     int chainId, {
     SharedPrefsService? prefs,
   }) async {
     _requireValidChainId(chainId);
     final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
     if (resolvedPrefs == null) {
-      return;
+      throw StateError(
+        'SharedPrefsService is unavailable to persist wipe generation for '
+        'Chain $chainId',
+      );
     }
-    final Set<int> updated = Set<int>.of(
-      getPendingHtlcCheckpointResetChains(prefs: resolvedPrefs),
-    )..add(chainId);
-    final List<int> sorted = updated.toList()..sort();
+    final Map<int, int> updated = Map<int, int>.of(
+      getChainWipeGenerations(prefs: resolvedPrefs),
+    );
+    final int nextGeneration = (updated[chainId] ?? 0) + 1;
+    updated[chainId] = nextGeneration;
+    final List<int> sortedKeys = updated.keys.toList()..sort();
+    final Map<String, int> encoded = <String, int>{
+      for (final int key in sortedKeys) key.toString(): updated[key]!,
+    };
     await resolvedPrefs.put(
-      kPendingHtlcCheckpointResetChainsKey,
-      json.encode(sorted),
+      kEmbeddedNodeChainWipeGenerationsKey,
+      json.encode(encoded),
     );
-  }
-
-  /// Clears [chainId] from the persisted pending HTLC checkpoint reset set.
-  static Future<void> clearHtlcCheckpointResetPending(
-    int chainId, {
-    SharedPrefsService? prefs,
-  }) async {
-    _requireValidChainId(chainId);
-    final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
-    if (resolvedPrefs == null) {
-      return;
-    }
-    final Set<int> updated = Set<int>.of(
-      getPendingHtlcCheckpointResetChains(prefs: resolvedPrefs),
-    );
-    if (!updated.remove(chainId)) {
-      return;
-    }
-    final List<int> sorted = updated.toList()..sort();
-    await resolvedPrefs.put(
-      kPendingHtlcCheckpointResetChainsKey,
-      json.encode(sorted),
-    );
+    return nextGeneration;
   }
 
   /// Resolves the embedded node data directory for [chainId].
@@ -1690,7 +1702,7 @@ class EmbeddedNodeStorage {
     final bool hasBackup =
         FileSystemEntity.typeSync(backupPath, followLinks: false) ==
         FileSystemEntityType.file;
-    final _SyriusConfigState? savedState = _tryReadConfigState(statePath);
+    final _SyriusConfigState? rawSavedState = _tryReadConfigState(statePath);
     final FileSystemEntityType configType = FileSystemEntity.typeSync(
       configPath,
       followLinks: false,
@@ -1700,7 +1712,7 @@ class EmbeddedNodeStorage {
       return EmbeddedNodeExternalConfigInfo(
         configExists: configExists,
         hasBackup: hasBackup,
-        isSyriusManaged: savedState != null,
+        isSyriusManaged: rawSavedState != null && rawSavedState.hasCommitted,
       );
     }
 
@@ -1711,9 +1723,13 @@ class EmbeddedNodeStorage {
       return EmbeddedNodeExternalConfigInfo(
         configExists: true,
         hasBackup: hasBackup,
-        isSyriusManaged: savedState != null,
+        isSyriusManaged: rawSavedState != null && rawSavedState.hasCommitted,
       );
     }
+
+    final _SyriusConfigState? savedState = rawSavedState != null
+        ? _resolveConfigState(rawSavedState, configMap)
+        : null;
 
     final bool hasProducerSection = _hasMeaningfulProducerSection(configMap);
     final ({bool found, String? key, Object? value}) currentDataPath =
@@ -1791,8 +1807,14 @@ class EmbeddedNodeStorage {
 
   /// Persists explicit user approval to modify the currently detected
   /// standalone `znnd` `config.json` fingerprint.
+  ///
+  /// When [expectedFingerprint] is provided, approval is persisted ONLY if the
+  /// freshly inspected on-disk fingerprint still equals [expectedFingerprint];
+  /// otherwise no preference is written and the refreshed inspection snapshot
+  /// is returned.
   static Future<EmbeddedNodeExternalConfigInfo>
   approveExternalConfigModification({
+    String? expectedFingerprint,
     SharedPrefsService? prefs,
     Directory? rootDir,
     Directory? walletDir,
@@ -1802,6 +1824,10 @@ class EmbeddedNodeStorage {
       rootDir: rootDir,
       walletDir: walletDir,
     );
+    if (expectedFingerprint != null &&
+        current.fingerprint != expectedFingerprint) {
+      return current;
+    }
     final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
     if (current.hasStandaloneConfig && resolvedPrefs != null) {
       await resolvedPrefs.put(
@@ -1911,6 +1937,7 @@ class EmbeddedNodeStorage {
     EmbeddedNodeChainConfig? configOverride,
     bool? allowModifyExternalConfig,
     @visibleForTesting void Function()? onBeforeWriteConfig,
+    @visibleForTesting void Function()? onAfterWriteConfig,
   }) async {
     _requireValidChainId(chainId);
     final Directory rootDirectory = rootDir ?? znnDefaultPaths.main;
@@ -2005,7 +2032,10 @@ class EmbeddedNodeStorage {
     }
 
     final Map<String, dynamic> configMap = _readExistingConfigMap(configPath);
-    final _SyriusConfigState? savedState = _readConfigStateStrict(statePath);
+    final _SyriusConfigState? rawSavedState = _readConfigStateStrict(statePath);
+    final _SyriusConfigState? savedState = rawSavedState != null
+        ? _resolveConfigState(rawSavedState, configMap)
+        : null;
 
     final ({bool found, String? key, Object? value}) currentDataPathEntry =
         _lookupCaseInsensitiveEntry(configMap, 'DataPath');
@@ -2022,6 +2052,9 @@ class EmbeddedNodeStorage {
     // keys to restore -> leave config.json completely untouched!
     if (isDefaultChainOne && savedState == null && !hasLegacyManagedDataPath) {
       await rootDirectory.create(recursive: true);
+      if (rawSavedState != null) {
+        _deleteFileIfExists(statePath);
+      }
       return File(configPath);
     }
 
@@ -2177,12 +2210,27 @@ class EmbeddedNodeStorage {
           previousState != null &&
           current.found &&
           _jsonValuesEqual(current.value, previousState.writtenValue);
+      final bool treatCurrentAsLegacySyriusOverride =
+          hasLegacyManagedDataPath &&
+          (canonicalKey == 'DataPath' ||
+              canonicalKey == 'GenesisFile' ||
+              (canonicalKey == 'WalletPath' &&
+                  _extractCustomWalletPath(
+                        current.value,
+                        defaultWalletPath: walletPath,
+                      ) ==
+                      null));
 
       nextFields[canonicalKey] = stillMatchesPreviousWrite
           ? _SyriusConfigFieldState(
               hadOriginal: previousState.hadOriginal,
               originalKey: previousState.originalKey,
               originalValue: _deepCopyJsonValue(previousState.originalValue),
+              writtenValue: _deepCopyJsonValue(newValue),
+            )
+          : treatCurrentAsLegacySyriusOverride
+          ? _SyriusConfigFieldState(
+              hadOriginal: false,
               writtenValue: _deepCopyJsonValue(newValue),
             )
           : _SyriusConfigFieldState(
@@ -2207,8 +2255,20 @@ class EmbeddedNodeStorage {
       final _SyriusConfigFieldState? previousState =
           savedState?.fields['Net.Seeders'];
       if (previousState == null) {
-        nextNetExistedOriginally = currentNetInfo.found;
-        nextNetOriginalKey = currentNetInfo.lastKey;
+        if (hasLegacyManagedDataPath) {
+          final bool hasOtherNetFields =
+              currentNetInfo.merged != null &&
+              currentNetInfo.merged!.keys.any(
+                (String key) => !_goEqualFoldAscii(key, 'Seeders'),
+              );
+          nextNetExistedOriginally = hasOtherNetFields;
+          nextNetOriginalKey = hasOtherNetFields
+              ? currentNetInfo.lastKey
+              : null;
+        } else {
+          nextNetExistedOriginally = currentNetInfo.found;
+          nextNetOriginalKey = currentNetInfo.lastKey;
+        }
       }
 
       final bool stillMatchesPreviousWrite =
@@ -2222,6 +2282,11 @@ class EmbeddedNodeStorage {
               hadOriginal: previousState.hadOriginal,
               originalKey: previousState.originalKey,
               originalValue: _deepCopyJsonValue(previousState.originalValue),
+              writtenValue: List<String>.of(seedersCopy),
+            )
+          : hasLegacyManagedDataPath
+          ? _SyriusConfigFieldState(
+              hadOriginal: false,
               writtenValue: List<String>.of(seedersCopy),
             )
           : _SyriusConfigFieldState(
@@ -2317,11 +2382,15 @@ class EmbeddedNodeStorage {
       fields: nextFields,
     );
 
-    // Crash-safe write order:
+    // Crash-safe 2-phase commit write order:
     // 1. One-time backup `config.json.syrius-backup` (mode 0600) if absent.
-    // 2. Atomically write `.syrius-config-state.json` (mode 0600).
+    // 2. Atomically stage `.syrius-config-state.json` (mode 0600) with BOTH the
+    //    previously committed state (when present) and `pending` target values.
     // 3. Atomically write `config.json` preserving mode; roll back state file
-    //    if step 3 fails.
+    //    if step 3 throws.
+    // 4. Atomically finalize `.syrius-config-state.json` promoting `pending` to
+    //    committed. If a crash occurs between steps 2 & 3 or steps 3 & 4, the
+    //    next read reconciles `committed` vs `pending` against `config.json`.
     await ensureOneTimeBackup();
 
     final List<int>? previousStateBytes =
@@ -2329,15 +2398,30 @@ class EmbeddedNodeStorage {
             FileSystemEntityType.file
         ? File(statePath).readAsBytesSync()
         : null;
-    final String encodedState =
-        '${const JsonEncoder.withIndent('  ').convert(nextState.toJson())}\n';
-    await _writeBytesAtomically(statePath, utf8.encode(encodedState));
+    final _SyriusConfigState stagedState = savedState != null
+        ? _SyriusConfigState(
+            createdConfigFile: savedState.createdConfigFile,
+            netExistedOriginally: savedState.netExistedOriginally,
+            netOriginalKey: savedState.netOriginalKey,
+            fields: savedState.fields,
+            pending: nextState,
+          )
+        : _SyriusConfigState(
+            createdConfigFile: !configExistedBefore,
+            netExistedOriginally: false,
+            hasCommitted: false,
+            pending: nextState,
+          );
+    final String encodedStagedState =
+        '${const JsonEncoder.withIndent('  ').convert(stagedState.toJson())}\n';
+    await _writeBytesAtomically(statePath, utf8.encode(encodedStagedState));
 
     final String encodedConfig =
         '${const JsonEncoder.withIndent('  ').convert(updatedMap)}\n';
+    final File writtenConfig;
     try {
       onBeforeWriteConfig?.call();
-      return await _writeBytesAtomically(
+      writtenConfig = await _writeBytesAtomically(
         configPath,
         utf8.encode(encodedConfig),
         preserveModeFromExisting: existingConfigMode,
@@ -2352,6 +2436,22 @@ class EmbeddedNodeStorage {
       } on Object catch (_) {}
       rethrow;
     }
+
+    onAfterWriteConfig?.call();
+    final String encodedFinalState =
+        '${const JsonEncoder.withIndent('  ').convert(nextState.toJson())}\n';
+    try {
+      await _writeBytesAtomically(statePath, utf8.encode(encodedFinalState));
+    } on Object catch (error, stackTrace) {
+      _logger.log(
+        Level.WARNING,
+        'prepareConfigForChain: failed to finalize $configStateFileName '
+        '(recoverable from staged pending state on next read)',
+        error,
+        stackTrace,
+      );
+    }
+    return writtenConfig;
   }
 
   /// Deletes ONLY the strict allowlist of `go-zenon` chain sync artifacts
@@ -2385,6 +2485,17 @@ class EmbeddedNodeStorage {
   }) async {
     _requireValidChainId(chainId);
     final Directory rootDirectory = rootDir ?? znnDefaultPaths.main;
+    if (chainId == kChainIdDefaultValue) {
+      final EmbeddedNodeExternalConfigInfo externalConfig =
+          inspectExternalConfig(rootDir: rootDirectory);
+      final String? customDataPath = externalConfig.customDataPath;
+      if (customDataPath != null && customDataPath.isNotEmpty) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeCustomDataPathWipeBlocked,
+          arguments: <String, Object>{'path': customDataPath},
+        );
+      }
+    }
     if (chainId != kChainIdDefaultValue) {
       _requireRegularDirectoryOrMissing(
         path.join(rootDirectory.absolute.path, 'chains'),
@@ -2889,6 +3000,161 @@ class EmbeddedNodeStorage {
     return (found: found, key: matchedKey, value: matchedValue);
   }
 
+  static bool _configMatchesTrackedField(
+    Map<String, dynamic> configMap,
+    String fieldKey,
+    _SyriusConfigFieldState fieldState,
+  ) {
+    if (fieldKey == 'Net.Seeders') {
+      final ({bool found, String? lastKey, Map<String, dynamic>? merged})
+      netInfo = _inspectCaseInsensitiveMap(configMap, 'Net');
+      if (!netInfo.found || netInfo.merged == null) {
+        return false;
+      }
+      final ({bool found, String? key, Object? value}) currentSeeders =
+          _lookupCaseInsensitiveEntry(netInfo.merged!, 'Seeders');
+      return currentSeeders.found &&
+          _jsonValuesEqual(currentSeeders.value, fieldState.writtenValue);
+    }
+    final ({bool found, String? key, Object? value}) current =
+        _lookupCaseInsensitiveEntry(configMap, fieldKey);
+    return current.found &&
+        _jsonValuesEqual(current.value, fieldState.writtenValue);
+  }
+
+  static bool _configMatchesRestoredOriginal(
+    Map<String, dynamic> configMap,
+    String fieldKey,
+    _SyriusConfigFieldState fieldState,
+  ) {
+    if (fieldKey == 'Net.Seeders') {
+      final ({bool found, String? lastKey, Map<String, dynamic>? merged})
+      netInfo = _inspectCaseInsensitiveMap(configMap, 'Net');
+      final ({bool found, String? key, Object? value}) currentSeeders =
+          netInfo.merged != null
+          ? _lookupCaseInsensitiveEntry(netInfo.merged!, 'Seeders')
+          : (found: false, key: null, value: null);
+      return fieldState.hadOriginal
+          ? currentSeeders.found &&
+                _jsonValuesEqual(currentSeeders.value, fieldState.originalValue)
+          : !currentSeeders.found;
+    }
+    final ({bool found, String? key, Object? value}) current =
+        _lookupCaseInsensitiveEntry(configMap, fieldKey);
+    return fieldState.hadOriginal
+        ? current.found &&
+              _jsonValuesEqual(current.value, fieldState.originalValue)
+        : !current.found;
+  }
+
+  /// Resolves a potentially interrupted 2-phase commit
+  /// `.syrius-config-state.json` against the actual on-disk [configMap].
+  ///
+  /// When [rawState] has a `pending` snapshot, compares the changed fields of
+  /// `pending` vs `committed` against [configMap] so crashes between staging
+  /// `.syrius-config-state.json` and renaming `config.json` (or between
+  /// renaming `config.json` and finalizing `.syrius-config-state.json`) always
+  /// recover the exact state matching `config.json`.
+  static _SyriusConfigState? _resolveConfigState(
+    _SyriusConfigState rawState,
+    Map<String, dynamic> configMap,
+  ) {
+    final _SyriusConfigState? pending = rawState.pending;
+    if (pending == null) {
+      return rawState.hasCommitted ? rawState : null;
+    }
+
+    int pendingExactMatches = 0;
+    int pendingChangedMatches = 0;
+    for (final MapEntry<String, _SyriusConfigFieldState> entry
+        in pending.fields.entries) {
+      final bool matches = _configMatchesTrackedField(
+        configMap,
+        entry.key,
+        entry.value,
+      );
+      if (!matches) {
+        continue;
+      }
+      pendingExactMatches += 1;
+      final _SyriusConfigFieldState? prevCommitted = rawState.hasCommitted
+          ? rawState.fields[entry.key]
+          : null;
+      final bool differsFromPrior = prevCommitted != null
+          ? !_jsonValuesEqual(
+              entry.value.writtenValue,
+              prevCommitted.writtenValue,
+            )
+          : (!entry.value.hadOriginal ||
+                !_jsonValuesEqual(
+                  entry.value.writtenValue,
+                  entry.value.originalValue,
+                ));
+      if (differsFromPrior) {
+        pendingChangedMatches += 1;
+      }
+    }
+
+    if (!rawState.hasCommitted) {
+      if (pendingChangedMatches > 0 ||
+          (pending.fields.isNotEmpty &&
+              pendingExactMatches == pending.fields.length)) {
+        return pending.withoutPending();
+      }
+      return null;
+    }
+
+    int pendingRestoredMatches = 0;
+    int committedExactMatches = 0;
+    int committedChangedMatches = 0;
+    for (final MapEntry<String, _SyriusConfigFieldState> entry
+        in rawState.fields.entries) {
+      final _SyriusConfigFieldState? nextPending = pending.fields[entry.key];
+      if (nextPending == null &&
+          _configMatchesRestoredOriginal(configMap, entry.key, entry.value)) {
+        pendingRestoredMatches += 1;
+      }
+      if (!_configMatchesTrackedField(configMap, entry.key, entry.value)) {
+        continue;
+      }
+      committedExactMatches += 1;
+      if (nextPending == null ||
+          !_jsonValuesEqual(
+            entry.value.writtenValue,
+            nextPending.writtenValue,
+          )) {
+        committedChangedMatches += 1;
+      }
+    }
+
+    final int pendingEvidence = pendingChangedMatches + pendingRestoredMatches;
+    if (pendingEvidence > committedChangedMatches) {
+      return pending.withoutPending();
+    }
+    if (committedChangedMatches > pendingEvidence) {
+      return rawState.withoutPending();
+    }
+    if (pending.fields.isNotEmpty &&
+        pendingExactMatches >= committedExactMatches) {
+      return pending.withoutPending();
+    }
+    return rawState.withoutPending();
+  }
+
+  /// Merges [source] entries into [target] using Go `encoding/json`
+  /// last-assignment-wins precedence across case-folded aliases: before
+  /// inserting each key, any existing key matching under [_goEqualFoldAscii]
+  /// is removed so the latest alias wins and moves to the end.
+  static void _mergeCaseInsensitiveEntries(
+    Map<String, dynamic> target,
+    Map<String, dynamic> source,
+  ) {
+    for (final MapEntry<String, dynamic> entry in source.entries) {
+      _removeCaseInsensitiveKeys(target, entry.key);
+      target[entry.key] = entry.value;
+    }
+  }
+
   static ({bool found, String? lastKey, Map<String, dynamic>? merged})
   _inspectCaseInsensitiveMap(Map<String, dynamic> map, String canonicalKey) {
     bool found = false;
@@ -2900,7 +3166,8 @@ class EmbeddedNodeStorage {
         lastKey = entry.key;
         final Map<String, dynamic>? extracted = _extractStringMap(entry.value);
         if (extracted != null) {
-          merged = <String, dynamic>{...?merged, ...extracted};
+          merged ??= <String, dynamic>{};
+          _mergeCaseInsensitiveEntries(merged, extracted);
         }
       }
     }
@@ -2986,7 +3253,8 @@ class EmbeddedNodeStorage {
         map.remove(key),
       );
       if (extracted != null) {
-        merged = <String, dynamic>{...?merged, ...extracted};
+        merged ??= <String, dynamic>{};
+        _mergeCaseInsensitiveEntries(merged, extracted);
       }
     }
     return merged;

@@ -163,6 +163,10 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
       '[L10N] cannotWipeSymlinkPath:$path';
 
   @override
+  String cannotWipeCustomDataPath(String path) =>
+      '[L10N] cannotWipeCustomDataPath:$path';
+
+  @override
   String htlcCheckpointResetFailedAfterWipe(int chainId) =>
       '[L10N] htlcCheckpointResetFailedAfterWipe:$chainId';
 
@@ -342,7 +346,8 @@ void main() {
           SyriusErrorCode.embeddedNodeExternalConfigProtected ||
           SyriusErrorCode.embeddedNodeDataPathInvalidType ||
           SyriusErrorCode.embeddedNodeDataInUse ||
-          SyriusErrorCode.embeddedNodeSymlinkBlocked =>
+          SyriusErrorCode.embeddedNodeSymlinkBlocked ||
+          SyriusErrorCode.embeddedNodeCustomDataPathWipeBlocked =>
             LocalizedSyriusException(
               code,
               arguments: const <String, Object>{'path': '/znn/test'},

@@ -66,6 +66,11 @@ class HtlcScanCheckpoints extends Table {
   /// The last block height checked for HTLC updates.
   IntColumn get lastCheckedHeight => integer()();
 
+  /// The last embedded-node chain wipe generation applied to this wallet's
+  /// checkpoint for [chainId].
+  IntColumn get wipeGeneration =>
+      integer().withDefault(const Constant<int>(0))();
+
   @override
   Set<Column<Object>> get primaryKey => <Column<Object>>{chainId};
 }
@@ -112,7 +117,20 @@ class HtlcSwapsDatabase extends _$HtlcSwapsDatabase {
   }
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+    onCreate: (Migrator m) => m.createAll(),
+    onUpgrade: (Migrator m, int from, int to) async {
+      if (from < 2) {
+        await m.addColumn(
+          htlcScanCheckpoints,
+          htlcScanCheckpoints.wipeGeneration,
+        );
+      }
+    },
+  );
 
   /// Verifies that the encrypted database can be queried.
   Future<void> verifyOpen() async {

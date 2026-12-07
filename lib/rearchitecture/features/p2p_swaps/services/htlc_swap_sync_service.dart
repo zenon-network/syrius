@@ -40,6 +40,7 @@ class HtlcSwapSyncService {
     required this._zenon,
     @visibleForTesting this._prefsService,
     @visibleForTesting this._chainIdProvider,
+    @visibleForTesting this._wipeGenerationProvider,
   });
 
   final Logger _logger = Logger('HtlcSwapsHandler');
@@ -49,6 +50,7 @@ class HtlcSwapSyncService {
   final Zenon _zenon;
   final SharedPrefsService? _prefsService;
   final int? Function()? _chainIdProvider;
+  final int Function(int chainId)? _wipeGenerationProvider;
 
   bool _isRunning = false;
   Timer? _timer;
@@ -134,21 +136,24 @@ class HtlcSwapSyncService {
     if (activeChainId == null || activeChainId <= 0) {
       return true;
     }
-    final SharedPrefsService? prefs = _prefsService ?? sharedPrefsService;
-    if (!EmbeddedNodeStorage.isHtlcCheckpointResetPending(
-      activeChainId,
-      prefs: prefs,
-    )) {
+    final int requiredGeneration = _wipeGenerationProvider != null
+        ? _wipeGenerationProvider(activeChainId)
+        : EmbeddedNodeStorage.getChainWipeGeneration(
+            activeChainId,
+            prefs: _prefsService ?? sharedPrefsService,
+          );
+    if (requiredGeneration <= 0) {
       return true;
     }
     try {
-      await _swapRepository.storeLastCheckedHtlcBlockHeight(
-        0,
+      final int appliedGeneration = await _swapRepository
+          .getLastAppliedHtlcWipeGeneration(chainId: activeChainId);
+      if (appliedGeneration >= requiredGeneration) {
+        return true;
+      }
+      await _swapRepository.resetLastCheckedHtlcBlockHeightForGeneration(
         chainId: activeChainId,
-      );
-      await EmbeddedNodeStorage.clearHtlcCheckpointResetPending(
-        activeChainId,
-        prefs: prefs,
+        wipeGeneration: requiredGeneration,
       );
       return true;
     } on Object catch (e) {

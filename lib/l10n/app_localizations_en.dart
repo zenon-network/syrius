@@ -492,6 +492,11 @@ class AppLocalizationsEn extends AppLocalizations {
       'If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.';
 
   @override
+  String cannotWipeCustomDataPath(String path) {
+    return 'Cannot wipe Chain 1 sync data while standalone znnd uses custom DataPath $path. Manage that directory manually.';
+  }
+
+  @override
   String cannotWipeSymlinkPath(String path) {
     return 'Cannot wipe chain data because $path is a symbolic link. Remove the symbolic link and try again.';
   }

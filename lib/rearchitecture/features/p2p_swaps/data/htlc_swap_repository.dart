@@ -82,6 +82,27 @@ class HtlcSwapRepository extends P2pSwapRepository<HtlcSwap> {
     return _dataProvider.readLastCheckedHtlcBlockHeight(chainId);
   }
 
+  /// Returns the last applied embedded-node wipe generation for [chainId], or
+  /// the active chain when [chainId] is omitted.
+  Future<int> getLastAppliedHtlcWipeGeneration({int? chainId}) {
+    final int? targetChainId = chainId ?? _chainIdProvider();
+    if (targetChainId == null) {
+      return Future<int>.value(0);
+    }
+
+    return _dataProvider.readLastAppliedWipeGeneration(targetChainId);
+  }
+
+  /// Atomically resets the last processed HTLC block height to `0` and records
+  /// [wipeGeneration] for [chainId].
+  Future<void> resetLastCheckedHtlcBlockHeightForGeneration({
+    required int chainId,
+    required int wipeGeneration,
+  }) => _dataProvider.resetLastCheckedHtlcBlockHeightForGeneration(
+    chainId: chainId,
+    wipeGeneration: wipeGeneration,
+  );
+
   @override
   Future<void> storeSwap(HtlcSwap swap) => _dataProvider.writeSwapEntry(
     _encodeSwap(swap),

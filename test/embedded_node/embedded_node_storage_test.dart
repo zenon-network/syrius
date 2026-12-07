@@ -1342,7 +1342,9 @@ void main() {
             ..createSync(recursive: true)
             ..writeAsStringSync('swaps-db');
       final File configFile = File(path.join(tempRoot.path, 'config.json'))
-        ..writeAsStringSync('{"DataPath":"..."}');
+        ..writeAsStringSync(
+          json.encode(<String, dynamic>{'DataPath': chain1Dir}),
+        );
       final File genesisFile = writeValidGoZenonGenesisFile(
         path.join(tempRoot.path, 'genesis.json'),
         chainId: 1,
@@ -1408,7 +1410,9 @@ void main() {
             ..createSync(recursive: true)
             ..writeAsStringSync('prefs');
       final File configFile = File(path.join(tempRoot.path, 'config.json'))
-        ..writeAsStringSync('{"DataPath":"..."}');
+        ..writeAsStringSync(
+          json.encode(<String, dynamic>{'DataPath': chain1Dir}),
+        );
       final File chainGenesis = writeValidGoZenonGenesisFile(
         path.join(chain73404Dir, 'genesis.json'),
         chainId: 73404,
@@ -2239,41 +2243,449 @@ void main() {
     }, skip: !(Platform.isMacOS || Platform.isLinux));
 
     test(
-      'persists, queries, and clears pending HTLC checkpoint reset chains',
+      'increments and persists monotonic per-chain wipe generations',
       () async {
         expect(
-          EmbeddedNodeStorage.isHtlcCheckpointResetPending(73404, prefs: prefs),
-          isFalse,
+          EmbeddedNodeStorage.getChainWipeGeneration(73404, prefs: prefs),
+          0,
         );
-        await EmbeddedNodeStorage.markHtlcCheckpointResetPending(
-          73404,
-          prefs: prefs,
-        );
-        await EmbeddedNodeStorage.markHtlcCheckpointResetPending(
+        expect(
+          await EmbeddedNodeStorage.incrementChainWipeGeneration(
+            73404,
+            prefs: prefs,
+          ),
           1,
-          prefs: prefs,
         );
         expect(
-          EmbeddedNodeStorage.getPendingHtlcCheckpointResetChains(prefs: prefs),
-          <int>{1, 73404},
+          await EmbeddedNodeStorage.incrementChainWipeGeneration(
+            1,
+            prefs: prefs,
+          ),
+          1,
         );
         expect(
-          EmbeddedNodeStorage.isHtlcCheckpointResetPending(73404, prefs: prefs),
-          isTrue,
+          await EmbeddedNodeStorage.incrementChainWipeGeneration(
+            73404,
+            prefs: prefs,
+          ),
+          2,
+        );
+        expect(
+          EmbeddedNodeStorage.getChainWipeGenerations(prefs: prefs),
+          const <int, int>{1: 1, 73404: 2},
+        );
+        expect(
+          EmbeddedNodeStorage.getChainWipeGeneration(73404, prefs: prefs),
+          2,
+        );
+        expect(EmbeddedNodeStorage.getChainWipeGeneration(1, prefs: prefs), 1);
+      },
+    );
+
+    test(
+      'wipeChainData(1) rejects wiping <defaultDataDir> when standalone '
+      'config.json specifies a custom DataPath without deleting any files',
+      () async {
+        final Directory customDataDir = Directory(
+          path.join(tempRoot.path, 'nvme_znn'),
+        )..createSync(recursive: true);
+        final File defaultNomFile =
+            File(path.join(tempRoot.path, 'nom', 'CURRENT'))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('default-data');
+        final File customNomFile =
+            File(path.join(customDataDir.path, 'nom', 'CURRENT'))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('custom-data');
+
+        File(
+          EmbeddedNodeStorage.configPathForRoot(rootDir: tempRoot),
+        ).writeAsStringSync(
+          json.encode(<String, dynamic>{'DataPath': customDataDir.path}),
         );
 
-        await EmbeddedNodeStorage.clearHtlcCheckpointResetPending(
+        await expectLater(
+          EmbeddedNodeStorage.wipeChainData(1, rootDir: tempRoot),
+          throwsA(
+            isA<LocalizedSyriusException>().having(
+              (LocalizedSyriusException e) => e.code,
+              'code',
+              SyriusErrorCode.embeddedNodeCustomDataPathWipeBlocked,
+            ),
+          ),
+        );
+        expect(defaultNomFile.existsSync(), isTrue);
+        expect(customNomFile.existsSync(), isTrue);
+
+        // Even while config.json temporarily points at a managed Chain 73404
+        // dir (with customDataDir recorded as the Chain 1 original in
+        // .syrius-config-state.json), wipeChainData(1) MUST still refuse!
+        final File genesis73404 = writeValidGoZenonGenesisFile(
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            73404,
+            rootDir: tempRoot,
+          ),
+          chainId: 73404,
+        );
+        expect(genesis73404.existsSync(), isTrue);
+        await EmbeddedNodeStorage.prepareConfigForChain(
           73404,
           prefs: prefs,
+          rootDir: tempRoot,
+          allowModifyExternalConfig: true,
         );
+        await expectLater(
+          EmbeddedNodeStorage.wipeChainData(1, rootDir: tempRoot),
+          throwsA(
+            isA<LocalizedSyriusException>().having(
+              (LocalizedSyriusException e) => e.code,
+              'code',
+              SyriusErrorCode.embeddedNodeCustomDataPathWipeBlocked,
+            ),
+          ),
+        );
+        expect(defaultNomFile.existsSync(), isTrue);
+        expect(customNomFile.existsSync(), isTrue);
+      },
+    );
+
+    test(
+      'does not record legacy Syrius chains/chain-<id> overrides as standalone '
+      'originals when .syrius-config-state.json is absent',
+      () async {
+        final String legacyChain73404Dir =
+            EmbeddedNodeStorage.dataPathForChainId(73404, rootDir: tempRoot);
+        final File genesis73404 = writeValidGoZenonGenesisFile(
+          path.join(legacyChain73404Dir, 'genesis.json'),
+          chainId: 73404,
+        );
+        final File genesis42 = writeValidGoZenonGenesisFile(
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            42,
+            rootDir: tempRoot,
+          ),
+          chainId: 42,
+        );
+        expect(genesis42.existsSync(), isTrue);
+
+        final String customWalletPath = path.join(
+          tempRoot.path,
+          'standalone-wallet',
+        );
+        final String legacySeeder =
+            'enode://${'ab' * 64}@198.51.100.10:35995';
+        final File configFile =
+            File(EmbeddedNodeStorage.configPathForRoot(rootDir: tempRoot))
+              ..writeAsStringSync(
+                json.encode(<String, dynamic>{
+                  'DataPath': legacyChain73404Dir,
+                  'GenesisFile': genesis73404.path,
+                  'WalletPath': customWalletPath,
+                  'LogLevel': 'debug',
+                  'Net': <String, dynamic>{
+                    'Seeders': <String>[legacySeeder],
+                  },
+                }),
+              );
+        // No .syrius-config-state.json on disk.
         expect(
-          EmbeddedNodeStorage.isHtlcCheckpointResetPending(73404, prefs: prefs),
+          File(
+            EmbeddedNodeStorage.configStatePathForRoot(rootDir: tempRoot),
+          ).existsSync(),
           isFalse,
         );
-        expect(
-          EmbeddedNodeStorage.isHtlcCheckpointResetPending(1, prefs: prefs),
-          isTrue,
+
+        // Switch from legacy Chain 73404 -> Chain 42 -> back to Chain 1.
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          42,
+          prefs: prefs,
+          rootDir: tempRoot,
+          allowModifyExternalConfig: true,
         );
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          1,
+          prefs: prefs,
+          rootDir: tempRoot,
+          allowModifyExternalConfig: true,
+        );
+
+        final Map<String, dynamic> restored =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        expect(restored.containsKey('DataPath'), isFalse);
+        expect(restored.containsKey('GenesisFile'), isFalse);
+        expect(restored.containsKey('Net'), isFalse);
+        expect(restored['LogLevel'], 'debug');
+        expect(restored['WalletPath'], customWalletPath);
+      },
+    );
+
+    test(
+      'preserves Go last-assignment-wins precedence for nested case-folded '
+      'aliases across Net/net and Producer/producer in both inspection and '
+      'config write/restore helpers',
+      () async {
+        final String seederA = 'enode://${'11' * 64}@198.51.100.1:35995';
+        final String seederB = 'enode://${'22' * 64}@198.51.100.2:35995';
+        final String seederC = 'enode://${'33' * 64}@198.51.100.3:35995';
+        final String customSeeder = 'enode://${'44' * 64}@198.51.100.4:35995';
+        final File genesis73404 = writeValidGoZenonGenesisFile(
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            73404,
+            rootDir: tempRoot,
+          ),
+          chainId: 73404,
+        );
+        expect(genesis73404.existsSync(), isTrue);
+
+        final File configFile =
+            File(EmbeddedNodeStorage.configPathForRoot(rootDir: tempRoot))
+              // Raw JSON with duplicate case-folded keys inside Net & net, and
+              // Producer overridden by empty lowercase producer.address.
+              ..writeAsStringSync('''
+{
+  "Producer": {"Address": "z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f"},
+  "producer": {"address": ""},
+  "Net": {
+    "ListenPort": 35995,
+    "listenPort": 45995,
+    "MaxPeers": 12,
+    "maxPeers": 33,
+    "Seeders": ["$seederA"],
+    "seeders": ["$seederB"]
+  },
+  "net": {
+    "ListenPort": 55995,
+    "MaxPeers": 55,
+    "Seeders": ["$seederC"]
+  }
+}
+''');
+
+        // Read-only inspection merges Producer/producer with last-wins ->
+        // address was overridden to "", so hasProducerSection is false.
+        final EmbeddedNodeExternalConfigInfo info =
+            EmbeddedNodeStorage.inspectExternalConfig(
+              prefs: prefs,
+              rootDir: tempRoot,
+            );
+        expect(info.hasProducerSection, isFalse);
+
+        // Write path switches to Chain 73404 -> merges Net/net with last-wins
+        // for ListenPort (55995) and MaxPeers (55), and captures original
+        // Seeders as [seederC] via read-only inspection!
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          73404,
+          prefs: prefs,
+          rootDir: tempRoot,
+          configOverride: EmbeddedNodeChainConfig(
+            genesisFilePath: genesis73404.path,
+            seeders: <String>[customSeeder],
+          ),
+        );
+        final Map<String, dynamic> onChain73404 =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        final Map<String, dynamic> net73404 =
+            onChain73404['Net'] as Map<String, dynamic>;
+        expect(net73404['ListenPort'], 55995);
+        expect(net73404.containsKey('listenPort'), isFalse);
+        expect(net73404['MaxPeers'], 55);
+        expect(net73404.containsKey('maxPeers'), isFalse);
+        expect(net73404['Seeders'], <String>[customSeeder]);
+
+        // Returning to Chain 1 restores the exact last-wins original Seeders
+        // ([seederC]) and preserves ListenPort=55995, MaxPeers=55.
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          1,
+          prefs: prefs,
+          rootDir: tempRoot,
+        );
+        final Map<String, dynamic> restored =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        final Map<String, dynamic> restoredNet =
+            (restored['net'] ?? restored['Net']) as Map<String, dynamic>;
+        expect(restoredNet['ListenPort'], 55995);
+        expect(restoredNet['MaxPeers'], 55);
+        expect(restoredNet['Seeders'], <String>[seederC]);
+      },
+    );
+
+    test(
+      'recovers cleanly from crashes between staging .syrius-config-state.json '
+      'and renaming config.json (both before and after config.json rename)',
+      () async {
+        final File genesis73404 = writeValidGoZenonGenesisFile(
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            73404,
+            rootDir: tempRoot,
+          ),
+          chainId: 73404,
+        );
+        final File genesis42 = writeValidGoZenonGenesisFile(
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            42,
+            rootDir: tempRoot,
+          ),
+          chainId: 42,
+        );
+        expect(genesis73404.existsSync(), isTrue);
+        expect(genesis42.existsSync(), isTrue);
+
+        final File configFile = File(
+          EmbeddedNodeStorage.configPathForRoot(rootDir: tempRoot),
+        );
+        final File stateFile = File(
+          EmbeddedNodeStorage.configStatePathForRoot(rootDir: tempRoot),
+        );
+        final String originalDataPath = path.join(tempRoot.path, 'orig-data');
+        configFile.writeAsStringSync(
+          json.encode(<String, dynamic>{
+            'DataPath': originalDataPath,
+            'LogLevel': 'info',
+          }),
+        );
+
+        // Commit Chain 73404 cleanly.
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          73404,
+          prefs: prefs,
+          rootDir: tempRoot,
+          allowModifyExternalConfig: true,
+        );
+        final String chain73404ConfigJson = configFile.readAsStringSync();
+
+        // Simulate Crash Point 1: SIGKILL right after staging 2-phase
+        // .syrius-config-state.json (committed=73404, pending=42) and BEFORE
+        // renaming config.json (config.json still holds Chain 73404!).
+        late String stagedStateSnapshot;
+        await expectLater(
+          EmbeddedNodeStorage.prepareConfigForChain(
+            42,
+            prefs: prefs,
+            rootDir: tempRoot,
+            allowModifyExternalConfig: true,
+            onBeforeWriteConfig: () {
+              stagedStateSnapshot = stateFile.readAsStringSync();
+              throw StateError('simulated crash before config rename');
+            },
+          ),
+          throwsStateError,
+        );
+        // Restore the exact SIGKILL disk image (staged state + Chain 73404
+        // config).
+        stateFile.writeAsStringSync(stagedStateSnapshot);
+        configFile.writeAsStringSync(chain73404ConfigJson);
+
+        // inspectExternalConfig still sees the true original customDataPath!
+        expect(
+          EmbeddedNodeStorage.inspectExternalConfig(
+            prefs: prefs,
+            rootDir: tempRoot,
+          ).customDataPath,
+          originalDataPath,
+        );
+
+        // Returning to Chain 1 recovers committed=73404 and restores originals!
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          1,
+          prefs: prefs,
+          rootDir: tempRoot,
+          allowModifyExternalConfig: true,
+        );
+        final Map<String, dynamic> restoredAfterCrash1 =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        expect(restoredAfterCrash1['DataPath'], originalDataPath);
+        expect(restoredAfterCrash1['LogLevel'], 'info');
+        expect(restoredAfterCrash1.containsKey('GenesisFile'), isFalse);
+        expect(stateFile.existsSync(), isFalse);
+
+        // Now simulate Crash Point 2: commit Chain 73404, start switching to
+        // Chain 42, and crash right AFTER config.json rename (config.json now
+        // holds Chain 42) and BEFORE finalizing .syrius-config-state.json!
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          73404,
+          prefs: prefs,
+          rootDir: tempRoot,
+          allowModifyExternalConfig: true,
+        );
+        await expectLater(
+          EmbeddedNodeStorage.prepareConfigForChain(
+            42,
+            prefs: prefs,
+            rootDir: tempRoot,
+            allowModifyExternalConfig: true,
+            onAfterWriteConfig: () {
+              throw StateError('simulated crash after config rename');
+            },
+          ),
+          throwsStateError,
+        );
+        // Verify disk truly has staged pending state AND Chain 42 config.json.
+        final Map<String, dynamic> rawStaged =
+            json.decode(stateFile.readAsStringSync()) as Map<String, dynamic>;
+        expect(rawStaged.containsKey('pending'), isTrue);
+        final Map<String, dynamic> diskConfig42 =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        expect(
+          diskConfig42['DataPath'],
+          EmbeddedNodeStorage.dataPathForChainId(42, rootDir: tempRoot),
+        );
+
+        // Returning to Chain 1 promotes pending=42 and restores originals!
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          1,
+          prefs: prefs,
+          rootDir: tempRoot,
+          allowModifyExternalConfig: true,
+        );
+        final Map<String, dynamic> restoredAfterCrash2 =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        expect(restoredAfterCrash2['DataPath'], originalDataPath);
+        expect(restoredAfterCrash2['LogLevel'], 'info');
+        expect(restoredAfterCrash2.containsKey('GenesisFile'), isFalse);
+        expect(stateFile.existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'approveExternalConfigModification refuses to persist when '
+      'expectedFingerprint does not match mutated on-disk config.json',
+      () async {
+        final File configFile =
+            File(EmbeddedNodeStorage.configPathForRoot(rootDir: tempRoot))
+              ..writeAsStringSync(
+                json.encode(<String, dynamic>{'DataPath': '/data/A'}),
+              );
+        final EmbeddedNodeExternalConfigInfo initialInfo =
+            EmbeddedNodeStorage.inspectExternalConfig(
+              prefs: prefs,
+              rootDir: tempRoot,
+            );
+        expect(initialInfo.customDataPath, '/data/A');
+
+        // Mutate config.json on disk while confirmation dialog is open.
+        configFile.writeAsStringSync(
+          json.encode(<String, dynamic>{'DataPath': '/data/B'}),
+        );
+
+        final EmbeddedNodeExternalConfigInfo result =
+            await EmbeddedNodeStorage.approveExternalConfigModification(
+              expectedFingerprint: initialInfo.fingerprint,
+              prefs: prefs,
+              rootDir: tempRoot,
+            );
+        expect(result.customDataPath, '/data/B');
+        expect(result.modificationApproved, isFalse);
+        expect(prefs.get(kEmbeddedNodeExternalConfigApprovedKey), isNull);
+
+        // Approving with the updated fingerprint succeeds.
+        final EmbeddedNodeExternalConfigInfo approved =
+            await EmbeddedNodeStorage.approveExternalConfigModification(
+              expectedFingerprint: result.fingerprint,
+              prefs: prefs,
+              rootDir: tempRoot,
+            );
+        expect(approved.customDataPath, '/data/B');
+        expect(approved.modificationApproved, isTrue);
       },
     );
   });

@@ -425,10 +425,20 @@ const String kEmbeddedNodeChainConfigsKey = 'embedded_node_chain_configs_v1';
 const String kEmbeddedNodeExternalConfigApprovedKey =
     'embedded_node_external_config_approved_v1';
 
-/// Shared preferences key storing Chain IDs whose HTLC swap scan checkpoint
-/// must be reset to `0` after wiping embedded node sync data.
-const String kPendingHtlcCheckpointResetChainsKey =
-    'pending_htlc_checkpoint_reset_chains_v1';
+/// Shared preferences key storing a JSON map of Chain IDs to monotonic
+/// embedded-node wipe generation counters (`{"<chainId>": <int generation>}`).
+///
+/// Each wallet's HTLC swap database tracks its own last-applied wipe generation
+/// per chain so wiping sync data under one wallet still forces every other
+/// wallet to reset its HTLC checkpoint to `0` before scanning that chain.
+const String kEmbeddedNodeChainWipeGenerationsKey =
+    'embedded_node_chain_wipe_generations_v1';
+
+/// Shared preferences key storing explicit user consent to connect to a
+/// standalone localhost node reporting a different chain ID than the configured
+/// client chain ID, scoped to `(endpoint, nodeChainId, clientChainId)`.
+const String kAcceptedStandaloneLocalhostChainConsentKey =
+    'accepted_standalone_localhost_chain_consent_v1';
 
 /// Default Zenon chain identifier (`1` corresponds to Alphanet).
 const int kChainIdDefaultValue = 1;

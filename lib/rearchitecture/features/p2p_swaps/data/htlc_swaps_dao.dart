@@ -68,14 +68,39 @@ class HtlcSwapsDao extends DatabaseAccessor<HtlcSwapsDatabase>
 
   /// Returns the last scanned HTLC block height for [chainId], or zero.
   Future<int> readLastCheckedHtlcBlockHeight(int chainId) async {
-    final HtlcScanCheckpoint? checkpoint =
-        await (select(htlcScanCheckpoints)..where(
-              ($HtlcScanCheckpointsTable table) =>
-                  table.chainId.equals(chainId),
-            ))
-            .getSingleOrNull();
+    final HtlcScanCheckpoint? checkpoint = await _readHtlcScanCheckpoint(
+      chainId,
+    );
     return checkpoint?.lastCheckedHeight ?? 0;
   }
+
+  /// Returns the last applied embedded-node wipe generation for [chainId],
+  /// or zero when no generation has been recorded for this wallet.
+  Future<int> readLastAppliedWipeGeneration(int chainId) async {
+    final HtlcScanCheckpoint? checkpoint = await _readHtlcScanCheckpoint(
+      chainId,
+    );
+    return checkpoint?.wipeGeneration ?? 0;
+  }
+
+  /// Atomically resets `lastCheckedHeight` to `0` and records
+  /// [wipeGeneration] for [chainId] in a single-row upsert.
+  Future<void> resetLastCheckedHtlcBlockHeightForGeneration({
+    required int chainId,
+    required int wipeGeneration,
+  }) => into(htlcScanCheckpoints).insertOnConflictUpdate(
+    HtlcScanCheckpointsCompanion.insert(
+      chainId: Value<int>(chainId),
+      lastCheckedHeight: 0,
+      wipeGeneration: Value<int>(wipeGeneration),
+    ),
+  );
+
+  Future<HtlcScanCheckpoint?> _readHtlcScanCheckpoint(int chainId) =>
+      (select(htlcScanCheckpoints)..where(
+            ($HtlcScanCheckpointsTable table) => table.chainId.equals(chainId),
+          ))
+          .getSingleOrNull();
 
   /// Stores [entry] and prunes eligible history beyond [maximumStoredSwaps].
   Future<void> writeSwapEntry(
@@ -181,10 +206,15 @@ class HtlcSwapsDao extends DatabaseAccessor<HtlcSwapsDatabase>
   Future<void> _writeLastCheckedHtlcBlockHeight(
     int chainId,
     int height,
-  ) => into(htlcScanCheckpoints).insertOnConflictUpdate(
+  ) => into(htlcScanCheckpoints).insert(
     HtlcScanCheckpointsCompanion.insert(
       chainId: Value<int>(chainId),
       lastCheckedHeight: height,
+    ),
+    onConflict: DoUpdate<$HtlcScanCheckpointsTable, HtlcScanCheckpoint>(
+      (_) => HtlcScanCheckpointsCompanion(
+        lastCheckedHeight: Value<int>(height),
+      ),
     ),
   );
 

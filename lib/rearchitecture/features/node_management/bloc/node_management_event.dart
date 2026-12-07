@@ -394,13 +394,30 @@ final class NodeManagementEmbeddedStatusRefreshed extends NodeManagementEvent {
 final class NodeManagementApproveExternalConfigRequested
     extends NodeManagementEvent {
   /// Creates a [NodeManagementApproveExternalConfigRequested] event.
-  const NodeManagementApproveExternalConfigRequested({this.errorTitle});
+  const NodeManagementApproveExternalConfigRequested({
+    required this.expectedFingerprint,
+    this.errorTitle,
+    this.completer,
+  });
+
+  /// Exact standalone `config.json` fingerprint displayed to the user when
+  /// confirmation was requested.
+  final String expectedFingerprint;
 
   /// Optional localized error notification title if persisting approval fails.
   final String? errorTitle;
 
+  /// Optional completer resolved with `true` when approval persisted for
+  /// [expectedFingerprint], or `false` when the on-disk config changed or
+  /// approval failed.
+  final Completer<bool>? completer;
+
   @override
-  List<Object?> get props => <Object?>[errorTitle];
+  List<Object?> get props => <Object?>[
+    expectedFingerprint,
+    errorTitle,
+    completer,
+  ];
 }
 
 /// Toggles auto-receive preference on the standalone Node Management screen.

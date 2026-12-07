@@ -892,6 +892,12 @@ abstract class AppLocalizations {
   /// **'If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.'**
   String get cannotReuseAddressForSentinel;
 
+  /// No description provided for @cannotWipeCustomDataPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot wipe Chain 1 sync data while standalone znnd uses custom DataPath {path}. Manage that directory manually.'**
+  String cannotWipeCustomDataPath(String path);
+
   /// No description provided for @cannotWipeSymlinkPath.
   ///
   /// In en, this message translates to:

@@ -13,6 +13,7 @@ import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/auto_receive_tx.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_management/node_management.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
@@ -31,6 +32,8 @@ class MockSharedPrefsService extends Mock implements SharedPrefsService {}
 class _MockZenon extends Mock implements Zenon {}
 
 class _MockWsClient extends Mock implements WsClient {}
+
+class _MockHtlcSwapSyncService extends Mock implements HtlcSwapSyncService {}
 
 class FakeWalletNotification extends Fake implements WalletNotification {}
 
@@ -91,6 +94,7 @@ void main() {
       when(() => repository.getNodeChainId()).thenAnswer((_) async => 1);
       when(() => repository.getFrontierChainId()).thenAnswer((_) async => 1);
       when(() => repository.getAutoReceive()).thenAnswer((_) => autoReceive);
+      when(() => repository.isWebSocketConnected()).thenReturn(true);
       when(() => repository.isConnectedToNode(any())).thenAnswer((
         Invocation inv,
       ) {
@@ -133,22 +137,27 @@ void main() {
       when(
         () => repository.resetLastCheckedHtlcBlockHeight(
           chainId: any(named: 'chainId'),
+          wipeGeneration: any(named: 'wipeGeneration'),
         ),
       ).thenAnswer((_) async {});
       when(() => repository.stopHtlcSwapSync()).thenAnswer((_) async => false);
       when(() => repository.startHtlcSwapSync()).thenReturn(null);
+      when(() => repository.getHtlcWipeGeneration(any())).thenReturn(0);
       when(
-        () => repository.isHtlcCheckpointResetPending(any()),
-      ).thenReturn(false);
+        () => repository.incrementHtlcWipeGeneration(
+          chainId: any(named: 'chainId'),
+        ),
+      ).thenAnswer((_) async => 1);
       when(
-        () => repository.markHtlcCheckpointResetPending(any()),
-      ).thenAnswer((_) async {});
+        () => repository.isHtlcCheckpointResetPending(
+          chainId: any(named: 'chainId'),
+        ),
+      ).thenAnswer((_) async => false);
       when(
-        () => repository.clearHtlcCheckpointResetPending(any()),
-      ).thenAnswer((_) async {});
-      when(
-        () => repository.approveEmbeddedExternalConfig(),
-      ).thenAnswer((_) async {});
+        () => repository.approveEmbeddedExternalConfig(
+          expectedFingerprint: any(named: 'expectedFingerprint'),
+        ),
+      ).thenAnswer((_) async => true);
       when(() => repository.addCustomNode(any())).thenAnswer((
         Invocation invocation,
       ) async {
@@ -3093,6 +3102,7 @@ void main() {
       when(
         () => repository.getFrontierChainId(),
       ).thenAnswer((_) async => frontierChainId);
+      when(() => repository.isWebSocketConnected()).thenReturn(true);
       when(() => repository.isConnectedToNode(any())).thenReturn(true);
       when(
         () => repository.probeNodeChainId(any()),
@@ -3138,31 +3148,51 @@ void main() {
       ).thenAnswer((Invocation inv) async {
         currentNode = inv.positionalArguments.first as String;
       });
-      final Set<int> pendingResetChains = <int>{};
+      final Map<int, int> wipeGenerations = <int, int>{};
+      final Map<int, int> appliedWipeGenerations = <int, int>{};
       when(
         () => repository.resetLastCheckedHtlcBlockHeight(
           chainId: any(named: 'chainId'),
+          wipeGeneration: any(named: 'wipeGeneration'),
         ),
-      ).thenAnswer((_) async {});
+      ).thenAnswer((Invocation inv) async {
+        final int cid = inv.namedArguments[#chainId] as int;
+        final int? gen = inv.namedArguments[#wipeGeneration] as int?;
+        if (gen != null) {
+          appliedWipeGenerations[cid] = gen;
+        }
+      });
       when(() => repository.stopHtlcSwapSync()).thenAnswer((_) async => false);
       when(() => repository.startHtlcSwapSync()).thenReturn(null);
-      when(() => repository.isHtlcCheckpointResetPending(any())).thenAnswer(
+      when(() => repository.getHtlcWipeGeneration(any())).thenAnswer(
         (Invocation inv) =>
-            pendingResetChains.contains(inv.positionalArguments.first as int),
+            wipeGenerations[inv.positionalArguments.first as int] ?? 0,
       );
-      when(() => repository.markHtlcCheckpointResetPending(any())).thenAnswer((
-        Invocation inv,
-      ) async {
-        pendingResetChains.add(inv.positionalArguments.first as int);
-      });
-      when(() => repository.clearHtlcCheckpointResetPending(any())).thenAnswer((
-        Invocation inv,
-      ) async {
-        pendingResetChains.remove(inv.positionalArguments.first as int);
+      when(
+        () => repository.incrementHtlcWipeGeneration(
+          chainId: any(named: 'chainId'),
+        ),
+      ).thenAnswer((Invocation inv) async {
+        final int cid = inv.namedArguments[#chainId] as int;
+        final int next = (wipeGenerations[cid] ?? 0) + 1;
+        wipeGenerations[cid] = next;
+        return next;
       });
       when(
-        () => repository.approveEmbeddedExternalConfig(),
-      ).thenAnswer((_) async {});
+        () => repository.isHtlcCheckpointResetPending(
+          chainId: any(named: 'chainId'),
+        ),
+      ).thenAnswer((Invocation inv) async {
+        final int cid = inv.namedArguments[#chainId] as int;
+        final int requiredGen = wipeGenerations[cid] ?? 0;
+        return requiredGen > 0 &&
+            (appliedWipeGenerations[cid] ?? 0) < requiredGen;
+      });
+      when(
+        () => repository.approveEmbeddedExternalConfig(
+          expectedFingerprint: any(named: 'expectedFingerprint'),
+        ),
+      ).thenAnswer((_) async => true);
       when(
         () => repository.wipeEmbeddedNodeChainData(
           chainId: any(named: 'chainId'),
@@ -3227,7 +3257,10 @@ void main() {
           callOrder.add('wipe');
         });
         when(
-          () => repository.resetLastCheckedHtlcBlockHeight(chainId: 1),
+          () => repository.resetLastCheckedHtlcBlockHeight(
+            chainId: 1,
+            wipeGeneration: any(named: 'wipeGeneration'),
+          ),
         ).thenAnswer((_) async {
           callOrder.add('resetHtlc');
         });
@@ -4194,7 +4227,10 @@ void main() {
     test('wipe aborts restart and keeps embedded node stopped when resetting '
         'HTLC checkpoint fails after wipe', () async {
       when(
-        () => repository.resetLastCheckedHtlcBlockHeight(chainId: 1),
+        () => repository.resetLastCheckedHtlcBlockHeight(
+          chainId: 1,
+          wipeGeneration: any(named: 'wipeGeneration'),
+        ),
       ).thenThrow(StateError('sqlite busy'));
 
       final NodeManagementBloc bloc = buildBloc();
@@ -4560,23 +4596,41 @@ void main() {
     });
 
     test(
-      'wipe stops HtlcSwapSyncService before resetting checkpoint and '
-      'restarts it after relaunch on success, error, and wipe-only paths',
+      'wipe stops HtlcSwapSyncService and persists wipe generation BEFORE '
+      'deleting sync data, resets checkpoint for that generation, and restarts '
+      'HTLC sync on success, error, and wipe-only paths',
       () async {
-        // 1. Success with relaunch: strict order stopHtlc -> reset -> connect
-        //    -> startHtlc.
+        // 1. Success with relaunch: strict order stopHtlc -> incrementGen ->
+        //    wipe -> resetHtlc(gen) -> relaunch -> startHtlc.
         final List<String> order = <String>[];
         when(() => repository.stopHtlcSwapSync()).thenAnswer((_) async {
           order.add('stopHtlc');
           return true;
         });
+        when(
+          () => repository.incrementHtlcWipeGeneration(chainId: 1),
+        ).thenAnswer((_) async {
+          order.add('incrementGen');
+          return 1;
+        });
+        when(
+          () => repository.wipeEmbeddedNodeChainData(
+            chainId: 1,
+            disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
+          ),
+        ).thenAnswer((_) async {
+          order.add('wipe');
+        });
         when(() => repository.startHtlcSwapSync()).thenAnswer((_) {
           order.add('startHtlc');
         });
         when(
-          () => repository.resetLastCheckedHtlcBlockHeight(chainId: 1),
+          () => repository.resetLastCheckedHtlcBlockHeight(
+            chainId: 1,
+            wipeGeneration: 1,
+          ),
         ).thenAnswer((_) async {
-          order.add('resetHtlc');
+          order.add('resetHtlc:1');
         });
         when(
           () => repository.connectToNode(
@@ -4605,13 +4659,41 @@ void main() {
 
         expect(order, <String>[
           'stopHtlc',
-          'resetHtlc',
+          'incrementGen',
+          'wipe',
+          'resetHtlc:1',
           'relaunch',
           'startHtlc',
         ]);
 
-        // 2. Relaunch failure: startHtlcSwapSync STILL runs in finally!
+        // 2. Failing incrementHtlcWipeGeneration aborts BEFORE calling
+        //    wipeEmbeddedNodeChainData and still restarts HTLC sync in finally!
         order.clear();
+        when(
+          () => repository.incrementHtlcWipeGeneration(chainId: 1),
+        ).thenThrow(StateError('prefs write failed'));
+
+        bloc.add(
+          const NodeManagementWipeEmbeddedNodeRequested(
+            chainId: 1,
+            successTitle: 'Wiped',
+            successDetails: 'Resyncing',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Wipe failed',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        expect(order, <String>['stopHtlc', 'startHtlc']);
+
+        // 3. Relaunch failure: startHtlcSwapSync STILL runs in finally!
+        order.clear();
+        when(
+          () => repository.incrementHtlcWipeGeneration(chainId: 1),
+        ).thenAnswer((_) async {
+          order.add('incrementGen');
+          return 1;
+        });
         when(
           () => repository.connectToNode(
             kEmbeddedNode,
@@ -4630,9 +4712,15 @@ void main() {
         );
         await Future<void>.delayed(const Duration(milliseconds: 25));
 
-        expect(order, <String>['stopHtlc', 'resetHtlc', 'startHtlc']);
+        expect(order, <String>[
+          'stopHtlc',
+          'incrementGen',
+          'wipe',
+          'resetHtlc:1',
+          'startHtlc',
+        ]);
 
-        // 3. Wipe-only (restartAfterWipe: false): startHtlcSwapSync STILL
+        // 4. Wipe-only (restartAfterWipe: false): startHtlcSwapSync STILL
         //    runs!
         order.clear();
         bloc.add(
@@ -4648,29 +4736,47 @@ void main() {
         );
         await Future<void>.delayed(const Duration(milliseconds: 25));
 
-        expect(order, <String>['stopHtlc', 'resetHtlc', 'startHtlc']);
+        expect(order, <String>[
+          'stopHtlc',
+          'incrementGen',
+          'wipe',
+          'resetHtlc:1',
+          'startHtlc',
+        ]);
       },
     );
 
-    test('failed wipe HTLC checkpoint reset keeps persistent pending flag so '
-        'subsequent restart retries/blocks until reset succeeds and remote '
-        'wipe-only also records pending flag', () async {
+    test('failed wipe HTLC checkpoint reset leaves wipe generation unapplied '
+        'so subsequent restart retries/blocks until reset succeeds and remote '
+        'wipe-only also leaves generation pending', () async {
       bool failReset = true;
       int startHtlcCalls = 0;
+      int appliedGen = 0;
       when(() => repository.stopHtlcSwapSync()).thenAnswer((_) async => true);
       when(() => repository.startHtlcSwapSync()).thenAnswer((_) {
         startHtlcCalls += 1;
       });
       when(
-        () => repository.resetLastCheckedHtlcBlockHeight(chainId: 1),
-      ).thenAnswer((_) async {
+        () => repository.resetLastCheckedHtlcBlockHeight(
+          chainId: 1,
+          wipeGeneration: any(named: 'wipeGeneration'),
+        ),
+      ).thenAnswer((Invocation inv) async {
         if (failReset) {
           throw StateError('db busy');
         }
+        appliedGen =
+            (inv.namedArguments[#wipeGeneration] as int?) ?? appliedGen;
+      });
+      when(
+        () => repository.isHtlcCheckpointResetPending(chainId: 1),
+      ).thenAnswer((_) async {
+        final int requiredGen = repository.getHtlcWipeGeneration(1);
+        return requiredGen > 0 && appliedGen < requiredGen;
       });
 
-      // Part A: Wipe on embedded node fails HTLC reset -> pending flag
-      // remains true; subsequent Restart blocks with
+      // Part A: Wipe on embedded node fails HTLC reset -> generation remains
+      // unapplied; subsequent Restart blocks with
       // embeddedNodeHtlcCheckpointResetFailed until reset succeeds.
       final NodeManagementBloc bloc = buildBloc();
       addTearDown(bloc.close);
@@ -4685,7 +4791,7 @@ void main() {
         ),
       );
       await Future<void>.delayed(const Duration(milliseconds: 25));
-      expect(repository.isHtlcCheckpointResetPending(1), isTrue);
+      expect(await repository.isHtlcCheckpointResetPending(chainId: 1), isTrue);
       expect(startHtlcCalls, 1);
 
       // Retry via Restart while reset still fails -> blocked without
@@ -4699,7 +4805,7 @@ void main() {
         ),
       );
       await Future<void>.delayed(const Duration(milliseconds: 25));
-      expect(repository.isHtlcCheckpointResetPending(1), isTrue);
+      expect(await repository.isHtlcCheckpointResetPending(chainId: 1), isTrue);
       expect(startHtlcCalls, 2);
       verifyNever(
         () => repository.connectToNode(
@@ -4718,7 +4824,7 @@ void main() {
         ),
       ).called(1);
 
-      // Now DB recovers -> Restart resets checkpoint, clears pending flag,
+      // Now DB recovers -> Restart resets checkpoint for generation 1,
       // reconnects, and restores HTLC sync!
       failReset = false;
       bloc.add(
@@ -4730,7 +4836,10 @@ void main() {
         ),
       );
       await Future<void>.delayed(const Duration(milliseconds: 25));
-      expect(repository.isHtlcCheckpointResetPending(1), isFalse);
+      expect(
+        await repository.isHtlcCheckpointResetPending(chainId: 1),
+        isFalse,
+      );
       expect(bloc.state.isDisconnected, isFalse);
       expect(startHtlcCalls, 3);
       verify(
@@ -4738,8 +4847,8 @@ void main() {
             repository.connectToNode(kEmbeddedNode, requireBundledLaunch: true),
       ).called(1);
 
-      // Part B: Remote-node wipe-only with reset failure also persists the
-      // pending flag (and restores HTLC sync in finally).
+      // Part B: Remote-node wipe-only with reset failure also increments the
+      // generation (leaving it pending) and restores HTLC sync in finally.
       currentNode = 'wss://remote.example:35998';
       embeddedRunning = false;
       failReset = true;
@@ -4757,7 +4866,7 @@ void main() {
         ),
       );
       await Future<void>.delayed(const Duration(milliseconds: 25));
-      expect(repository.isHtlcCheckpointResetPending(1), isTrue);
+      expect(await repository.isHtlcCheckpointResetPending(chainId: 1), isTrue);
       expect(remoteBloc.state.isDisconnected, isFalse);
       expect(startHtlcCalls, 4);
     });
@@ -4870,13 +4979,24 @@ void main() {
       );
     });
 
-    test('NodeManagementApproveExternalConfigRequested persists approval and '
-        'updates embeddedExternalConfig state', () async {
+    test('NodeManagementApproveExternalConfigRequested verifies '
+        'expectedFingerprint, persists matching approval, and refuses/refreshes '
+        'when config mutated on disk', () async {
       bool approved = false;
-      when(() => repository.approveEmbeddedExternalConfig()).thenAnswer((
-        _,
-      ) async {
+      String customDataPath = '/data/A';
+      when(
+        () => repository.approveEmbeddedExternalConfig(
+          expectedFingerprint: any(named: 'expectedFingerprint'),
+        ),
+      ).thenAnswer((Invocation inv) async {
+        final String expected =
+            inv.namedArguments[#expectedFingerprint] as String;
+        final String currentFp = '1|$customDataPath|';
+        if (expected != currentFp) {
+          return false;
+        }
         approved = true;
+        return true;
       });
       when(() => repository.getEmbeddedNodeChainStatus(1)).thenAnswer(
         (_) => EmbeddedNodeChainStatus(
@@ -4885,6 +5005,7 @@ void main() {
           externalConfig: EmbeddedNodeExternalConfigInfo(
             configExists: true,
             hasProducerSection: true,
+            customDataPath: customDataPath,
             modificationApproved: approved,
           ),
         ),
@@ -4893,20 +5014,245 @@ void main() {
       final NodeManagementBloc bloc = buildBloc();
       addTearDown(bloc.close);
 
+      final String staleFingerprint =
+          bloc.state.embeddedExternalConfig.fingerprint;
       expect(
         bloc.state.embeddedExternalConfig.requiresConfirmationBeforeRewrite,
         isTrue,
       );
-      bloc.add(const NodeManagementApproveExternalConfigRequested());
-      await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      verify(() => repository.approveEmbeddedExternalConfig()).called(1);
+      // Mutate on-disk config from /data/A -> /data/B while dialog is open.
+      customDataPath = '/data/B';
+      final Completer<bool> staleCompleter = Completer<bool>();
+      bloc.add(
+        NodeManagementApproveExternalConfigRequested(
+          expectedFingerprint: staleFingerprint,
+          completer: staleCompleter,
+        ),
+      );
+      expect(await staleCompleter.future, isFalse);
+      verifyNever(
+        () => repository.approveEmbeddedExternalConfig(
+          expectedFingerprint: any(named: 'expectedFingerprint'),
+        ),
+      );
+      expect(bloc.state.embeddedExternalConfig.customDataPath, '/data/B');
+      expect(bloc.state.embeddedExternalConfig.modificationApproved, isFalse);
+
+      // Re-approving with the fresh /data/B fingerprint persists cleanly!
+      final String freshFingerprint =
+          bloc.state.embeddedExternalConfig.fingerprint;
+      final Completer<bool> freshCompleter = Completer<bool>();
+      bloc.add(
+        NodeManagementApproveExternalConfigRequested(
+          expectedFingerprint: freshFingerprint,
+          completer: freshCompleter,
+        ),
+      );
+      expect(await freshCompleter.future, isTrue);
+      verify(
+        () => repository.approveEmbeddedExternalConfig(
+          expectedFingerprint: freshFingerprint,
+        ),
+      ).called(1);
       expect(bloc.state.embeddedExternalConfig.modificationApproved, isTrue);
       expect(
         bloc.state.embeddedExternalConfig.requiresConfirmationBeforeRewrite,
         isFalse,
       );
     });
+
+    test(
+      'Follow-node standalone localhost path publishes isDisconnected and '
+      'preserves pendingChainIdMismatch if socket closes during '
+      'saveClientChainId',
+      () async {
+        currentNode = kEmbeddedNode;
+        clientChainId = 1;
+        frontierChainId = 73404;
+        kNodeChainId = 73404;
+        embeddedRunning = false;
+        bool socketOpen = true;
+        when(() => repository.isWebSocketConnected()).thenAnswer(
+          (_) => socketOpen,
+        );
+        when(() => repository.isConnectedToNode(any())).thenAnswer(
+          (_) => socketOpen,
+        );
+        when(
+          () => repository.probeNodeChainId('wss://other.example:35998'),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(99));
+
+        final Completer<void> saveGate = Completer<void>();
+        when(() => repository.saveClientChainId(73404)).thenAnswer((_) async {
+          await saveGate.future;
+          clientChainId = 73404;
+        });
+
+        await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+          73404,
+          clientChainId: 1,
+        );
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        // Seed a pendingChainIdMismatch prompt before starting Follow-node.
+        bloc
+          ..add(
+            const NodeManagementNodeSelected(node: 'wss://other.example:35998'),
+          )
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Unavailable',
+              connectionFailedTitle: 'Failed',
+            ),
+          );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(bloc.state.pendingChainIdMismatch, isNotNull);
+
+        bloc.add(
+          const NodeManagementChainIdChanged(
+            newChainId: 73404,
+            successTitle: 'Changed',
+            successDetails: '1 -> 73404',
+            errorTitle: 'Chain error',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Socket closes while saveClientChainId() is awaiting!
+        socketOpen = false;
+        saveGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        expect(bloc.state.clientChainId, 73404);
+        expect(bloc.state.isDisconnected, isTrue);
+        expect(bloc.state.pendingChainIdMismatch, isNotNull);
+        expect(NodeUtils.acceptedStandaloneLocalhostChainId, 73404);
+      },
+    );
+
+    test(
+      'Follow-node standalone localhost path preserves pendingChainIdMismatch '
+      'and accepted chain consent when standalone node reconnects onto a '
+      'different chain during saveClientChainId',
+      () async {
+        currentNode = kEmbeddedNode;
+        clientChainId = 1;
+        frontierChainId = 73404;
+        kNodeChainId = 73404;
+        embeddedRunning = false;
+        when(
+          () => repository.probeNodeChainId('wss://other.example:35998'),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(99));
+
+        final Completer<void> saveGate = Completer<void>();
+        when(() => repository.saveClientChainId(73404)).thenAnswer((_) async {
+          await saveGate.future;
+          clientChainId = 73404;
+        });
+
+        await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+          73404,
+          clientChainId: 1,
+        );
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        // Seed a pendingChainIdMismatch prompt first.
+        bloc
+          ..add(
+            const NodeManagementNodeSelected(node: 'wss://other.example:35998'),
+          )
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Unavailable',
+              connectionFailedTitle: 'Failed',
+            ),
+          );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(bloc.state.pendingChainIdMismatch, isNotNull);
+
+        bloc.add(
+          const NodeManagementChainIdChanged(
+            newChainId: 73404,
+            successTitle: 'Changed',
+            successDetails: '1 -> 73404',
+            errorTitle: 'Chain error',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Standalone node reconnects onto Chain 1 during saveClientChainId!
+        frontierChainId = 1;
+        NodeUtils.setConnectedNodeChainId(1);
+        bloc.add(const NodeManagementConnectedChainIdSynced(chainId: 1));
+        saveGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        expect(bloc.state.clientChainId, 73404);
+        expect(bloc.state.connectedNodeChainId, 1);
+        expect(bloc.state.isDisconnected, isFalse);
+        expect(bloc.state.pendingChainIdMismatch, isNotNull);
+        expect(NodeUtils.acceptedStandaloneLocalhostChainId, 73404);
+      },
+    );
+
+    test(
+      'wipe rejects Chain 1 when standalone config specifies custom DataPath '
+      'before disconnecting or incrementing wipe generation',
+      () async {
+        chainStatuses[1] = const EmbeddedNodeChainStatus(
+          chainId: 1,
+          dataPath: '/znn',
+          externalConfig: EmbeddedNodeExternalConfigInfo(
+            configExists: true,
+            customDataPath: '/mnt/nvme/znn',
+          ),
+        );
+
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        bloc.add(
+          const NodeManagementWipeEmbeddedNodeRequested(
+            chainId: 1,
+            successTitle: 'Wiped',
+            successDetails: 'Resyncing',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Wipe failed',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        verifyNever(() => repository.disconnectFromNode());
+        verifyNever(
+          () => repository.incrementHtlcWipeGeneration(
+            chainId: any(named: 'chainId'),
+          ),
+        );
+        verifyNever(
+          () => repository.wipeEmbeddedNodeChainData(
+            chainId: any(named: 'chainId'),
+            disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
+          ),
+        );
+        verify(
+          () => repository.reportError(
+            isA<LocalizedSyriusException>().having(
+              (LocalizedSyriusException e) => e.code,
+              'code',
+              SyriusErrorCode.embeddedNodeCustomDataPathWipeBlocked,
+            ),
+            'Wipe failed',
+          ),
+        ).called(1);
+      },
+    );
   });
 
   group(
@@ -5463,6 +5809,48 @@ void main() {
               isFalse,
             );
           }
+        },
+      );
+
+      test(
+        'stopHtlcSwapSync awaits an already-draining HtlcSwapSyncService.stop '
+        'even when isRunning is false and returns false',
+        () async {
+          final _MockHtlcSwapSyncService mockSync = _MockHtlcSwapSyncService();
+          final Completer<void> drainCompleter = Completer<void>();
+          when(() => mockSync.isRunning).thenReturn(false);
+          when(mockSync.stop).thenAnswer((_) => drainCompleter.future);
+
+          if (sl.isRegistered<HtlcSwapSyncService>()) {
+            await sl.unregister<HtlcSwapSyncService>();
+          }
+          sl.registerSingleton<HtlcSwapSyncService>(mockSync);
+          addTearDown(() async {
+            if (sl.isRegistered<HtlcSwapSyncService>()) {
+              await sl.unregister<HtlcSwapSyncService>();
+            }
+          });
+
+          final DefaultNodeManagementRepository repo =
+              DefaultNodeManagementRepository(
+                prefsService: _InMemorySharedPrefsService(),
+              );
+
+          bool completed = false;
+          final Future<bool> stopFuture = repo.stopHtlcSwapSync().then((
+            bool wasRunning,
+          ) {
+            completed = true;
+            return wasRunning;
+          });
+
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+          expect(completed, isFalse);
+          verify(mockSync.stop).called(1);
+
+          drainCompleter.complete();
+          expect(await stopFuture, isFalse);
+          expect(completed, isTrue);
         },
       );
     },

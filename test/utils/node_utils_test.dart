@@ -99,6 +99,8 @@ void main() {
 
       zenon = mockZenon;
       kCurrentNode = kEmbeddedNode;
+      NodeUtils.debugLocalhostProbeForTesting = (_) async =>
+          const NodeChainProbeResult.unreachable();
       NodeUtils.wsRetryDelay = const Duration(milliseconds: 15);
 
       await NodeUtils.initWebSocketClient();
@@ -141,6 +143,8 @@ void main() {
 
       zenon = mockZenon;
       kCurrentNode = kEmbeddedNode;
+      NodeUtils.debugLocalhostProbeForTesting = (_) async =>
+          const NodeChainProbeResult.unreachable();
       NodeUtils.wsRetryDelay = const Duration(milliseconds: 20);
 
       await NodeUtils.initWebSocketClient();
@@ -179,6 +183,8 @@ void main() {
 
       zenon = mockZenon;
       kCurrentNode = kEmbeddedNode;
+      NodeUtils.debugLocalhostProbeForTesting = (_) async =>
+          const NodeChainProbeResult.unreachable();
       NodeUtils.wsRetryDelay = const Duration(milliseconds: 10);
 
       await NodeUtils.initWebSocketClient();
@@ -1004,6 +1010,53 @@ void main() {
         expect(result.supported, isTrue);
       },
     );
+
+    test(
+      'returns portOccupied when a loopback HttpServer upgrades to WebSocket '
+      'and drops/ignores RPC messages, while closed port returns unreachable',
+      () async {
+        final HttpServer wsServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final int serverPort = wsServer.port;
+        addTearDown(() => wsServer.close(force: true));
+
+        final List<WebSocket> openSockets = <WebSocket>[];
+        wsServer.listen((HttpRequest request) async {
+          final WebSocket socket = await WebSocketTransformer.upgrade(request);
+          openSockets.add(socket);
+          // Deliberately ignore all incoming RPC requests.
+          socket.listen((_) {});
+        });
+        addTearDown(() async {
+          for (final WebSocket s in openSockets) {
+            try {
+              await s.close();
+            } on Object catch (_) {}
+          }
+        });
+
+        final NodeChainProbeResult occupiedResult =
+            await NodeUtils.probeNodeChainIdentifier(
+              'ws://127.0.0.1:$serverPort',
+              responseTimeout: const Duration(milliseconds: 50),
+            );
+        expect(occupiedResult.portOccupied, isTrue);
+        expect(occupiedResult.reachable, isFalse);
+        expect(occupiedResult.supported, isTrue);
+
+        // Once the server is shut down (ECONNREFUSED), the same probe MUST
+        // return unreachable so bundled launch can proceed cleanly.
+        await wsServer.close(force: true);
+        final NodeChainProbeResult freeResult =
+            await NodeUtils.probeNodeChainIdentifier(
+              'ws://127.0.0.1:$serverPort',
+              responseTimeout: const Duration(milliseconds: 50),
+            );
+        expect(freeResult, const NodeChainProbeResult.unreachable());
+      },
+    );
   });
 
   group('NodeUtils.setNode per-chain config & startup safety', () {
@@ -1442,13 +1495,188 @@ void main() {
         ).called(1);
 
         // 4. Explicitly accepted mismatch -> dials normally.
-        NodeUtils.acceptedStandaloneLocalhostChainId = 1;
+        await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+          1,
+          clientChainId: 73404,
+          prefs: prefs,
+        );
         await NodeUtils.initWebSocketClient(
           probeNodeChainId: (_) async => const NodeChainProbeResult.probed(1),
         );
         verify(
           () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
         ).called(1);
+      },
+    );
+
+    test(
+      'persists standalone localhost mismatch consent across simulated restart '
+      'strictly for the exact (endpoint, nodeChainId, clientChainId) tuple',
+      () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+        prefs.store[kChainIdKey] = 73404;
+        sharedPrefsService = prefs;
+        setChainIdentifier(chainIdentifier: 73404);
+
+        await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+          1,
+          clientChainId: 73404,
+          prefs: prefs,
+        );
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            1,
+            clientChainId: 73404,
+            prefs: prefs,
+          ),
+          isTrue,
+        );
+
+        // Simulate full app restart by clearing ONLY the in-memory cache while
+        // keeping SharedPrefsService intact.
+        NodeUtils.clearInMemoryStandaloneLocalhostConsentForTesting();
+        expect(NodeUtils.acceptedStandaloneLocalhostChainId, isNull);
+
+        // Exact tuple matches across restart!
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            1,
+            clientChainId: 73404,
+            prefs: prefs,
+          ),
+          isTrue,
+        );
+        // Different node chain ID, changed client chain ID, or non-localhost
+        // endpoint MUST still be refused!
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            99,
+            clientChainId: 73404,
+            prefs: prefs,
+          ),
+          isFalse,
+        );
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            1,
+            clientChainId: 3,
+            prefs: prefs,
+          ),
+          isFalse,
+        );
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            1,
+            endpoint: 'wss://remote.example:35998',
+            clientChainId: 73404,
+            prefs: prefs,
+          ),
+          isFalse,
+        );
+
+        // Startup setNode reconnects to the accepted standalone Chain 1 node
+        // after restart without spawning bundled libznn.
+        final List<String> established = <String>[];
+        int spawns = 0;
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          probeNodeChainId: (_) async => const NodeChainProbeResult.probed(1),
+          establishConnection: (String url) async {
+            established.add(url);
+            return true;
+          },
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async => spawns += 1,
+        );
+        expect(established, <String>[kLocalhostDefaultNodeUrl]);
+        expect(spawns, 0);
+
+        // Switching to a remote node clears persisted consent too!
+        NodeUtils.setCurrentNode('wss://remote.example:35998');
+        await Future<void>.delayed(Duration.zero);
+        NodeUtils.clearInMemoryStandaloneLocalhostConsentForTesting();
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            1,
+            clientChainId: 73404,
+            prefs: prefs,
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'initWebSocketClient and background retry discard stale blocked '
+      'localhost probe after switching to a remote node without calling '
+      'stopWebSocketClient',
+      () async {
+        final Zenon? originalZenon = zenon;
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        addTearDown(() => zenon = originalZenon);
+
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(
+          () => mockWs.addOnConnectionEstablishedCallback(any()),
+        ).thenReturn(null);
+        when(mockWs.stop).thenReturn(null);
+        when(mockWs.status).thenReturn(WebsocketStatus.stopped);
+        when(mockWs.isClosed).thenReturn(true);
+        when(
+          () => mockWs.initialize(any(), retry: false),
+        ).thenAnswer((_) async => false);
+
+        zenon = mockZenon;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kChainIdKey] = 73404;
+        sharedPrefsService = prefs;
+        setChainIdentifier(chainIdentifier: 73404);
+        kCurrentNode = kEmbeddedNode;
+        kEmbeddedNodeRunning = false;
+
+        // 1. In-flight initWebSocketClient probe completes as blocked AFTER
+        //    switching to a remote node -> MUST NOT call mockWs.stop()!
+        final Completer<NodeChainProbeResult> initProbe =
+            Completer<NodeChainProbeResult>();
+        final Future<void> initFuture = NodeUtils.initWebSocketClient(
+          probeNodeChainId: (_) => initProbe.future,
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        NodeUtils.setCurrentNode('wss://remote.example:35998');
+        initProbe.complete(const NodeChainProbeResult.portOccupied());
+        await initFuture;
+        verifyNever(mockWs.stop);
+
+        // 2. In-flight background retry probe completes as blocked AFTER
+        //    switching to a remote node -> MUST NOT call mockWs.stop()!
+        kCurrentNode = kEmbeddedNode;
+        NodeUtils.wsRetryDelay = const Duration(milliseconds: 10);
+        int retryProbeCalls = 0;
+        final Completer<NodeChainProbeResult> retryProbe =
+            Completer<NodeChainProbeResult>();
+        NodeUtils.debugLocalhostProbeForTesting = (_) {
+          retryProbeCalls += 1;
+          if (retryProbeCalls == 1) {
+            return Future<NodeChainProbeResult>.value(
+              const NodeChainProbeResult.unreachable(),
+            );
+          }
+          return retryProbe.future;
+        };
+
+        await NodeUtils.initWebSocketClient();
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(retryProbeCalls, 2);
+
+        NodeUtils.setCurrentNode('wss://remote.example:35998');
+        retryProbe.complete(const NodeChainProbeResult.portOccupied());
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        verifyNever(mockWs.stop);
       },
     );
   });

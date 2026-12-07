@@ -261,6 +261,14 @@
   "cannotJoinOwnSwap": "Cannot join a swap that you have started.",
   "cannotJoinSwapExpiresTooSoon": "Cannot join swap. The swap will expire too soon for a safe swap.",
   "cannotReuseAddressForSentinel": "If this address previously revoked a Sentinel, it cannot create a new Sentinel again. Use a different address before depositing QSR.",
+  "cannotWipeCustomDataPath": "Cannot wipe Chain 1 sync data while standalone znnd uses custom DataPath {path}. Manage that directory manually.",
+  "@cannotWipeCustomDataPath": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "cannotWipeSymlinkPath": "Cannot wipe chain data because {path} is a symbolic link. Remove the symbolic link and try again.",
   "@cannotWipeSymlinkPath": {
     "placeholders": {

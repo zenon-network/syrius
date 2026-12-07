@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as path;
+import 'package:sqlite3/sqlite3.dart' as raw_sqlite;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swaps_dao.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swaps_database.dart';
 
@@ -200,6 +203,121 @@ void main() {
       expect(
         await dao.readAllSwapEntries(),
         <HtlcSwapEntry>[existingCompleted, migratedSecond, migratedFirst],
+      );
+    },
+  );
+
+  test(
+    'resetLastCheckedHtlcBlockHeightForGeneration records wipeGeneration '
+    'atomically and subsequent normal height writes never clobber it',
+    () async {
+      expect(await dao.readLastCheckedHtlcBlockHeight(1), 0);
+      expect(await dao.readLastAppliedWipeGeneration(1), 0);
+
+      await dao.writeLastCheckedHtlcBlockHeight(1, 500);
+      expect(await dao.readLastCheckedHtlcBlockHeight(1), 500);
+      expect(await dao.readLastAppliedWipeGeneration(1), 0);
+
+      await dao.resetLastCheckedHtlcBlockHeightForGeneration(
+        chainId: 1,
+        wipeGeneration: 3,
+      );
+      expect(await dao.readLastCheckedHtlcBlockHeight(1), 0);
+      expect(await dao.readLastAppliedWipeGeneration(1), 3);
+
+      // Normal checkpoint updates MUST NOT clobber wipeGeneration back to 0.
+      await dao.writeLastCheckedHtlcBlockHeight(1, 42);
+      expect(await dao.readLastCheckedHtlcBlockHeight(1), 42);
+      expect(await dao.readLastAppliedWipeGeneration(1), 3);
+
+      await dao.writeProcessedHtlcBlock(
+        chainId: 1,
+        height: 99,
+        updatedEntry: _buildEntry(id: 'gen-preserved'),
+        maximumStoredSwaps: 100,
+        prunableStates: const <String>['completed', 'unsuccessful'],
+      );
+      expect(await dao.readLastCheckedHtlcBlockHeight(1), 99);
+      expect(await dao.readLastAppliedWipeGeneration(1), 3);
+      // Other chains remain untouched.
+      expect(await dao.readLastAppliedWipeGeneration(73404), 0);
+    },
+  );
+
+  test(
+    'migrates v1 htlc_scan_checkpoints to v2 preserving existing heights and '
+    'defaulting wipe_generation to 0',
+    () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'htlc_swaps_v1_migration_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final File dbFile = File(path.join(tempDir.path, 'legacy_v1.sqlite'));
+      final raw_sqlite.Database rawDb = raw_sqlite.sqlite3.open(dbFile.path);
+      try {
+        rawDb
+          ..execute('''
+            CREATE TABLE htlc_swaps (
+              id TEXT NOT NULL PRIMARY KEY,
+              chain_id INTEGER NOT NULL,
+              state TEXT NOT NULL,
+              direction TEXT NOT NULL,
+              hash_lock TEXT NOT NULL,
+              initial_htlc_id TEXT NOT NULL,
+              counter_htlc_id TEXT NULL,
+              start_time INTEGER NOT NULL,
+              payload_json TEXT NOT NULL
+            );
+          ''')
+          ..execute('''
+            CREATE TABLE htlc_scan_checkpoints (
+              chain_id INTEGER NOT NULL PRIMARY KEY,
+              last_checked_height INTEGER NOT NULL
+            );
+          ''')
+          ..execute(
+            'INSERT INTO htlc_scan_checkpoints (chain_id, last_checked_height) '
+            'VALUES (1, 1234), (73404, 567);',
+          )
+          ..execute('PRAGMA user_version = 1;');
+      } finally {
+        rawDb.close();
+      }
+
+      final HtlcSwapsDatabase migrated = HtlcSwapsDatabase(
+        NativeDatabase(dbFile),
+      );
+      addTearDown(migrated.close);
+
+      expect(
+        await migrated.htlcSwapsDao.readLastCheckedHtlcBlockHeight(1),
+        1234,
+      );
+      expect(await migrated.htlcSwapsDao.readLastAppliedWipeGeneration(1), 0);
+      expect(
+        await migrated.htlcSwapsDao.readLastCheckedHtlcBlockHeight(73404),
+        567,
+      );
+      expect(
+        await migrated.htlcSwapsDao.readLastAppliedWipeGeneration(73404),
+        0,
+      );
+
+      // Upgrading enables atomic generation reset on migrated rows.
+      await migrated.htlcSwapsDao.resetLastCheckedHtlcBlockHeightForGeneration(
+        chainId: 1,
+        wipeGeneration: 2,
+      );
+      expect(await migrated.htlcSwapsDao.readLastCheckedHtlcBlockHeight(1), 0);
+      expect(await migrated.htlcSwapsDao.readLastAppliedWipeGeneration(1), 2);
+      expect(
+        await migrated.htlcSwapsDao.readLastCheckedHtlcBlockHeight(73404),
+        567,
       );
     },
   );

@@ -1215,20 +1215,6 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
       );
   }
 
-  String _formatExternalConfigDetails(
-    BuildContext context,
-    EmbeddedNodeExternalConfigInfo info,
-  ) {
-    final List<String> parts = <String>[
-      if (info.hasProducerSection) context.l10n.producerSection,
-      if (info.customDataPath != null && info.customDataPath!.isNotEmpty)
-        context.l10n.customDataPathWithValue(info.customDataPath!),
-      if (info.customWalletPath != null && info.customWalletPath!.isNotEmpty)
-        context.l10n.customWalletPathWithValue(info.customWalletPath!),
-    ];
-    return parts.join(', ');
-  }
-
   bool _willTargetChainRewriteConfig(
     NodeManagementState nodeState,
     int targetChainId, {
@@ -1244,25 +1230,6 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
             : EmbeddedNodeStorage.getChainConfig(targetChainId));
     return !targetConfig.isEmpty ||
         nodeState.embeddedExternalConfig.isSyriusManaged;
-  }
-
-  Future<bool> _confirmApproveExternalConfig(
-    BuildContext context,
-    NodeManagementBloc bloc,
-    EmbeddedNodeExternalConfigInfo info,
-  ) async {
-    final String details = _formatExternalConfigDetails(context, info);
-    final bool approved = await showWarningDialog(
-      context: context,
-      title: context.l10n.updateSharedZnndConfig,
-      buttonText: context.l10n.approveAndContinue,
-      description: context.l10n.confirmUpdateSharedConfig(details),
-    );
-    if (!approved || !context.mounted) {
-      return false;
-    }
-    bloc.add(const NodeManagementApproveExternalConfigRequested());
-    return true;
   }
 
   Future<void> _applyChainId(
@@ -1371,6 +1338,12 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     String dataPath,
   ) async {
     final int chainId = nodeState.clientChainId;
+    final String? customChainOneDataPath = chainId == kChainIdDefaultValue
+        ? nodeState.embeddedExternalConfig.customDataPath
+        : null;
+    if (customChainOneDataPath != null && customChainOneDataPath.isNotEmpty) {
+      return;
+    }
     final bool isOnEmbeddedNode = nodeState.confirmedNode == kEmbeddedNode;
     final bool canStartEmbedded = nodeState.embeddedNodeConfigError == null;
     final bool willResyncImmediately = isOnEmbeddedNode && canStartEmbedded;
@@ -1403,6 +1376,18 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     );
     if (!confirmed || !context.mounted) {
       return;
+    }
+    if (willResyncImmediately &&
+        nodeState.embeddedExternalConfig.requiresConfirmationBeforeRewrite &&
+        _willTargetChainRewriteConfig(nodeState, chainId)) {
+      final bool approved = await _confirmApproveExternalConfig(
+        context,
+        bloc,
+        nodeState.embeddedExternalConfig,
+      );
+      if (!approved || !context.mounted) {
+        return;
+      }
     }
     bloc.add(
       NodeManagementWipeEmbeddedNodeRequested(
@@ -2022,6 +2007,11 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     final bool supportsEmbedded = platformCapabilities.supportsEmbeddedNode;
     final bool isCustomChain = nodeState.clientChainId != kChainIdDefaultValue;
     final bool isBusy = nodeState.isNodeOperationInProgress;
+    final String? standaloneCustomDataPath = !isCustomChain
+        ? nodeState.embeddedExternalConfig.customDataPath
+        : null;
+    final bool isChainOneCustomDataPath =
+        standaloneCustomDataPath != null && standaloneCustomDataPath.isNotEmpty;
     final String dataPath = nodeState.embeddedNodeDataPath.isNotEmpty
         ? nodeState.embeddedNodeDataPath
         : EmbeddedNodeStorage.dataPathForChainId(nodeState.clientChainId);
@@ -2296,6 +2286,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                         bloc: bloc,
                         info: nodeState.embeddedExternalConfig,
                         isBusy: isBusy,
+                        isChainOneCustomDataPath: isChainOneCustomDataPath,
                       ),
                     ],
                     if (nodeState.isWipingEmbeddedNode ||
@@ -2442,23 +2433,30 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                                 ),
                               ),
                       ),
-                      SyriusPillButton(
-                        key: const Key('embedded_node_wipe_resync_button'),
-                        label: context.l10n.wipeAndResync,
-                        icon: Icons.delete_sweep_outlined,
-                        compact: true,
-                        destructive: true,
-                        isLoading: nodeState.isWipingEmbeddedNode,
-                        onPressed: isBusy
-                            ? null
-                            : () => unawaited(
-                                _confirmWipeAndResync(
-                                  context,
-                                  bloc,
-                                  nodeState,
-                                  dataPath,
+                      Tooltip(
+                        message: isChainOneCustomDataPath
+                            ? context.l10n.cannotWipeCustomDataPath(
+                                standaloneCustomDataPath,
+                              )
+                            : '',
+                        child: SyriusPillButton(
+                          key: const Key('embedded_node_wipe_resync_button'),
+                          label: context.l10n.wipeAndResync,
+                          icon: Icons.delete_sweep_outlined,
+                          compact: true,
+                          destructive: true,
+                          isLoading: nodeState.isWipingEmbeddedNode,
+                          onPressed: isBusy || isChainOneCustomDataPath
+                              ? null
+                              : () => unawaited(
+                                  _confirmWipeAndResync(
+                                    context,
+                                    bloc,
+                                    nodeState,
+                                    dataPath,
+                                  ),
                                 ),
-                              ),
+                        ),
                       ),
                       if (isCustomChain)
                         SyriusPillButton(
@@ -2497,6 +2495,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     required NodeManagementBloc bloc,
     required EmbeddedNodeExternalConfigInfo info,
     required bool isBusy,
+    required bool isChainOneCustomDataPath,
   }) {
     final String details = _formatExternalConfigDetails(context, info);
     return Container(
@@ -2555,6 +2554,16 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
             context.l10n.defaultChainOneLeavesConfigUntouched,
             style: TextStyle(fontSize: 11.5, color: tokens.textSecondary),
           ),
+          if (isChainOneCustomDataPath &&
+              info.customDataPath != null &&
+              info.customDataPath!.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              context.l10n.cannotWipeCustomDataPath(info.customDataPath!),
+              key: const Key('embedded_node_custom_data_path_wipe_notice'),
+              style: TextStyle(fontSize: 11.5, color: tokens.warning),
+            ),
+          ],
           if (!info.modificationApproved) ...<Widget>[
             const SizedBox(height: 8),
             SyriusPillButton(
@@ -5734,6 +5743,45 @@ class _EditNodeDialogState extends State<_EditNodeDialog> {
   }
 }
 
+String _formatExternalConfigDetails(
+  BuildContext context,
+  EmbeddedNodeExternalConfigInfo info,
+) {
+  final List<String> parts = <String>[
+    if (info.hasProducerSection) context.l10n.producerSection,
+    if (info.customDataPath != null && info.customDataPath!.isNotEmpty)
+      context.l10n.customDataPathWithValue(info.customDataPath!),
+    if (info.customWalletPath != null && info.customWalletPath!.isNotEmpty)
+      context.l10n.customWalletPathWithValue(info.customWalletPath!),
+  ];
+  return parts.join(', ');
+}
+
+Future<bool> _confirmApproveExternalConfig(
+  BuildContext context,
+  NodeManagementBloc bloc,
+  EmbeddedNodeExternalConfigInfo info,
+) async {
+  final String details = _formatExternalConfigDetails(context, info);
+  final bool approved = await showWarningDialog(
+    context: context,
+    title: context.l10n.updateSharedZnndConfig,
+    buttonText: context.l10n.approveAndContinue,
+    description: context.l10n.confirmUpdateSharedConfig(details),
+  );
+  if (!approved || !context.mounted || bloc.isClosed) {
+    return false;
+  }
+  final Completer<bool> completer = Completer<bool>();
+  bloc.add(
+    NodeManagementApproveExternalConfigRequested(
+      expectedFingerprint: info.fingerprint,
+      completer: completer,
+    ),
+  );
+  return await completer.future;
+}
+
 class _EmbeddedChainConfigDialog extends StatefulWidget {
   const _EmbeddedChainConfigDialog({
     required this.bloc,
@@ -5841,27 +5889,14 @@ class _EmbeddedChainConfigDialogState
         !nextConfig.isEmpty ||
         externalConfig.isSyriusManaged;
     if (externalConfig.requiresConfirmationBeforeRewrite && willRewriteConfig) {
-      final List<String> parts = <String>[
-        if (externalConfig.hasProducerSection) context.l10n.producerSection,
-        if (externalConfig.customDataPath != null &&
-            externalConfig.customDataPath!.isNotEmpty)
-          context.l10n.customDataPathWithValue(externalConfig.customDataPath!),
-        if (externalConfig.customWalletPath != null &&
-            externalConfig.customWalletPath!.isNotEmpty)
-          context.l10n.customWalletPathWithValue(
-            externalConfig.customWalletPath!,
-          ),
-      ];
-      final bool approved = await showWarningDialog(
-        context: context,
-        title: context.l10n.updateSharedZnndConfig,
-        buttonText: context.l10n.approveAndContinue,
-        description: context.l10n.confirmUpdateSharedConfig(parts.join(', ')),
+      final bool approved = await _confirmApproveExternalConfig(
+        context,
+        widget.bloc,
+        externalConfig,
       );
       if (!approved || !context.mounted) {
         return;
       }
-      widget.bloc.add(const NodeManagementApproveExternalConfigRequested());
     }
     widget.bloc.add(
       NodeManagementEmbeddedChainConfigSaved(
