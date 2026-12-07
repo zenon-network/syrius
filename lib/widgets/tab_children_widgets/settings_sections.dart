@@ -1215,14 +1215,76 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
       );
   }
 
-  void _applyChainId(
+  String _formatExternalConfigDetails(
+    BuildContext context,
+    EmbeddedNodeExternalConfigInfo info,
+  ) {
+    final List<String> parts = <String>[
+      if (info.hasProducerSection) context.l10n.producerSection,
+      if (info.customDataPath != null && info.customDataPath!.isNotEmpty)
+        context.l10n.customDataPathWithValue(info.customDataPath!),
+      if (info.customWalletPath != null && info.customWalletPath!.isNotEmpty)
+        context.l10n.customWalletPathWithValue(info.customWalletPath!),
+    ];
+    return parts.join(', ');
+  }
+
+  bool _willTargetChainRewriteConfig(
+    NodeManagementState nodeState,
+    int targetChainId, {
+    EmbeddedNodeChainConfig? configOverride,
+  }) {
+    if (targetChainId != kChainIdDefaultValue) {
+      return true;
+    }
+    final EmbeddedNodeChainConfig targetConfig =
+        configOverride ??
+        (targetChainId == nodeState.clientChainId
+            ? nodeState.embeddedChainConfig
+            : EmbeddedNodeStorage.getChainConfig(targetChainId));
+    return !targetConfig.isEmpty ||
+        nodeState.embeddedExternalConfig.isSyriusManaged;
+  }
+
+  Future<bool> _confirmApproveExternalConfig(
+    BuildContext context,
+    NodeManagementBloc bloc,
+    EmbeddedNodeExternalConfigInfo info,
+  ) async {
+    final String details = _formatExternalConfigDetails(context, info);
+    final bool approved = await showWarningDialog(
+      context: context,
+      title: context.l10n.updateSharedZnndConfig,
+      buttonText: context.l10n.approveAndContinue,
+      description: context.l10n.confirmUpdateSharedConfig(details),
+    );
+    if (!approved || !context.mounted) {
+      return false;
+    }
+    bloc.add(const NodeManagementApproveExternalConfigRequested());
+    return true;
+  }
+
+  Future<void> _applyChainId(
     BuildContext context,
     NodeManagementBloc bloc,
     NodeManagementState nodeState,
     int nextId,
-  ) {
+  ) async {
     if (nextId <= 0 || nextId == nodeState.clientChainId) {
       return;
+    }
+    if (nodeState.confirmedNode == kEmbeddedNode &&
+        nodeState.embeddedExternalConfig.requiresConfirmationBeforeRewrite &&
+        _willTargetChainRewriteConfig(nodeState, nextId)) {
+      final bool approved = await _confirmApproveExternalConfig(
+        context,
+        bloc,
+        nodeState.embeddedExternalConfig,
+      );
+      if (!approved || !context.mounted) {
+        return;
+      }
     }
     bloc.add(
       NodeManagementChainIdChanged(
@@ -1319,7 +1381,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     final String confirmButtonText = willResyncImmediately
         ? context.l10n.wipeAndResync
         : context.l10n.wipeData;
-    final String description = willResyncImmediately
+    String description = willResyncImmediately
         ? context.l10n.wipeChainDataConfirmation(chainId, dataPath)
         : !isOnEmbeddedNode
         ? context.l10n.deleteLocalSyncDatabasesKeepRemote(chainId, dataPath)
@@ -1327,6 +1389,11 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
             chainId,
             dataPath,
           );
+    if (chainId == kChainIdDefaultValue) {
+      final String sharedDirNotice =
+          context.l10n.chainOneSharesDefaultZnndDataDirectory;
+      description = '$description\n\n$sharedDirNotice';
+    }
 
     final bool confirmed = await showWarningDialog(
       context: context,
@@ -1340,6 +1407,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     bloc.add(
       NodeManagementWipeEmbeddedNodeRequested(
         chainId: chainId,
+        restartAfterWipe: willResyncImmediately,
         successTitle: context.l10n.chainDataWipedAndResyncing(chainId),
         successDetails: context.l10n.chainDataWipedDetails(chainId),
         wipedOnlySuccessTitle: context.l10n.chainSyncDataWiped(chainId),
@@ -1372,6 +1440,17 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     );
     if (!confirmed || !context.mounted) {
       return;
+    }
+    if (nodeState.embeddedExternalConfig.requiresConfirmationBeforeRewrite &&
+        _willTargetChainRewriteConfig(nodeState, chainId)) {
+      final bool approved = await _confirmApproveExternalConfig(
+        context,
+        bloc,
+        nodeState.embeddedExternalConfig,
+      );
+      if (!approved || !context.mounted) {
+        return;
+      }
     }
     bloc.add(
       NodeManagementRestartEmbeddedNodeRequested(
@@ -2206,6 +2285,19 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                         ),
                       ],
                     ],
+                    if (supportsEmbedded &&
+                        nodeState
+                            .embeddedExternalConfig
+                            .hasStandaloneConfig) ...<Widget>[
+                      const SizedBox(height: 10),
+                      _buildExternalConfigBanner(
+                        context,
+                        tokens,
+                        bloc: bloc,
+                        info: nodeState.embeddedExternalConfig,
+                        isBusy: isBusy,
+                      ),
+                    ],
                     if (nodeState.isWipingEmbeddedNode ||
                         nodeState.isRestartingEmbeddedNode) ...<Widget>[
                       const SizedBox(height: 12),
@@ -2399,6 +2491,89 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     );
   }
 
+  Widget _buildExternalConfigBanner(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required NodeManagementBloc bloc,
+    required EmbeddedNodeExternalConfigInfo info,
+    required bool isBusy,
+  }) {
+    final String details = _formatExternalConfigDetails(context, info);
+    return Container(
+      key: const Key('embedded_node_external_config_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: info.modificationApproved
+            ? tokens.surfaceElevated
+            : tokens.warningSurface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: info.modificationApproved
+              ? tokens.border
+              : tokens.warningBorder,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                info.modificationApproved
+                    ? Icons.verified_user_outlined
+                    : Icons.warning_amber_rounded,
+                size: 15,
+                color: info.modificationApproved
+                    ? tokens.znnInk
+                    : tokens.warning,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  context.l10n.standaloneZnndConfigDetected,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+              ),
+              if (info.modificationApproved)
+                SyriusStatusBadge(
+                  label: context.l10n.configUpdatesApproved,
+                  tone: SyriusBadgeTone.info,
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            context.l10n.detectedSettingsList(details),
+            style: TextStyle(fontSize: 12, color: tokens.textPrimary),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            context.l10n.defaultChainOneLeavesConfigUntouched,
+            style: TextStyle(fontSize: 11.5, color: tokens.textSecondary),
+          ),
+          if (!info.modificationApproved) ...<Widget>[
+            const SizedBox(height: 8),
+            SyriusPillButton(
+              key: const Key('embedded_node_approve_external_config_button'),
+              label: context.l10n.approveConfigUpdates,
+              compact: true,
+              height: 28,
+              onPressed: isBusy
+                  ? null
+                  : () => unawaited(
+                      _confirmApproveExternalConfig(context, bloc, info),
+                    ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildChainIdCard(
     BuildContext context,
     SyriusThemeTokens tokens,
@@ -2461,11 +2636,13 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                 highlighted: followsNode,
                 onPressed: nodeState.isNodeOperationInProgress || followsNode
                     ? null
-                    : () => _applyChainId(
-                        context,
-                        bloc,
-                        nodeState,
-                        nodeState.connectedNodeChainId,
+                    : () => unawaited(
+                        _applyChainId(
+                          context,
+                          bloc,
+                          nodeState,
+                          nodeState.connectedNodeChainId,
+                        ),
                       ),
               ),
               SyriusPillButton(
@@ -2476,7 +2653,8 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                     nodeState.isNodeOperationInProgress ||
                         nodeState.clientChainId == 1
                     ? null
-                    : () => _applyChainId(context, bloc, nodeState, 1),
+                    : () =>
+                          unawaited(_applyChainId(context, bloc, nodeState, 1)),
               ),
               SyriusPillButton(
                 label: context.l10n.chainNumber(3),
@@ -2486,7 +2664,8 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                     nodeState.isNodeOperationInProgress ||
                         nodeState.clientChainId == 3
                     ? null
-                    : () => _applyChainId(context, bloc, nodeState, 3),
+                    : () =>
+                          unawaited(_applyChainId(context, bloc, nodeState, 3)),
               ),
               SizedBox(
                 width: 140,
@@ -2501,7 +2680,9 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
                   onSubmitted: (String value) {
                     final int? nextId = int.tryParse(value.trim());
                     if (nextId != null) {
-                      _applyChainId(context, bloc, nodeState, nextId);
+                      unawaited(
+                        _applyChainId(context, bloc, nodeState, nextId),
+                      );
                       _chainIdController.clear();
                     }
                   },
@@ -5643,19 +5824,49 @@ class _EmbeddedChainConfigDialogState
     }
   }
 
-  void _submit(BuildContext context) {
+  Future<void> _submit(BuildContext context) async {
     final String trimmedGenesis = _genesisCtrl.text.trim();
     final List<String> parsedSeeders =
         EmbeddedNodeStorage.parseAndValidateSeeders(
           _seedersCtrl.text.split(RegExp(r'\r?\n')),
         );
+    final EmbeddedNodeChainConfig nextConfig = EmbeddedNodeChainConfig(
+      genesisFilePath: trimmedGenesis.isEmpty ? null : trimmedGenesis,
+      seeders: parsedSeeders,
+    );
+    final EmbeddedNodeExternalConfigInfo externalConfig =
+        widget.bloc.state.embeddedExternalConfig;
+    final bool willRewriteConfig =
+        widget.chainId != kChainIdDefaultValue ||
+        !nextConfig.isEmpty ||
+        externalConfig.isSyriusManaged;
+    if (externalConfig.requiresConfirmationBeforeRewrite && willRewriteConfig) {
+      final List<String> parts = <String>[
+        if (externalConfig.hasProducerSection) context.l10n.producerSection,
+        if (externalConfig.customDataPath != null &&
+            externalConfig.customDataPath!.isNotEmpty)
+          context.l10n.customDataPathWithValue(externalConfig.customDataPath!),
+        if (externalConfig.customWalletPath != null &&
+            externalConfig.customWalletPath!.isNotEmpty)
+          context.l10n.customWalletPathWithValue(
+            externalConfig.customWalletPath!,
+          ),
+      ];
+      final bool approved = await showWarningDialog(
+        context: context,
+        title: context.l10n.updateSharedZnndConfig,
+        buttonText: context.l10n.approveAndContinue,
+        description: context.l10n.confirmUpdateSharedConfig(parts.join(', ')),
+      );
+      if (!approved || !context.mounted) {
+        return;
+      }
+      widget.bloc.add(const NodeManagementApproveExternalConfigRequested());
+    }
     widget.bloc.add(
       NodeManagementEmbeddedChainConfigSaved(
         chainId: widget.chainId,
-        config: EmbeddedNodeChainConfig(
-          genesisFilePath: trimmedGenesis.isEmpty ? null : trimmedGenesis,
-          seeders: parsedSeeders,
-        ),
+        config: nextConfig,
         successTitle: context.l10n.chainConfigSaved(widget.chainId),
         successDetails: context.l10n.chainConfigSavedDetails(widget.chainId),
         connectionUnavailableMessage: context.l10n
@@ -5685,7 +5896,7 @@ class _EmbeddedChainConfigDialogState
           key: const Key('embedded_chain_config_save_button'),
           label: context.l10n.save,
           height: 36,
-          onPressed: canSave ? () => _submit(context) : null,
+          onPressed: canSave ? () => unawaited(_submit(context)) : null,
         ),
       ],
       child: Column(

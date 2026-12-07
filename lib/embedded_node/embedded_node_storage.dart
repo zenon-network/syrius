@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:equatable/equatable.dart';
 import 'package:ffi/ffi.dart' as pkg_ffi;
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -21,21 +22,31 @@ typedef _PosixFlockNative = ffi.Int32 Function(ffi.Int32, ffi.Int32);
 typedef _PosixFlockDart = int Function(int, int);
 typedef _PosixCloseNative = ffi.Int32 Function(ffi.Int32);
 typedef _PosixCloseDart = int Function(int);
+typedef _PosixChmodMacNative =
+    ffi.Int32 Function(ffi.Pointer<pkg_ffi.Utf8>, ffi.Uint16);
+typedef _PosixChmodLinuxNative =
+    ffi.Int32 Function(ffi.Pointer<pkg_ffi.Utf8>, ffi.Uint32);
+typedef _PosixChmodDart = int Function(ffi.Pointer<pkg_ffi.Utf8>, int);
 typedef _PosixErrnoLocationNative = ffi.Pointer<ffi.Int32> Function();
 typedef _PosixErrnoLocationDart = ffi.Pointer<ffi.Int32> Function();
 
-final class _PosixFlockBindings {
-  _PosixFlockBindings._()
+final class _PosixFileBindings {
+  _PosixFileBindings._()
     : _open = _lib.lookupFunction<_PosixOpenNative, _PosixOpenDart>('open'),
       _flock = _lib.lookupFunction<_PosixFlockNative, _PosixFlockDart>('flock'),
       _close = _lib.lookupFunction<_PosixCloseNative, _PosixCloseDart>('close'),
+      _chmod = Platform.isMacOS
+          ? _lib.lookupFunction<_PosixChmodMacNative, _PosixChmodDart>('chmod')
+          : _lib.lookupFunction<_PosixChmodLinuxNative, _PosixChmodDart>(
+              'chmod',
+            ),
       _errnoLocation = _lib
           .lookupFunction<_PosixErrnoLocationNative, _PosixErrnoLocationDart>(
             Platform.isMacOS ? '__error' : '__errno_location',
           );
 
   static final ffi.DynamicLibrary _lib = ffi.DynamicLibrary.process();
-  static final _PosixFlockBindings instance = _PosixFlockBindings._();
+  static final _PosixFileBindings instance = _PosixFileBindings._();
 
   static const int oRdonly = 0;
   static const int oRdwr = 2;
@@ -44,10 +55,13 @@ final class _PosixFlockBindings {
   static const int lockUn = 8;
   static const int enoent = 2;
   static const int eintr = 4;
+  static const int mode0600 = 0x180;
+  static const int permissionMask = 0x1FF;
 
   final _PosixOpenDart _open;
   final _PosixFlockDart _flock;
   final _PosixCloseDart _close;
+  final _PosixChmodDart _chmod;
   final _PosixErrnoLocationDart _errnoLocation;
 
   int get errno => _errnoLocation().value;
@@ -57,6 +71,8 @@ final class _PosixFlockBindings {
   int flock(int fd, int operation) => _flock(fd, operation);
 
   int close(int fd) => _close(fd);
+
+  int chmod(ffi.Pointer<pkg_ffi.Utf8> cPath, int mode) => _chmod(cPath, mode);
 }
 
 final class _ExclusiveFileLock {
@@ -80,9 +96,9 @@ final class _ExclusiveFileLock {
     final int fd = _posixFd;
     _posixFd = -1;
     if (fd >= 0) {
-      final _PosixFlockBindings posix = _PosixFlockBindings.instance;
+      final _PosixFileBindings posix = _PosixFileBindings.instance;
       try {
-        posix.flock(fd, _PosixFlockBindings.lockUn);
+        posix.flock(fd, _PosixFileBindings.lockUn);
       } on Object catch (_) {}
       try {
         posix.close(fd);
@@ -181,6 +197,174 @@ final class EmbeddedNodeChainConfig extends Equatable {
   List<Object?> get props => <Object?>[genesisFilePath, seeders];
 }
 
+/// Snapshot of standalone `znnd` configuration settings detected inside
+/// `<defaultDataDir>/config.json` and whether the user has approved Syrius
+/// modifying that shared configuration file.
+final class EmbeddedNodeExternalConfigInfo extends Equatable {
+  /// Creates an [EmbeddedNodeExternalConfigInfo].
+  const EmbeddedNodeExternalConfigInfo({
+    this.configExists = false,
+    this.hasBackup = false,
+    this.hasProducerSection = false,
+    this.customDataPath,
+    this.customWalletPath,
+    this.isSyriusManaged = false,
+    this.modificationApproved = false,
+  });
+
+  /// Whether `<defaultDataDir>/config.json` currently exists on disk.
+  final bool configExists;
+
+  /// Whether a one-time backup exists at `<defaultDataDir>/config.json.syrius-backup`.
+  final bool hasBackup;
+
+  /// Whether `config.json` contains a non-empty `Producer` section.
+  final bool hasProducerSection;
+
+  /// Non-default, non-Syrius-managed `DataPath` detected in `config.json` (or
+  /// recorded as the pre-Syrius original in `.syrius-config-state.json`).
+  final String? customDataPath;
+
+  /// Non-default `WalletPath` detected in `config.json` (or recorded as the
+  /// pre-Syrius original in `.syrius-config-state.json`).
+  final String? customWalletPath;
+
+  /// Whether `config.json` currently holds Syrius-managed overrides tracked via
+  /// `.syrius-config-state.json` or a legacy `<rootDir>/chains/chain-<digits>`
+  /// `DataPath`.
+  final bool isSyriusManaged;
+
+  /// Whether the user has explicitly approved modifying this standalone
+  /// `config.json` fingerprint.
+  final bool modificationApproved;
+
+  /// Whether standalone `znnd` settings (`Producer`, custom `DataPath`, or
+  /// custom `WalletPath`) were detected.
+  bool get hasStandaloneConfig =>
+      hasProducerSection ||
+      (customDataPath != null && customDataPath!.isNotEmpty) ||
+      (customWalletPath != null && customWalletPath!.isNotEmpty);
+
+  /// Whether Syrius must obtain explicit user confirmation before rewriting
+  /// `config.json`.
+  bool get requiresConfirmationBeforeRewrite =>
+      hasStandaloneConfig && !modificationApproved;
+
+  /// Stable fingerprint of the detected standalone settings used to key
+  /// user approval in preferences.
+  String get fingerprint =>
+      '${hasProducerSection ? '1' : '0'}|'
+      '${customDataPath ?? ''}|'
+      '${customWalletPath ?? ''}';
+
+  @override
+  List<Object?> get props => <Object?>[
+    configExists,
+    hasBackup,
+    hasProducerSection,
+    customDataPath,
+    customWalletPath,
+    isSyriusManaged,
+    modificationApproved,
+  ];
+}
+
+final class _SyriusConfigFieldState {
+  const _SyriusConfigFieldState({
+    required this.hadOriginal,
+    this.originalKey,
+    this.originalValue,
+    this.writtenValue,
+  });
+
+  factory _SyriusConfigFieldState.fromJson(Map<String, dynamic> json) {
+    return _SyriusConfigFieldState(
+      hadOriginal: json['hadOriginal'] == true,
+      originalKey: json['originalKey'] is String
+          ? json['originalKey'] as String
+          : null,
+      originalValue: json['originalValue'],
+      writtenValue: json['writtenValue'],
+    );
+  }
+
+  final bool hadOriginal;
+  final String? originalKey;
+  final Object? originalValue;
+  final Object? writtenValue;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'hadOriginal': hadOriginal,
+    if (originalKey != null) 'originalKey': originalKey,
+    if (hadOriginal) 'originalValue': originalValue,
+    'writtenValue': writtenValue,
+  };
+}
+
+final class _SyriusConfigState {
+  const _SyriusConfigState({
+    required this.createdConfigFile,
+    required this.netExistedOriginally,
+    this.netOriginalKey,
+    this.fields = const <String, _SyriusConfigFieldState>{},
+  });
+
+  factory _SyriusConfigState.fromJson(Map<String, dynamic> json) {
+    final Map<String, _SyriusConfigFieldState> parsedFields =
+        <String, _SyriusConfigFieldState>{};
+    final Object? rawFields = json['fields'];
+    if (rawFields is Map<dynamic, dynamic>) {
+      for (final MapEntry<dynamic, dynamic> entry in rawFields.entries) {
+        final String key = entry.key.toString();
+        if (!_allowedManagedFieldKeys.contains(key)) {
+          continue;
+        }
+        final Object? val = entry.value;
+        if (val is Map<dynamic, dynamic>) {
+          parsedFields[key] =
+              _SyriusConfigFieldState.fromJson(<String, dynamic>{
+                for (final MapEntry<dynamic, dynamic> item in val.entries)
+                  item.key.toString(): item.value,
+              });
+        }
+      }
+    }
+    return _SyriusConfigState(
+      createdConfigFile: json['createdConfigFile'] == true,
+      netExistedOriginally: json['netExistedOriginally'] == true,
+      netOriginalKey: json['netOriginalKey'] is String
+          ? json['netOriginalKey'] as String
+          : null,
+      fields: Map<String, _SyriusConfigFieldState>.unmodifiable(parsedFields),
+    );
+  }
+
+  static const Set<String> _allowedManagedFieldKeys = <String>{
+    'DataPath',
+    'WalletPath',
+    'GenesisFile',
+    'Net.Seeders',
+  };
+
+  final bool createdConfigFile;
+  final bool netExistedOriginally;
+  final String? netOriginalKey;
+  final Map<String, _SyriusConfigFieldState> fields;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'version': 1,
+    'createdConfigFile': createdConfigFile,
+    'netExistedOriginally': netExistedOriginally,
+    if (netOriginalKey != null) 'netOriginalKey': netOriginalKey,
+    'fields': <String, dynamic>{
+      for (final MapEntry<String, _SyriusConfigFieldState> entry
+          in fields.entries)
+        if (_allowedManagedFieldKeys.contains(entry.key))
+          entry.key: entry.value.toJson(),
+    },
+  };
+}
+
 /// Snapshot of an embedded node chain's resolved data directory, saved config,
 /// resolved genesis path, and pre-launch validation state.
 final class EmbeddedNodeChainStatus extends Equatable {
@@ -192,6 +376,7 @@ final class EmbeddedNodeChainStatus extends Equatable {
     this.effectiveGenesisFilePath,
     this.isGenesisAutoDetected = false,
     this.configError,
+    this.externalConfig = const EmbeddedNodeExternalConfigInfo(),
   });
 
   /// Target chain identifier.
@@ -215,6 +400,10 @@ final class EmbeddedNodeChainStatus extends Equatable {
   /// [chainId], or `null` when ready to launch.
   final LocalizedSyriusException? configError;
 
+  /// Standalone `znnd` configuration detection & approval snapshot for
+  /// `<defaultDataDir>/config.json`.
+  final EmbeddedNodeExternalConfigInfo externalConfig;
+
   /// Whether the embedded node has a valid configuration to launch [chainId].
   bool get isReadyToLaunch => configError == null;
 
@@ -226,6 +415,7 @@ final class EmbeddedNodeChainStatus extends Equatable {
     effectiveGenesisFilePath,
     isGenesisAutoDetected,
     configError,
+    externalConfig,
   ];
 }
 
@@ -273,7 +463,16 @@ class EmbeddedNodeStorage {
     r'^enode://([0-9a-fA-F]{128})@(\[[0-9a-fA-F:.]+\]|[0-9.]+):([0-9]{1,5})(?:\?discport=([0-9]{1,5}))?$',
   );
 
-  static final RegExp _decimalBigIntRegex = RegExp(r'^[0-9]+$');
+  /// Filename of the one-time pre-Syrius backup of `<rootDir>/config.json`.
+  static const String configBackupFileName = 'config.json.syrius-backup';
+
+  /// Filename of the internal state file tracking ONLY the keys Syrius wrote to
+  /// `<rootDir>/config.json`.
+  static const String configStateFileName = '.syrius-config-state.json';
+
+  static int _atomicWriteCounter = 0;
+
+  static const DeepCollectionEquality _deepEquality = DeepCollectionEquality();
 
   static void _requireValidChainId(int chainId) {
     if (chainId <= 0) {
@@ -283,6 +482,156 @@ class EmbeddedNodeStorage {
         'Chain ID must be greater than 0.',
       );
     }
+  }
+
+  static int _foldAsciiCodeUnit(int codeUnit) {
+    if (codeUnit >= 0x41 && codeUnit <= 0x5A) {
+      return codeUnit + 0x20;
+    }
+    if (codeUnit == 0x017F) {
+      return 0x73; // U+017F LATIN SMALL LETTER LONG S ('ſ') -> 's'
+    }
+    if (codeUnit == 0x212A) {
+      return 0x6B; // U+212A KELVIN SIGN ('K') -> 'k'
+    }
+    return codeUnit;
+  }
+
+  /// Matches Go's `strings.EqualFold` against an ASCII [asciiTarget] key,
+  /// folding ASCII `A-Z` -> `a-z`, `U+017F` (`ſ`) -> `s`, and `U+212A` (`K`) ->
+  /// `k` to match Go's `encoding/json` struct field matching.
+  static bool _goEqualFoldAscii(String candidate, String asciiTarget) {
+    if (candidate.length != asciiTarget.length) {
+      return false;
+    }
+    for (int i = 0; i < candidate.length; i++) {
+      if (_foldAsciiCodeUnit(candidate.codeUnitAt(i)) !=
+          _foldAsciiCodeUnit(asciiTarget.codeUnitAt(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Returns `<rootDir>/config.json`.
+  static String configPathForRoot({Directory? rootDir}) => path.normalize(
+    path.join((rootDir ?? znnDefaultPaths.main).absolute.path, 'config.json'),
+  );
+
+  /// Returns `<rootDir>/config.json.syrius-backup`.
+  static String configBackupPathForRoot({Directory? rootDir}) => path.normalize(
+    path.join(
+      (rootDir ?? znnDefaultPaths.main).absolute.path,
+      configBackupFileName,
+    ),
+  );
+
+  /// Returns `<rootDir>/.syrius-config-state.json`.
+  static String configStatePathForRoot({Directory? rootDir}) => path.normalize(
+    path.join(
+      (rootDir ?? znnDefaultPaths.main).absolute.path,
+      configStateFileName,
+    ),
+  );
+
+  /// Loads the persisted set of Chain IDs awaiting an HTLC scan checkpoint
+  /// reset to `0` after wiping embedded node sync data.
+  static Set<int> getPendingHtlcCheckpointResetChains({
+    SharedPrefsService? prefs,
+  }) {
+    final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
+    if (resolvedPrefs == null) {
+      return const <int>{};
+    }
+    final Object? raw = resolvedPrefs.get(kPendingHtlcCheckpointResetChainsKey);
+    if (raw == null) {
+      return const <int>{};
+    }
+    Object? decoded = raw;
+    if (raw is String) {
+      if (raw.trim().isEmpty) {
+        return const <int>{};
+      }
+      try {
+        decoded = json.decode(raw);
+      } on Object catch (error, stackTrace) {
+        _logger.log(
+          Level.WARNING,
+          'getPendingHtlcCheckpointResetChains: failed to decode persisted set',
+          error,
+          stackTrace,
+        );
+        return const <int>{};
+      }
+    }
+    if (decoded is! Iterable<dynamic>) {
+      return const <int>{};
+    }
+    final Set<int> chains = <int>{};
+    for (final Object? entry in decoded) {
+      final int? id = entry is int
+          ? entry
+          : int.tryParse(entry?.toString() ?? '');
+      if (id != null && id > 0) {
+        chains.add(id);
+      }
+    }
+    return Set<int>.unmodifiable(chains);
+  }
+
+  /// Whether [chainId] has a pending HTLC checkpoint reset after a sync wipe.
+  static bool isHtlcCheckpointResetPending(
+    int chainId, {
+    SharedPrefsService? prefs,
+  }) {
+    if (chainId <= 0) {
+      return false;
+    }
+    return getPendingHtlcCheckpointResetChains(prefs: prefs).contains(chainId);
+  }
+
+  /// Persists [chainId] as requiring an HTLC checkpoint reset before scanning
+  /// or restarting.
+  static Future<void> markHtlcCheckpointResetPending(
+    int chainId, {
+    SharedPrefsService? prefs,
+  }) async {
+    _requireValidChainId(chainId);
+    final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
+    if (resolvedPrefs == null) {
+      return;
+    }
+    final Set<int> updated = Set<int>.of(
+      getPendingHtlcCheckpointResetChains(prefs: resolvedPrefs),
+    )..add(chainId);
+    final List<int> sorted = updated.toList()..sort();
+    await resolvedPrefs.put(
+      kPendingHtlcCheckpointResetChainsKey,
+      json.encode(sorted),
+    );
+  }
+
+  /// Clears [chainId] from the persisted pending HTLC checkpoint reset set.
+  static Future<void> clearHtlcCheckpointResetPending(
+    int chainId, {
+    SharedPrefsService? prefs,
+  }) async {
+    _requireValidChainId(chainId);
+    final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
+    if (resolvedPrefs == null) {
+      return;
+    }
+    final Set<int> updated = Set<int>.of(
+      getPendingHtlcCheckpointResetChains(prefs: resolvedPrefs),
+    );
+    if (!updated.remove(chainId)) {
+      return;
+    }
+    final List<int> sorted = updated.toList()..sort();
+    await resolvedPrefs.put(
+      kPendingHtlcCheckpointResetChainsKey,
+      json.encode(sorted),
+    );
   }
 
   /// Resolves the embedded node data directory for [chainId].
@@ -377,23 +726,12 @@ class EmbeddedNodeStorage {
     return List<String>.unmodifiable(validated);
   }
 
-  /// Validates that [genesisFilePath] exists, is a regular file (never a
-  /// symlink or directory), does not resolve inside any allowlisted wiped sync
-  /// directory (`nom`, `consensus`, `network`, `log`), is at most
-  /// [maxGenesisFileBytes], parses as a JSON object, declares an integer
-  /// `chainIdentifier` equal to [expectedChainId], and satisfies all native
-  /// `go-zenon` `CheckGenesis` schema and balance invariants.
-  ///
-  /// Returns the validated chain identifier on success, or throws a
-  /// [LocalizedSyriusException] describing the failure.
-  static int validateGenesisFile(
-    String genesisFilePath, {
-    required int expectedChainId,
-    Directory? rootDir,
-    String? chainDataPath,
-  }) {
-    _requireValidChainId(expectedChainId);
-    final String trimmedPath = genesisFilePath.trim();
+  /// Resolves [rawPath] before validation by rejecting symlinks/directories at
+  /// the target file itself and canonicalizing intermediate parent symlinks so
+  /// POSIX `link/../genesis.json` paths always validate and write the exact
+  /// same target file.
+  static String _resolveGenesisFilePathForValidation(String rawPath) {
+    final String trimmedPath = rawPath.trim();
     if (trimmedPath.isEmpty) {
       throw LocalizedSyriusException(
         SyriusErrorCode.embeddedNodeGenesisNotFound,
@@ -418,20 +756,47 @@ class EmbeddedNodeStorage {
       );
     }
 
+    final File file = File(trimmedPath);
+    final String resolvedParent = file.parent.resolveSymbolicLinksSync();
+    return path.normalize(
+      path.join(resolvedParent, path.basename(trimmedPath)),
+    );
+  }
+
+  /// Validates that [genesisFilePath] exists, is a regular file (never a
+  /// symlink or directory), does not resolve inside any allowlisted wiped sync
+  /// directory (`nom`, `consensus`, `network`, `log`), is at most
+  /// [maxGenesisFileBytes], parses as a JSON object, declares an integer
+  /// `chainIdentifier` equal to [expectedChainId], and satisfies all native
+  /// `go-zenon` `CheckGenesis` schema and balance invariants.
+  ///
+  /// Returns the validated chain identifier on success, or throws a
+  /// [LocalizedSyriusException] describing the failure.
+  static int validateGenesisFile(
+    String genesisFilePath, {
+    required int expectedChainId,
+    Directory? rootDir,
+    String? chainDataPath,
+  }) {
+    _requireValidChainId(expectedChainId);
+    final String resolvedPath = _resolveGenesisFilePathForValidation(
+      genesisFilePath,
+    );
+
     _rejectGenesisInsideWipedSyncDirs(
-      trimmedPath,
+      resolvedPath,
       expectedChainId: expectedChainId,
       rootDir: rootDir,
       chainDataPath: chainDataPath,
     );
 
-    final File file = File(trimmedPath);
+    final File file = File(resolvedPath);
     final int byteLength = file.lengthSync();
     if (byteLength > maxGenesisFileBytes) {
       throw LocalizedSyriusException(
         SyriusErrorCode.embeddedNodeGenesisTooLarge,
         arguments: <String, Object>{
-          'path': trimmedPath,
+          'path': resolvedPath,
           'maxMb': maxGenesisFileMegabytes,
         },
       );
@@ -443,33 +808,33 @@ class EmbeddedNodeStorage {
     } on Object {
       throw LocalizedSyriusException(
         SyriusErrorCode.embeddedNodeGenesisInvalidJson,
-        arguments: <String, Object>{'path': trimmedPath},
+        arguments: <String, Object>{'path': resolvedPath},
       );
     }
 
     if (decoded is! Map<String, dynamic>) {
       throw LocalizedSyriusException(
         SyriusErrorCode.embeddedNodeGenesisInvalidJson,
-        arguments: <String, Object>{'path': trimmedPath},
+        arguments: <String, Object>{'path': resolvedPath},
       );
     }
 
     int? parsedChainId;
     bool foundChainIdKey = false;
     for (final MapEntry<String, dynamic> entry in decoded.entries) {
-      if (entry.key.toLowerCase() == 'chainidentifier') {
+      if (_goEqualFoldAscii(entry.key, 'chainIdentifier')) {
         foundChainIdKey = true;
         final Object? value = entry.value;
         if (value is! int || value <= 0) {
           throw LocalizedSyriusException(
             SyriusErrorCode.embeddedNodeGenesisMissingChainId,
-            arguments: <String, Object>{'path': trimmedPath},
+            arguments: <String, Object>{'path': resolvedPath},
           );
         }
         if (parsedChainId != null && parsedChainId != value) {
           throw LocalizedSyriusException(
             SyriusErrorCode.embeddedNodeGenesisMissingChainId,
-            arguments: <String, Object>{'path': trimmedPath},
+            arguments: <String, Object>{'path': resolvedPath},
           );
         }
         parsedChainId = value;
@@ -479,7 +844,7 @@ class EmbeddedNodeStorage {
     if (!foundChainIdKey || parsedChainId == null) {
       throw LocalizedSyriusException(
         SyriusErrorCode.embeddedNodeGenesisMissingChainId,
-        arguments: <String, Object>{'path': trimmedPath},
+        arguments: <String, Object>{'path': resolvedPath},
       );
     }
 
@@ -489,12 +854,12 @@ class EmbeddedNodeStorage {
         arguments: <String, Object>{
           'actualChainId': parsedChainId,
           'expectedChainId': expectedChainId,
-          'path': trimmedPath,
+          'path': resolvedPath,
         },
       );
     }
 
-    _validateGenesisConfig(decoded, filePath: trimmedPath);
+    _validateGenesisConfig(decoded, filePath: resolvedPath);
 
     return parsedChainId;
   }
@@ -534,9 +899,9 @@ class EmbeddedNodeStorage {
     }
 
     if (rootDir != null) {
-      candidateRoots.add(rootDir.absolute.path);
+      candidateRoots.add(_canonicalizePath(rootDir.absolute.path));
     } else if (candidateRoots.isEmpty) {
-      candidateRoots.add(znnDefaultPaths.main.absolute.path);
+      candidateRoots.add(_canonicalizePath(znnDefaultPaths.main.absolute.path));
     }
     candidateBases.addAll(candidateRoots);
 
@@ -635,11 +1000,10 @@ class EmbeddedNodeStorage {
     if (map.containsKey(key)) {
       return (found: true, value: map[key]);
     }
-    final String lower = key.toLowerCase();
     bool found = false;
     Object? matchedValue;
     for (final MapEntry<String, dynamic> entry in map.entries) {
-      if (entry.key.toLowerCase() == lower) {
+      if (_goEqualFoldAscii(entry.key, key)) {
         found = true;
         matchedValue = entry.value;
       }
@@ -743,42 +1107,6 @@ class EmbeddedNodeStorage {
     _throwInvalidGenesisConfig(
       filePath,
       '$fieldLabel must be an unquoted non-negative integer',
-    );
-  }
-
-  static BigInt _parseNonNegativeBigInt(
-    Object? raw, {
-    required String filePath,
-    required String fieldLabel,
-  }) {
-    if (raw is int) {
-      if (raw < 0) {
-        _throwInvalidGenesisConfig(
-          filePath,
-          '$fieldLabel must be non-negative',
-        );
-      }
-      return BigInt.from(raw);
-    }
-    if (raw is String) {
-      if (!_decimalBigIntRegex.hasMatch(raw)) {
-        _throwInvalidGenesisConfig(
-          filePath,
-          '$fieldLabel must be a non-negative integer',
-        );
-      }
-      final BigInt? parsed = BigInt.tryParse(raw);
-      if (parsed == null || parsed < BigInt.zero) {
-        _throwInvalidGenesisConfig(
-          filePath,
-          '$fieldLabel must be a non-negative integer',
-        );
-      }
-      return parsed;
-    }
-    _throwInvalidGenesisConfig(
-      filePath,
-      '$fieldLabel must be a non-negative integer',
     );
   }
 
@@ -985,11 +1313,22 @@ class EmbeddedNodeStorage {
           'TokenConfig.Tokens[$i].TotalSupply is required',
         );
       }
-      final BigInt totalSupply = _parseNonNegativeBigInt(
+      final BigInt totalSupply = _parseUnquotedNonNegativeBigInt(
         supplyField.value,
         filePath: filePath,
         fieldLabel: 'TokenConfig.Tokens[$i].TotalSupply',
       );
+      final ({bool found, Object? value}) maxSupplyField = _lookupJsonField(
+        rawToken,
+        'MaxSupply',
+      );
+      if (maxSupplyField.found && maxSupplyField.value != null) {
+        _parseUnquotedNonNegativeBigInt(
+          maxSupplyField.value,
+          filePath: filePath,
+          fieldLabel: 'TokenConfig.Tokens[$i].MaxSupply',
+        );
+      }
       declaredTokenSupplies[zts] = totalSupply;
     }
 
@@ -1013,7 +1352,7 @@ class EmbeddedNodeStorage {
           'PillarConfig.Pillars[$i].Amount is required',
         );
       }
-      totalPillarZnn += _parseNonNegativeBigInt(
+      totalPillarZnn += _parseUnquotedNonNegativeBigInt(
         amountField.value,
         filePath: filePath,
         fieldLabel: 'PillarConfig.Pillars[$i].Amount',
@@ -1040,7 +1379,7 @@ class EmbeddedNodeStorage {
           'PlasmaConfig.Fusions[$i].Amount is required',
         );
       }
-      totalFusionQsr += _parseNonNegativeBigInt(
+      totalFusionQsr += _parseUnquotedNonNegativeBigInt(
         amountField.value,
         filePath: filePath,
         fieldLabel: 'PlasmaConfig.Fusions[$i].Amount',
@@ -1066,7 +1405,7 @@ class EmbeddedNodeStorage {
           'SwapConfig.Entries[$i].Qsr is required',
         );
       }
-      _parseNonNegativeBigInt(
+      _parseUnquotedNonNegativeBigInt(
         qsrField.value,
         filePath: filePath,
         fieldLabel: 'SwapConfig.Entries[$i].Qsr',
@@ -1081,7 +1420,7 @@ class EmbeddedNodeStorage {
           'SwapConfig.Entries[$i].Znn is required',
         );
       }
-      _parseNonNegativeBigInt(
+      _parseUnquotedNonNegativeBigInt(
         znnField.value,
         filePath: filePath,
         fieldLabel: 'SwapConfig.Entries[$i].Znn',
@@ -1329,12 +1668,162 @@ class EmbeddedNodeStorage {
     return (path: null, isAutoDetected: false);
   }
 
-  /// Inspects storage paths, saved config, auto-detected genesis file, and
-  /// pre-launch validation state for [chainId].
+  /// Inspects `<rootDir>/config.json` (and `.syrius-config-state.json` /
+  /// `config.json.syrius-backup`) for standalone `znnd` configuration settings
+  /// (`Producer`, custom `DataPath`, custom `WalletPath`) and whether the user
+  /// has approved modifying this configuration fingerprint.
+  static EmbeddedNodeExternalConfigInfo inspectExternalConfig({
+    SharedPrefsService? prefs,
+    Directory? rootDir,
+    Directory? walletDir,
+  }) {
+    final Directory rootDirectory = rootDir ?? znnDefaultPaths.main;
+    final String rootPath = path.normalize(rootDirectory.absolute.path);
+    final String defaultWalletPath = walletPathForRoot(
+      rootDir: rootDir,
+      walletDir: walletDir,
+    );
+    final String configPath = configPathForRoot(rootDir: rootDirectory);
+    final String backupPath = configBackupPathForRoot(rootDir: rootDirectory);
+    final String statePath = configStatePathForRoot(rootDir: rootDirectory);
+
+    final bool hasBackup =
+        FileSystemEntity.typeSync(backupPath, followLinks: false) ==
+        FileSystemEntityType.file;
+    final _SyriusConfigState? savedState = _tryReadConfigState(statePath);
+    final FileSystemEntityType configType = FileSystemEntity.typeSync(
+      configPath,
+      followLinks: false,
+    );
+    final bool configExists = configType != FileSystemEntityType.notFound;
+    if (configType != FileSystemEntityType.file) {
+      return EmbeddedNodeExternalConfigInfo(
+        configExists: configExists,
+        hasBackup: hasBackup,
+        isSyriusManaged: savedState != null,
+      );
+    }
+
+    final Map<String, dynamic>? configMap = _tryReadConfigMapForInspection(
+      configPath,
+    );
+    if (configMap == null) {
+      return EmbeddedNodeExternalConfigInfo(
+        configExists: true,
+        hasBackup: hasBackup,
+        isSyriusManaged: savedState != null,
+      );
+    }
+
+    final bool hasProducerSection = _hasMeaningfulProducerSection(configMap);
+    final ({bool found, String? key, Object? value}) currentDataPath =
+        _lookupCaseInsensitiveEntry(configMap, 'DataPath');
+    final ({bool found, String? key, Object? value}) currentWalletPath =
+        _lookupCaseInsensitiveEntry(configMap, 'WalletPath');
+
+    final _SyriusConfigFieldState? dataPathState =
+        savedState?.fields['DataPath'];
+    final Object? effectiveDataPathRaw =
+        dataPathState != null &&
+            currentDataPath.found &&
+            _jsonValuesEqual(currentDataPath.value, dataPathState.writtenValue)
+        ? (dataPathState.hadOriginal ? dataPathState.originalValue : null)
+        : (currentDataPath.found ? currentDataPath.value : null);
+    final String? customDataPath = _extractCustomDataPath(
+      effectiveDataPathRaw,
+      rootPath: rootPath,
+    );
+
+    final _SyriusConfigFieldState? walletPathState =
+        savedState?.fields['WalletPath'];
+    final Object? effectiveWalletPathRaw =
+        walletPathState != null &&
+            currentWalletPath.found &&
+            _jsonValuesEqual(
+              currentWalletPath.value,
+              walletPathState.writtenValue,
+            )
+        ? (walletPathState.hadOriginal ? walletPathState.originalValue : null)
+        : (currentWalletPath.found ? currentWalletPath.value : null);
+    final String? customWalletPath = _extractCustomWalletPath(
+      effectiveWalletPathRaw,
+      defaultWalletPath: defaultWalletPath,
+    );
+
+    final bool hasLegacyManagedDataPath =
+        currentDataPath.found &&
+        currentDataPath.value is String &&
+        _isManagedChainDataPath(
+          currentDataPath.value! as String,
+          rootPath: rootPath,
+        );
+    final bool isSyriusManaged = savedState != null || hasLegacyManagedDataPath;
+
+    final EmbeddedNodeExternalConfigInfo baseInfo =
+        EmbeddedNodeExternalConfigInfo(
+          configExists: true,
+          hasBackup: hasBackup,
+          hasProducerSection: hasProducerSection,
+          customDataPath: customDataPath,
+          customWalletPath: customWalletPath,
+          isSyriusManaged: isSyriusManaged,
+        );
+
+    final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
+    final Object? approvedRaw = resolvedPrefs?.get(
+      kEmbeddedNodeExternalConfigApprovedKey,
+    );
+    final bool modificationApproved =
+        baseInfo.hasStandaloneConfig &&
+        approvedRaw is String &&
+        approvedRaw == baseInfo.fingerprint;
+
+    return EmbeddedNodeExternalConfigInfo(
+      configExists: true,
+      hasBackup: hasBackup,
+      hasProducerSection: hasProducerSection,
+      customDataPath: customDataPath,
+      customWalletPath: customWalletPath,
+      isSyriusManaged: isSyriusManaged,
+      modificationApproved: modificationApproved,
+    );
+  }
+
+  /// Persists explicit user approval to modify the currently detected
+  /// standalone `znnd` `config.json` fingerprint.
+  static Future<EmbeddedNodeExternalConfigInfo>
+  approveExternalConfigModification({
+    SharedPrefsService? prefs,
+    Directory? rootDir,
+    Directory? walletDir,
+  }) async {
+    final EmbeddedNodeExternalConfigInfo current = inspectExternalConfig(
+      prefs: prefs,
+      rootDir: rootDir,
+      walletDir: walletDir,
+    );
+    final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
+    if (current.hasStandaloneConfig && resolvedPrefs != null) {
+      await resolvedPrefs.put(
+        kEmbeddedNodeExternalConfigApprovedKey,
+        current.fingerprint,
+      );
+    }
+    return inspectExternalConfig(
+      prefs: prefs,
+      rootDir: rootDir,
+      walletDir: walletDir,
+    );
+  }
+
+  /// Inspects storage paths, saved config, auto-detected genesis file,
+  /// pre-launch validation state, and standalone `znnd` config detection for
+  /// [chainId].
   static EmbeddedNodeChainStatus inspectChainStatus(
     int chainId, {
     SharedPrefsService? prefs,
     Directory? rootDir,
+    Directory? walletDir,
   }) {
     _requireValidChainId(chainId);
     final String dataPath = dataPathForChainId(chainId, rootDir: rootDir);
@@ -1379,6 +1868,12 @@ class EmbeddedNodeStorage {
       configError = error;
     }
 
+    final EmbeddedNodeExternalConfigInfo externalConfig = inspectExternalConfig(
+      prefs: prefs,
+      rootDir: rootDir,
+      walletDir: walletDir,
+    );
+
     return EmbeddedNodeChainStatus(
       chainId: chainId,
       dataPath: dataPath,
@@ -1386,33 +1881,40 @@ class EmbeddedNodeStorage {
       effectiveGenesisFilePath: resolvedGenesis.path,
       isGenesisAutoDetected: resolvedGenesis.isAutoDetected,
       configError: configError,
+      externalConfig: externalConfig,
     );
   }
 
   /// Prepares `<defaultDataDir>/config.json` atomically for [chainId] before
-  /// launching `libznn`.
+  /// launching `libznn`, protecting shared standalone `znnd` configurations.
   ///
-  /// - Preserves unrelated user keys (`Producer`, `RPC`, `LogLevel`, `Name`,
-  ///   other `Net` settings).
-  /// - Sets `DataPath` to [dataPathForChainId] and pins `WalletPath` to the
-  ///   shared wallet directory.
-  /// - For Chain `1`, resets `GenesisFile` to `""` (unless an explicit Chain 1
-  ///   override is configured) and removes any non-mainnet `Net.Seeders`
-  ///   override so `go-zenon` uses its built-in Alphanet genesis and seeders.
-  /// - For non-mainnet chains (`chainId != 1`), validates the resolved
-  ///   `genesis.json` against [chainId] before writing, sets `GenesisFile` to
-  ///   its normalized absolute path, and sets `Net.Seeders` to the validated
-  ///   custom seeders list (`[]` when none are configured so mainnet seeders
-  ///   are not dialed).
+  /// - On default Chain `1` with no Syrius overrides, leaves `config.json`
+  ///   completely untouched when Syrius has no tracked keys to restore (and
+  ///   does not create `config.json` if absent).
+  /// - Tracks ONLY the keys Syrius itself writes (`DataPath`, `WalletPath`,
+  ///   `GenesisFile`, `Net.Seeders`) in `<rootDir>/.syrius-config-state.json`
+  ///   (POSIX mode `0600`) and restores ONLY tracked keys still matching what
+  ///   Syrius wrote when returning to default Chain `1`.
+  /// - Before the very first rewrite of an existing `config.json`, creates a
+  ///   one-time immutable backup at `<rootDir>/config.json.syrius-backup`
+  ///   (POSIX mode `0600`) and preserves `config.json`'s existing file mode via
+  ///   POSIX `chmod` (or creates new files with mode `0600`).
+  /// - Refuses to rewrite a standalone `znnd` `config.json` (`Producer`,
+  ///   custom `DataPath`, or custom `WalletPath`) unless explicitly approved
+  ///   via [allowModifyExternalConfig] or persisted approval for its
+  ///   fingerprint.
   static Future<File> prepareConfigForChain(
     int chainId, {
     SharedPrefsService? prefs,
     Directory? rootDir,
     Directory? walletDir,
     EmbeddedNodeChainConfig? configOverride,
+    bool? allowModifyExternalConfig,
+    @visibleForTesting void Function()? onBeforeWriteConfig,
   }) async {
     _requireValidChainId(chainId);
     final Directory rootDirectory = rootDir ?? znnDefaultPaths.main;
+    final String rootPath = path.normalize(rootDirectory.absolute.path);
     final String chainDataPath = dataPathForChainId(
       chainId,
       rootDir: rootDirectory,
@@ -1445,23 +1947,26 @@ class EmbeddedNodeStorage {
           ),
         );
       }
-      validateGenesisFile(
+      final String resolvedGenesisPath = _resolveGenesisFilePathForValidation(
         resolvedGenesis.path!,
+      );
+      validateGenesisFile(
+        resolvedGenesisPath,
         expectedChainId: chainId,
         rootDir: rootDirectory,
       );
-      effectiveGenesisFile = path.normalize(
-        File(resolvedGenesis.path!).absolute.path,
-      );
+      effectiveGenesisFile = resolvedGenesisPath;
     } else if (chainConfig.genesisFilePath != null &&
         chainConfig.genesisFilePath!.trim().isNotEmpty) {
-      final String overridePath = chainConfig.genesisFilePath!.trim();
+      final String resolvedOverridePath = _resolveGenesisFilePathForValidation(
+        chainConfig.genesisFilePath!,
+      );
       validateGenesisFile(
-        overridePath,
+        resolvedOverridePath,
         expectedChainId: kChainIdDefaultValue,
         rootDir: rootDirectory,
       );
-      effectiveGenesisFile = path.normalize(File(overridePath).absolute.path);
+      effectiveGenesisFile = resolvedOverridePath;
     } else {
       effectiveGenesisFile = '';
     }
@@ -1473,57 +1978,376 @@ class EmbeddedNodeStorage {
     }
     _requireRegularDirectoryOrMissing(chainDataPath);
 
+    final String configPath = configPathForRoot(rootDir: rootDirectory);
+    final String backupPath = configBackupPathForRoot(rootDir: rootDirectory);
+    final String statePath = configStatePathForRoot(rootDir: rootDirectory);
+
+    _rejectSymlinkAtPath(configPath);
+    _rejectSymlinkAtPath(backupPath);
+    _rejectSymlinkAtPath(statePath);
+
+    final bool isDefaultChainOne =
+        chainId == kChainIdDefaultValue &&
+        effectiveGenesisFile.isEmpty &&
+        validatedSeeders.isEmpty;
+
+    final FileSystemEntityType configType = FileSystemEntity.typeSync(
+      configPath,
+      followLinks: false,
+    );
+    final bool configExistedBefore =
+        configType != FileSystemEntityType.notFound;
+
+    if (isDefaultChainOne && !configExistedBefore) {
+      await rootDirectory.create(recursive: true);
+      _deleteFileIfExists(statePath);
+      return File(configPath);
+    }
+
+    final Map<String, dynamic> configMap = _readExistingConfigMap(configPath);
+    final _SyriusConfigState? savedState = _readConfigStateStrict(statePath);
+
+    final ({bool found, String? key, Object? value}) currentDataPathEntry =
+        _lookupCaseInsensitiveEntry(configMap, 'DataPath');
+    final bool hasLegacyManagedDataPath =
+        savedState == null &&
+        currentDataPathEntry.found &&
+        currentDataPathEntry.value is String &&
+        _isManagedChainDataPath(
+          currentDataPathEntry.value! as String,
+          rootPath: rootPath,
+        );
+
+    // Case A: Default Chain 1 with no Syrius overrides and no Syrius-written
+    // keys to restore -> leave config.json completely untouched!
+    if (isDefaultChainOne && savedState == null && !hasLegacyManagedDataPath) {
+      await rootDirectory.create(recursive: true);
+      return File(configPath);
+    }
+
+    void requireExternalConfigApproved() {
+      final EmbeddedNodeExternalConfigInfo externalConfig =
+          inspectExternalConfig(
+            prefs: prefs,
+            rootDir: rootDirectory,
+            walletDir: walletDir,
+          );
+      final bool isAllowed =
+          allowModifyExternalConfig ?? externalConfig.modificationApproved;
+      if (externalConfig.hasStandaloneConfig && !isAllowed) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeExternalConfigProtected,
+          arguments: <String, Object>{'path': configPath},
+        );
+      }
+    }
+
+    final int? existingConfigMode =
+        configExistedBefore && (Platform.isMacOS || Platform.isLinux)
+        ? File(configPath).statSync().mode & _PosixFileBindings.permissionMask
+        : null;
+    final List<int>? originalConfigBytes = configExistedBefore
+        ? File(configPath).readAsBytesSync()
+        : null;
+
+    Future<void> ensureOneTimeBackup() async {
+      _rejectSymlinkAtPath(backupPath);
+      if (originalConfigBytes == null) {
+        return;
+      }
+      if (FileSystemEntity.typeSync(backupPath, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        return;
+      }
+      await _writeBytesAtomically(backupPath, originalConfigBytes);
+    }
+
+    // Case B: Returning to default Chain 1 with no Syrius overrides when
+    // Syrius previously wrote tracked keys (or legacy managed DataPath).
+    if (isDefaultChainOne) {
+      await rootDirectory.create(recursive: true);
+
+      if (savedState != null) {
+        final Map<String, dynamic> restoredMap = _deepCopyStringMap(configMap);
+        bool anyKeyChanged = false;
+
+        for (final String canonicalKey in const <String>[
+          'DataPath',
+          'WalletPath',
+          'GenesisFile',
+        ]) {
+          final _SyriusConfigFieldState? fieldState =
+              savedState.fields[canonicalKey];
+          if (fieldState == null) {
+            continue;
+          }
+          if (_restoreTrackedTopLevelField(
+            restoredMap,
+            canonicalKey: canonicalKey,
+            fieldState: fieldState,
+          )) {
+            anyKeyChanged = true;
+          }
+        }
+
+        final _SyriusConfigFieldState? seedersState =
+            savedState.fields['Net.Seeders'];
+        if (seedersState != null &&
+            _restoreTrackedNetSeeders(
+              restoredMap,
+              fieldState: seedersState,
+              netExistedOriginally: savedState.netExistedOriginally,
+              netOriginalKey: savedState.netOriginalKey,
+            )) {
+          anyKeyChanged = true;
+        }
+
+        if (savedState.createdConfigFile && restoredMap.isEmpty) {
+          _deleteFileIfExists(configPath);
+          _deleteFileIfExists(statePath);
+          return File(configPath);
+        }
+
+        if (!anyKeyChanged) {
+          _deleteFileIfExists(statePath);
+          return File(configPath);
+        }
+
+        requireExternalConfigApproved();
+        await ensureOneTimeBackup();
+        final String encoded =
+            '${const JsonEncoder.withIndent('  ').convert(restoredMap)}\n';
+        onBeforeWriteConfig?.call();
+        final File written = await _writeBytesAtomically(
+          configPath,
+          utf8.encode(encoded),
+          preserveModeFromExisting: existingConfigMode,
+        );
+        _deleteFileIfExists(statePath);
+        return written;
+      }
+
+      // Legacy fallback: `.syrius-config-state.json` absent, but `DataPath`
+      // points into `<rootDir>/chains/chain-<digits>`.
+      requireExternalConfigApproved();
+      await ensureOneTimeBackup();
+
+      final Map<String, dynamic> cleanedMap = _deepCopyStringMap(configMap);
+      _removeCaseInsensitiveKeys(cleanedMap, 'DataPath');
+      _removeCaseInsensitiveKeys(cleanedMap, 'GenesisFile');
+      final Map<String, dynamic>? existingNet =
+          _extractAndRemoveCaseInsensitiveMap(cleanedMap, 'Net');
+      if (existingNet != null) {
+        _removeCaseInsensitiveKeys(existingNet, 'Seeders');
+        if (existingNet.isNotEmpty) {
+          cleanedMap['Net'] = existingNet;
+        }
+      }
+
+      final String encoded =
+          '${const JsonEncoder.withIndent('  ').convert(cleanedMap)}\n';
+      onBeforeWriteConfig?.call();
+      return await _writeBytesAtomically(
+        configPath,
+        utf8.encode(encoded),
+        preserveModeFromExisting: existingConfigMode,
+      );
+    }
+
+    // Case C: Syrius needs to write `config.json` (non-mainnet chain OR Chain 1
+    // with explicit genesis/seeders overrides).
+    requireExternalConfigApproved();
+
     await rootDirectory.create(recursive: true);
     await Directory(chainDataPath).create(recursive: true);
 
-    final String configPath = path.join(
-      rootDirectory.absolute.path,
-      'config.json',
-    );
-    final Map<String, dynamic> configMap = _readExistingConfigMap(configPath);
+    final Map<String, dynamic> updatedMap = _deepCopyStringMap(configMap);
+    final Map<String, _SyriusConfigFieldState> nextFields =
+        <String, _SyriusConfigFieldState>{};
 
-    _removeCaseInsensitiveKeys(configMap, 'DataPath');
-    _removeCaseInsensitiveKeys(configMap, 'WalletPath');
-    _removeCaseInsensitiveKeys(configMap, 'GenesisFile');
-    configMap['DataPath'] = chainDataPath;
-    configMap['WalletPath'] = walletPath;
-    configMap['GenesisFile'] = effectiveGenesisFile;
+    bool nextNetExistedOriginally = savedState?.netExistedOriginally ?? false;
+    String? nextNetOriginalKey = savedState?.netOriginalKey;
 
-    final Map<String, dynamic>? existingNet =
-        _extractAndRemoveCaseInsensitiveMap(configMap, 'Net');
-    if (existingNet != null) {
-      _removeCaseInsensitiveKeys(existingNet, 'Seeders');
+    void writeAndTrackTopLevelField(String canonicalKey, Object newValue) {
+      final ({bool found, String? key, Object? value}) current =
+          _lookupCaseInsensitiveEntry(updatedMap, canonicalKey);
+      final _SyriusConfigFieldState? previousState =
+          savedState?.fields[canonicalKey];
+      final bool stillMatchesPreviousWrite =
+          previousState != null &&
+          current.found &&
+          _jsonValuesEqual(current.value, previousState.writtenValue);
+
+      nextFields[canonicalKey] = stillMatchesPreviousWrite
+          ? _SyriusConfigFieldState(
+              hadOriginal: previousState.hadOriginal,
+              originalKey: previousState.originalKey,
+              originalValue: _deepCopyJsonValue(previousState.originalValue),
+              writtenValue: _deepCopyJsonValue(newValue),
+            )
+          : _SyriusConfigFieldState(
+              hadOriginal: current.found,
+              originalKey: current.key,
+              originalValue: _deepCopyJsonValue(current.value),
+              writtenValue: _deepCopyJsonValue(newValue),
+            );
+
+      _removeCaseInsensitiveKeys(updatedMap, canonicalKey);
+      updatedMap[canonicalKey] = _deepCopyJsonValue(newValue);
     }
-    if (chainId == kChainIdDefaultValue) {
-      if (validatedSeeders.isNotEmpty) {
-        final Map<String, dynamic> updatedNet =
-            existingNet ?? <String, dynamic>{};
-        updatedNet['Seeders'] = List<String>.of(validatedSeeders);
-        configMap['Net'] = updatedNet;
-      } else if (existingNet != null && existingNet.isNotEmpty) {
-        configMap['Net'] = existingNet;
+
+    void writeAndTrackNetSeeders(List<String> newSeeders) {
+      final ({bool found, String? lastKey, Map<String, dynamic>? merged})
+      currentNetInfo = _inspectCaseInsensitiveMap(updatedMap, 'Net');
+      final ({bool found, String? key, Object? value}) currentSeeders =
+          currentNetInfo.merged != null
+          ? _lookupCaseInsensitiveEntry(currentNetInfo.merged!, 'Seeders')
+          : (found: false, key: null, value: null);
+
+      final _SyriusConfigFieldState? previousState =
+          savedState?.fields['Net.Seeders'];
+      if (previousState == null) {
+        nextNetExistedOriginally = currentNetInfo.found;
+        nextNetOriginalKey = currentNetInfo.lastKey;
       }
-    } else {
+
+      final bool stillMatchesPreviousWrite =
+          previousState != null &&
+          currentSeeders.found &&
+          _jsonValuesEqual(currentSeeders.value, previousState.writtenValue);
+
+      final List<String> seedersCopy = List<String>.of(newSeeders);
+      nextFields['Net.Seeders'] = stillMatchesPreviousWrite
+          ? _SyriusConfigFieldState(
+              hadOriginal: previousState.hadOriginal,
+              originalKey: previousState.originalKey,
+              originalValue: _deepCopyJsonValue(previousState.originalValue),
+              writtenValue: List<String>.of(seedersCopy),
+            )
+          : _SyriusConfigFieldState(
+              hadOriginal: currentSeeders.found,
+              originalKey: currentSeeders.key,
+              originalValue: _deepCopyJsonValue(currentSeeders.value),
+              writtenValue: List<String>.of(seedersCopy),
+            );
+
       final Map<String, dynamic> updatedNet =
-          existingNet ?? <String, dynamic>{};
-      updatedNet['Seeders'] = List<String>.of(validatedSeeders);
-      configMap['Net'] = updatedNet;
+          _extractAndRemoveCaseInsensitiveMap(updatedMap, 'Net') ??
+          <String, dynamic>{};
+      _removeCaseInsensitiveKeys(updatedNet, 'Seeders');
+      updatedNet['Seeders'] = seedersCopy;
+      updatedMap['Net'] = updatedNet;
     }
 
-    final String tempPath = path.join(
-      rootDirectory.absolute.path,
-      '.config.json.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    if (chainId != kChainIdDefaultValue) {
+      writeAndTrackTopLevelField('DataPath', chainDataPath);
+      writeAndTrackTopLevelField('WalletPath', walletPath);
+      writeAndTrackTopLevelField('GenesisFile', effectiveGenesisFile);
+      writeAndTrackNetSeeders(validatedSeeders);
+    } else {
+      // Chain 1 with explicit Syrius overrides: ONLY write overridden key(s)
+      // and restore any previously Syrius-written keys no longer overridden.
+      final _SyriusConfigFieldState? prevDataPath =
+          savedState?.fields['DataPath'];
+      if (prevDataPath != null) {
+        _restoreTrackedTopLevelField(
+          updatedMap,
+          canonicalKey: 'DataPath',
+          fieldState: prevDataPath,
+        );
+      } else if (hasLegacyManagedDataPath) {
+        _removeCaseInsensitiveKeys(updatedMap, 'DataPath');
+      }
+
+      final _SyriusConfigFieldState? prevWalletPath =
+          savedState?.fields['WalletPath'];
+      if (prevWalletPath != null) {
+        _restoreTrackedTopLevelField(
+          updatedMap,
+          canonicalKey: 'WalletPath',
+          fieldState: prevWalletPath,
+        );
+      }
+
+      if (effectiveGenesisFile.isNotEmpty) {
+        writeAndTrackTopLevelField('GenesisFile', effectiveGenesisFile);
+      } else {
+        final _SyriusConfigFieldState? prevGenesis =
+            savedState?.fields['GenesisFile'];
+        if (prevGenesis != null) {
+          _restoreTrackedTopLevelField(
+            updatedMap,
+            canonicalKey: 'GenesisFile',
+            fieldState: prevGenesis,
+          );
+        } else if (hasLegacyManagedDataPath) {
+          _removeCaseInsensitiveKeys(updatedMap, 'GenesisFile');
+        }
+      }
+
+      if (validatedSeeders.isNotEmpty) {
+        writeAndTrackNetSeeders(validatedSeeders);
+      } else {
+        final _SyriusConfigFieldState? prevSeeders =
+            savedState?.fields['Net.Seeders'];
+        if (prevSeeders != null) {
+          _restoreTrackedNetSeeders(
+            updatedMap,
+            fieldState: prevSeeders,
+            netExistedOriginally: savedState!.netExistedOriginally,
+            netOriginalKey: savedState.netOriginalKey,
+          );
+        } else if (hasLegacyManagedDataPath) {
+          final Map<String, dynamic>? existingNet =
+              _extractAndRemoveCaseInsensitiveMap(updatedMap, 'Net');
+          if (existingNet != null) {
+            _removeCaseInsensitiveKeys(existingNet, 'Seeders');
+            if (existingNet.isNotEmpty) {
+              updatedMap['Net'] = existingNet;
+            }
+          }
+        }
+      }
+    }
+
+    final _SyriusConfigState nextState = _SyriusConfigState(
+      createdConfigFile: savedState?.createdConfigFile ?? !configExistedBefore,
+      netExistedOriginally: nextNetExistedOriginally,
+      netOriginalKey: nextNetOriginalKey,
+      fields: nextFields,
     );
-    final File tempFile = File(tempPath);
-    final String encoded =
-        '${const JsonEncoder.withIndent('  ').convert(configMap)}\n';
+
+    // Crash-safe write order:
+    // 1. One-time backup `config.json.syrius-backup` (mode 0600) if absent.
+    // 2. Atomically write `.syrius-config-state.json` (mode 0600).
+    // 3. Atomically write `config.json` preserving mode; roll back state file
+    //    if step 3 fails.
+    await ensureOneTimeBackup();
+
+    final List<int>? previousStateBytes =
+        FileSystemEntity.typeSync(statePath, followLinks: false) ==
+            FileSystemEntityType.file
+        ? File(statePath).readAsBytesSync()
+        : null;
+    final String encodedState =
+        '${const JsonEncoder.withIndent('  ').convert(nextState.toJson())}\n';
+    await _writeBytesAtomically(statePath, utf8.encode(encodedState));
+
+    final String encodedConfig =
+        '${const JsonEncoder.withIndent('  ').convert(updatedMap)}\n';
     try {
-      await tempFile.writeAsString(encoded, flush: true);
-      return await tempFile.rename(configPath);
+      onBeforeWriteConfig?.call();
+      return await _writeBytesAtomically(
+        configPath,
+        utf8.encode(encodedConfig),
+        preserveModeFromExisting: existingConfigMode,
+      );
     } on Object {
       try {
-        if (tempFile.existsSync()) {
-          await tempFile.delete();
+        if (previousStateBytes != null) {
+          await _writeBytesAtomically(statePath, previousStateBytes);
+        } else {
+          _deleteFileIfExists(statePath);
         }
       } on Object catch (_) {}
       rethrow;
@@ -1584,7 +2408,7 @@ class EmbeddedNodeStorage {
       );
     }
 
-    _rejectAllowlistedSymlinks(chainDirPath);
+    _validateAllowlistedEntriesBeforeWipe(chainDirPath);
 
     final String dotLockPath = path.join(chainDirPath, '.lock');
     if (lockProbe != null &&
@@ -1636,11 +2460,10 @@ class EmbeddedNodeStorage {
           );
         }
         if (entryType != FileSystemEntityType.directory) {
-          _logger.warning(
-            'wipeChainData: skipping non-directory entry $entryPath '
-            '($entryType)',
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeDataPathInvalidType,
+            arguments: <String, Object>{'path': entryPath},
           );
-          continue;
         }
         await _retryOnLockError(
           () => _deleteDirectorySafely(Directory(entryPath)),
@@ -1665,11 +2488,10 @@ class EmbeddedNodeStorage {
           );
         }
         if (entryType != FileSystemEntityType.file) {
-          _logger.warning(
-            'wipeChainData: skipping non-regular file entry $entryPath '
-            '($entryType)',
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeDataPathInvalidType,
+            arguments: <String, Object>{'path': entryPath},
           );
-          continue;
         }
         await _retryOnLockError(
           () => File(entryPath).delete(),
@@ -1759,13 +2581,391 @@ class EmbeddedNodeStorage {
     return Map<String, dynamic>.of(decoded);
   }
 
+  static void _rejectSymlinkAtPath(String targetPath) {
+    if (FileSystemEntity.typeSync(targetPath, followLinks: false) ==
+        FileSystemEntityType.link) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeSymlinkBlocked,
+        arguments: <String, Object>{'path': targetPath},
+      );
+    }
+  }
+
+  static void _deleteFileIfExists(String targetPath) {
+    final FileSystemEntityType type = FileSystemEntity.typeSync(
+      targetPath,
+      followLinks: false,
+    );
+    if (type == FileSystemEntityType.link) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeSymlinkBlocked,
+        arguments: <String, Object>{'path': targetPath},
+      );
+    }
+    if (type == FileSystemEntityType.file) {
+      File(targetPath).deleteSync();
+    }
+  }
+
+  static void _chmodPosixOrThrow(String filePath, int mode) {
+    final _PosixFileBindings posix = _PosixFileBindings.instance;
+    final ffi.Pointer<pkg_ffi.Utf8> cPath = filePath.toNativeUtf8();
+    try {
+      int rc;
+      do {
+        rc = posix.chmod(cPath, mode);
+      } while (rc != 0 && posix.errno == _PosixFileBindings.eintr);
+      if (rc != 0) {
+        final int err = posix.errno;
+        throw FileSystemException(
+          'Failed to set file permissions 0${mode.toRadixString(8)}',
+          filePath,
+          OSError('chmod failed', err),
+        );
+      }
+    } finally {
+      pkg_ffi.calloc.free(cPath);
+    }
+  }
+
+  /// Atomically writes [bytes] to [targetPath] using an exclusive temporary
+  /// file in the same directory.
+  ///
+  /// On POSIX (macOS/Linux), the newly created empty temp file is immediately
+  /// `chmod`-ed to `0600` BEFORE writing any bytes (zero secret leak window),
+  /// and if [preserveModeFromExisting] is provided (and non-zero), updated to
+  /// `preserveModeFromExisting & 0x1FF` immediately prior to atomic rename.
+  static Future<File> _writeBytesAtomically(
+    String targetPath,
+    List<int> bytes, {
+    int? preserveModeFromExisting,
+  }) async {
+    final String dirPath = path.dirname(targetPath);
+    final String baseName = path.basename(targetPath);
+    final int seq = ++_atomicWriteCounter;
+    final String tempPath = path.join(
+      dirPath,
+      '.$baseName.$pid.${DateTime.now().microsecondsSinceEpoch}.$seq.tmp',
+    );
+    final File tempFile = File(tempPath);
+    try {
+      tempFile.createSync(exclusive: true);
+      if (Platform.isMacOS || Platform.isLinux) {
+        _chmodPosixOrThrow(tempPath, _PosixFileBindings.mode0600);
+      }
+      await tempFile.writeAsBytes(bytes, flush: true);
+      if (Platform.isMacOS || Platform.isLinux) {
+        int finalMode = _PosixFileBindings.mode0600;
+        if (preserveModeFromExisting != null) {
+          final int masked =
+              preserveModeFromExisting & _PosixFileBindings.permissionMask;
+          if (masked != 0) {
+            finalMode = masked;
+          }
+        }
+        if (finalMode != _PosixFileBindings.mode0600) {
+          _chmodPosixOrThrow(tempPath, finalMode);
+        }
+      }
+      return await tempFile.rename(targetPath);
+    } on Object {
+      try {
+        if (FileSystemEntity.typeSync(tempPath, followLinks: false) ==
+            FileSystemEntityType.file) {
+          await tempFile.delete();
+        }
+      } on Object catch (_) {}
+      rethrow;
+    }
+  }
+
+  static _SyriusConfigState? _tryReadConfigState(String statePath) {
+    if (FileSystemEntity.typeSync(statePath, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
+    try {
+      final String raw = File(statePath).readAsStringSync().trim();
+      if (raw.isEmpty) {
+        return null;
+      }
+      final Object? decoded = json.decode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        return null;
+      }
+      return _SyriusConfigState.fromJson(decoded);
+    } on Object {
+      return null;
+    }
+  }
+
+  static _SyriusConfigState? _readConfigStateStrict(String statePath) {
+    final FileSystemEntityType type = FileSystemEntity.typeSync(
+      statePath,
+      followLinks: false,
+    );
+    if (type == FileSystemEntityType.notFound) {
+      return null;
+    }
+    if (type == FileSystemEntityType.link) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeSymlinkBlocked,
+        arguments: <String, Object>{'path': statePath},
+      );
+    }
+    return _tryReadConfigState(statePath);
+  }
+
+  static Map<String, dynamic>? _tryReadConfigMapForInspection(
+    String configPath,
+  ) {
+    try {
+      return _readExistingConfigMap(configPath);
+    } on Object {
+      return null;
+    }
+  }
+
+  static bool _hasMeaningfulProducerSection(Map<String, dynamic> configMap) {
+    final ({bool found, String? lastKey, Map<String, dynamic>? merged})
+    producerInfo = _inspectCaseInsensitiveMap(configMap, 'Producer');
+    final Map<String, dynamic>? producer = producerInfo.merged;
+    if (!producerInfo.found || producer == null || producer.isEmpty) {
+      return false;
+    }
+    for (final Object? value in producer.values) {
+      if (value == null) {
+        continue;
+      }
+      if (value is String) {
+        if (value.trim().isNotEmpty) {
+          return true;
+        }
+        continue;
+      }
+      if (value is Iterable<dynamic>) {
+        if (value.isNotEmpty) {
+          return true;
+        }
+        continue;
+      }
+      if (value is Map<dynamic, dynamic>) {
+        if (value.isNotEmpty) {
+          return true;
+        }
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  static bool _pathsEquivalent(String rawPath, String targetPath) {
+    final String trimmed = rawPath.trim();
+    if (trimmed.isEmpty) {
+      return false;
+    }
+    if (path.equals(path.normalize(trimmed), path.normalize(targetPath))) {
+      return true;
+    }
+    if (path.isAbsolute(trimmed)) {
+      return path.equals(
+        _canonicalizePath(trimmed),
+        _canonicalizePath(targetPath),
+      );
+    }
+    return false;
+  }
+
+  static bool _isManagedChainDataPath(
+    String rawPath, {
+    required String rootPath,
+  }) {
+    final String trimmed = rawPath.trim();
+    if (trimmed.isEmpty || !path.isAbsolute(trimmed)) {
+      return false;
+    }
+
+    bool matchesManagedLayout(String candidate, String candidateRoot) {
+      final String base = path.basename(candidate);
+      if (!_managedChainDirRegex.hasMatch(base)) {
+        return false;
+      }
+      final String parentDir = path.dirname(candidate);
+      if (!path.equals(path.basename(parentDir), 'chains')) {
+        return false;
+      }
+      final String grandParent = path.dirname(parentDir);
+      return path.equals(grandParent, candidateRoot);
+    }
+
+    if (matchesManagedLayout(
+      path.normalize(trimmed),
+      path.normalize(rootPath),
+    )) {
+      return true;
+    }
+    return matchesManagedLayout(
+      _canonicalizePath(trimmed),
+      _canonicalizePath(rootPath),
+    );
+  }
+
+  static String? _extractCustomDataPath(
+    Object? raw, {
+    required String rootPath,
+  }) {
+    if (raw is! String) {
+      return null;
+    }
+    final String trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    if (_pathsEquivalent(trimmed, rootPath)) {
+      return null;
+    }
+    if (_isManagedChainDataPath(trimmed, rootPath: rootPath)) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  static String? _extractCustomWalletPath(
+    Object? raw, {
+    required String defaultWalletPath,
+  }) {
+    if (raw is! String) {
+      return null;
+    }
+    final String trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    if (_pathsEquivalent(trimmed, defaultWalletPath)) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  static bool _jsonValuesEqual(Object? a, Object? b) =>
+      _deepEquality.equals(a, b);
+
+  static Object? _deepCopyJsonValue(Object? value) {
+    if (value is List<dynamic>) {
+      return <dynamic>[
+        for (final Object? item in value) _deepCopyJsonValue(item),
+      ];
+    }
+    if (value is Map<dynamic, dynamic>) {
+      return <String, dynamic>{
+        for (final MapEntry<dynamic, dynamic> entry in value.entries)
+          entry.key.toString(): _deepCopyJsonValue(entry.value),
+      };
+    }
+    return value;
+  }
+
+  static Map<String, dynamic> _deepCopyStringMap(Map<String, dynamic> source) =>
+      <String, dynamic>{
+        for (final MapEntry<String, dynamic> entry in source.entries)
+          entry.key: _deepCopyJsonValue(entry.value),
+      };
+
+  static ({bool found, String? key, Object? value}) _lookupCaseInsensitiveEntry(
+    Map<String, dynamic> map,
+    String canonicalKey,
+  ) {
+    bool found = false;
+    String? matchedKey;
+    Object? matchedValue;
+    for (final MapEntry<String, dynamic> entry in map.entries) {
+      if (_goEqualFoldAscii(entry.key, canonicalKey)) {
+        found = true;
+        matchedKey = entry.key;
+        matchedValue = entry.value;
+      }
+    }
+    return (found: found, key: matchedKey, value: matchedValue);
+  }
+
+  static ({bool found, String? lastKey, Map<String, dynamic>? merged})
+  _inspectCaseInsensitiveMap(Map<String, dynamic> map, String canonicalKey) {
+    bool found = false;
+    String? lastKey;
+    Map<String, dynamic>? merged;
+    for (final MapEntry<String, dynamic> entry in map.entries) {
+      if (_goEqualFoldAscii(entry.key, canonicalKey)) {
+        found = true;
+        lastKey = entry.key;
+        final Map<String, dynamic>? extracted = _extractStringMap(entry.value);
+        if (extracted != null) {
+          merged = <String, dynamic>{...?merged, ...extracted};
+        }
+      }
+    }
+    return (found: found, lastKey: lastKey, merged: merged);
+  }
+
+  static bool _restoreTrackedTopLevelField(
+    Map<String, dynamic> configMap, {
+    required String canonicalKey,
+    required _SyriusConfigFieldState fieldState,
+  }) {
+    final ({bool found, String? key, Object? value}) current =
+        _lookupCaseInsensitiveEntry(configMap, canonicalKey);
+    if (!current.found ||
+        !_jsonValuesEqual(current.value, fieldState.writtenValue)) {
+      return false;
+    }
+    _removeCaseInsensitiveKeys(configMap, canonicalKey);
+    if (fieldState.hadOriginal) {
+      configMap[fieldState.originalKey ?? canonicalKey] = _deepCopyJsonValue(
+        fieldState.originalValue,
+      );
+    }
+    return true;
+  }
+
+  static bool _restoreTrackedNetSeeders(
+    Map<String, dynamic> configMap, {
+    required _SyriusConfigFieldState fieldState,
+    required bool netExistedOriginally,
+    required String? netOriginalKey,
+  }) {
+    final ({bool found, String? lastKey, Map<String, dynamic>? merged})
+    currentNetInfo = _inspectCaseInsensitiveMap(configMap, 'Net');
+    if (!currentNetInfo.found || currentNetInfo.merged == null) {
+      return false;
+    }
+    final ({bool found, String? key, Object? value}) currentSeeders =
+        _lookupCaseInsensitiveEntry(currentNetInfo.merged!, 'Seeders');
+    if (!currentSeeders.found ||
+        !_jsonValuesEqual(currentSeeders.value, fieldState.writtenValue)) {
+      return false;
+    }
+    final Map<String, dynamic> extractedNet =
+        _extractAndRemoveCaseInsensitiveMap(configMap, 'Net') ??
+        <String, dynamic>{};
+    _removeCaseInsensitiveKeys(extractedNet, 'Seeders');
+    final String netKey = netOriginalKey ?? 'Net';
+    if (fieldState.hadOriginal) {
+      extractedNet[fieldState.originalKey ?? 'Seeders'] = _deepCopyJsonValue(
+        fieldState.originalValue,
+      );
+      configMap[netKey] = extractedNet;
+    } else if (extractedNet.isNotEmpty || netExistedOriginally) {
+      configMap[netKey] = extractedNet;
+    }
+    return true;
+  }
+
   static void _removeCaseInsensitiveKeys(
     Map<String, dynamic> map,
     String canonicalKey,
   ) {
-    final String targetLower = canonicalKey.toLowerCase();
     map.removeWhere(
-      (String key, dynamic _) => key.toLowerCase() == targetLower,
+      (String key, dynamic _) => _goEqualFoldAscii(key, canonicalKey),
     );
   }
 
@@ -1773,29 +2973,17 @@ class EmbeddedNodeStorage {
     Map<String, dynamic> map,
     String canonicalKey,
   ) {
-    final String targetLower = canonicalKey.toLowerCase();
     final List<String> matchingKeys = <String>[
       for (final String key in map.keys)
-        if (key.toLowerCase() == targetLower) key,
+        if (_goEqualFoldAscii(key, canonicalKey)) key,
     ];
     if (matchingKeys.isEmpty) {
       return null;
     }
     Map<String, dynamic>? merged;
     for (final String key in matchingKeys) {
-      if (key == canonicalKey) {
-        continue;
-      }
       final Map<String, dynamic>? extracted = _extractStringMap(
         map.remove(key),
-      );
-      if (extracted != null) {
-        merged = <String, dynamic>{...?merged, ...extracted};
-      }
-    }
-    if (map.containsKey(canonicalKey)) {
-      final Map<String, dynamic>? extracted = _extractStringMap(
-        map.remove(canonicalKey),
       );
       if (extracted != null) {
         merged = <String, dynamic>{...?merged, ...extracted};
@@ -1814,30 +3002,68 @@ class EmbeddedNodeStorage {
     };
   }
 
-  static void _rejectAllowlistedSymlinks(String chainDirPath) {
+  static void _validateAllowlistedEntriesBeforeWipe(String chainDirPath) {
+    final String dotLockPath = path.join(chainDirPath, '.lock');
+    final FileSystemEntityType dotLockType = FileSystemEntity.typeSync(
+      dotLockPath,
+      followLinks: false,
+    );
+    if (dotLockType == FileSystemEntityType.link) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeSymlinkBlocked,
+        arguments: <String, Object>{'path': dotLockPath},
+      );
+    }
+    if (dotLockType != FileSystemEntityType.notFound &&
+        dotLockType != FileSystemEntityType.file) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeDataPathInvalidType,
+        arguments: <String, Object>{'path': dotLockPath},
+      );
+    }
+
     for (final String dirName in wipeableDirectories) {
       final String entryPath = path.join(chainDirPath, dirName);
       final FileSystemEntityType entryType = FileSystemEntity.typeSync(
         entryPath,
         followLinks: false,
       );
+      if (entryType == FileSystemEntityType.notFound) {
+        continue;
+      }
       if (entryType == FileSystemEntityType.link) {
         throw LocalizedSyriusException(
           SyriusErrorCode.embeddedNodeSymlinkBlocked,
           arguments: <String, Object>{'path': entryPath},
         );
       }
-      if (entryType == FileSystemEntityType.directory) {
-        _rejectNestedSymlinks(Directory(entryPath));
+      if (entryType != FileSystemEntityType.directory) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeDataPathInvalidType,
+          arguments: <String, Object>{'path': entryPath},
+        );
       }
+      _rejectNestedSymlinks(Directory(entryPath));
     }
 
-    for (final String fileName in <String>[...wipeableFiles, '.lock']) {
+    for (final String fileName in wipeableFiles) {
       final String entryPath = path.join(chainDirPath, fileName);
-      if (FileSystemEntity.typeSync(entryPath, followLinks: false) ==
-          FileSystemEntityType.link) {
+      final FileSystemEntityType entryType = FileSystemEntity.typeSync(
+        entryPath,
+        followLinks: false,
+      );
+      if (entryType == FileSystemEntityType.notFound) {
+        continue;
+      }
+      if (entryType == FileSystemEntityType.link) {
         throw LocalizedSyriusException(
           SyriusErrorCode.embeddedNodeSymlinkBlocked,
+          arguments: <String, Object>{'path': entryPath},
+        );
+      }
+      if (entryType != FileSystemEntityType.file) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeDataPathInvalidType,
           arguments: <String, Object>{'path': entryPath},
         );
       }
@@ -1883,6 +3109,11 @@ class EmbeddedNodeStorage {
         await _deleteDirectorySafely(Directory(child.path));
       } else if (childType == FileSystemEntityType.file) {
         await File(child.path).delete();
+      } else if (childType != FileSystemEntityType.notFound) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeDataPathInvalidType,
+          arguments: <String, Object>{'path': child.path},
+        );
       }
     }
     if (directory.existsSync() &&
@@ -1944,13 +3175,13 @@ class EmbeddedNodeStorage {
     }
 
     if (Platform.isMacOS || Platform.isLinux) {
-      final _PosixFlockBindings posix = _PosixFlockBindings.instance;
+      final _PosixFileBindings posix = _PosixFileBindings.instance;
       final ffi.Pointer<pkg_ffi.Utf8> cPath = dotLockPath.toNativeUtf8();
       int fd = -1;
       try {
-        fd = posix.open(cPath, _PosixFlockBindings.oRdwr);
+        fd = posix.open(cPath, _PosixFileBindings.oRdwr);
         if (fd < 0) {
-          fd = posix.open(cPath, _PosixFlockBindings.oRdonly);
+          fd = posix.open(cPath, _PosixFileBindings.oRdonly);
           if (fd < 0) {
             return null;
           }
@@ -1960,9 +3191,9 @@ class EmbeddedNodeStorage {
         do {
           rc = posix.flock(
             fd,
-            _PosixFlockBindings.lockEx | _PosixFlockBindings.lockNb,
+            _PosixFileBindings.lockEx | _PosixFileBindings.lockNb,
           );
-        } while (rc != 0 && posix.errno == _PosixFlockBindings.eintr);
+        } while (rc != 0 && posix.errno == _PosixFileBindings.eintr);
 
         if (rc != 0) {
           posix.close(fd);
@@ -1994,7 +3225,7 @@ class EmbeddedNodeStorage {
           raf?.closeSync();
         } on Object catch (_) {}
         try {
-          posix.flock(fd, _PosixFlockBindings.lockUn);
+          posix.flock(fd, _PosixFileBindings.lockUn);
         } on Object catch (_) {}
         try {
           posix.close(fd);
@@ -2094,18 +3325,18 @@ class EmbeddedNodeStorage {
   }
 
   static bool _isPosixFlockHeld(String lockFilePath) {
-    final _PosixFlockBindings posix = _PosixFlockBindings.instance;
+    final _PosixFileBindings posix = _PosixFileBindings.instance;
     final ffi.Pointer<pkg_ffi.Utf8> cPath = lockFilePath.toNativeUtf8();
     int fd = -1;
     try {
-      fd = posix.open(cPath, _PosixFlockBindings.oRdwr);
+      fd = posix.open(cPath, _PosixFileBindings.oRdwr);
       if (fd < 0) {
-        if (posix.errno == _PosixFlockBindings.enoent) {
+        if (posix.errno == _PosixFileBindings.enoent) {
           return false;
         }
-        fd = posix.open(cPath, _PosixFlockBindings.oRdonly);
+        fd = posix.open(cPath, _PosixFileBindings.oRdonly);
         if (fd < 0) {
-          if (posix.errno == _PosixFlockBindings.enoent) {
+          if (posix.errno == _PosixFileBindings.enoent) {
             return false;
           }
           return true;
@@ -2116,15 +3347,15 @@ class EmbeddedNodeStorage {
       do {
         rc = posix.flock(
           fd,
-          _PosixFlockBindings.lockEx | _PosixFlockBindings.lockNb,
+          _PosixFileBindings.lockEx | _PosixFileBindings.lockNb,
         );
-      } while (rc != 0 && posix.errno == _PosixFlockBindings.eintr);
+      } while (rc != 0 && posix.errno == _PosixFileBindings.eintr);
 
       if (rc != 0) {
         return true;
       }
 
-      posix.flock(fd, _PosixFlockBindings.lockUn);
+      posix.flock(fd, _PosixFileBindings.lockUn);
       return false;
     } finally {
       if (fd >= 0) {

@@ -4,8 +4,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
+  final Map<String, dynamic> store = <String, dynamic>{};
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) =>
+      store.containsKey(key) ? store[key] : defaultValue;
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    store[key] = value;
+  }
+}
 
 class MockHtlcSwapRepository extends Mock implements HtlcSwapRepository {}
 
@@ -228,6 +243,103 @@ void main() {
           isNot(contains(secretPreimage)),
         );
       }
+    });
+
+    test('exposes isRunning accurately across start and stop', () async {
+      final MockWsClient wsClient = MockWsClient();
+      when(() => zenon.wsClient).thenReturn(wsClient);
+      when(wsClient.isClosed).thenReturn(true);
+      when(
+        () => swapRepository.getSwapsByState(any()),
+      ).thenAnswer((_) async => <HtlcSwap>[]);
+
+      expect(handler.isRunning, isFalse);
+      handler.start();
+      expect(handler.isRunning, isTrue);
+      await handler.stop();
+      expect(handler.isRunning, isFalse);
+    });
+
+    test('blocks HTLC scanning while a pending checkpoint reset fails and '
+        'self-heals once resetting to 0 succeeds', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      await EmbeddedNodeStorage.markHtlcCheckpointResetPending(
+        73404,
+        prefs: prefs,
+      );
+
+      final MockWsClient wsClient = MockWsClient();
+      final MockLedgerApi ledgerApi = MockLedgerApi();
+      final MockHtlcSwap unresolvedSwap = MockHtlcSwap();
+      when(
+        () => unresolvedSwap.direction,
+      ).thenReturn(P2pSwapDirection.outgoing);
+      when(() => unresolvedSwap.preimage).thenReturn(null);
+      when(() => zenon.wsClient).thenReturn(wsClient);
+      when(wsClient.isClosed).thenReturn(false);
+      when(() => zenon.ledger).thenReturn(ledgerApi);
+      when(
+        () => ledgerApi.getFrontierAccountBlock(htlcAddress),
+      ).thenAnswer((_) async => null);
+      when(
+        () => swapRepository.getLastCheckedHtlcBlockHeight(),
+      ).thenAnswer((_) async => 500);
+      when(() => swapRepository.getSwapsByState(any())).thenAnswer((
+        Invocation invocation,
+      ) {
+        final List<P2pSwapState> states =
+            invocation.positionalArguments.single as List<P2pSwapState>;
+        if (states.length == 3) {
+          return Future<List<HtlcSwap>>.value(<HtlcSwap>[unresolvedSwap]);
+        }
+        return Future<List<HtlcSwap>>.value(<HtlcSwap>[]);
+      });
+      when(() => autoUnlockService.unlockNext(any())).thenAnswer((_) async {});
+
+      bool failReset = true;
+      when(
+        () => swapRepository.storeLastCheckedHtlcBlockHeight(0, chainId: 73404),
+      ).thenAnswer((_) async {
+        if (failReset) {
+          throw StateError('swap db locked');
+        }
+      });
+
+      final HtlcSwapSyncService guarded = HtlcSwapSyncService(
+        swapRepository: swapRepository,
+        autoUnlockService: autoUnlockService,
+        zenon: zenon,
+        prefsService: prefs,
+        chainIdProvider: () => 73404,
+      )..start();
+
+      // First tick: reset throws -> MUST skip HTLC scanning and keep flag set.
+      await guarded.stop();
+
+      verify(
+        () => swapRepository.storeLastCheckedHtlcBlockHeight(0, chainId: 73404),
+      ).called(1);
+      verifyNever(() => ledgerApi.getFrontierAccountBlock(any()));
+      verifyNever(() => swapRepository.getLastCheckedHtlcBlockHeight());
+      expect(
+        EmbeddedNodeStorage.isHtlcCheckpointResetPending(73404, prefs: prefs),
+        isTrue,
+      );
+
+      // Second tick: reset succeeds -> clears pending flag and resumes scan!
+      failReset = false;
+      guarded.start();
+      await guarded.stop();
+
+      verify(
+        () => swapRepository.storeLastCheckedHtlcBlockHeight(0, chainId: 73404),
+      ).called(1);
+      verify(() => ledgerApi.getFrontierAccountBlock(htlcAddress)).called(1);
+      verify(() => swapRepository.getLastCheckedHtlcBlockHeight()).called(1);
+      expect(
+        EmbeddedNodeStorage.isHtlcCheckpointResetPending(73404, prefs: prefs),
+        isFalse,
+      );
     });
   });
 }

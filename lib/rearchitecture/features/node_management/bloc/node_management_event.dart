@@ -247,15 +247,20 @@ final class NodeManagementWipeEmbeddedNodeRequested
     required this.errorTitle,
     this.wipedOnlySuccessTitle,
     this.wipedOnlySuccessDetails,
-    this.restartAfterWipe = false,
+    this.restartAfterWipe = true,
   });
 
   /// Chain identifier confirmed by the user for wiping; aborted if the active
   /// client chain changed before execution.
   final int chainId;
 
-  /// Whether to start and connect to the embedded node after wiping even if
-  /// another node was previously active.
+  /// Whether the user confirmed restarting the embedded node after wiping.
+  ///
+  /// The embedded node is restarted only when [restartAfterWipe] is `true`,
+  /// [kEmbeddedNode] was the confirmed node, and fresh pre-launch readiness
+  /// checks pass. When `false`, a confirmed wipe-only request never restarts
+  /// the embedded node even if a valid `genesis.json` is placed on disk while
+  /// the confirmation dialog is open.
   final bool restartAfterWipe;
 
   /// Localized notification title when wipe succeeded and embedded resync
@@ -382,6 +387,20 @@ final class NodeManagementEmbeddedChainConfigSaved extends NodeManagementEvent {
 final class NodeManagementEmbeddedStatusRefreshed extends NodeManagementEvent {
   /// Creates a [NodeManagementEmbeddedStatusRefreshed] event.
   const NodeManagementEmbeddedStatusRefreshed();
+}
+
+/// Persists explicit user approval to modify the detected standalone `znnd`
+/// `config.json` fingerprint and refreshes embedded node status.
+final class NodeManagementApproveExternalConfigRequested
+    extends NodeManagementEvent {
+  /// Creates a [NodeManagementApproveExternalConfigRequested] event.
+  const NodeManagementApproveExternalConfigRequested({this.errorTitle});
+
+  /// Optional localized error notification title if persisting approval fails.
+  final String? errorTitle;
+
+  @override
+  List<Object?> get props => <Object?>[errorTitle];
 }
 
 /// Toggles auto-receive preference on the standalone Node Management screen.

@@ -93,6 +93,7 @@ class NodeManagementState extends Equatable {
     this.effectiveEmbeddedGenesisPath,
     this.isEmbeddedGenesisAutoDetected = false,
     this.embeddedNodeConfigError,
+    this.embeddedExternalConfig = const EmbeddedNodeExternalConfigInfo(),
     this.editingNode,
     this.editNodeError,
     this.editNodeErrorTarget,
@@ -170,6 +171,10 @@ class NodeManagementState extends Equatable {
   /// [clientChainId], or `null` when ready to launch.
   final LocalizedSyriusException? embeddedNodeConfigError;
 
+  /// Standalone `znnd` configuration detection & approval snapshot for
+  /// `<defaultDataDir>/config.json`.
+  final EmbeddedNodeExternalConfigInfo embeddedExternalConfig;
+
   /// Custom node currently being edited, if any.
   final String? editingNode;
 
@@ -219,6 +224,7 @@ class NodeManagementState extends Equatable {
     bool? isEmbeddedGenesisAutoDetected,
     LocalizedSyriusException? embeddedNodeConfigError,
     bool clearEmbeddedNodeConfigError = false,
+    EmbeddedNodeExternalConfigInfo? embeddedExternalConfig,
     String? editingNode,
     bool clearEditingNode = false,
     String? editNodeError,
@@ -258,6 +264,8 @@ class NodeManagementState extends Equatable {
       embeddedNodeConfigError: clearEmbeddedNodeConfigError
           ? null
           : (embeddedNodeConfigError ?? this.embeddedNodeConfigError),
+      embeddedExternalConfig:
+          embeddedExternalConfig ?? this.embeddedExternalConfig,
       editingNode: clearEditingNode ? null : (editingNode ?? this.editingNode),
       editNodeError: clearEditNodeError
           ? null
@@ -297,6 +305,7 @@ class NodeManagementState extends Equatable {
     effectiveEmbeddedGenesisPath,
     isEmbeddedGenesisAutoDetected,
     embeddedNodeConfigError,
+    embeddedExternalConfig,
     editingNode,
     editNodeError,
     editNodeErrorTarget,

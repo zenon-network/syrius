@@ -956,6 +956,54 @@ void main() {
       await lateSocketClosed.future.timeout(const Duration(seconds: 5));
       verify(() => lateSocket.close(any(), any())).called(1);
     });
+
+    test('returns portOccupied when a loopback HTTP server rejects WebSocket '
+        'upgrade', () async {
+      final HttpServer httpServer = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(() => httpServer.close(force: true));
+
+      httpServer.listen((HttpRequest request) {
+        request.response
+          ..statusCode = HttpStatus.notFound
+          ..write('not a websocket');
+        unawaited(request.response.close());
+      });
+
+      final NodeChainProbeResult result =
+          await NodeUtils.probeNodeChainIdentifier(
+            'ws://127.0.0.1:${httpServer.port}',
+          );
+      expect(result.portOccupied, isTrue);
+      expect(result.reachable, isFalse);
+      expect(result.supported, isTrue);
+    });
+
+    test(
+      'returns portOccupied when a raw loopback TCP server accepts and closes '
+      'without speaking HTTP/WebSocket',
+      () async {
+        final ServerSocket tcpServer = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(tcpServer.close);
+
+        tcpServer.listen((Socket client) {
+          client.destroy();
+        });
+
+        final NodeChainProbeResult result =
+            await NodeUtils.probeNodeChainIdentifier(
+              'ws://127.0.0.1:${tcpServer.port}',
+            );
+        expect(result.portOccupied, isTrue);
+        expect(result.reachable, isFalse);
+        expect(result.supported, isTrue);
+      },
+    );
   });
 
   group('NodeUtils.setNode per-chain config & startup safety', () {
@@ -993,8 +1041,8 @@ void main() {
       }
     });
 
-    test('prepares config.json for Chain 1 before spawning embedded node and '
-        'records kEmbeddedNodeChainId', () async {
+    test('leaves config.json uncreated for default Chain 1 before spawning '
+        'embedded node and records kEmbeddedNodeChainId', () async {
       final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
       prefs.store[kSelectedNodeKey] = kEmbeddedNode;
       prefs.store[kChainIdKey] = 1;
@@ -1017,11 +1065,7 @@ void main() {
       expect(kEmbeddedNodeRunning, isTrue);
       expect(kEmbeddedNodeChainId, 1);
       final File configFile = File(path.join(tempRoot.path, 'config.json'));
-      expect(configFile.existsSync(), isTrue);
-      final Map<String, dynamic> decoded =
-          json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
-      expect(decoded['DataPath'], path.normalize(tempRoot.absolute.path));
-      expect(decoded['GenesisFile'], '');
+      expect(configFile.existsSync(), isFalse);
 
       // Closing embedded node clears kEmbeddedNodeChainId.
       await NodeUtils.closeEmbeddedNode(
@@ -1106,7 +1150,7 @@ void main() {
       );
       expect(
         decoded['GenesisFile'],
-        path.normalize(File(genesisPath).absolute.path),
+        path.normalize(File(genesisPath).resolveSymbolicLinksSync()),
       );
     });
 
@@ -1232,6 +1276,7 @@ void main() {
           in const <NodeChainProbeResult>[
             NodeChainProbeResult.probed(1),
             NodeChainProbeResult.unsupported(),
+            NodeChainProbeResult.portOccupied(),
           ]) {
         int establishCalls = 0;
         int prepareCalls = 0;
@@ -1262,5 +1307,149 @@ void main() {
         expect(kEmbeddedNodeChainId, isNull);
       }
     });
+
+    test(
+      'setNode falls through to bundled launch when live dial after matching '
+      'probe fails and re-probe shows localhost is now clear',
+      () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+        prefs.store[kChainIdKey] = 1;
+        sharedPrefsService = prefs;
+
+        int probeCalls = 0;
+        int prepareCalls = 0;
+        int spawns = 0;
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          probeNodeChainId: (_) async {
+            probeCalls += 1;
+            return probeCalls == 1
+                ? const NodeChainProbeResult.probed(1)
+                : const NodeChainProbeResult.unreachable();
+          },
+          establishConnection: (_) async => false,
+          prepareConfig: (_) async => prepareCalls += 1,
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async => spawns += 1,
+        );
+
+        expect(probeCalls, 2);
+        expect(prepareCalls, 1);
+        expect(spawns, 1);
+        expect(kEmbeddedNodeRunning, isTrue);
+        expect(kEmbeddedNodeChainId, 1);
+      },
+    );
+
+    test(
+      'setNode stays disconnected without spawning when live dial after '
+      'matching probe fails and re-probe shows localhost occupied or '
+      'on another chain',
+      () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+      prefs.store[kChainIdKey] = 1;
+      sharedPrefsService = prefs;
+
+      for (final NodeChainProbeResult reprobeResult
+          in const <NodeChainProbeResult>[
+            NodeChainProbeResult.portOccupied(),
+            NodeChainProbeResult.unsupported(),
+            NodeChainProbeResult.probed(73404),
+            NodeChainProbeResult.probed(1),
+          ]) {
+        int probeCalls = 0;
+        int prepareCalls = 0;
+        int spawns = 0;
+
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          probeNodeChainId: (_) async {
+            probeCalls += 1;
+            return probeCalls == 1
+                ? const NodeChainProbeResult.probed(1)
+                : reprobeResult;
+          },
+          establishConnection: (_) async => false,
+          prepareConfig: (_) async => prepareCalls += 1,
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async => spawns += 1,
+        );
+
+        expect(probeCalls, 2);
+        expect(prepareCalls, 0, reason: 'reprobe=$reprobeResult');
+        expect(spawns, 0, reason: 'reprobe=$reprobeResult');
+        expect(kEmbeddedNodeRunning, isFalse);
+        expect(kEmbeddedNodeChainId, isNull);
+      }
+    });
+
+    test(
+      'initWebSocketClient refuses to connect to a mismatched standalone '
+      'localhost node or foreign port listener unless explicitly accepted',
+      () async {
+        final Zenon? originalZenon = zenon;
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        addTearDown(() => zenon = originalZenon);
+
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(
+          () => mockWs.addOnConnectionEstablishedCallback(any()),
+        ).thenReturn(null);
+        when(mockWs.stop).thenReturn(null);
+        when(mockWs.status).thenReturn(WebsocketStatus.stopped);
+        when(mockWs.isClosed).thenReturn(true);
+        when(
+          () => mockWs.initialize(any(), retry: false),
+        ).thenAnswer((_) async => true);
+
+        zenon = mockZenon;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kChainIdKey] = 73404;
+        sharedPrefsService = prefs;
+        setChainIdentifier(chainIdentifier: 73404);
+        kCurrentNode = kEmbeddedNode;
+        kEmbeddedNodeRunning = false;
+
+        // 1. Wrong-chain standalone localhost -> refused without dialing.
+        await NodeUtils.initWebSocketClient(
+          probeNodeChainId: (_) async => const NodeChainProbeResult.probed(1),
+        );
+        verifyNever(() => mockWs.initialize(any(), retry: false));
+        expect(NodeUtils.isRetryLoopActiveForTesting, isFalse);
+
+        // 2. Foreign HTTP/TCP listener -> refused without dialing.
+        await NodeUtils.initWebSocketClient(
+          probeNodeChainId: (_) async =>
+              const NodeChainProbeResult.portOccupied(),
+        );
+        verifyNever(() => mockWs.initialize(any(), retry: false));
+        expect(NodeUtils.isRetryLoopActiveForTesting, isFalse);
+
+        // 3. Matching chain -> dials normally.
+        await NodeUtils.initWebSocketClient(
+          probeNodeChainId: (_) async =>
+              const NodeChainProbeResult.probed(73404),
+        );
+        verify(
+          () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
+        ).called(1);
+
+        // 4. Explicitly accepted mismatch -> dials normally.
+        NodeUtils.acceptedStandaloneLocalhostChainId = 1;
+        await NodeUtils.initWebSocketClient(
+          probeNodeChainId: (_) async => const NodeChainProbeResult.probed(1),
+        );
+        verify(
+          () => mockWs.initialize(kLocalhostDefaultNodeUrl, retry: false),
+        ).called(1);
+      },
+    );
   });
 }

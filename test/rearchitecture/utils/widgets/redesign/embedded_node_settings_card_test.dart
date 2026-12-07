@@ -239,6 +239,40 @@ void main() {
           chainId: any(named: 'chainId'),
         ),
       ).thenAnswer((_) async {});
+      when(repo.stopHtlcSwapSync).thenAnswer((_) async => false);
+      when(repo.startHtlcSwapSync).thenReturn(null);
+      when(() => repo.isHtlcCheckpointResetPending(any())).thenReturn(false);
+      when(
+        () => repo.markHtlcCheckpointResetPending(any()),
+      ).thenAnswer((_) async {});
+      when(
+        () => repo.clearHtlcCheckpointResetPending(any()),
+      ).thenAnswer((_) async {});
+      when(repo.approveEmbeddedExternalConfig).thenAnswer((_) async {
+        final EmbeddedNodeExternalConfigInfo current =
+            liveStatus.externalConfig;
+        liveStatus = EmbeddedNodeChainStatus(
+          chainId: liveStatus.chainId,
+          dataPath: liveStatus.dataPath,
+          config: liveStatus.config,
+          effectiveGenesisFilePath: liveStatus.effectiveGenesisFilePath,
+          isGenesisAutoDetected: liveStatus.isGenesisAutoDetected,
+          configError: liveStatus.configError,
+          externalConfig: EmbeddedNodeExternalConfigInfo(
+            configExists: current.configExists,
+            hasBackup: current.hasBackup,
+            hasProducerSection: current.hasProducerSection,
+            customDataPath: current.customDataPath,
+            customWalletPath: current.customWalletPath,
+            isSyriusManaged: current.isSyriusManaged,
+            modificationApproved: true,
+          ),
+        );
+      });
+      when(() => repo.saveClientChainId(any())).thenAnswer((_) async {});
+      when(
+        () => repo.notifyClientChainIdChanged(any()),
+      ).thenAnswer((_) async {});
       when(
         () => repo.wipeEmbeddedNodeChainData(
           chainId: any(named: 'chainId'),
@@ -258,6 +292,7 @@ void main() {
           dataPath: chainStatus.dataPath,
           config: cfg,
           effectiveGenesisFilePath: cfg.genesisFilePath,
+          externalConfig: liveStatus.externalConfig,
         );
       });
       when(() => repo.addNotification(any())).thenAnswer((_) async {});
@@ -825,6 +860,309 @@ void main() {
           findsNothing,
         );
         expect(find.text(validGenesis.path), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Chain 1 wipe dialog shows standalone znnd shared directory notice',
+      (WidgetTester tester) async {
+        await pumpSettingsNodePane(
+          tester,
+          clientChainId: 1,
+          chainStatus: const EmbeddedNodeChainStatus(
+            chainId: 1,
+            dataPath: '/znn/data',
+          ),
+        );
+        await tester.tap(
+          find.byKey(const Key('embedded_node_wipe_resync_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(
+            'Chain 1 uses the same default data directory as a standalone znnd '
+            'node.',
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'custom Chain 73404 wipe-only dialog omits Chain 1 notice and honors '
+      'restartAfterWipe=false even if genesis appears before confirming',
+      (WidgetTester tester) async {
+        final String chain73404Dir = path.join(
+          tempDir.path,
+          'chains',
+          'chain-73404',
+        );
+        final ({
+          _MockNodeManagementRepository repo,
+          NodeManagementBloc nodeBloc,
+          _MockNodeSyncStatusCubit syncCubit,
+          _MockStatsApi mockStats,
+        })
+        harness = await pumpSettingsNodePane(
+          tester,
+          clientChainId: 73404,
+          connectedChainId: 73404,
+          chainStatus: EmbeddedNodeChainStatus(
+            chainId: 73404,
+            dataPath: chain73404Dir,
+            configError: EmbeddedNodeGenesisRequiredException(
+              chainId: 73404,
+              defaultGenesisPath: path.join(chain73404Dir, 'genesis.json'),
+            ),
+          ),
+        );
+
+        await tester.tap(
+          find.byKey(const Key('embedded_node_wipe_resync_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Wipe Chain 73404 sync data'), findsOneWidget);
+        expect(
+          find.textContaining('Chain 1 uses the same default data directory'),
+          findsNothing,
+        );
+
+        // Place valid genesis status BEFORE confirming the wipe-only dialog.
+        when(() => harness.repo.getEmbeddedNodeChainStatus(73404)).thenReturn(
+          EmbeddedNodeChainStatus(
+            chainId: 73404,
+            dataPath: chain73404Dir,
+            effectiveGenesisFilePath: path.join(chain73404Dir, 'genesis.json'),
+          ),
+        );
+
+        await tester.tap(find.text('Wipe data'));
+        await tester.pumpAndSettle();
+
+        verify(
+          () => harness.repo.wipeEmbeddedNodeChainData(
+            chainId: 73404,
+            disconnectActiveWebSocket: true,
+          ),
+        ).called(1);
+        verifyNever(
+          () => harness.repo.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: any(named: 'requireBundledLaunch'),
+          ),
+        );
+        expect(harness.nodeBloc.state.isDisconnected, isTrue);
+      },
+    );
+
+    testWidgets(
+      'displays standalone znnd config warning banner and gates '
+      'config-mutating actions behind explicit confirmation before approving',
+      (WidgetTester tester) async {
+        final String chain73404Dir = path.join(
+          tempDir.path,
+          'chains',
+          'chain-73404',
+        );
+        final File validGenesis = writeValidGoZenonGenesisFile(
+          path.join(chain73404Dir, 'genesis.json'),
+          chainId: 73404,
+        );
+        final ({
+          _MockNodeManagementRepository repo,
+          NodeManagementBloc nodeBloc,
+          _MockNodeSyncStatusCubit syncCubit,
+          _MockStatsApi mockStats,
+        })
+        harness = await pumpSettingsNodePane(
+          tester,
+          clientChainId: 73404,
+          connectedChainId: 73404,
+          chainStatus: EmbeddedNodeChainStatus(
+            chainId: 73404,
+            dataPath: chain73404Dir,
+            effectiveGenesisFilePath: validGenesis.path,
+            externalConfig: const EmbeddedNodeExternalConfigInfo(
+              configExists: true,
+              hasProducerSection: true,
+              customDataPath: '/ssd/znnd',
+              customWalletPath: '/ssd/wallet',
+            ),
+          ),
+        );
+
+        expect(
+          find.byKey(const Key('embedded_node_external_config_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Standalone znnd configuration detected'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Producer section'), findsOneWidget);
+        expect(find.textContaining('/ssd/znnd'), findsOneWidget);
+        expect(find.textContaining('/ssd/wallet'), findsOneWidget);
+        expect(
+          find.byKey(const Key('embedded_node_approve_external_config_button')),
+          findsOneWidget,
+        );
+
+        // 1. Restart on custom chain requires external config approval ->
+        //    canceling aborts cleanly without approving or restarting.
+        await tester.tap(find.byKey(const Key('embedded_node_restart_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Restart node').last);
+        await tester.pumpAndSettle();
+        expect(find.text('Update shared znnd config?'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        verifyNever(harness.repo.approveEmbeddedExternalConfig);
+        verifyNever(
+          () => harness.repo.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: any(named: 'requireBundledLaunch'),
+          ),
+        );
+
+        // 2. Banner approve button confirms and updates UI badge to approved.
+        await tester.tap(
+          find.byKey(const Key('embedded_node_approve_external_config_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Update shared znnd config?'), findsOneWidget);
+        await tester.tap(find.text('Approve & continue'));
+        await tester.pumpAndSettle();
+
+        verify(harness.repo.approveEmbeddedExternalConfig).called(1);
+        expect(find.text('Config updates approved'), findsOneWidget);
+        expect(
+          find.byKey(const Key('embedded_node_approve_external_config_button')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'gates Configure chain save behind external config confirmation dialog',
+      (WidgetTester tester) async {
+        final String chain73404Dir = path.join(
+          tempDir.path,
+          'chains',
+          'chain-73404',
+        );
+        final File validGenesis = writeValidGoZenonGenesisFile(
+          path.join(chain73404Dir, 'genesis.json'),
+          chainId: 73404,
+        );
+        final ({
+          _MockNodeManagementRepository repo,
+          NodeManagementBloc nodeBloc,
+          _MockNodeSyncStatusCubit syncCubit,
+          _MockStatsApi mockStats,
+        })
+        harnessA = await pumpSettingsNodePane(
+          tester,
+          clientChainId: 73404,
+          connectedChainId: 73404,
+          chainStatus: EmbeddedNodeChainStatus(
+            chainId: 73404,
+            dataPath: chain73404Dir,
+            effectiveGenesisFilePath: validGenesis.path,
+            externalConfig: const EmbeddedNodeExternalConfigInfo(
+              configExists: true,
+              hasProducerSection: true,
+            ),
+          ),
+        );
+
+        await tester.tap(
+          find.byKey(const Key('embedded_node_configure_chain_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('embedded_chain_genesis_input')),
+          validGenesis.path,
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('embedded_chain_config_save_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Update shared znnd config?'), findsOneWidget);
+
+        // Cancel -> does NOT approve or save.
+        await tester.tap(find.text('Cancel').last);
+        await tester.pumpAndSettle();
+        verifyNever(harnessA.repo.approveEmbeddedExternalConfig);
+        verifyNever(
+          () => harnessA.repo.saveEmbeddedNodeChainConfig(
+            chainId: any(named: 'chainId'),
+            config: any(named: 'config'),
+          ),
+        );
+
+        // Confirm -> approves and saves!
+        await tester.tap(
+          find.byKey(const Key('embedded_chain_config_save_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Approve & continue'));
+        await tester.pumpAndSettle();
+        verify(harnessA.repo.approveEmbeddedExternalConfig).called(1);
+        verify(
+          () => harnessA.repo.saveEmbeddedNodeChainConfig(
+            chainId: 73404,
+            config: EmbeddedNodeChainConfig(genesisFilePath: validGenesis.path),
+          ),
+        ).called(1);
+      },
+    );
+
+    testWidgets(
+      'gates non-mainnet Chain ID switch behind external config confirmation '
+      'dialog',
+      (WidgetTester tester) async {
+        final ({
+          _MockNodeManagementRepository repo,
+          NodeManagementBloc nodeBloc,
+          _MockNodeSyncStatusCubit syncCubit,
+          _MockStatsApi mockStats,
+        })
+        harnessB = await pumpSettingsNodePane(
+          tester,
+          clientChainId: 1,
+          chainStatus: const EmbeddedNodeChainStatus(
+            chainId: 1,
+            dataPath: '/znn',
+            externalConfig: EmbeddedNodeExternalConfigInfo(
+              configExists: true,
+              customDataPath: '/ssd/znnd',
+            ),
+          ),
+        );
+
+        // Expand Chain identifier collapsible card and tap "Chain 3".
+        await tester.ensureVisible(find.text('Chain identifier'));
+        await tester.tap(find.text('Chain identifier'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Chain 3'));
+        await tester.tap(find.text('Chain 3'));
+        await tester.pumpAndSettle();
+        expect(find.text('Update shared znnd config?'), findsOneWidget);
+
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        verifyNever(() => harnessB.repo.saveClientChainId(3));
+
+        await tester.tap(find.text('Chain 3'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Approve & continue'));
+        await tester.pumpAndSettle();
+        verify(harnessB.repo.approveEmbeddedExternalConfig).called(1);
+        verify(() => harnessB.repo.saveClientChainId(3)).called(1);
       },
     );
   });

@@ -419,6 +419,17 @@ const String kChainIdKey = 'chain_id';
 /// (custom `genesis.json` paths and P2P seeders).
 const String kEmbeddedNodeChainConfigsKey = 'embedded_node_chain_configs_v1';
 
+/// Shared preferences key storing the approved fingerprint of an existing
+/// standalone `znnd` `config.json` that the user explicitly allowed Syrius to
+/// modify (with a one-time backup).
+const String kEmbeddedNodeExternalConfigApprovedKey =
+    'embedded_node_external_config_approved_v1';
+
+/// Shared preferences key storing Chain IDs whose HTLC swap scan checkpoint
+/// must be reset to `0` after wiping embedded node sync data.
+const String kPendingHtlcCheckpointResetChainsKey =
+    'pending_htlc_checkpoint_reset_chains_v1';
+
 /// Default Zenon chain identifier (`1` corresponds to Alphanet).
 const int kChainIdDefaultValue = 1;
 

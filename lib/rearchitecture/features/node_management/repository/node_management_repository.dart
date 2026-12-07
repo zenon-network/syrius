@@ -14,6 +14,7 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/auto_receive_tx.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_repository.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
@@ -103,6 +104,10 @@ abstract interface class NodeManagementRepository {
     required EmbeddedNodeChainConfig config,
   });
 
+  /// Persists explicit user approval to modify the currently detected
+  /// standalone `znnd` `<defaultDataDir>/config.json` fingerprint.
+  Future<void> approveEmbeddedExternalConfig();
+
   /// Deletes ONLY the strict allowlist of `go-zenon` sync artifacts inside
   /// the data directory for [chainId], preserving wallet files, app cache,
   /// `config.json`, `genesis.json`, and sibling chain directories.
@@ -121,6 +126,24 @@ abstract interface class NodeManagementRepository {
   /// `null` when unverified so a previous node's chain ID is never carried
   /// over).
   Future<void> saveSelectedNode(String node, {int? verifiedChainId});
+
+  /// Stops [HtlcSwapSyncService] if it is currently running and awaits any
+  /// in-flight HTLC block scan, returning whether the service was running
+  /// before stopping.
+  Future<bool> stopHtlcSwapSync();
+
+  /// Starts [HtlcSwapSyncService] if registered.
+  void startHtlcSwapSync();
+
+  /// Returns whether [chainId] has a pending HTLC checkpoint reset recorded
+  /// after wiping chain sync data.
+  bool isHtlcCheckpointResetPending(int chainId);
+
+  /// Persists [chainId] as pending an HTLC checkpoint reset to `0`.
+  Future<void> markHtlcCheckpointResetPending(int chainId);
+
+  /// Clears [chainId] from the persisted pending HTLC checkpoint reset set.
+  Future<void> clearHtlcCheckpointResetPending(int chainId);
 
   /// Resets the last checked HTLC swap block height for [chainId] after
   /// switching nodes.
@@ -351,6 +374,7 @@ final class DefaultNodeManagementRepository
     bool spawnedByThisAttempt = false;
     bool isConnectionEstablished = false;
     try {
+      NodeUtils.acceptedStandaloneLocalhostChainId = null;
       await (_spawnEmbeddedNode ?? _defaultSpawnEmbeddedNode)();
       spawnedByThisAttempt = true;
       kEmbeddedNodeRunning = true;
@@ -437,7 +461,9 @@ final class DefaultNodeManagementRepository
         final NodeChainProbeResult localhostProbe = await probeLocalhost(
           targetUrl,
         );
-        if (localhostProbe.reachable || !localhostProbe.supported) {
+        if (localhostProbe.reachable ||
+            localhostProbe.portOccupied ||
+            !localhostProbe.supported) {
           throw LocalizedSyriusException(
             SyriusErrorCode.embeddedNodePortInUse,
             arguments: <String, Object>{'url': targetUrl},
@@ -476,7 +502,9 @@ final class DefaultNodeManagementRepository
         final NodeChainProbeResult localhostProbe = await probeLocalhost(
           targetUrl,
         );
-        if (localhostProbe.reachable || !localhostProbe.supported) {
+        if (localhostProbe.reachable ||
+            localhostProbe.portOccupied ||
+            !localhostProbe.supported) {
           throw LocalizedSyriusException(
             SyriusErrorCode.embeddedNodePortInUse,
             arguments: <String, Object>{'url': targetUrl},
@@ -500,6 +528,9 @@ final class DefaultNodeManagementRepository
           localhostProbe.chainId != null) {
         final int probedChainId = localhostProbe.chainId!;
         if (probedChainId == targetChainId || allowChainMismatchReuse) {
+          if (allowChainMismatchReuse && probedChainId != targetChainId) {
+            NodeUtils.acceptedStandaloneLocalhostChainId = probedChainId;
+          }
           await NodeUtils.resetWebSocketSession();
           return await establish(targetUrl);
         }
@@ -511,7 +542,7 @@ final class DefaultNodeManagementRepository
           },
         );
       }
-      if (!localhostProbe.supported) {
+      if (localhostProbe.portOccupied || !localhostProbe.supported) {
         throw LocalizedSyriusException(
           SyriusErrorCode.embeddedNodePortInUse,
           arguments: <String, Object>{'url': targetUrl},
@@ -570,6 +601,14 @@ final class DefaultNodeManagementRepository
   }
 
   @override
+  Future<void> approveEmbeddedExternalConfig() async {
+    await EmbeddedNodeStorage.approveExternalConfigModification(
+      prefs: _prefs,
+      rootDir: _embeddedRootDir,
+    );
+  }
+
+  @override
   Future<void> wipeEmbeddedNodeChainData({
     required int chainId,
     required bool disconnectActiveWebSocket,
@@ -617,6 +656,47 @@ final class DefaultNodeManagementRepository
       await NodeUtils.reuseConnectedWebSocketForActiveWallet();
     }
   }
+
+  @override
+  Future<bool> stopHtlcSwapSync() async {
+    if (!sl.isRegistered<HtlcSwapSyncService>()) {
+      return false;
+    }
+    final HtlcSwapSyncService service = sl<HtlcSwapSyncService>();
+    final bool wasRunning = service.isRunning;
+    if (wasRunning) {
+      await service.stop();
+    }
+    return wasRunning;
+  }
+
+  @override
+  void startHtlcSwapSync() {
+    if (sl.isRegistered<HtlcSwapSyncService>()) {
+      sl<HtlcSwapSyncService>().start();
+    }
+  }
+
+  @override
+  bool isHtlcCheckpointResetPending(int chainId) =>
+      EmbeddedNodeStorage.isHtlcCheckpointResetPending(
+        chainId,
+        prefs: _prefsService ?? sharedPrefsService,
+      );
+
+  @override
+  Future<void> markHtlcCheckpointResetPending(int chainId) =>
+      EmbeddedNodeStorage.markHtlcCheckpointResetPending(
+        chainId,
+        prefs: _prefsService ?? sharedPrefsService,
+      );
+
+  @override
+  Future<void> clearHtlcCheckpointResetPending(int chainId) =>
+      EmbeddedNodeStorage.clearHtlcCheckpointResetPending(
+        chainId,
+        prefs: _prefsService ?? sharedPrefsService,
+      );
 
   @override
   Future<void> resetLastCheckedHtlcBlockHeight({required int chainId}) async {
