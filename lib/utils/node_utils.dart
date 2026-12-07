@@ -165,6 +165,7 @@ class NodeUtils {
   debugLocalhostProbeForTesting;
 
   static _StandaloneLocalhostChainConsent? _acceptedStandaloneLocalhostConsent;
+  static bool _standaloneLocalhostConsentClearedInSession = false;
 
   /// Standalone localhost chain ID that the user explicitly accepted despite
   /// mismatching the configured client chain ID, or `null` if none is cached
@@ -235,6 +236,10 @@ class NodeUtils {
     if (effectiveClientChainId <= 0) {
       return false;
     }
+    if (_standaloneLocalhostConsentClearedInSession &&
+        _acceptedStandaloneLocalhostConsent == null) {
+      return false;
+    }
     final _StandaloneLocalhostChainConsent? consent =
         _acceptedStandaloneLocalhostConsent ??
         _readPersistedStandaloneConsent(prefs: prefs);
@@ -273,6 +278,7 @@ class NodeUtils {
           clientChainId: effectiveClientChainId,
         );
     _acceptedStandaloneLocalhostConsent = consent;
+    _standaloneLocalhostConsentClearedInSession = false;
     final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
     if (resolvedPrefs != null) {
       await resolvedPrefs.put(
@@ -292,6 +298,7 @@ class NodeUtils {
     SharedPrefsService? prefs,
   }) async {
     _acceptedStandaloneLocalhostConsent = null;
+    _standaloneLocalhostConsentClearedInSession = true;
     final SharedPrefsService? resolvedPrefs = prefs ?? sharedPrefsService;
     if (resolvedPrefs != null &&
         resolvedPrefs.get(kAcceptedStandaloneLocalhostChainConsentKey) !=
@@ -301,6 +308,7 @@ class NodeUtils {
         null,
       );
     }
+    _standaloneLocalhostConsentClearedInSession = false;
   }
 
   /// Clears only the in-memory standalone localhost consent cache to simulate
@@ -308,6 +316,7 @@ class NodeUtils {
   @visibleForTesting
   static void clearInMemoryStandaloneLocalhostConsentForTesting() {
     _acceptedStandaloneLocalhostConsent = null;
+    _standaloneLocalhostConsentClearedInSession = false;
   }
 
   static final ValueNotifier<NodeConnectionSnapshot> _connectionStateNotifier =
@@ -1985,7 +1994,17 @@ class NodeUtils {
           return;
         }
 
-        await clearAcceptedStandaloneLocalhostChainId();
+        try {
+          await clearAcceptedStandaloneLocalhostChainId();
+        } on Object catch (error, stackTrace) {
+          Logger('NodeUtils').log(
+            Level.WARNING,
+            'setNode: failed to clear persisted standalone localhost chain '
+            'consent; continuing with in-memory consent invalidated',
+            error,
+            stackTrace,
+          );
+        }
 
         // Acquire WakeLock
         try {

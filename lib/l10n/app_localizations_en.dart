@@ -728,6 +728,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String configFileStateConflict(String path) {
+    return 'Unable to reconcile interrupted config update with $path. Review config.json and .syrius-config-state.json before continuing.';
+  }
+
+  @override
   String get configUpdatesApproved => 'Config updates approved';
 
   @override

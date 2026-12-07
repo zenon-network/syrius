@@ -2688,5 +2688,247 @@ void main() {
         expect(approved.modificationApproved, isTrue);
       },
     );
+
+    test(
+      'ExternalConfigInfo.fingerprint length-prefixes paths so pipe-containing '
+      'and null vs empty paths never collide',
+      () {
+        const EmbeddedNodeExternalConfigInfo pipeInData =
+            EmbeddedNodeExternalConfigInfo(
+              configExists: true,
+              customDataPath: '/data/A|/wallet/B',
+              customWalletPath: '/wallet/C',
+            );
+        const EmbeddedNodeExternalConfigInfo pipeInWallet =
+            EmbeddedNodeExternalConfigInfo(
+              configExists: true,
+              customDataPath: '/data/A',
+              customWalletPath: '/wallet/B|/wallet/C',
+            );
+        expect(pipeInData.fingerprint, isNot(pipeInWallet.fingerprint));
+        expect(
+          pipeInData.fingerprint,
+          '0|17:/data/A|/wallet/B|9:/wallet/C',
+        );
+        expect(
+          pipeInWallet.fingerprint,
+          '0|7:/data/A|19:/wallet/B|/wallet/C',
+        );
+
+        const EmbeddedNodeExternalConfigInfo bothNull =
+            EmbeddedNodeExternalConfigInfo(configExists: true);
+        const EmbeddedNodeExternalConfigInfo bothEmpty =
+            EmbeddedNodeExternalConfigInfo(
+              configExists: true,
+              customDataPath: '',
+              customWalletPath: '',
+            );
+        expect(bothNull.fingerprint, isNot(bothEmpty.fingerprint));
+        expect(bothNull.fingerprint, '0|-1:|-1:');
+        expect(bothEmpty.fingerprint, '0|0:|0:');
+      },
+    );
+
+    test(
+      'refuses ambiguous staged .syrius-config-state.json recovery when '
+      'config.json matches neither committed nor pending identity',
+      () async {
+        final File genesis73404 = writeValidGoZenonGenesisFile(
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            73404,
+            rootDir: tempRoot,
+          ),
+          chainId: 73404,
+        );
+        final File genesis42 = writeValidGoZenonGenesisFile(
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            42,
+            rootDir: tempRoot,
+          ),
+          chainId: 42,
+        );
+        final String seederA = 'enode://${'a' * 128}@1.2.3.4:35995';
+        final String seederB = 'enode://${'b' * 128}@5.6.7.8:35995';
+
+        final File configFile = File(
+          EmbeddedNodeStorage.configPathForRoot(rootDir: tempRoot),
+        );
+        final File stateFile = File(
+          EmbeddedNodeStorage.configStatePathForRoot(rootDir: tempRoot),
+        );
+        final String originalDataPath = path.join(tempRoot.path, 'orig-data');
+        configFile.writeAsStringSync(
+          json.encode(<String, dynamic>{
+            'DataPath': originalDataPath,
+            'LogLevel': 'info',
+          }),
+        );
+
+        // 1. Commit Chain 73404 with seeders A.
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          73404,
+          prefs: prefs,
+          rootDir: tempRoot,
+          configOverride: EmbeddedNodeChainConfig(
+            genesisFilePath: genesis73404.path,
+            seeders: <String>[seederA],
+          ),
+          allowModifyExternalConfig: true,
+        );
+
+        // 2. Stage Chain 42 with seeders B and stop BEFORE config.json rename.
+        late String stagedStateSnapshot;
+        await expectLater(
+          EmbeddedNodeStorage.prepareConfigForChain(
+            42,
+            prefs: prefs,
+            rootDir: tempRoot,
+            configOverride: EmbeddedNodeChainConfig(
+              genesisFilePath: genesis42.path,
+              seeders: <String>[seederB],
+            ),
+            allowModifyExternalConfig: true,
+            onBeforeWriteConfig: () {
+              stagedStateSnapshot = stateFile.readAsStringSync();
+              throw StateError('simulated crash before config rename');
+            },
+          ),
+          throwsStateError,
+        );
+
+        // 3. Disk has staged state (committed=73404/seedersA,
+        // pending=42/seedersB) AND operator manually edited DataPath +
+        // GenesisFile to Chain 42 values while leaving Net.Seeders = [seederA]!
+        stateFile.writeAsStringSync(stagedStateSnapshot);
+        final Map<String, dynamic> mixedDiskConfig =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        mixedDiskConfig['DataPath'] = EmbeddedNodeStorage.dataPathForChainId(
+          42,
+          rootDir: tempRoot,
+        );
+        mixedDiskConfig['GenesisFile'] = genesis42.resolveSymbolicLinksSync();
+        final String mixedConfigJson =
+            '${const JsonEncoder.withIndent('  ').convert(mixedDiskConfig)}\n';
+        configFile.writeAsStringSync(mixedConfigJson);
+
+        // 4. Read-only inspectExternalConfig must NOT crash or touch stateFile.
+        final EmbeddedNodeExternalConfigInfo inspected =
+            EmbeddedNodeStorage.inspectExternalConfig(
+              prefs: prefs,
+              rootDir: tempRoot,
+            );
+        expect(inspected.configExists, isTrue);
+        expect(inspected.isSyriusManaged, isTrue);
+        expect(inspected.customDataPath, originalDataPath);
+        expect(stateFile.existsSync(), isTrue);
+        expect(stateFile.readAsStringSync(), stagedStateSnapshot);
+
+        // 5. prepareConfigForChain MUST report conflict (never silently select
+        // pending or delete .syrius-config-state.json!).
+        await expectLater(
+          () => EmbeddedNodeStorage.prepareConfigForChain(
+            1,
+            prefs: prefs,
+            rootDir: tempRoot,
+            allowModifyExternalConfig: true,
+          ),
+          throwsA(
+            isA<LocalizedSyriusException>().having(
+              (LocalizedSyriusException e) => e.code,
+              'code',
+              SyriusErrorCode.embeddedNodeConfigStateConflict,
+            ),
+          ),
+        );
+        expect(stateFile.existsSync(), isTrue);
+        expect(stateFile.readAsStringSync(), stagedStateSnapshot);
+        expect(configFile.readAsStringSync(), mixedConfigJson);
+      },
+    );
+
+    test(
+      'case-insensitive section merge follows Go encoding/json null semantics '
+      '(ignores null for scalars, clears slices like Seeders)',
+      () async {
+        final File genesis73404 = writeValidGoZenonGenesisFile(
+          EmbeddedNodeStorage.defaultGenesisPathForChainId(
+            73404,
+            rootDir: tempRoot,
+          ),
+          chainId: 73404,
+        );
+        final String seederA = 'enode://${'a' * 128}@1.2.3.4:35995';
+        final String customSeeder = 'enode://${'d' * 128}@10.0.0.1:35995';
+        // Case 1: {"Net":{"ListenPort":45995},"net":{"listenPort":null}}
+        // preserves ListenPort: 45995, while
+        // {"Net":{"Seeders":[seederA]},"net":{"seeders":null}} clears Seeders,
+        // and {"Producer":{"Address":"z1..."},"producer":{"address":null}}
+        // preserves Producer.Address (non-pointer scalar).
+        final File configFile =
+            File(EmbeddedNodeStorage.configPathForRoot(rootDir: tempRoot))
+              ..writeAsStringSync('''
+{
+  "Producer": {
+    "Address": "z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7"
+  },
+  "producer": {
+    "address": null
+  },
+  "Net": {
+    "ListenPort": 45995,
+    "Seeders": ["$seederA"]
+  },
+  "net": {
+    "listenPort": null,
+    "seeders": null
+  }
+}
+''');
+
+        final EmbeddedNodeExternalConfigInfo inspected =
+            EmbeddedNodeStorage.inspectExternalConfig(
+              prefs: prefs,
+              rootDir: tempRoot,
+            );
+        expect(inspected.hasProducerSection, isTrue);
+
+        // Switching to Chain 73404 merges Net/net preserving ListenPort=45995
+        // and recording original Seeders as null (cleared by "seeders": null).
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          73404,
+          prefs: prefs,
+          rootDir: tempRoot,
+          configOverride: EmbeddedNodeChainConfig(
+            genesisFilePath: genesis73404.path,
+            seeders: <String>[customSeeder],
+          ),
+          allowModifyExternalConfig: true,
+        );
+        final Map<String, dynamic> onChain73404 =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        final Map<String, dynamic> net73404 =
+            onChain73404['Net'] as Map<String, dynamic>;
+        expect(net73404['ListenPort'], 45995);
+        expect(net73404.containsKey('listenPort'), isFalse);
+        expect(net73404['Seeders'], <String>[customSeeder]);
+
+        // Returning to Chain 1 preserves ListenPort=45995 and restores the
+        // cleared Seeders (null) rather than resurrecting [seederA].
+        await EmbeddedNodeStorage.prepareConfigForChain(
+          1,
+          prefs: prefs,
+          rootDir: tempRoot,
+          allowModifyExternalConfig: true,
+        );
+        final Map<String, dynamic> restored =
+            json.decode(configFile.readAsStringSync()) as Map<String, dynamic>;
+        final Map<String, dynamic> restoredNet =
+            (restored['net'] ?? restored['Net']) as Map<String, dynamic>;
+        expect(restoredNet['ListenPort'], 45995);
+        expect(restoredNet.containsKey('Seeders'), isFalse);
+        expect(restoredNet.containsKey('seeders'), isTrue);
+        expect(restoredNet['seeders'], isNull);
+      },
+    );
   });
 }

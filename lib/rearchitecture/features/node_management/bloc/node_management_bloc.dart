@@ -102,6 +102,27 @@ class NodeManagementBloc
     }
   }
 
+  static String _safeConfigPathForError() {
+    try {
+      return EmbeddedNodeStorage.configPathForRoot();
+    } on Object {
+      return 'config.json';
+    }
+  }
+
+  static bool _willTargetChainRewriteConfigForStatus({
+    required int chainId,
+    required EmbeddedNodeChainStatus? status,
+  }) {
+    if (chainId != kChainIdDefaultValue) {
+      return true;
+    }
+    if (status == null) {
+      return false;
+    }
+    return !status.config.isEmpty || status.externalConfig.isSyriusManaged;
+  }
+
   final NodeManagementRepository _repository;
   final bool _checkChainIdMismatch;
   final bool _resetHtlcBlockHeightOnChange;
@@ -312,6 +333,11 @@ class NodeManagementBloc
 
   /// Whether [node] is a community node.
   bool isCommunityNode(String node) => _repository.isCommunityNode(node);
+
+  /// Re-inspects live embedded node chain status for [chainId] (defaulting to
+  /// [NodeManagementState.clientChainId]) from the repository.
+  EmbeddedNodeChainStatus? inspectLiveEmbeddedChainStatus({int? chainId}) =>
+      _safeGetEmbeddedChainStatus(chainId ?? state.clientChainId);
 
   FutureOr<void> _onChainIdLoaded(
     NodeManagementChainIdLoaded event,
@@ -527,6 +553,7 @@ class NodeManagementBloc
                 ? await _repository.connectToNode(
                     prompt.node,
                     allowChainMismatchReuse: true,
+                    approvedMismatchChainId: prompt.nodeChainId,
                   )
                 : await _repository.connectToNode(prompt.node);
             if (!connected) {
@@ -544,6 +571,19 @@ class NodeManagementBloc
           if (_checkChainIdMismatch &&
               verifiedChainId != state.clientChainId &&
               verifiedChainId != prompt.nodeChainId) {
+            final bool retainsLocalhostPrevious =
+                NodeUtils.resolveWebSocketUrl(prompt.previousNode) ==
+                    kLocalhostDefaultNodeUrl &&
+                !previousConnectionTornDown &&
+                !NodeUtils.isStandaloneLocalhostChainAccepted(
+                  verifiedChainId,
+                  clientChainId: state.clientChainId,
+                );
+            if (NodeUtils.resolveWebSocketUrl(prompt.node) ==
+                    kLocalhostDefaultNodeUrl &&
+                !retainsLocalhostPrevious) {
+              await NodeUtils.clearAcceptedStandaloneLocalhostChainId();
+            }
             emit(
               state.copyWith(
                 isConfirmingNode: false,
@@ -579,6 +619,16 @@ class NodeManagementBloc
           );
         } on Object catch (error, stackTrace) {
           addError(error, stackTrace);
+          if (NodeUtils.resolveWebSocketUrl(prompt.node) ==
+                  kLocalhostDefaultNodeUrl &&
+              NodeUtils.resolveWebSocketUrl(prompt.previousNode) !=
+                  kLocalhostDefaultNodeUrl) {
+            try {
+              await NodeUtils.clearAcceptedStandaloneLocalhostChainId();
+            } on Object catch (clearError, clearStackTrace) {
+              addError(clearError, clearStackTrace);
+            }
+          }
           await _recoverAfterPreCommitFailure(
             emit: emit,
             operationId: operationId,
@@ -596,11 +646,15 @@ class NodeManagementBloc
         return;
       }
 
+      final String previousNode = prompt.previousNode;
+      final bool retainsSameLocalhostEndpoint =
+          NodeUtils.resolveWebSocketUrl(previousNode) ==
+          kLocalhostDefaultNodeUrl;
       if (NodeUtils.resolveWebSocketUrl(prompt.node) ==
-          kLocalhostDefaultNodeUrl) {
+              kLocalhostDefaultNodeUrl &&
+          !retainsSameLocalhostEndpoint) {
         await NodeUtils.clearAcceptedStandaloneLocalhostChainId();
       }
-      final String previousNode = prompt.previousNode;
       if (!prompt.connectedToTarget &&
           !prompt.reconnectFailed &&
           !state.isDisconnected &&
@@ -1139,14 +1193,37 @@ class NodeManagementBloc
                   ? reconciledBeforeRpc
                   : reconciledAfterRpc;
               nextConnectedNodeChainId = effectiveLiveChainId;
-              if (liveChainId != null && effectiveLiveChainId == liveChainId) {
-                NodeUtils.setConnectedNodeChainId(liveChainId);
-              }
               if (liveChainId == savedChainId &&
                   effectiveLiveChainId == savedChainId &&
                   !preRpcChangedAway) {
-                await NodeUtils.clearAcceptedStandaloneLocalhostChainId();
-                clearPendingMismatch = true;
+                NodeUtils.setConnectedNodeChainId(liveChainId);
+                try {
+                  await NodeUtils.clearAcceptedStandaloneLocalhostChainId();
+                  clearPendingMismatch = true;
+                } on Object catch (error, stackTrace) {
+                  addError(error, stackTrace);
+                }
+                nextDisconnected =
+                    !(_repository.isWebSocketConnected() &&
+                        _repository.isConnectedToNode(kEmbeddedNode));
+              } else {
+                final int? reportedChainId =
+                    effectiveLiveChainId != savedChainId
+                    ? effectiveLiveChainId
+                    : liveChainId;
+                if (reportedChainId != null &&
+                    reportedChainId != savedChainId &&
+                    !NodeUtils.isStandaloneLocalhostChainAccepted(
+                      reportedChainId,
+                      clientChainId: savedChainId,
+                    )) {
+                  _repository.disconnectFromNode();
+                  NodeUtils.setConnectedNodeChainId(null);
+                  nextDisconnected = true;
+                } else if (liveChainId != null &&
+                    effectiveLiveChainId == liveChainId) {
+                  NodeUtils.setConnectedNodeChainId(liveChainId);
+                }
               }
             }
           }
@@ -1277,6 +1354,36 @@ class NodeManagementBloc
     emit(state.copyWith(isWipingEmbeddedNode: true));
     try {
       await _awaitPendingExternalConfigApproval();
+      final EmbeddedNodeChainStatus? freshStatus = _safeGetEmbeddedChainStatus(
+        chainId,
+      );
+      if (chainId == kChainIdDefaultValue) {
+        final String? freshCustomDataPath =
+            freshStatus?.externalConfig.customDataPath;
+        if (freshCustomDataPath != null && freshCustomDataPath.isNotEmpty) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeCustomDataPathWipeBlocked,
+            arguments: <String, Object>{'path': freshCustomDataPath},
+          );
+        }
+      }
+      final bool willRewriteConfigOnRestart =
+          shouldRestartEmbedded &&
+          (freshStatus != null
+              ? freshStatus.isReadyToLaunch
+              : canStartEmbeddedBeforeWipe) &&
+          _willTargetChainRewriteConfigForStatus(
+            chainId: chainId,
+            status: freshStatus,
+          );
+      if (willRewriteConfigOnRestart &&
+          (freshStatus?.externalConfig.requiresConfirmationBeforeRewrite ??
+              false)) {
+        throw LocalizedSyriusException(
+          SyriusErrorCode.embeddedNodeExternalConfigProtected,
+          arguments: <String, Object>{'path': _safeConfigPathForError()},
+        );
+      }
       if (wasOnEmbeddedNode) {
         connectionTornDown = true;
         _repository.disconnectFromNode();

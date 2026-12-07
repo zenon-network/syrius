@@ -72,10 +72,16 @@ abstract interface class NodeManagementRepository {
   /// - [allowChainMismatchReuse] permits reusing an already-running standalone
   ///   localhost node on a different chain ID only after the user explicitly
   ///   confirmed a mismatch prompt.
+  /// - When [approvedMismatchChainId] is provided alongside
+  ///   [allowChainMismatchReuse], only a standalone node reporting that exact
+  ///   approved chain ID (or matching the configured client chain ID) is
+  ///   accepted; any other mismatched chain ID throws without persisting
+  ///   consent.
   Future<bool> connectToNode(
     String node, {
     bool requireBundledLaunch = false,
     bool allowChainMismatchReuse = false,
+    int? approvedMismatchChainId,
   });
 
   /// Closes the active WebSocket connection and invalidates its session so
@@ -455,6 +461,7 @@ final class DefaultNodeManagementRepository
     String node, {
     bool requireBundledLaunch = false,
     bool allowChainMismatchReuse = false,
+    int? approvedMismatchChainId,
   }) async {
     if (!_caps.supportsEmbeddedNode && node == kEmbeddedNode) {
       throw LocalizedSyriusException(
@@ -558,6 +565,17 @@ final class DefaultNodeManagementRepository
           localhostProbe.reachable &&
           localhostProbe.chainId != null) {
         final int probedChainId = localhostProbe.chainId!;
+        if (approvedMismatchChainId != null &&
+            probedChainId != targetChainId &&
+            probedChainId != approvedMismatchChainId) {
+          throw LocalizedSyriusException(
+            SyriusErrorCode.embeddedNodeChainIdMismatch,
+            arguments: <String, Object>{
+              'actualChainId': probedChainId,
+              'expectedChainId': targetChainId,
+            },
+          );
+        }
         final bool previouslyAccepted =
             NodeUtils.isStandaloneLocalhostChainAccepted(
               probedChainId,
@@ -568,7 +586,10 @@ final class DefaultNodeManagementRepository
         if (probedChainId == targetChainId ||
             allowChainMismatchReuse ||
             previouslyAccepted) {
-          if (allowChainMismatchReuse && probedChainId != targetChainId) {
+          if (allowChainMismatchReuse &&
+              probedChainId != targetChainId &&
+              (approvedMismatchChainId == null ||
+                  probedChainId == approvedMismatchChainId)) {
             await NodeUtils.setAcceptedStandaloneLocalhostChainId(
               probedChainId,
               endpoint: targetUrl,
@@ -705,12 +726,12 @@ final class DefaultNodeManagementRepository
 
   @override
   Future<void> saveSelectedNode(String node, {int? verifiedChainId}) async {
-    await _prefs.put(kSelectedNodeKey, node);
     if (NodeUtils.resolveWebSocketUrl(node) != kLocalhostDefaultNodeUrl) {
       await NodeUtils.clearAcceptedStandaloneLocalhostChainId(
         prefs: _prefsService ?? sharedPrefsService,
       );
     }
+    await _prefs.put(kSelectedNodeKey, node);
     NodeUtils.setCurrentNodeAndChainId(
       node,
       connectedNodeChainId: verifiedChainId,

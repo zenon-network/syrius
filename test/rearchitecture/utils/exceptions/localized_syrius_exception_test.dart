@@ -147,6 +147,10 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
       '[L10N] configFileInvalidJson:$path';
 
   @override
+  String configFileStateConflict(String path) =>
+      '[L10N] configFileStateConflict:$path';
+
+  @override
   String standaloneNodeConfigProtected(String path) =>
       '[L10N] standaloneNodeConfigProtected:$path';
 
@@ -343,6 +347,7 @@ void main() {
           SyriusErrorCode.embeddedNodeGenesisMissingChainId ||
           SyriusErrorCode.embeddedNodeGenesisInsideWipedDir ||
           SyriusErrorCode.embeddedNodeConfigInvalidJson ||
+          SyriusErrorCode.embeddedNodeConfigStateConflict ||
           SyriusErrorCode.embeddedNodeExternalConfigProtected ||
           SyriusErrorCode.embeddedNodeDataPathInvalidType ||
           SyriusErrorCode.embeddedNodeDataInUse ||

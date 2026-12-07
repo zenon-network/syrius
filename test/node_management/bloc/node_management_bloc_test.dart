@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bloc/bloc.dart';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
@@ -37,8 +38,19 @@ class _MockHtlcSwapSyncService extends Mock implements HtlcSwapSyncService {}
 
 class FakeWalletNotification extends Fake implements WalletNotification {}
 
+class _RecordingBlocObserver extends BlocObserver {
+  final List<Object> errors = <Object>[];
+
+  @override
+  void onError(BlocBase<dynamic> bloc, Object error, StackTrace stackTrace) {
+    errors.add(error);
+    super.onError(bloc, error, stackTrace);
+  }
+}
+
 class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
+  Future<void> Function(String key, dynamic value)? onPut;
 
   @override
   dynamic get(String key, {dynamic defaultValue}) =>
@@ -46,6 +58,9 @@ class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
 
   @override
   Future<void> put(String key, dynamic value) async {
+    if (onPut != null) {
+      await onPut!(key, value);
+    }
     store[key] = value;
   }
 }
@@ -109,6 +124,7 @@ void main() {
           any(),
           requireBundledLaunch: any(named: 'requireBundledLaunch'),
           allowChainMismatchReuse: any(named: 'allowChainMismatchReuse'),
+          approvedMismatchChainId: any(named: 'approvedMismatchChainId'),
         ),
       ).thenAnswer((Invocation inv) async {
         disconnectedOverride = false;
@@ -3133,6 +3149,7 @@ void main() {
           any(),
           requireBundledLaunch: any(named: 'requireBundledLaunch'),
           allowChainMismatchReuse: any(named: 'allowChainMismatchReuse'),
+          approvedMismatchChainId: any(named: 'approvedMismatchChainId'),
         ),
       ).thenAnswer((Invocation inv) async {
         if (inv.positionalArguments.first == kEmbeddedNode) {
@@ -4462,6 +4479,7 @@ void main() {
           any(),
           requireBundledLaunch: any(named: 'requireBundledLaunch'),
           allowChainMismatchReuse: any(named: 'allowChainMismatchReuse'),
+          approvedMismatchChainId: any(named: 'approvedMismatchChainId'),
         ),
       );
     });
@@ -4991,7 +5009,8 @@ void main() {
       ).thenAnswer((Invocation inv) async {
         final String expected =
             inv.namedArguments[#expectedFingerprint] as String;
-        final String currentFp = '1|$customDataPath|';
+        final String currentFp =
+            '1|${customDataPath.length}:$customDataPath|-1:';
         if (expected != currentFp) {
           return false;
         }
@@ -5196,9 +5215,412 @@ void main() {
 
         expect(bloc.state.clientChainId, 73404);
         expect(bloc.state.connectedNodeChainId, 1);
-        expect(bloc.state.isDisconnected, isFalse);
+        expect(bloc.state.isDisconnected, isTrue);
         expect(bloc.state.pendingChainIdMismatch, isNotNull);
         expect(NodeUtils.acceptedStandaloneLocalhostChainId, 73404);
+        verify(() => repository.disconnectFromNode()).called(1);
+      },
+    );
+
+    test(
+      'declining a mismatch candidate while retaining an open accepted '
+      'standalone localhost connection on the same endpoint preserves consent',
+      () async {
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+        addTearDown(() async {
+          await NodeUtils.clearAcceptedStandaloneLocalhostChainId(prefs: prefs);
+          sharedPrefsService = originalPrefs;
+        });
+
+        currentNode = kEmbeddedNode;
+        clientChainId = 1;
+        frontierChainId = 73404;
+        kNodeChainId = 73404;
+        embeddedRunning = false;
+        await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+          73404,
+          clientChainId: 1,
+          prefs: prefs,
+        );
+        when(
+          () => repository.probeNodeChainId(kLocalhostDefaultNodeUrl),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(73404));
+
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        // Attempt to switch from kEmbeddedNode to explicit localhost URL
+        // (same endpoint!) -> mismatch prompt opens without tearing down.
+        bloc
+          ..add(
+            const NodeManagementNodeSelected(node: kLocalhostDefaultNodeUrl),
+          )
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Unavailable',
+              connectionFailedTitle: 'Failed',
+            ),
+          );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(bloc.state.pendingChainIdMismatch, isNotNull);
+        expect(bloc.state.pendingChainIdMismatch!.connectedToTarget, isFalse);
+
+        // Decline candidate -> retained localhost connection keeps consent!
+        bloc.add(
+          const NodeManagementChainIdMismatchResolved(
+            proceed: false,
+            connectionFailedTitle: 'Failed',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(bloc.state.pendingChainIdMismatch, isNull);
+        expect(bloc.state.selectedNode, kEmbeddedNode);
+        expect(bloc.state.isDisconnected, isFalse);
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            73404,
+            clientChainId: 1,
+            prefs: prefs,
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'Follow-node path still publishes saved Chain ID and keeps pending '
+      'mismatch if clearing persisted localhost consent throws',
+      () async {
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+        addTearDown(() async {
+          prefs.onPut = null;
+          await NodeUtils.clearAcceptedStandaloneLocalhostChainId(prefs: prefs);
+          sharedPrefsService = originalPrefs;
+        });
+
+        currentNode = kEmbeddedNode;
+        clientChainId = 1;
+        frontierChainId = 73404;
+        kNodeChainId = 73404;
+        embeddedRunning = false;
+        when(
+          () => repository.probeNodeChainId('wss://other.example:35998'),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(99));
+
+        await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+          73404,
+          clientChainId: 1,
+          prefs: prefs,
+        );
+        final BlocObserver previousObserver = Bloc.observer;
+        final _RecordingBlocObserver observer = _RecordingBlocObserver();
+        Bloc.observer = observer;
+        addTearDown(() => Bloc.observer = previousObserver);
+
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        // Seed a pendingChainIdMismatch prompt before Follow-node.
+        bloc
+          ..add(
+            const NodeManagementNodeSelected(node: 'wss://other.example:35998'),
+          )
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Unavailable',
+              connectionFailedTitle: 'Failed',
+            ),
+          );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(bloc.state.pendingChainIdMismatch, isNotNull);
+
+        prefs.onPut = (String key, dynamic value) async {
+          if (key == kAcceptedStandaloneLocalhostChainConsentKey) {
+            throw StateError('disk write failed');
+          }
+        };
+
+        bloc.add(
+          const NodeManagementChainIdChanged(
+            newChainId: 73404,
+            successTitle: 'Changed',
+            successDetails: '1 -> 73404',
+            errorTitle: 'Chain error',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(bloc.state.clientChainId, 73404);
+        expect(bloc.state.connectedNodeChainId, 73404);
+        expect(bloc.state.isConfirmingChainId, isFalse);
+        expect(bloc.state.isDisconnected, isFalse);
+        expect(bloc.state.pendingChainIdMismatch, isNotNull);
+        expect(observer.errors, contains(isA<StateError>()));
+      },
+    );
+
+    test(
+      'Follow-node path refreshes isDisconnected if socket closes during '
+      'clearAcceptedStandaloneLocalhostChainId while clearing pending mismatch',
+      () async {
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+        addTearDown(() async {
+          prefs.onPut = null;
+          await NodeUtils.clearAcceptedStandaloneLocalhostChainId(prefs: prefs);
+          sharedPrefsService = originalPrefs;
+        });
+
+        currentNode = kEmbeddedNode;
+        clientChainId = 1;
+        frontierChainId = 73404;
+        kNodeChainId = 73404;
+        embeddedRunning = false;
+        bool socketConnected = true;
+        when(
+          () => repository.isWebSocketConnected(),
+        ).thenAnswer((_) => socketConnected);
+        when(
+          () => repository.isConnectedToNode(any()),
+        ).thenAnswer((Invocation inv) {
+          return socketConnected &&
+              inv.positionalArguments.first == currentNode;
+        });
+        when(
+          () => repository.probeNodeChainId('wss://other.example:35998'),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(99));
+
+        await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+          73404,
+          clientChainId: 1,
+          prefs: prefs,
+        );
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        // Seed a pendingChainIdMismatch prompt before Follow-node.
+        bloc
+          ..add(
+            const NodeManagementNodeSelected(node: 'wss://other.example:35998'),
+          )
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Unavailable',
+              connectionFailedTitle: 'Failed',
+            ),
+          );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(bloc.state.pendingChainIdMismatch, isNotNull);
+
+        final Completer<void> clearGate = Completer<void>();
+        prefs.onPut = (String key, dynamic value) async {
+          if (key == kAcceptedStandaloneLocalhostChainConsentKey) {
+            await clearGate.future;
+          }
+        };
+
+        bloc.add(
+          const NodeManagementChainIdChanged(
+            newChainId: 73404,
+            successTitle: 'Changed',
+            successDetails: '1 -> 73404',
+            errorTitle: 'Chain error',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+
+        // Socket drops while clearAcceptedStandaloneLocalhostChainId awaits!
+        socketConnected = false;
+        clearGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        expect(bloc.state.clientChainId, 73404);
+        expect(bloc.state.isDisconnected, isTrue);
+        expect(bloc.state.pendingChainIdMismatch, isNull);
+      },
+    );
+
+    test(
+      'mismatch Proceed passes approvedMismatchChainId and clears non-retained '
+      'localhost consent if frontier chain changes to a third unapproved chain',
+      () async {
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+        addTearDown(() async {
+          await NodeUtils.clearAcceptedStandaloneLocalhostChainId(prefs: prefs);
+          sharedPrefsService = originalPrefs;
+        });
+
+        currentNode = 'wss://remote.example:35998';
+        when(
+          () => repository.getAvailableNodes(),
+        ).thenReturn(<String>[kEmbeddedNode, currentNode]);
+        clientChainId = 1;
+        frontierChainId = 1;
+        kNodeChainId = 1;
+        embeddedRunning = false;
+
+        when(
+          () => repository.probeNodeChainId(kEmbeddedNode),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(73404));
+        when(
+          () => repository.connectToNode(
+            kEmbeddedNode,
+            requireBundledLaunch: any(named: 'requireBundledLaunch'),
+            allowChainMismatchReuse: true,
+            approvedMismatchChainId: 73404,
+          ),
+        ).thenAnswer((_) async {
+          // Simulate connectToNode persisting pre-dial consent for 73404, then
+          // standalone localhost switching to Chain 99 before frontier RPC!
+          await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+            73404,
+            clientChainId: 1,
+            prefs: prefs,
+          );
+          frontierChainId = 99;
+          return true;
+        });
+
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+
+        bloc
+          ..add(const NodeManagementNodeSelected(node: kEmbeddedNode))
+          ..add(
+            const NodeManagementConfirmNodeRequested(
+              successTitle: 'Connected',
+              successDetails: 'Connected',
+              connectionUnavailableMessage: 'Unavailable',
+              connectionFailedTitle: 'Failed',
+            ),
+          );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(bloc.state.pendingChainIdMismatch?.nodeChainId, 73404);
+
+        bloc.add(
+          const NodeManagementChainIdMismatchResolved(
+            proceed: true,
+            connectionFailedTitle: 'Failed',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        verify(
+          () => repository.connectToNode(
+            kEmbeddedNode,
+            allowChainMismatchReuse: true,
+            approvedMismatchChainId: 73404,
+          ),
+        ).called(1);
+        expect(bloc.state.pendingChainIdMismatch?.nodeChainId, 99);
+        expect(NodeUtils.acceptedStandaloneLocalhostChainId, isNull);
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            73404,
+            clientChainId: 1,
+            prefs: prefs,
+          ),
+          isFalse,
+        );
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            99,
+            clientChainId: 1,
+            prefs: prefs,
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'restarting wipe aborts before disconnecting or deleting sync data when '
+      'fresh config inspection detects unapproved standalone config',
+      () async {
+        currentNode = kEmbeddedNode;
+        clientChainId = 73404;
+        frontierChainId = 73404;
+        kNodeChainId = 73404;
+        chainStatuses[73404] = const EmbeddedNodeChainStatus(
+          chainId: 73404,
+          dataPath: '/znn/chains/chain-73404',
+          effectiveGenesisFilePath: '/znn/chains/chain-73404/genesis.json',
+        );
+
+        final NodeManagementBloc bloc = buildBloc();
+        addTearDown(bloc.close);
+        expect(
+          bloc.state.embeddedExternalConfig.requiresConfirmationBeforeRewrite,
+          isFalse,
+        );
+
+        // Mutate config status to require external config approval right before
+        // wipe executes!
+        chainStatuses[73404] = const EmbeddedNodeChainStatus(
+          chainId: 73404,
+          dataPath: '/znn/chains/chain-73404',
+          effectiveGenesisFilePath: '/znn/chains/chain-73404/genesis.json',
+          externalConfig: EmbeddedNodeExternalConfigInfo(
+            configExists: true,
+            hasProducerSection: true,
+          ),
+        );
+
+        bloc.add(
+          const NodeManagementWipeEmbeddedNodeRequested(
+            chainId: 73404,
+            successTitle: 'Wiped',
+            successDetails: 'Resyncing',
+            connectionUnavailableMessage: 'Unavailable',
+            errorTitle: 'Wipe failed',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        verifyNever(() => repository.disconnectFromNode());
+        verifyNever(() => repository.stopEmbeddedNode());
+        verifyNever(() => repository.stopHtlcSwapSync());
+        verifyNever(
+          () => repository.incrementHtlcWipeGeneration(
+            chainId: any(named: 'chainId'),
+          ),
+        );
+        verifyNever(
+          () => repository.wipeEmbeddedNodeChainData(
+            chainId: any(named: 'chainId'),
+            disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
+          ),
+        );
+        verify(
+          () => repository.reportError(
+            isA<LocalizedSyriusException>().having(
+              (LocalizedSyriusException e) => e.code,
+              'code',
+              SyriusErrorCode.embeddedNodeExternalConfigProtected,
+            ),
+            'Wipe failed',
+          ),
+        ).called(1);
+        expect(
+          bloc.state.embeddedExternalConfig.requiresConfirmationBeforeRewrite,
+          isTrue,
+        );
+        expect(bloc.state.isWipingEmbeddedNode, isFalse);
+        expect(bloc.state.isDisconnected, isFalse);
       },
     );
 
@@ -5851,6 +6273,133 @@ void main() {
           drainCompleter.complete();
           expect(await stopFuture, isFalse);
           expect(completed, isTrue);
+        },
+      );
+
+      test(
+        'connectToNode(kEmbeddedNode) with approvedMismatchChainId rejects a '
+        'different unapproved probed chain without persisting consent',
+        () async {
+          final _InMemorySharedPrefsService prefs =
+              _InMemorySharedPrefsService();
+          prefs.store[kChainIdKey] = 1;
+          addTearDown(
+            () => NodeUtils.clearAcceptedStandaloneLocalhostChainId(
+              prefs: prefs,
+            ),
+          );
+
+          int probedChain = 99;
+          int establishCalls = 0;
+          final DefaultNodeManagementRepository repository =
+              DefaultNodeManagementRepository(
+                prefsService: prefs,
+                capabilities: const RuntimePlatformCapabilities.macOS(),
+                embeddedRootDir: tempRoot,
+                probeNodeChainIdentifier: (_) async =>
+                    NodeChainProbeResult.probed(probedChain),
+                establishConnection: (_) async {
+                  establishCalls += 1;
+                  return true;
+                },
+              );
+
+          // User approved Chain 73404, but localhost switched to Chain 99 ->
+          // MUST fail with embeddedNodeChainIdMismatch and NOT save consent!
+          await expectLater(
+            () => repository.connectToNode(
+              kEmbeddedNode,
+              allowChainMismatchReuse: true,
+              approvedMismatchChainId: 73404,
+            ),
+            throwsA(
+              isA<LocalizedSyriusException>()
+                  .having(
+                    (LocalizedSyriusException e) => e.code,
+                    'code',
+                    SyriusErrorCode.embeddedNodeChainIdMismatch,
+                  )
+                  .having(
+                    (LocalizedSyriusException e) =>
+                        e.arguments['actualChainId'],
+                    'actualChainId',
+                    99,
+                  ),
+            ),
+          );
+          expect(establishCalls, 0);
+          expect(
+            NodeUtils.isStandaloneLocalhostChainAccepted(
+              99,
+              clientChainId: 1,
+              prefs: prefs,
+            ),
+            isFalse,
+          );
+          expect(
+            prefs.store[kAcceptedStandaloneLocalhostChainConsentKey],
+            isNull,
+          );
+
+          // When localhost reports the approved Chain 73404, connect succeeds
+          // and persists consent for 73404.
+          probedChain = 73404;
+          final bool connected = await repository.connectToNode(
+            kEmbeddedNode,
+            allowChainMismatchReuse: true,
+            approvedMismatchChainId: 73404,
+          );
+          expect(connected, isTrue);
+          expect(establishCalls, 1);
+          expect(
+            NodeUtils.isStandaloneLocalhostChainAccepted(
+              73404,
+              clientChainId: 1,
+              prefs: prefs,
+            ),
+            isTrue,
+          );
+        },
+      );
+
+      test(
+        'saveSelectedNode clears localhost consent BEFORE saving '
+        'kSelectedNodeKey so a clear failure never overwrites kSelectedNodeKey',
+        () async {
+          final _InMemorySharedPrefsService prefs =
+              _InMemorySharedPrefsService();
+          prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+          prefs.store[kChainIdKey] = 1;
+          await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+            73404,
+            clientChainId: 1,
+            prefs: prefs,
+          );
+          addTearDown(() async {
+            prefs.onPut = null;
+            await NodeUtils.clearAcceptedStandaloneLocalhostChainId(
+              prefs: prefs,
+            );
+          });
+
+          prefs.onPut = (String key, dynamic value) async {
+            if (key == kAcceptedStandaloneLocalhostChainConsentKey) {
+              throw StateError('consent clear failed');
+            }
+          };
+
+          final DefaultNodeManagementRepository repository =
+              DefaultNodeManagementRepository(
+                prefsService: prefs,
+                capabilities: const RuntimePlatformCapabilities.macOS(),
+                embeddedRootDir: tempRoot,
+              );
+
+          await expectLater(
+            () => repository.saveSelectedNode('wss://remote.example:35998'),
+            throwsStateError,
+          );
+          expect(prefs.store[kSelectedNodeKey], kEmbeddedNode);
         },
       );
     },

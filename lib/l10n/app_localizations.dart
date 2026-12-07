@@ -1270,6 +1270,12 @@ abstract class AppLocalizations {
   /// **'Config file is not a valid JSON object: {path}'**
   String configFileInvalidJson(String path);
 
+  /// No description provided for @configFileStateConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to reconcile interrupted config update with {path}. Review config.json and .syrius-config-state.json before continuing.'**
+  String configFileStateConflict(String path);
+
   /// No description provided for @configUpdatesApproved.
   ///
   /// In en, this message translates to:

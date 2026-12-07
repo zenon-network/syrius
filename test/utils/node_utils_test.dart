@@ -18,6 +18,7 @@ import '../helpers/embedded_node_genesis_helper.dart';
 
 class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
+  Future<void> Function(String key, dynamic value)? onPut;
 
   @override
   dynamic get(String key, {dynamic defaultValue}) =>
@@ -25,6 +26,9 @@ class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
 
   @override
   Future<void> put(String key, dynamic value) async {
+    if (onPut != null) {
+      await onPut!(key, value);
+    }
     store[key] = value;
   }
 }
@@ -1677,6 +1681,66 @@ void main() {
         retryProbe.complete(const NodeChainProbeResult.portOccupied());
         await Future<void>.delayed(const Duration(milliseconds: 20));
         verifyNever(mockWs.stop);
+      },
+    );
+
+    test(
+      'setNode continues embedded node startup with in-memory consent '
+      'invalidated if clearing persisted standalone localhost consent throws',
+      () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+        prefs.store[kChainIdKey] = 1;
+        sharedPrefsService = prefs;
+        setChainIdentifier();
+
+        await NodeUtils.setAcceptedStandaloneLocalhostChainId(
+          73404,
+          clientChainId: 1,
+          prefs: prefs,
+        );
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            73404,
+            clientChainId: 1,
+            prefs: prefs,
+          ),
+          isTrue,
+        );
+
+        prefs.onPut = (String key, dynamic value) async {
+          if (key == kAcceptedStandaloneLocalhostChainConsentKey) {
+            throw StateError('prefs write failed');
+          }
+        };
+        addTearDown(() async {
+          prefs.onPut = null;
+          await NodeUtils.clearAcceptedStandaloneLocalhostChainId(prefs: prefs);
+        });
+
+        int spawns = 0;
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          probeNodeChainId: (_) async =>
+              const NodeChainProbeResult.unreachable(),
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async => spawns += 1,
+        );
+
+        expect(spawns, 1);
+        expect(kEmbeddedNodeRunning, isTrue);
+        expect(kEmbeddedNodeChainId, 1);
+        expect(NodeUtils.acceptedStandaloneLocalhostChainId, isNull);
+        expect(
+          NodeUtils.isStandaloneLocalhostChainAccepted(
+            73404,
+            clientChainId: 1,
+            prefs: prefs,
+          ),
+          isFalse,
+        );
       },
     );
   });

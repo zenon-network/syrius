@@ -254,8 +254,8 @@ final class EmbeddedNodeExternalConfigInfo extends Equatable {
   /// user approval in preferences.
   String get fingerprint =>
       '${hasProducerSection ? '1' : '0'}|'
-      '${customDataPath ?? ''}|'
-      '${customWalletPath ?? ''}';
+      '${customDataPath?.length ?? -1}:${customDataPath ?? ''}|'
+      '${customWalletPath?.length ?? -1}:${customWalletPath ?? ''}';
 
   @override
   List<Object?> get props => <Object?>[
@@ -1727,9 +1727,11 @@ class EmbeddedNodeStorage {
       );
     }
 
-    final _SyriusConfigState? savedState = rawSavedState != null
+    final ({_SyriusConfigState? state, bool isConflict}) resolvedState =
+        rawSavedState != null
         ? _resolveConfigState(rawSavedState, configMap)
-        : null;
+        : (state: null, isConflict: false);
+    final _SyriusConfigState? savedState = resolvedState.state;
 
     final bool hasProducerSection = _hasMeaningfulProducerSection(configMap);
     final ({bool found, String? key, Object? value}) currentDataPath =
@@ -1737,30 +1739,67 @@ class EmbeddedNodeStorage {
     final ({bool found, String? key, Object? value}) currentWalletPath =
         _lookupCaseInsensitiveEntry(configMap, 'WalletPath');
 
-    final _SyriusConfigFieldState? dataPathState =
-        savedState?.fields['DataPath'];
-    final Object? effectiveDataPathRaw =
-        dataPathState != null &&
-            currentDataPath.found &&
-            _jsonValuesEqual(currentDataPath.value, dataPathState.writtenValue)
-        ? (dataPathState.hadOriginal ? dataPathState.originalValue : null)
-        : (currentDataPath.found ? currentDataPath.value : null);
+    Object? resolveInspectionFieldRaw(
+      String canonicalKey,
+      ({bool found, String? key, Object? value}) current, {
+      required bool isDataPath,
+    }) {
+      if (!resolvedState.isConflict) {
+        final _SyriusConfigFieldState? fieldState =
+            savedState?.fields[canonicalKey];
+        if (fieldState != null &&
+            current.found &&
+            _jsonValuesEqual(current.value, fieldState.writtenValue)) {
+          return fieldState.hadOriginal ? fieldState.originalValue : null;
+        }
+        return current.found ? current.value : null;
+      }
+
+      final _SyriusConfigFieldState? committedField =
+          rawSavedState!.hasCommitted
+          ? rawSavedState.fields[canonicalKey]
+          : null;
+      if (committedField != null &&
+          current.found &&
+          _jsonValuesEqual(current.value, committedField.writtenValue)) {
+        return committedField.hadOriginal ? committedField.originalValue : null;
+      }
+      final _SyriusConfigFieldState? pendingField =
+          rawSavedState.pending?.fields[canonicalKey];
+      if (pendingField != null &&
+          current.found &&
+          _jsonValuesEqual(current.value, pendingField.writtenValue)) {
+        return pendingField.hadOriginal ? pendingField.originalValue : null;
+      }
+      if (isDataPath &&
+          committedField != null &&
+          committedField.hadOriginal &&
+          current.found &&
+          current.value is String &&
+          _isManagedChainDataPath(
+            current.value! as String,
+            rootPath: rootPath,
+          )) {
+        return committedField.originalValue;
+      }
+      return current.found ? current.value : null;
+    }
+
+    final Object? effectiveDataPathRaw = resolveInspectionFieldRaw(
+      'DataPath',
+      currentDataPath,
+      isDataPath: true,
+    );
     final String? customDataPath = _extractCustomDataPath(
       effectiveDataPathRaw,
       rootPath: rootPath,
     );
 
-    final _SyriusConfigFieldState? walletPathState =
-        savedState?.fields['WalletPath'];
-    final Object? effectiveWalletPathRaw =
-        walletPathState != null &&
-            currentWalletPath.found &&
-            _jsonValuesEqual(
-              currentWalletPath.value,
-              walletPathState.writtenValue,
-            )
-        ? (walletPathState.hadOriginal ? walletPathState.originalValue : null)
-        : (currentWalletPath.found ? currentWalletPath.value : null);
+    final Object? effectiveWalletPathRaw = resolveInspectionFieldRaw(
+      'WalletPath',
+      currentWalletPath,
+      isDataPath: false,
+    );
     final String? customWalletPath = _extractCustomWalletPath(
       effectiveWalletPathRaw,
       defaultWalletPath: defaultWalletPath,
@@ -1773,7 +1812,10 @@ class EmbeddedNodeStorage {
           currentDataPath.value! as String,
           rootPath: rootPath,
         );
-    final bool isSyriusManaged = savedState != null || hasLegacyManagedDataPath;
+    final bool isSyriusManaged =
+        savedState != null ||
+        resolvedState.isConflict ||
+        hasLegacyManagedDataPath;
 
     final EmbeddedNodeExternalConfigInfo baseInfo =
         EmbeddedNodeExternalConfigInfo(
@@ -2033,9 +2075,17 @@ class EmbeddedNodeStorage {
 
     final Map<String, dynamic> configMap = _readExistingConfigMap(configPath);
     final _SyriusConfigState? rawSavedState = _readConfigStateStrict(statePath);
-    final _SyriusConfigState? savedState = rawSavedState != null
+    final ({_SyriusConfigState? state, bool isConflict}) resolvedState =
+        rawSavedState != null
         ? _resolveConfigState(rawSavedState, configMap)
-        : null;
+        : (state: null, isConflict: false);
+    if (resolvedState.isConflict) {
+      throw LocalizedSyriusException(
+        SyriusErrorCode.embeddedNodeConfigStateConflict,
+        arguments: <String, Object>{'path': configPath},
+      );
+    }
+    final _SyriusConfigState? savedState = resolvedState.state;
 
     final ({bool found, String? key, Object? value}) currentDataPathEntry =
         _lookupCaseInsensitiveEntry(configMap, 'DataPath');
@@ -2983,6 +3033,9 @@ class EmbeddedNodeStorage {
           entry.key: _deepCopyJsonValue(entry.value),
       };
 
+  static bool _isNonNullScalar(Object? value) =>
+      value is num || value is String || value is bool;
+
   static ({bool found, String? key, Object? value}) _lookupCaseInsensitiveEntry(
     Map<String, dynamic> map,
     String canonicalKey,
@@ -2992,6 +3045,12 @@ class EmbeddedNodeStorage {
     Object? matchedValue;
     for (final MapEntry<String, dynamic> entry in map.entries) {
       if (_goEqualFoldAscii(entry.key, canonicalKey)) {
+        if (entry.value == null &&
+            found &&
+            _isNonNullScalar(matchedValue) &&
+            !_goEqualFoldAscii(canonicalKey, 'Seeders')) {
+          continue;
+        }
         found = true;
         matchedKey = entry.key;
         matchedValue = entry.value;
@@ -3050,106 +3109,128 @@ class EmbeddedNodeStorage {
   /// Resolves a potentially interrupted 2-phase commit
   /// `.syrius-config-state.json` against the actual on-disk [configMap].
   ///
-  /// When [rawState] has a `pending` snapshot, compares the changed fields of
-  /// `pending` vs `committed` against [configMap] so crashes between staging
-  /// `.syrius-config-state.json` and renaming `config.json` (or between
-  /// renaming `config.json` and finalizing `.syrius-config-state.json`) always
-  /// recover the exact state matching `config.json`.
-  static _SyriusConfigState? _resolveConfigState(
+  /// When [rawState] has a `pending` snapshot, verifies exact identity of ALL
+  /// managed keys in `pending` vs `committed` against [configMap]. If neither
+  /// snapshot matches [configMap] cleanly (for example, an operator manually
+  /// edited managed keys while a staged write was interrupted), reports
+  /// `isConflict: true` without guessing or promoting `pending`.
+  static ({_SyriusConfigState? state, bool isConflict}) _resolveConfigState(
     _SyriusConfigState rawState,
     Map<String, dynamic> configMap,
   ) {
     final _SyriusConfigState? pending = rawState.pending;
     if (pending == null) {
-      return rawState.hasCommitted ? rawState : null;
+      return (
+        state: rawState.hasCommitted ? rawState : null,
+        isConflict: false,
+      );
     }
 
-    int pendingExactMatches = 0;
-    int pendingChangedMatches = 0;
-    for (final MapEntry<String, _SyriusConfigFieldState> entry
-        in pending.fields.entries) {
-      final bool matches = _configMatchesTrackedField(
-        configMap,
-        entry.key,
-        entry.value,
-      );
-      if (!matches) {
-        continue;
+    bool matchesPending = pending.fields.isNotEmpty;
+    if (matchesPending) {
+      for (final MapEntry<String, _SyriusConfigFieldState> entry
+          in pending.fields.entries) {
+        if (!_configMatchesTrackedField(configMap, entry.key, entry.value)) {
+          matchesPending = false;
+          break;
+        }
       }
-      pendingExactMatches += 1;
-      final _SyriusConfigFieldState? prevCommitted = rawState.hasCommitted
-          ? rawState.fields[entry.key]
-          : null;
-      final bool differsFromPrior = prevCommitted != null
-          ? !_jsonValuesEqual(
-              entry.value.writtenValue,
-              prevCommitted.writtenValue,
-            )
-          : (!entry.value.hadOriginal ||
-                !_jsonValuesEqual(
-                  entry.value.writtenValue,
-                  entry.value.originalValue,
-                ));
-      if (differsFromPrior) {
-        pendingChangedMatches += 1;
+    }
+    if (matchesPending && rawState.hasCommitted) {
+      for (final MapEntry<String, _SyriusConfigFieldState> entry
+          in rawState.fields.entries) {
+        if (!pending.fields.containsKey(entry.key) &&
+            !_configMatchesRestoredOriginal(
+              configMap,
+              entry.key,
+              entry.value,
+            )) {
+          matchesPending = false;
+          break;
+        }
       }
     }
 
     if (!rawState.hasCommitted) {
-      if (pendingChangedMatches > 0 ||
-          (pending.fields.isNotEmpty &&
-              pendingExactMatches == pending.fields.length)) {
-        return pending.withoutPending();
+      if (matchesPending) {
+        return (state: pending.withoutPending(), isConflict: false);
       }
-      return null;
-    }
-
-    int pendingRestoredMatches = 0;
-    int committedExactMatches = 0;
-    int committedChangedMatches = 0;
-    for (final MapEntry<String, _SyriusConfigFieldState> entry
-        in rawState.fields.entries) {
-      final _SyriusConfigFieldState? nextPending = pending.fields[entry.key];
-      if (nextPending == null &&
-          _configMatchesRestoredOriginal(configMap, entry.key, entry.value)) {
-        pendingRestoredMatches += 1;
-      }
-      if (!_configMatchesTrackedField(configMap, entry.key, entry.value)) {
-        continue;
-      }
-      committedExactMatches += 1;
-      if (nextPending == null ||
-          !_jsonValuesEqual(
-            entry.value.writtenValue,
-            nextPending.writtenValue,
+      bool matchesPrePendingOriginal = pending.fields.isNotEmpty;
+      if (matchesPrePendingOriginal) {
+        for (final MapEntry<String, _SyriusConfigFieldState> entry
+            in pending.fields.entries) {
+          if (!_configMatchesRestoredOriginal(
+            configMap,
+            entry.key,
+            entry.value,
           )) {
-        committedChangedMatches += 1;
+            matchesPrePendingOriginal = false;
+            break;
+          }
+        }
+      }
+      if (matchesPrePendingOriginal) {
+        return (state: null, isConflict: false);
+      }
+      return (state: null, isConflict: true);
+    }
+
+    bool matchesCommitted = rawState.fields.isNotEmpty;
+    if (matchesCommitted) {
+      for (final MapEntry<String, _SyriusConfigFieldState> entry
+          in rawState.fields.entries) {
+        if (!_configMatchesTrackedField(configMap, entry.key, entry.value)) {
+          matchesCommitted = false;
+          break;
+        }
+      }
+    }
+    if (matchesCommitted) {
+      for (final MapEntry<String, _SyriusConfigFieldState> entry
+          in pending.fields.entries) {
+        if (!rawState.fields.containsKey(entry.key) &&
+            !_configMatchesRestoredOriginal(
+              configMap,
+              entry.key,
+              entry.value,
+            )) {
+          matchesCommitted = false;
+          break;
+        }
       }
     }
 
-    final int pendingEvidence = pendingChangedMatches + pendingRestoredMatches;
-    if (pendingEvidence > committedChangedMatches) {
-      return pending.withoutPending();
+    if (matchesPending && !matchesCommitted) {
+      return (state: pending.withoutPending(), isConflict: false);
     }
-    if (committedChangedMatches > pendingEvidence) {
-      return rawState.withoutPending();
+    if (matchesCommitted && !matchesPending) {
+      return (state: rawState.withoutPending(), isConflict: false);
     }
-    if (pending.fields.isNotEmpty &&
-        pendingExactMatches >= committedExactMatches) {
-      return pending.withoutPending();
+    if (matchesPending && matchesCommitted) {
+      return (state: pending.withoutPending(), isConflict: false);
     }
-    return rawState.withoutPending();
+    return (state: null, isConflict: true);
   }
 
   /// Merges [source] entries into [target] using Go `encoding/json`
-  /// last-assignment-wins precedence across case-folded aliases: before
-  /// inserting each key, any existing key matching under [_goEqualFoldAscii]
-  /// is removed so the latest alias wins and moves to the end.
+  /// last-assignment-wins precedence across case-folded aliases:
+  /// - Non-null values replace any earlier `_goEqualFoldAscii` alias and move
+  ///   to the end.
+  /// - JSON `null` is a no-op for non-pointer scalar fields (`num`, `String`,
+  ///   `bool`), preserving any earlier non-null scalar value while still
+  ///   clearing slice/map fields (such as `Net.Seeders []string`).
   static void _mergeCaseInsensitiveEntries(
     Map<String, dynamic> target,
     Map<String, dynamic> source,
   ) {
     for (final MapEntry<String, dynamic> entry in source.entries) {
+      if (entry.value == null && !_goEqualFoldAscii(entry.key, 'Seeders')) {
+        final ({bool found, String? key, Object? value}) existing =
+            _lookupCaseInsensitiveEntry(target, entry.key);
+        if (existing.found && _isNonNullScalar(existing.value)) {
+          continue;
+        }
+      }
       _removeCaseInsensitiveKeys(target, entry.key);
       target[entry.key] = entry.value;
     }

@@ -121,6 +121,10 @@ enum SyriusErrorCode {
   /// An existing `<defaultDataDir>/config.json` is not a valid JSON object.
   embeddedNodeConfigInvalidJson,
 
+  /// An interrupted 2-phase update in `.syrius-config-state.json` matches
+  /// neither the previously committed nor pending snapshot of `config.json`.
+  embeddedNodeConfigStateConflict,
+
   /// An existing `<defaultDataDir>/config.json` contains standalone `znnd`
   /// settings (such as `Producer` or custom `DataPath`/`WalletPath`) and the
   /// user has not yet approved modifying it.
@@ -345,6 +349,8 @@ class LocalizedSyriusException extends SyriusException {
       ),
       SyriusErrorCode.embeddedNodeConfigInvalidJson =>
         l10n.configFileInvalidJson(_stringArg(arguments, 'path')),
+      SyriusErrorCode.embeddedNodeConfigStateConflict =>
+        l10n.configFileStateConflict(_stringArg(arguments, 'path')),
       SyriusErrorCode.embeddedNodeExternalConfigProtected =>
         l10n.standaloneNodeConfigProtected(_stringArg(arguments, 'path')),
       SyriusErrorCode.embeddedNodeDataPathInvalidType =>

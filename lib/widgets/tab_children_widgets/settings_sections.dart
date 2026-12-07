@@ -1219,6 +1219,7 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     NodeManagementState nodeState,
     int targetChainId, {
     EmbeddedNodeChainConfig? configOverride,
+    EmbeddedNodeExternalConfigInfo? externalConfigOverride,
   }) {
     if (targetChainId != kChainIdDefaultValue) {
       return true;
@@ -1228,8 +1229,9 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
         (targetChainId == nodeState.clientChainId
             ? nodeState.embeddedChainConfig
             : EmbeddedNodeStorage.getChainConfig(targetChainId));
-    return !targetConfig.isEmpty ||
-        nodeState.embeddedExternalConfig.isSyriusManaged;
+    final EmbeddedNodeExternalConfigInfo externalConfig =
+        externalConfigOverride ?? nodeState.embeddedExternalConfig;
+    return !targetConfig.isEmpty || externalConfig.isSyriusManaged;
   }
 
   Future<void> _applyChainId(
@@ -1377,13 +1379,33 @@ class _NodeSettingsPaneState extends State<_NodeSettingsPane> {
     if (!confirmed || !context.mounted) {
       return;
     }
-    if (willResyncImmediately &&
-        nodeState.embeddedExternalConfig.requiresConfirmationBeforeRewrite &&
-        _willTargetChainRewriteConfig(nodeState, chainId)) {
+    final EmbeddedNodeChainStatus? liveStatus = bloc
+        .inspectLiveEmbeddedChainStatus(chainId: chainId);
+    if (liveStatus != null) {
+      bloc.add(const NodeManagementEmbeddedStatusRefreshed());
+    }
+    final NodeManagementState latestState = bloc.state;
+    final EmbeddedNodeExternalConfigInfo latestExternalConfig =
+        liveStatus?.externalConfig ?? latestState.embeddedExternalConfig;
+    final EmbeddedNodeChainConfig latestChainConfig =
+        liveStatus?.config ?? latestState.embeddedChainConfig;
+    final bool hasCustomChainOneDataPath =
+        chainId == kChainIdDefaultValue &&
+        latestExternalConfig.customDataPath != null &&
+        latestExternalConfig.customDataPath!.isNotEmpty;
+    if (!hasCustomChainOneDataPath &&
+        willResyncImmediately &&
+        latestExternalConfig.requiresConfirmationBeforeRewrite &&
+        _willTargetChainRewriteConfig(
+          latestState,
+          chainId,
+          configOverride: latestChainConfig,
+          externalConfigOverride: latestExternalConfig,
+        )) {
       final bool approved = await _confirmApproveExternalConfig(
         context,
         bloc,
-        nodeState.embeddedExternalConfig,
+        latestExternalConfig,
       );
       if (!approved || !context.mounted) {
         return;
