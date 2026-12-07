@@ -1420,6 +1420,9 @@ class _InlineMintForm extends StatefulWidget {
 }
 
 class _InlineMintFormState extends State<_InlineMintForm> {
+  static const double _maxFormWidth = 920;
+  static const double _singleRowMinInnerWidth = 760;
+
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _addressController = TextEditingController(
     text: kSelectedAddress ?? '',
@@ -1466,118 +1469,72 @@ class _InlineMintFormState extends State<_InlineMintForm> {
     return Align(
       alignment: Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720),
+        constraints: const BoxConstraints(maxWidth: _maxFormWidth),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Container(
+              key: const Key('token_mint_form'),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: tokens.surfaceSubtle,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: tokens.border),
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  SizedBox(
-                    width: 190,
-                    child: TextField(
-                      controller: _amountController,
-                      enabled: !widget.isLoading && mintEnabled,
-                      onChanged: (_) => setState(() {}),
-                      inputFormatters: FormatUtils.getAmountTextInputFormatters(
-                        _amountController.text,
-                      ),
-                      style: tokens.monoStyle(fontSize: 15),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: '0',
-                        errorText: _amountController.text.isEmpty
-                            ? null
-                            : amountErr,
-                        suffixIcon: Padding(
-                          padding: const EdgeInsets.only(right: 12),
-                          child: Center(
-                            widthFactor: 1,
-                            child: Text(
-                              widget.token.symbol,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.ztsMagenta,
-                              ),
-                            ),
-                          ),
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 11,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: _addressController,
-                      enabled: !widget.isLoading && mintEnabled,
-                      onChanged: (_) => setState(() {}),
-                      inputFormatters: <TextInputFormatter>[
-                        FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
+              child: LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  final double textScale =
+                      (MediaQuery.textScalerOf(context).scale(12.5) / 12.5)
+                          .clamp(1.0, 2.5);
+                  final bool useSingleRow =
+                      constraints.maxWidth >=
+                      _singleRowMinInnerWidth * textScale;
+                  final Widget amountField = _buildAmountField(
+                    tokens,
+                    mintEnabled: mintEnabled,
+                    amountErr: amountErr,
+                  );
+                  final Widget addressField = _buildAddressField(
+                    context,
+                    tokens,
+                    mintEnabled: mintEnabled,
+                    addrErr: addrErr,
+                  );
+                  final Widget mintButton = _buildMintButton(
+                    context,
+                    canSubmit: canSubmit,
+                  );
+
+                  if (useSingleRow) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        SizedBox(width: 190, child: amountField),
+                        const SizedBox(width: 10),
+                        Expanded(child: addressField),
+                        const SizedBox(width: 10),
+                        mintButton,
                       ],
-                      style: tokens.monoStyle(fontSize: 12.5),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: context.l10n.beneficiaryAddress,
-                        errorText: _addressController.text.isEmpty
-                            ? null
-                            : addrErr,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 11,
-                        ),
-                        suffixIcon: Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: Center(
-                            widthFactor: 1,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(999),
-                              onTap: widget.isLoading || !mintEnabled
-                                  ? null
-                                  : () {
-                                      setState(() {
-                                        _addressController.text =
-                                            kSelectedAddress ?? '';
-                                      });
-                                    },
-                              child: SyriusStatusBadge(
-                                label: context.l10n.thisAddress,
-                              ),
-                            ),
-                          ),
-                        ),
+                    );
+                  }
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      addressField,
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Expanded(child: amountField),
+                          const SizedBox(width: 10),
+                          mintButton,
+                        ],
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  SyriusGradientButton(
-                    label: context.l10n.mint,
-                    height: 42,
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
-                    isLoading: widget.isLoading,
-                    onPressed: canSubmit
-                        ? () {
-                            widget.onSubmit(
-                              _amountController.text.extractDecimals(
-                                widget.token.decimals,
-                              ),
-                              Address.parse(_addressController.text),
-                            );
-                          }
-                        : null,
-                  ),
-                ],
+                    ],
+                  );
+                },
               ),
             ),
             const SizedBox(height: 6),
@@ -1592,6 +1549,108 @@ class _InlineMintFormState extends State<_InlineMintForm> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildAmountField(
+    SyriusThemeTokens tokens, {
+    required bool mintEnabled,
+    required String? amountErr,
+  }) {
+    return TextField(
+      key: const Key('token_mint_amount_field'),
+      controller: _amountController,
+      enabled: !widget.isLoading && mintEnabled,
+      onChanged: (_) => setState(() {}),
+      inputFormatters: FormatUtils.getAmountTextInputFormatters(
+        _amountController.text,
+      ),
+      style: tokens.monoStyle(fontSize: 15),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: '0',
+        errorText: _amountController.text.isEmpty ? null : amountErr,
+        suffixIcon: Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: Center(
+            widthFactor: 1,
+            child: Text(
+              widget.token.symbol,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: tokens.ztsMagenta,
+              ),
+            ),
+          ),
+        ),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 11,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAddressField(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required bool mintEnabled,
+    required String? addrErr,
+  }) {
+    return TextField(
+      key: const Key('token_mint_address_field'),
+      controller: _addressController,
+      enabled: !widget.isLoading && mintEnabled,
+      onChanged: (_) => setState(() {}),
+      inputFormatters: <TextInputFormatter>[
+        FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
+      ],
+      style: tokens.monoStyle(fontSize: 12.5),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: context.l10n.beneficiaryAddress,
+        errorText: _addressController.text.isEmpty ? null : addrErr,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 11,
+        ),
+        suffixIcon: Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: Center(
+            widthFactor: 1,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: widget.isLoading || !mintEnabled
+                  ? null
+                  : () {
+                      setState(() {
+                        _addressController.text = kSelectedAddress ?? '';
+                      });
+                    },
+              child: SyriusStatusBadge(label: context.l10n.thisAddress),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMintButton(BuildContext context, {required bool canSubmit}) {
+    return SyriusGradientButton(
+      key: const Key('token_mint_submit_button'),
+      label: context.l10n.mint,
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      isLoading: widget.isLoading,
+      onPressed: canSubmit
+          ? () {
+              widget.onSubmit(
+                _amountController.text.extractDecimals(widget.token.decimals),
+                Address.parse(_addressController.text),
+              );
+            }
+          : null,
     );
   }
 }
