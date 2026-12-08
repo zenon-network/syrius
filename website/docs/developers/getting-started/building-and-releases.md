@@ -72,15 +72,11 @@ Syrius ships precompiled `go-zenon` embedded node shared libraries directly in t
 `lib/embedded_node/embedded_node.dart` searches known relative and bundle paths for `libznn.{dylib,dll,so}` at runtime, and `.github/workflows/pr-validation.yml` runs `.github/scripts/verify_libznn_manifest.py` on every pull request to enforce that the committed blobs match `libznn.manifest.json`. Use the `syrius_lib_updater.yml` workflow whenever updating the embedded node.
 :::
 
-## Community Nodes Refresh (`assets/community-nodes.json`)
+## Community Nodes (`assets/community-nodes.json`)
 
 At startup, `_loadDefaultCommunityNodes()` in `lib/main.dart` reads `assets/community-nodes.json` and validates each node URL with `InputValidators.node`.
 
-During CI builds in `.github/workflows/syrius_builder.yml`, every platform job checks out [`zenon-network/zenon-node-database`](https://github.com/zenon-network/zenon-node-database) (`main` branch) and copies `rpc-nodes-mainnet.json` over `assets/community-nodes.json` right before building.
-
-:::info Debugging community node lists
-If the list of default remote nodes in a release build differs from your local working tree, check [`zenon-network/zenon-node-database`](https://github.com/zenon-network/zenon-node-database) first—CI refreshes `assets/community-nodes.json` from upstream during every build.
-:::
+`assets/community-nodes.json` in git is the single source of truth across local development, CI, and release builds. Both `.github/workflows/pr-validation.yml` and `.github/workflows/syrius_builder.yml` run `.github/scripts/verify_community_nodes.py` to enforce that the list is non-empty and every entry is a unique encrypted `wss://` URL with a valid host and explicit port.
 
 ## CI/CD Workflows (`.github/workflows/`)
 
@@ -88,8 +84,8 @@ All Flutter workflows share the composite action `.github/actions/setup-flutter/
 
 | Workflow File | Name | Triggers | What It Does |
 | --- | --- | --- | --- |
-| `.github/workflows/pr-validation.yml` | **PR Fast Validation** | `pull_request` (`develop`, `master`), `workflow_dispatch` | On all matching PRs and dispatches, runs Python unit tests for `.github/scripts/` and verifies `libznn.manifest.json` provenance. On `develop` PRs and `workflow_dispatch` (skipped on PRs targeting `master`), also runs `flutter pub get --enforce-lockfile`, `flutter analyze --no-pub`, `flutter test --no-pub test --exclude-tags chain,bend`, and checks that tracked generated outputs have no diff (`dart run build_runner build && dart format integration_test && git diff --exit-code`). |
-| `.github/workflows/syrius_builder.yml` | **Build and release syrius** | `pull_request` (`develop`), `push` (`master` and `v*` tags), `workflow_dispatch` | Refreshes `assets/community-nodes.json`, generates Git metadata, builds and packages macOS (`macos-26`), Windows (`windows-latest`), and Linux (`ubuntu-24.04`) release artifacts, and—on `v*` tags—generates `SHA256CHECKSUMS.txt` and publishes a GitHub Release (`prerelease: true` when the tag contains `-`). |
+| `.github/workflows/pr-validation.yml` | **PR Fast Validation** | `pull_request` (`develop`, `master`), `workflow_dispatch` | On all matching PRs and dispatches, runs Python unit tests for `.github/scripts/`, validates `assets/community-nodes.json`, and verifies `libznn.manifest.json` provenance. On `develop` PRs and `workflow_dispatch` (skipped on PRs targeting `master`), also runs `flutter pub get --enforce-lockfile`, `flutter analyze --no-pub`, `flutter test --no-pub test --exclude-tags chain,bend`, and checks that tracked generated outputs have no diff (`dart run build_runner build && dart format integration_test && git diff --exit-code`). |
+| `.github/workflows/syrius_builder.yml` | **Build and release syrius** | `pull_request` (`develop`), `push` (`master` and `v*` tags), `workflow_dispatch` | Verifies `libznn.manifest.json` and `assets/community-nodes.json`, generates Git metadata, builds and packages macOS (`macos-26`), Windows (`windows-2022`), and Linux (`ubuntu-24.04`) release artifacts, and—on `v*` tags—generates `SHA256CHECKSUMS.txt` and publishes a GitHub Release (`prerelease: true` when the tag contains `-`). |
 | `.github/workflows/syrius_lib_updater.yml` | **Update embedded libznn binaries** | Weekly schedule (`0 6 * * 1`, Mondays 06:00 UTC, upstream only) & `workflow_dispatch` | Fetches release metadata and `SHA256CHECKSUMS.txt` from `zenon-network/go-zenon`, verifies archive and extracted SHA-256 digests, stages updated `libznn.{so,dylib,dll}` and `libznn.manifest.json`, and opens/updates a PR against `develop` or `master` (supports `tag`, `dry_run`, and `allow_downgrade` inputs). |
 | `.github/workflows/blockchain-integration-tests.yml` | **Blockchain Integration Tests** | `pull_request` (`develop`), `workflow_dispatch` | Checks out the pinned Docker devnet (`digitalSloth/go-zenon`), runs `make devnet-up`, waits for chain readiness via `./scripts/wait-for-devnet.sh`, and executes every `integration_test/features/*_test.dart` suite headlessly on Linux using `xvfb-run -a flutter test ... -d linux --tags chain`. |
 | `.github/workflows/bend.yml` | **Bend Laws** | `pull_request` (`develop`, `master`), `push` (`develop`), `workflow_dispatch` | Runs Python harness unit tests under `test/bend/` and executes `./test/bend/run.sh` to verify Bend formal proofs, independent Lean `--verdict` checks, Dart↔Bend differential conformance suites (`@Tags(['bend'])`), and fault-detection gates. |

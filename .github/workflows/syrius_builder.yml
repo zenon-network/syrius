@@ -11,20 +11,22 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-macos:
     runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Checkout zenon-node-database repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          repository: zenon-network/zenon-node-database
-          path: ./node-db
-          ref: main
-      - name: Copy community nodes
-        run: cp -r ./node-db/rpc-nodes-mainnet.json ./assets/community-nodes.json
+          persist-credentials: false
+      - name: Verify embedded libznn provenance manifest
+        run: python3 .github/scripts/verify_libznn_manifest.py
+      - name: Validate community nodes
+        run: python3 .github/scripts/verify_community_nodes.py
       - name: Setup environment
         run: |
           brew install unzip create-dmg
@@ -33,9 +35,11 @@ jobs:
         uses: ./.github/actions/setup-flutter
       - name: Check flutter version
         run: flutter --version
+      - name: Install dependencies (enforce lockfile)
+        run: flutter pub get --enforce-lockfile
       - name: Generate Git metadata
         run: dart run tool/generate_git_metadata.dart
-      - name: Build syrius desktop 
+      - name: Build syrius desktop
         run: |
           flutter config --enable-macos-desktop
           flutter build macos --release --dart-define-from-file=.dart_tool/git_metadata.json
@@ -60,23 +64,23 @@ jobs:
           name: macos-artifacts
           path: syrius-alphanet-macos-universal.dmg
   build-windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Checkout zenon-node-database repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          repository: zenon-network/zenon-node-database
-          path: ./node-db
-          ref: main
-      - name: Copy community nodes
-        shell: pwsh
-        run: Copy-Item .\node-db\rpc-nodes-mainnet.json .\assets\community-nodes.json -Force
+          persist-credentials: false
+      - name: Verify embedded libznn provenance manifest
+        run: python .github/scripts/verify_libznn_manifest.py
+      - name: Validate community nodes
+        run: python .github/scripts/verify_community_nodes.py
       - name: Setup Flutter
         uses: ./.github/actions/setup-flutter
       - name: Check flutter version
         run: flutter --version
+      - name: Install dependencies (enforce lockfile)
+        run: flutter pub get --enforce-lockfile
       - name: Generate Git metadata
         run: dart run tool/generate_git_metadata.dart
       - name: Build syrius desktop
@@ -93,32 +97,28 @@ jobs:
           path: syrius-alphanet-windows-amd64.zip
   build-linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Checkout zenon-node-database repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          repository: zenon-network/zenon-node-database
-          path: ./node-db
-          ref: main
-      - name: Copy community nodes
-        run: cp -r ./node-db/rpc-nodes-mainnet.json assets/community-nodes.json
+          persist-credentials: false
+      - name: Verify embedded libznn provenance manifest
+        run: python3 .github/scripts/verify_libznn_manifest.py
+      - name: Validate community nodes
+        run: python3 .github/scripts/verify_community_nodes.py
       - name: Prepare environment
         run: |
-          sudo apt update
-          sudo apt update
-          sudo apt install -y libsecret-1-dev libjsoncpp-dev
-          sudo apt install -y curl clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev unzip xz-utils zip libnotify-dev libayatana-appindicator3-dev
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev libjsoncpp-dev curl clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev unzip xz-utils zip libnotify-dev libayatana-appindicator3-dev
       - name: Setup Flutter
         uses: ./.github/actions/setup-flutter
-      - name: Set permissions
-        run: |
-          sudo chmod -R 777 linux/
       - name: Check flutter version
         run: |
           which flutter
           flutter --version
+      - name: Install dependencies (enforce lockfile)
+        run: flutter pub get --enforce-lockfile
       - name: Generate Git metadata
         run: dart run tool/generate_git_metadata.dart
       - name: Build syrius desktop
@@ -136,11 +136,19 @@ jobs:
           path: syrius-alphanet-linux-amd64.zip
   make-release:
     needs: [build-macos, build-windows, build-linux]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     if: startsWith(github.ref, 'refs/tags/v')
+    concurrency:
+      group: release-${{ github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Set variables
         env:
           SYRIUS_VERSION: ${{ github.ref_name }}
@@ -201,7 +209,22 @@ jobs:
             syrius-alphanet-macos-universal.dmg \
             syrius-alphanet-linux-amd64.zip > SHA256CHECKSUMS.txt
           sha256sum --check SHA256CHECKSUMS.txt
-      - name: Upload files to a GitHub release
+      - name: Verify existing release assets and stage uploads
+        id: verify_release_assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY_VALUE: ${{ github.repository }}
+          SYRIUS_VERSION_VALUE: ${{ env.SYRIUS_VERSION }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/verify_release_assets.py \
+            --repo "${GITHUB_REPOSITORY_VALUE}" \
+            --tag "${SYRIUS_VERSION_VALUE}" \
+            --releases-dir releases \
+            --archive-staging-dir releases-to-upload-archives \
+            --checksum-staging-dir releases-to-upload-checksums
+      - name: Upload release archives to a GitHub release
+        if: steps.verify_release_assets.outputs.has_archive_uploads == 'true'
         uses: svenstaro/upload-release-action@04733e069f2d7f7f0b4aebc4fbdbce8613b03ccd # 2.9.0
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -209,6 +232,18 @@ jobs:
           prerelease: ${{ contains(env.SYRIUS_VERSION, '-') }}
           tag: ${{ env.SYRIUS_VERSION }}
           file_glob: true
-          file: releases/*
-          overwrite: true
+          file: releases-to-upload-archives/*
+          overwrite: false
+          body: ${{ env.BODY }}
+      - name: Upload checksums to a GitHub release
+        if: steps.verify_release_assets.outputs.has_checksum_upload == 'true'
+        uses: svenstaro/upload-release-action@04733e069f2d7f7f0b4aebc4fbdbce8613b03ccd # 2.9.0
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          release_name: ${{ env.SYRIUS_VERSION }}
+          prerelease: ${{ contains(env.SYRIUS_VERSION, '-') }}
+          tag: ${{ env.SYRIUS_VERSION }}
+          file_glob: true
+          file: releases-to-upload-checksums/*
+          overwrite: false
           body: ${{ env.BODY }}

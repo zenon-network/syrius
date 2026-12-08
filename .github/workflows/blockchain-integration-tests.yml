@@ -6,10 +6,14 @@ on:
       - develop
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   chain-integration-test:
     name: Devnet BDD Integration Tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     env:
       ZNN_TEST_HTTP_URL: http://127.0.0.1:35997
@@ -24,6 +28,8 @@ jobs:
     steps:
       - name: Checkout syrius
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Checkout devnet
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -31,6 +37,7 @@ jobs:
           repository: digitalSloth/go-zenon
           ref: bca9d950b07d379ff09a9a5aa74b09ce0fa92b3f
           path: go-zenon-devnet
+          persist-credentials: false
 
       - name: Start devnet
         working-directory: go-zenon-devnet
@@ -59,10 +66,6 @@ jobs:
             libjsoncpp-dev \
             xvfb
 
-      - name: Set permissions
-        run: |
-          sudo chmod -R 777 linux/
-
       - name: Check flutter version
         run: |
           which flutter
@@ -72,7 +75,7 @@ jobs:
         run: flutter config --enable-linux-desktop
 
       - name: Install Flutter dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Wait for devnet
         run: ./scripts/wait-for-devnet.sh

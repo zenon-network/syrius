@@ -53,6 +53,7 @@ void main() {
         () => accountBlockUtils.createAccountBlock(
           any(),
           any(),
+          address: any(named: 'address'),
           waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
         ),
       ).thenAnswer((_) async => template);
@@ -106,6 +107,36 @@ void main() {
           'exception',
           isA<FailureException>(),
         ),
+      ],
+    );
+
+    blocTest<FusePlasmaBloc, FusePlasmaState>(
+      'forwards explicit fromAddress to createAccountBlock',
+      build: () => bloc,
+      act: (FusePlasmaBloc bloc) => bloc.add(
+        FusePlasmaRequested(
+          beneficiaryAddress: emptyAddress.toString(),
+          amount: BigInt.from(1000000000),
+          fromAddress: Address.parse(
+            'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+          ),
+        ),
+      ),
+      verify: (_) {
+        verify(
+          () => accountBlockUtils.createAccountBlock(
+            template,
+            'fuse ${kQsrCoin.symbol} for Plasma',
+            address: Address.parse(
+              'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+            ),
+            waitForRequiredPlasma: true,
+          ),
+        ).called(1);
+      },
+      expect: () => <FusePlasmaState>[
+        const FusePlasmaLoading(),
+        FusePlasmaDone(accountBlock: template),
       ],
     );
   });

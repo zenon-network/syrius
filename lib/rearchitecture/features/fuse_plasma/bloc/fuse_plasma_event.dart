@@ -6,7 +6,7 @@ sealed class FusePlasmaEvent extends Equatable {
   const FusePlasmaEvent();
 
   @override
-  List<Object> get props => <Object>[];
+  List<Object?> get props => <Object?>[];
 }
 
 /// Requests fusing QSR for Plasma.
@@ -15,6 +15,7 @@ final class FusePlasmaRequested extends FusePlasmaEvent {
   const FusePlasmaRequested({
     required this.beneficiaryAddress,
     required this.amount,
+    this.fromAddress,
   });
 
   /// Address that will receive the generated Plasma.
@@ -23,6 +24,13 @@ final class FusePlasmaRequested extends FusePlasmaEvent {
   /// QSR amount to fuse, without decimals.
   final BigInt amount;
 
+  /// Address that funds the fuse. Null uses the currently selected address.
+  final Address? fromAddress;
+
   @override
-  List<Object> get props => <Object>[beneficiaryAddress, amount];
+  List<Object?> get props => <Object?>[
+    beneficiaryAddress,
+    amount,
+    fromAddress,
+  ];
 }

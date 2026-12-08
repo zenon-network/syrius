@@ -25,6 +25,9 @@ jobs:
       - name: Run CI script unit tests
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
+      - name: Validate community nodes
+        run: python3 .github/scripts/verify_community_nodes.py
+
       - name: Verify embedded libznn provenance manifest
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
