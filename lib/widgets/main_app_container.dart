@@ -236,6 +236,18 @@ String redactDeepLinkUriForDisplay(Uri uri) {
   return '${uri.scheme}:[REDACTED]';
 }
 
+/// Returns a redacted display representation of a raw WalletConnect URI string
+/// so pairing secrets such as `symKey` are never stored in notification
+/// history.
+@visibleForTesting
+String redactRawWalletConnectUriForDisplay(String rawUri) {
+  final Uri? parsed = Uri.tryParse(rawUri.trim());
+  if (parsed != null && parsed.scheme.isNotEmpty) {
+    return redactDeepLinkUriForDisplay(parsed);
+  }
+  return 'wc:[REDACTED]';
+}
+
 /// Strictly parses a positive decimal [rawAmount] with at most [decimals]
 /// fractional digits for deep-link transaction prompts, returning `null` for
 /// negative, zero, malformed, or over-precision values.
@@ -2069,7 +2081,9 @@ class _MainAppContainerState extends State<MainAppContainer>
       isWalletLocked: _isWalletLocked,
       addNotification: () {
         final String title = context.l10n.walletConnectLinkDetected;
-        final String details = context.l10n.openSettingsAppsToConnect(text);
+        final String details = context.l10n.openSettingsAppsToConnect(
+          redactRawWalletConnectUriForDisplay(text),
+        );
         return sl<NotificationsBloc>().addNotification(
           WalletNotification(
             title: title,

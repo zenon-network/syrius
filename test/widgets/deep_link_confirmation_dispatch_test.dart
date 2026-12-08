@@ -642,5 +642,18 @@ void main() {
         expect(navigated, isEmpty);
       },
     );
+
+    test('redactRawWalletConnectUriForDisplay strips symKey and handles '
+        'invalid input', () {
+      const String wcUri =
+          'wc:00e46b693d0b0e6e86806c44b4c00279973b434a5a75a89c1b56862651c20b6d'
+          '@2?relay-protocol=irn&symKey=supersecret123456';
+      expect(redactRawWalletConnectUriForDisplay(wcUri), 'wc:[REDACTED]');
+      expect(
+        redactRawWalletConnectUriForDisplay(wcUri),
+        isNot(contains('supersecret123456')),
+      );
+      expect(redactRawWalletConnectUriForDisplay(':::bad'), 'wc:[REDACTED]');
+    });
   });
 }
