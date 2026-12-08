@@ -5976,6 +5976,12 @@ abstract class AppLocalizations {
     String qsrSymbol,
   );
 
+  /// No description provided for @remoteNodesMustUseEncryptedWss.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote nodes must use encrypted wss:// with a valid host and port'**
+  String get remoteNodesMustUseEncryptedWss;
+
   /// No description provided for @remove.
   ///
   /// In en, this message translates to:
@@ -6173,6 +6179,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save'**
   String get save;
+
+  /// No description provided for @savedNodeReplaced.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved node replaced'**
+  String get savedNodeReplaced;
+
+  /// No description provided for @savedNodeReplacedRequiresWss.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved node {node} is no longer permitted and was replaced with {fallbackNode}. Remote nodes must use encrypted wss://.'**
+  String savedNodeReplacedRequiresWss(String node, String fallbackNode);
 
   /// No description provided for @saveQr.
   ///

@@ -8,6 +8,7 @@ import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_node_management_
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_management/node_management.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
@@ -290,5 +291,71 @@ void main() {
         }
       },
     );
+
+    test('rejects remote plaintext ws:// with LocalizedSyriusException and '
+        'filters stale ws:// entries from available/current nodes', () async {
+      kDefaultNodes = <String>[kEmbeddedNode, kLocalhostDefaultNodeUrl];
+      kDefaultCommunityNodes = <String>[];
+      kDbNodes = <String>[
+        'ws://1.2.3.4:35998',
+        'wss://valid.zenon.example:35998',
+      ];
+      kCurrentNode = 'ws://1.2.3.4:35998';
+
+      final DefaultNodeManagementRepository desktopRepo =
+          DefaultNodeManagementRepository(
+            capabilities: const RuntimePlatformCapabilities.macOS(),
+          );
+
+      expect(
+        desktopRepo.getAvailableNodes(),
+        isNot(contains('ws://1.2.3.4:35998')),
+      );
+      expect(
+        desktopRepo.getAvailableNodes(),
+        contains('wss://valid.zenon.example:35998'),
+      );
+      expect(
+        desktopRepo.getCurrentNode(fallback: kEmbeddedNode),
+        kEmbeddedNode,
+      );
+
+      final Matcher throwsRemoteWssError = throwsA(
+        isA<LocalizedSyriusException>().having(
+          (LocalizedSyriusException e) => e.code,
+          'code',
+          SyriusErrorCode.remoteNodeRequiresWss,
+        ),
+      );
+
+      await expectLater(
+        () => desktopRepo.connectToNode('ws://1.2.3.4:35998'),
+        throwsRemoteWssError,
+      );
+      await expectLater(
+        () => desktopRepo.addCustomNode('ws://1.2.3.4:35998'),
+        throwsRemoteWssError,
+      );
+      await expectLater(
+        () => desktopRepo.updateCustomNode(
+          oldNode: 'wss://valid.zenon.example:35998',
+          newNode: 'ws://1.2.3.4:35998',
+        ),
+        throwsRemoteWssError,
+      );
+
+      final DefaultNodeManagementRepository mobileRepo =
+          DefaultNodeManagementRepository(
+            capabilities: const RuntimePlatformCapabilities.ios(),
+          );
+      await expectLater(
+        () => mobileRepo.connectToNode(kLocalhostDefaultNodeUrl),
+        throwsRemoteWssError,
+      );
+      await expectLater(
+        () => mobileRepo.addCustomNode(kLocalhostDefaultNodeUrl),
+        throwsRemoteWssError,
+      );
+    });
   });
 }

@@ -244,10 +244,9 @@ class EmbeddedNode {
         followLinks: false,
       );
       if (entityType == FileSystemEntityType.link) {
-        Logger('EmbeddedNode').log(
-          Level.SEVERE,
-          'Refusing to load symlinked libznn at $candidate',
-        );
+        Logger(
+          'EmbeddedNode',
+        ).log(Level.SEVERE, 'Refusing to load symlinked libznn at $candidate');
         throw ZnnSdkException('Library libznn must not be a symbolic link');
       }
       if (entityType == FileSystemEntityType.file) {
@@ -265,6 +264,11 @@ class EmbeddedNode {
     final String actualSha256 = HEX
         .encode(await Crypto.sha256Bytes(fileBytes))
         .toLowerCase();
+    // Note: macOS release builds currently bundle libznn.dylib unmodified into
+    // Contents/Resources, so its bytes match the upstream manifest SHA-256. If
+    // macOS Developer ID notarization is enabled later, `codesign` will rewrite
+    // nested Mach-O binaries; at that point record the post-signing hash at
+    // build time or verify the macOS code-signing identity instead.
     if (actualSha256 != expectedSha256) {
       Logger('EmbeddedNode').log(
         Level.SEVERE,
@@ -285,13 +289,13 @@ class EmbeddedNode {
       libraryPath,
     );
 
-    final Pointer<NativeFunction<_StopNodeFunc>> stopNodeFunctionPointer =
-        dylib.lookup<NativeFunction<_StopNodeFunc>>('StopNode');
+    final Pointer<NativeFunction<_StopNodeFunc>> stopNodeFunctionPointer = dylib
+        .lookup<NativeFunction<_StopNodeFunc>>('StopNode');
     _stopNodeFunction = stopNodeFunctionPointer
         .asFunction<Pointer<Utf8> Function()>();
 
-    final Pointer<NativeFunction<_RunNodeFunc>> runNodeFunctionPointer =
-        dylib.lookup<NativeFunction<_RunNodeFunc>>('RunNode');
+    final Pointer<NativeFunction<_RunNodeFunc>> runNodeFunctionPointer = dylib
+        .lookup<NativeFunction<_RunNodeFunc>>('RunNode');
     _runNodeFunction = runNodeFunctionPointer
         .asFunction<Pointer<Utf8> Function()>();
   }

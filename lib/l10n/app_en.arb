@@ -2042,6 +2042,7 @@
       }
     }
   },
+  "remoteNodesMustUseEncryptedWss": "Remote nodes must use encrypted wss:// with a valid host and port",
   "remove": "Remove",
   "removeName": "Remove {name}?",
   "@removeName": {
@@ -2106,6 +2107,18 @@
   "running": "Running",
   "sameFirstAndLastDifferentMiddle": "Same first and last characters, different middle.",
   "save": "Save",
+  "savedNodeReplaced": "Saved node replaced",
+  "savedNodeReplacedRequiresWss": "Saved node {node} is no longer permitted and was replaced with {fallbackNode}. Remote nodes must use encrypted wss://.",
+  "@savedNodeReplacedRequiresWss": {
+    "placeholders": {
+      "node": {
+        "type": "String"
+      },
+      "fallbackNode": {
+        "type": "String"
+      }
+    }
+  },
   "saveQr": "Save QR",
   "scanAddressOrWalletConnectQr": "Scan a Zenon address or WalletConnect QR code",
   "scanDevices": "Scan devices",

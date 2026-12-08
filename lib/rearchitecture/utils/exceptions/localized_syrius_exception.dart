@@ -166,6 +166,9 @@ enum SyriusErrorCode {
 
   /// A hardware wallet (Ledger) operation or file was opened on mobile.
   hardwareWalletsNotSupportedOnMobile,
+
+  /// A remote node URL failed validation or used unencrypted `ws://`.
+  remoteNodeRequiresWss,
 }
 
 /// A [SyriusException] backed by a typed [SyriusErrorCode] so BLoCs and
@@ -382,6 +385,8 @@ class LocalizedSyriusException extends SyriusException {
         ),
       SyriusErrorCode.hardwareWalletsNotSupportedOnMobile =>
         l10n.hardwareWalletsNotSupportedOnMobile,
+      SyriusErrorCode.remoteNodeRequiresWss =>
+        l10n.remoteNodesMustUseEncryptedWss,
     };
   }
 
