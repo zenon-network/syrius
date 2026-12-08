@@ -25,6 +25,62 @@ class InputValidators {
     r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$',
   );
 
+  static final RegExp _unsafeDisplayChars = RegExp(r'[\x00-\x1F\x7F\s]');
+
+  static final RegExp _safeFallbackScheme = RegExp(r'^[a-z][a-z0-9+.-]*$');
+
+  static final RegExp _safeFallbackHostPort = RegExp(
+    r'^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d+)?$',
+  );
+
+  /// Returns a log- and UI-safe representation of a node URL [rawUrl] keeping
+  /// only scheme, host, and optional port.
+  ///
+  /// Strips any embedded userinfo (`user:token@`), path, query, and fragment
+  /// so credentials from legacy saved entries are never written to logs or
+  /// notification history. Returns `'[invalid node URL]'` when [rawUrl] cannot
+  /// be safely reduced to a credential-free scheme/host/port.
+  static String redactNodeUrlForDisplay(String rawUrl) {
+    final String trimmed = rawUrl.trim();
+    if (trimmed.isEmpty || _unsafeDisplayChars.hasMatch(trimmed)) {
+      return '[invalid node URL]';
+    }
+    final Uri? parsed = Uri.tryParse(trimmed);
+    if (parsed != null &&
+        parsed.scheme.isNotEmpty &&
+        parsed.hasAuthority &&
+        parsed.host.isNotEmpty &&
+        !_unsafeDisplayChars.hasMatch(parsed.scheme) &&
+        !_unsafeDisplayChars.hasMatch(parsed.host)) {
+      final String host = parsed.host.contains(':')
+          ? '[${parsed.host}]'
+          : parsed.host;
+      final String portSuffix = parsed.hasPort ? ':${parsed.port}' : '';
+      return '${parsed.scheme}://$host$portSuffix';
+    }
+    // Fallback for malformed URLs that still contain `scheme://user:pass@host`
+    // (for example, an unescaped `@` in credentials or an out-of-range port).
+    final int schemeEnd = trimmed.indexOf('://');
+    if (schemeEnd > 0) {
+      final String scheme = trimmed.substring(0, schemeEnd).toLowerCase();
+      if (_safeFallbackScheme.hasMatch(scheme)) {
+        final String rest = trimmed.substring(schemeEnd + 3);
+        final int authorityEnd = rest.indexOf(RegExp('[/?#]'));
+        final String rawAuthority = authorityEnd == -1
+            ? rest
+            : rest.substring(0, authorityEnd);
+        final int atIndex = rawAuthority.lastIndexOf('@');
+        final String hostPort = atIndex == -1
+            ? rawAuthority
+            : rawAuthority.substring(atIndex + 1);
+        if (hostPort.isNotEmpty && _safeFallbackHostPort.hasMatch(hostPort)) {
+          return '$scheme://$hostPort';
+        }
+      }
+    }
+    return '[invalid node URL]';
+  }
+
   static bool _isValidIpv4(String host) {
     final List<String> parts = host.split('.');
     if (parts.length != 4) {

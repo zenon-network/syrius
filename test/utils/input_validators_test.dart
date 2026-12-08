@@ -119,38 +119,99 @@ void main() {
       );
     });
 
-    test('node uses provided AppLocalizations and rejects remote ws:// (P5)', () {
-      expect(InputValidators.node('wss://node.zenon.network:35998'), isNull);
-      expect(InputValidators.node('wss://[2001:db8::1]:35998'), isNull);
-      expect(InputValidators.node('ws://127.0.0.1:35998'), isNull);
-      expect(InputValidators.node('ws://localhost:35998'), isNull);
-      expect(InputValidators.node('ws://[::1]:35998'), isNull);
-      expect(
-        InputValidators.node('ws://[2001:db8::1]:35998'),
-        en.invalidNode,
-      );
-      expect(
-        InputValidators.node('ws://remote.zenon.example:35998'),
-        en.invalidNode,
-      );
-      expect(InputValidators.node('ws://1.2.3.4:35998'), en.invalidNode);
-      expect(
-        InputValidators.node('wss://node.zenon.network:99999'),
-        en.invalidNode,
-      );
-      expect(
-        InputValidators.node(
-          'wss://node.example:999999999999999999999999999999',
-        ),
-        en.invalidNode,
-      );
-      expect(InputValidators.node('wss://999.1.2.3:35998'), en.invalidNode);
-      expect(InputValidators.node('not-a-node'), en.invalidNode);
-      expect(
-        InputValidators.node('not-a-node', l10n: custom),
-        '[L10N] invalidNode',
-      );
-    });
+    test(
+      'node uses provided AppLocalizations and rejects remote ws:// (P5)',
+      () {
+        expect(InputValidators.node('wss://node.zenon.network:35998'), isNull);
+        expect(InputValidators.node('wss://[2001:db8::1]:35998'), isNull);
+        expect(InputValidators.node('ws://127.0.0.1:35998'), isNull);
+        expect(InputValidators.node('ws://localhost:35998'), isNull);
+        expect(InputValidators.node('ws://[::1]:35998'), isNull);
+        expect(
+          InputValidators.node('ws://[2001:db8::1]:35998'),
+          en.invalidNode,
+        );
+        expect(
+          InputValidators.node('ws://remote.zenon.example:35998'),
+          en.invalidNode,
+        );
+        expect(InputValidators.node('ws://1.2.3.4:35998'), en.invalidNode);
+        expect(
+          InputValidators.node('wss://node.zenon.network:99999'),
+          en.invalidNode,
+        );
+        expect(
+          InputValidators.node(
+            'wss://node.example:999999999999999999999999999999',
+          ),
+          en.invalidNode,
+        );
+        expect(InputValidators.node('wss://999.1.2.3:35998'), en.invalidNode);
+        expect(InputValidators.node('not-a-node'), en.invalidNode);
+        expect(
+          InputValidators.node('not-a-node', l10n: custom),
+          '[L10N] invalidNode',
+        );
+      },
+    );
+
+    test(
+      'redactNodeUrlForDisplay strips userinfo, path, query, and fragment',
+      () {
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://user:token@node.example.com:35998',
+          ),
+          'wss://node.example.com:35998',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'ws://user:token@1.2.3.4:35998',
+          ),
+          'ws://1.2.3.4:35998',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://user:token@[2001:db8::1]:35998',
+          ),
+          'wss://[2001:db8::1]:35998',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://user:token@node.example.com:35998/rpc?apiKey=secret#frag',
+          ),
+          'wss://node.example.com:35998',
+        );
+        // Malformed authority with unescaped `@` in credentials or out-of-range
+        // port still strips credentials before returning host:port.
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://user:p@ss@node.example.com:99999',
+          ),
+          'wss://node.example.com:99999',
+        );
+        // Corrupted credential missing `@host`, control chars, or garbage fail
+        // closed without echoing secret material.
+        expect(
+          InputValidators.redactNodeUrlForDisplay('wss://alice:supersecret'),
+          '[invalid node URL]',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://user:token@node.example.com:35998\nFAKE LOG',
+          ),
+          '[invalid node URL]',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay('not-a-url'),
+          '[invalid node URL]',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(''),
+          '[invalid node URL]',
+        );
+      },
+    );
 
     test('recipientAddress uses provided AppLocalizations', () {
       expect(InputValidators.recipientAddress(validAddress), isNull);

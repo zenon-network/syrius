@@ -294,6 +294,27 @@ String? parseDeepLinkAddress(String rawAddress) {
   }
 }
 
+/// Linear-time pattern for Pillar names coming from untrusted deep links or
+/// RPC responses. Deliberately avoids `znn_sdk_dart`'s `pillarNameRegExp`,
+/// whose nested quantifiers backtrack exponentially on long non-matching
+/// strings.
+final RegExp _deepLinkPillarNamePattern = RegExp(r'^[A-Za-z0-9._-]{1,40}$');
+
+/// Validates a Pillar name from a deep link or RPC response in linear time,
+/// rejecting empty, overlong (>40 chars), whitespace, newline, or
+/// control-character inputs.
+@visibleForTesting
+String? parseDeepLinkPillarName(String rawPillarName) {
+  final String trimmed = rawPillarName.trim();
+  if (trimmed.isEmpty || trimmed.length > 40) {
+    return null;
+  }
+  if (!_deepLinkPillarNamePattern.hasMatch(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
 /// Returns whether an incoming deep link [uri] is permitted on the active
 /// platform.
 ///
@@ -490,6 +511,7 @@ Future<void> handleDesktopDeepLinkAction({
   LatestTransactionsBloc? latestTransactionsBloc,
   NotificationsBloc? notificationsBloc,
   Future<Token?> Function(TokenStandard zts)? fetchTokenByZts,
+  Future<PillarInfo?> Function(String pillarName)? fetchPillarByName,
   SendTransactionBloc Function()? createSendTransactionBloc,
   AccountBlockTemplate Function(int durationInSec, BigInt amount)?
   createStakeBlock,
@@ -717,10 +739,54 @@ Future<void> handleDesktopDeepLinkAction({
       if (!context.mounted || isSessionInvalid()) {
         return;
       }
-      if (queryPillarName.isEmpty) {
+      final String? requestedPillarName = parseDeepLinkPillarName(
+        queryPillarName,
+      );
+      if (requestedPillarName == null) {
         Logger(
           'MainAppContainer',
-        ).warning('Ignoring delegate deep link with empty pillar name');
+        ).warning('Ignoring delegate deep link with invalid pillar name');
+        return;
+      }
+
+      PillarInfo? pillar;
+      try {
+        final Future<PillarInfo?> Function(String name) lookupPillar =
+            fetchPillarByName ??
+            (String name) async {
+              final Zenon? client = zenon;
+              if (client == null) {
+                return null;
+              }
+              return await client.embedded.pillar.getByName(name);
+            };
+        pillar = await lookupPillar(requestedPillarName);
+      } on Object catch (e) {
+        // Omit the exception object/message so untrusted query input cannot
+        // leak into logs (CWE-532).
+        Logger('MainAppContainer').warning(
+          'Failed to verify pillar for delegate deep link '
+          '(${e.runtimeType})',
+        );
+        return;
+      }
+      if (!context.mounted || isSessionInvalid()) {
+        return;
+      }
+      if (pillar == null) {
+        Logger(
+          'MainAppContainer',
+        ).warning('Ignoring delegate deep link for unknown pillar');
+        return;
+      }
+      final String? canonicalPillarName = parseDeepLinkPillarName(pillar.name);
+      if (canonicalPillarName == null ||
+          canonicalPillarName.toLowerCase() !=
+              requestedPillarName.toLowerCase()) {
+        Logger('MainAppContainer').warning(
+          'Ignoring delegate deep link with mismatched or invalid on-chain '
+          'pillar name',
+        );
         return;
       }
 
@@ -736,7 +802,7 @@ Future<void> handleDesktopDeepLinkAction({
           children: <Widget>[
             Text(
               'Are you sure you want to delegate the ${kZnnCoin.symbol} '
-              'from $sourceAddress to Pillar $queryPillarName?',
+              'from $sourceAddress to Pillar $canonicalPillarName?',
             ),
           ],
         ),
@@ -756,7 +822,7 @@ Future<void> handleDesktopDeepLinkAction({
         delegationBloc.add(
           DelegationRequested(
             address: Address.parse(sourceAddress),
-            pillarName: queryPillarName,
+            pillarName: canonicalPillarName,
           ),
         );
       }
