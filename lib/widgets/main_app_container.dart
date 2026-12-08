@@ -473,6 +473,7 @@ Future<void> handleDesktopDeepLinkAction({
   required bool Function() isMounted,
   required void Function(Tabs tab) navigateTo,
   required void Function(BlocBase<dynamic> bloc) trackTransientBloc,
+  int Function()? getSessionEpoch,
   AppUiPreferencesNotifier? uiPrefs,
   LatestTransactionsBloc? latestTransactionsBloc,
   NotificationsBloc? notificationsBloc,
@@ -507,6 +508,13 @@ Future<void> handleDesktopDeepLinkAction({
   final String queryZTS = (params['zts'] ?? '').trim();
   final String queryPillarName = (params['pillar'] ?? '').trim();
   final String sourceAddress = kSelectedAddress!;
+  final int initialSessionEpoch = (getSessionEpoch ?? () => 0)();
+
+  bool isSessionInvalid() =>
+      !isMounted() ||
+      kCurrentPage == Tabs.lock ||
+      kSelectedAddress != sourceAddress ||
+      (getSessionEpoch != null && getSessionEpoch() != initialSessionEpoch);
 
   switch (uri.host) {
     case 'transfer':
@@ -518,10 +526,7 @@ Future<void> handleDesktopDeepLinkAction({
           type: NotificationType.paymentReceived,
         ),
       );
-      if (!isMounted() ||
-          !context.mounted ||
-          kCurrentPage == Tabs.lock ||
-          kSelectedAddress != sourceAddress) {
+      if (!context.mounted || isSessionInvalid()) {
         return;
       }
 
@@ -548,11 +553,7 @@ Future<void> handleDesktopDeepLinkAction({
           }
         }
       }
-      if (!isMounted() ||
-          !context.mounted ||
-          kCurrentPage == Tabs.lock ||
-          token == null ||
-          kSelectedAddress != sourceAddress) {
+      if (!context.mounted || isSessionInvalid() || token == null) {
         return;
       }
       final String? destinationAddress = parseDeepLinkAddress(queryAddress);
@@ -604,10 +605,7 @@ Future<void> handleDesktopDeepLinkAction({
           ],
         ),
       );
-      if (!isMounted() ||
-          !context.mounted ||
-          kCurrentPage == Tabs.lock ||
-          kSelectedAddress != sourceAddress) {
+      if (!context.mounted || isSessionInvalid()) {
         return;
       }
 
@@ -633,10 +631,7 @@ Future<void> handleDesktopDeepLinkAction({
           type: NotificationType.paymentReceived,
         ),
       );
-      if (!isMounted() ||
-          !context.mounted ||
-          kCurrentPage == Tabs.lock ||
-          kSelectedAddress != sourceAddress) {
+      if (!context.mounted || isSessionInvalid()) {
         return;
       }
 
@@ -645,6 +640,7 @@ Future<void> handleDesktopDeepLinkAction({
         kZnnCoin.decimals,
       );
       if (stakeAmount == null ||
+          stakeAmount < stakeMinZnnAmount ||
           queryDuration == null ||
           queryDuration < 1 ||
           queryDuration > 12) {
@@ -674,10 +670,7 @@ Future<void> handleDesktopDeepLinkAction({
           ],
         ),
       );
-      if (!isMounted() ||
-          !context.mounted ||
-          kCurrentPage == Tabs.lock ||
-          kSelectedAddress != sourceAddress) {
+      if (!context.mounted || isSessionInvalid()) {
         return;
       }
 
@@ -709,10 +702,7 @@ Future<void> handleDesktopDeepLinkAction({
           type: NotificationType.paymentReceived,
         ),
       );
-      if (!isMounted() ||
-          !context.mounted ||
-          kCurrentPage == Tabs.lock ||
-          kSelectedAddress != sourceAddress) {
+      if (!context.mounted || isSessionInvalid()) {
         return;
       }
       if (queryPillarName.isEmpty) {
@@ -739,10 +729,7 @@ Future<void> handleDesktopDeepLinkAction({
           ],
         ),
       );
-      if (!isMounted() ||
-          !context.mounted ||
-          kCurrentPage == Tabs.lock ||
-          kSelectedAddress != sourceAddress) {
+      if (!context.mounted || isSessionInvalid()) {
         return;
       }
 
@@ -771,10 +758,7 @@ Future<void> handleDesktopDeepLinkAction({
           type: NotificationType.paymentReceived,
         ),
       );
-      if (!isMounted() ||
-          !context.mounted ||
-          kCurrentPage == Tabs.lock ||
-          kSelectedAddress != sourceAddress) {
+      if (!context.mounted || isSessionInvalid()) {
         return;
       }
 
@@ -783,7 +767,9 @@ Future<void> handleDesktopDeepLinkAction({
         kQsrCoin.decimals,
       );
       final String? beneficiaryAddress = parseDeepLinkAddress(queryAddress);
-      if (beneficiaryAddress == null || fuseAmount == null) {
+      if (beneficiaryAddress == null ||
+          fuseAmount == null ||
+          fuseAmount < fuseMinQsrAmount) {
         Logger(
           'MainAppContainer',
         ).warning('Ignoring fuse deep link with invalid address or amount');
@@ -823,10 +809,7 @@ Future<void> handleDesktopDeepLinkAction({
           ],
         ),
       );
-      if (!isMounted() ||
-          !context.mounted ||
-          kCurrentPage == Tabs.lock ||
-          kSelectedAddress != sourceAddress) {
+      if (!context.mounted || isSessionInvalid()) {
         return;
       }
 
@@ -857,11 +840,9 @@ Future<void> handleDesktopDeepLinkAction({
           type: NotificationType.paymentReceived,
         ),
       );
-      if (!isMounted()) return;
+      if (isSessionInvalid()) return;
 
-      if (kCurrentPage != Tabs.lock) {
-        navigateTo(Tabs.sentinels);
-      }
+      navigateTo(Tabs.sentinels);
 
     case 'pillar':
       await notify(
@@ -872,11 +853,9 @@ Future<void> handleDesktopDeepLinkAction({
           type: NotificationType.paymentReceived,
         ),
       );
-      if (!isMounted()) return;
+      if (isSessionInvalid()) return;
 
-      if (kCurrentPage != Tabs.lock) {
-        navigateTo(Tabs.pillars);
-      }
+      navigateTo(Tabs.pillars);
 
     default:
       await notify(
@@ -973,6 +952,7 @@ class _MainAppContainerState extends State<MainAppContainer>
   DateTime? _lastHandledDeepLinkAt;
   String? _lastInitializedWalletPath;
   int _walletSessionVersion = 0;
+  int _deepLinkSessionEpoch = 0;
   final List<BlocBase<dynamic>> _transientDeepLinkBlocs = <BlocBase<dynamic>>[];
   bool _hasUnreadNotifications = false;
   int _lastReadNotificationRevision = 0;
@@ -1615,6 +1595,7 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _onNavigateToLock() async {
+    _deepLinkSessionEpoch += 1;
     _shellNavigation
       ..clearTransferRequest()
       ..clearPendingSend();
@@ -1766,6 +1747,7 @@ class _MainAppContainerState extends State<MainAppContainer>
           capabilities: _capabilities,
         );
     _lastInitializedWalletPath = kWalletPath;
+    _deepLinkSessionEpoch += 1;
     if (walletChanged && mounted) {
       setState(() {
         _walletSessionVersion += 1;
@@ -1979,6 +1961,7 @@ class _MainAppContainerState extends State<MainAppContainer>
       isMounted: () => mounted,
       navigateTo: _navigateTo,
       trackTransientBloc: _trackTransientDeepLinkBloc,
+      getSessionEpoch: () => _deepLinkSessionEpoch,
       uiPrefs: _uiPrefsNotifier,
     );
   }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -137,9 +139,10 @@ void main() {
 
         kCurrentPage = Tabs.lock;
         final Uri uri = Uri.parse(
-          'syrius://transfer?address=$trustedAddress&amount=5&zts=znn',
+          'syrius://transfer?address=$trustedAddress&amount=5'
+          '&zts=${kZnnCoin.tokenStandard}',
         );
-        await handleDesktopDeepLinkAction(
+        final Future<void> lockedFlow = handleDesktopDeepLinkAction(
           context: context,
           uri: uri,
           redactedSummary: redactDeepLinkUriForDisplay(uri),
@@ -155,13 +158,14 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('dialog_yes_button')), findsNothing);
+        await lockedFlow;
         expect(navigated, isEmpty);
         expect(recordedNotifications, isEmpty);
         expect(tokenFetches, 0);
 
         kCurrentPage = Tabs.dashboard;
         kSelectedAddress = null;
-        await handleDesktopDeepLinkAction(
+        final Future<void> noAddressFlow = handleDesktopDeepLinkAction(
           context: context,
           uri: uri,
           redactedSummary: redactDeepLinkUriForDisplay(uri),
@@ -169,11 +173,17 @@ void main() {
           navigateTo: navigated.add,
           trackTransientBloc: (_) {},
           notificationsBloc: mockNotifications,
+          fetchTokenByZts: (_) async {
+            tokenFetches += 1;
+            return kZnnCoin;
+          },
         );
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('dialog_yes_button')), findsNothing);
+        await noAddressFlow;
         expect(recordedNotifications, isEmpty);
+        expect(tokenFetches, 0);
       },
     );
 
@@ -463,13 +473,17 @@ void main() {
           'syrius://transfer?address=not-valid&amount=1&zts=znn',
           'syrius://transfer?address=$trustedAddress&amount=0&zts=znn',
           'syrius://transfer?address=$trustedAddress&amount=1.123456789&zts=znn',
+          'syrius://stake?amount=0.00000001&duration=3',
+          'syrius://stake?amount=0.99999999&duration=3',
           'syrius://stake?amount=5&duration=0',
           'syrius://stake?amount=5&duration=13',
           'syrius://delegate?pillar=',
           'syrius://fuse?address=bad&amount=10',
+          'syrius://fuse?address=$trustedAddress&amount=1',
+          'syrius://fuse?address=$trustedAddress&amount=9.99999999',
         ]) {
           final Uri uri = Uri.parse(raw);
-          await handleDesktopDeepLinkAction(
+          final Future<void> flow = handleDesktopDeepLinkAction(
             context: context,
             uri: uri,
             redactedSummary: redactDeepLinkUriForDisplay(uri),
@@ -484,10 +498,10 @@ void main() {
             findsNothing,
             reason: 'Expected no dialog for malformed URI $raw',
           );
+          await flow;
         }
 
-        // Valid stake dispatches SendTransactionInitiateFromBlock with pinned
-        // sourceAddress.
+        // Exact minimum stake (1 ZNN, 1 month) dispatches cleanly.
         final _MockSendTransactionBloc stakeBloc = _MockSendTransactionBloc();
         final List<SendTransactionEvent> stakeEvents = <SendTransactionEvent>[];
         when(() => stakeBloc.add(any())).thenAnswer((Invocation inv) {
@@ -497,7 +511,7 @@ void main() {
         });
         int? capturedStakeDurationSec;
         BigInt? capturedStakeAmount;
-        final Uri stakeUri = Uri.parse('syrius://stake?amount=5&duration=3');
+        final Uri stakeUri = Uri.parse('syrius://stake?amount=1&duration=1');
         final Future<void> stakeFlow = handleDesktopDeepLinkAction(
           context: context,
           uri: stakeUri,
@@ -518,12 +532,42 @@ void main() {
         await tester.pumpAndSettle();
         await stakeFlow;
 
-        expect(capturedStakeDurationSec, 3 * stakeTimeUnitSec);
-        expect(capturedStakeAmount, BigInt.from(500000000));
+        expect(capturedStakeDurationSec, 1 * stakeTimeUnitSec);
+        expect(capturedStakeAmount, stakeMinZnnAmount);
         expect(stakeEvents, hasLength(1));
         expect(
           (stakeEvents.single as SendTransactionInitiateFromBlock).fromAddress,
           sourcePrimary,
+        );
+
+        // Exact minimum fuse (10 QSR) dispatches cleanly.
+        final _MockFusePlasmaBloc minFuseBloc = _MockFusePlasmaBloc();
+        final List<FusePlasmaEvent> minFuseEvents = <FusePlasmaEvent>[];
+        when(() => minFuseBloc.add(any())).thenAnswer((Invocation inv) {
+          minFuseEvents.add(inv.positionalArguments.first as FusePlasmaEvent);
+        });
+        final Uri minFuseUri = Uri.parse(
+          'syrius://fuse?address=$trustedAddress&amount=10',
+        );
+        final Future<void> minFuseFlow = handleDesktopDeepLinkAction(
+          context: context,
+          uri: minFuseUri,
+          redactedSummary: redactDeepLinkUriForDisplay(minFuseUri),
+          isMounted: () => true,
+          navigateTo: (_) {},
+          trackTransientBloc: (_) {},
+          notificationsBloc: mockNotifications,
+          createFusePlasmaBloc: () => minFuseBloc,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('dialog_yes_button')));
+        await tester.pumpAndSettle();
+        await minFuseFlow;
+
+        expect(minFuseEvents, hasLength(1));
+        expect(
+          (minFuseEvents.single as FusePlasmaRequested).amount,
+          fuseMinQsrAmount,
         );
 
         // Valid delegate dispatches DelegationRequested with pinned address.
@@ -557,6 +601,45 @@ void main() {
             delegationEvents.single as DelegationRequested;
         expect(req.address, Address.parse(sourcePrimary));
         expect(req.pillarName, 'AlphaPillar');
+      },
+    );
+
+    testWidgets(
+      'discards pending transfer token lookup when wallet locks and unlocks '
+      'the same address before lookup resolves',
+      (WidgetTester tester) async {
+        final BuildContext context = await pumpHost(tester);
+        int sessionEpoch = 1;
+        final Completer<Token?> tokenLookup = Completer<Token?>();
+        final List<Tabs> navigated = <Tabs>[];
+
+        final Uri uri = Uri.parse(
+          'syrius://transfer?address=$trustedAddress&amount=5'
+          '&zts=${kZnnCoin.tokenStandard}',
+        );
+        final Future<void> flow = handleDesktopDeepLinkAction(
+          context: context,
+          uri: uri,
+          redactedSummary: redactDeepLinkUriForDisplay(uri),
+          isMounted: () => true,
+          navigateTo: navigated.add,
+          trackTransientBloc: (_) {},
+          getSessionEpoch: () => sessionEpoch,
+          notificationsBloc: mockNotifications,
+          fetchTokenByZts: (_) => tokenLookup.future,
+        );
+        await tester.pump();
+
+        // Simulate lock + re-unlock of the same address while RPC lookup is
+        // in flight: kCurrentPage and kSelectedAddress match again, but the
+        // session epoch has advanced.
+        sessionEpoch += 1;
+        tokenLookup.complete(kZnnCoin);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('dialog_yes_button')), findsNothing);
+        await flow;
+        expect(navigated, isEmpty);
       },
     );
   });

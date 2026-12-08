@@ -22,7 +22,7 @@ class VerifyCommunityNodesTest(unittest.TestCase):
             "wss://1.2.3.4:35998",
             "wss://[2001:db8::1]:443",
             "wss://node-1.example.org:65535",
-            "WSS://UPPER.EXAMPLE.COM:1",
+            "wss://UPPER.EXAMPLE.COM:1",
         ]
         for url in valid_urls:
             with self.subTest(url=url):
@@ -34,6 +34,8 @@ class VerifyCommunityNodesTest(unittest.TestCase):
             "   ",
             " wss://my.hc1node.com:35998",
             "wss://my.hc1node.com:35998 ",
+            "WSS://my.hc1node.com:35998",
+            "Wss://my.hc1node.com:35998",
             "ws://my.hc1node.com:35998",
             "ws://127.0.0.1:35998",
             "ws://localhost:35998",
@@ -76,7 +78,7 @@ class VerifyCommunityNodesTest(unittest.TestCase):
             vcn.validate_community_nodes_data(
                 [
                     "wss://node.example.com:35998",
-                    "WSS://NODE.EXAMPLE.COM:35998",
+                    "wss://NODE.EXAMPLE.COM:35998",
                 ]
             )
         )

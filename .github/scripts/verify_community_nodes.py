@@ -76,13 +76,15 @@ def validate_community_node_url(entry: Any) -> str | None:
         return "entry must not contain whitespace or control characters"
     if "?" in entry or "#" in entry:
         return "query strings and fragments are not permitted"
+    if not entry.startswith("wss://"):
+        return "URL must start with lowercase 'wss://'"
 
     try:
         parsed = urlsplit(entry)
     except ValueError as exc:
         return f"malformed URL: {exc}"
 
-    if parsed.scheme.lower() != "wss":
+    if parsed.scheme != "wss":
         return f"scheme must be wss://, got {parsed.scheme!r}"
     if parsed.path:
         return f"path is not permitted, got {parsed.path!r}"
