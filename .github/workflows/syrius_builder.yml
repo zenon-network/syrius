@@ -14,11 +14,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Pinned commit SHA of zenon-network/zenon-node-database (main) to prevent
-  # unreviewed node-list drift or cross-platform build divergence.
-  NODE_DB_REF: a4a368c6320047c4cf1ac751b6b0fa8cb2471b48
-
 jobs:
   build-macos:
     runs-on: macos-26
@@ -30,17 +25,8 @@ jobs:
           persist-credentials: false
       - name: Verify embedded libznn provenance manifest
         run: python3 .github/scripts/verify_libznn_manifest.py
-      - name: Checkout zenon-node-database repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          repository: zenon-network/zenon-node-database
-          path: ./node-db
-          ref: ${{ env.NODE_DB_REF }}
-          persist-credentials: false
-      - name: Copy and validate community nodes
-        run: |
-          cp ./node-db/rpc-nodes-mainnet.json ./assets/community-nodes.json
-          python3 -c 'import json; data = json.load(open("assets/community-nodes.json")); assert isinstance(data, list) and len(data) > 0'
+      - name: Validate community nodes
+        run: python3 .github/scripts/verify_community_nodes.py
       - name: Setup environment
         run: |
           brew install unzip create-dmg
@@ -87,18 +73,8 @@ jobs:
           persist-credentials: false
       - name: Verify embedded libznn provenance manifest
         run: python .github/scripts/verify_libznn_manifest.py
-      - name: Checkout zenon-node-database repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          repository: zenon-network/zenon-node-database
-          path: ./node-db
-          ref: ${{ env.NODE_DB_REF }}
-          persist-credentials: false
-      - name: Copy and validate community nodes
-        shell: pwsh
-        run: |
-          Copy-Item .\node-db\rpc-nodes-mainnet.json .\assets\community-nodes.json -Force
-          python -c "import json; data = json.load(open('assets/community-nodes.json')); assert isinstance(data, list) and len(data) > 0"
+      - name: Validate community nodes
+        run: python .github/scripts/verify_community_nodes.py
       - name: Setup Flutter
         uses: ./.github/actions/setup-flutter
       - name: Check flutter version
@@ -129,17 +105,8 @@ jobs:
           persist-credentials: false
       - name: Verify embedded libznn provenance manifest
         run: python3 .github/scripts/verify_libznn_manifest.py
-      - name: Checkout zenon-node-database repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          repository: zenon-network/zenon-node-database
-          path: ./node-db
-          ref: ${{ env.NODE_DB_REF }}
-          persist-credentials: false
-      - name: Copy and validate community nodes
-        run: |
-          cp ./node-db/rpc-nodes-mainnet.json assets/community-nodes.json
-          python3 -c 'import json; data = json.load(open("assets/community-nodes.json")); assert isinstance(data, list) and len(data) > 0'
+      - name: Validate community nodes
+        run: python3 .github/scripts/verify_community_nodes.py
       - name: Prepare environment
         run: |
           sudo apt-get update

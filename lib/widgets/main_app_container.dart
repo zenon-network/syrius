@@ -20,9 +20,11 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/blocs.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/redesign.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/address_lookalike_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/clipboard_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
@@ -319,6 +321,573 @@ Future<bool> handleWalletConnectUriNavigation({
   shellNavigation.requestSettingsSection(SettingsSection.apps);
   navigateTo(Tabs.settings);
   return true;
+}
+
+LookalikeAddressMatch? _detectDeepLinkLookalikeAddress(
+  String candidate, {
+  AppUiPreferencesNotifier? uiPrefs,
+  LatestTransactionsBloc? latestTransactionsBloc,
+}) {
+  final AppUiPreferencesNotifier? resolvedPrefs =
+      uiPrefs ??
+      (sl.isRegistered<AppUiPreferencesNotifier>()
+          ? sl<AppUiPreferencesNotifier>()
+          : null);
+  final LatestTransactionsBloc? resolvedTxBloc =
+      latestTransactionsBloc ??
+      (sl.isRegistered<LatestTransactionsBloc>()
+          ? sl<LatestTransactionsBloc>()
+          : null);
+  return detectLookalikeAddress(
+    candidate: candidate,
+    ownAddresses: kDefaultAddressList,
+    contacts: resolvedPrefs?.contacts ?? const <String, String>{},
+    recentRecipients:
+        resolvedPrefs?.recentRecipientAddresses(limit: 50) ?? const <String>[],
+    transactionHistory: resolvedTxBloc?.state.data ?? const <AccountBlock>[],
+    addressLabels: kAddressLabelMap,
+  );
+}
+
+Widget _buildDeepLinkLookalikeAddressLine(
+  SyriusThemeTokens tokens, {
+  required String label,
+  required String address,
+  required Color middleColor,
+  bool boldMiddle = false,
+}) {
+  final TextStyle dimStyle = tokens.monoStyle(
+    fontSize: 12,
+    color: tokens.textMuted,
+  );
+  final TextStyle midStyle = tokens.monoStyle(
+    fontSize: 12,
+    color: middleColor,
+    fontWeight: boldMiddle ? FontWeight.w600 : FontWeight.w500,
+  );
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: <Widget>[
+      Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: tokens.textMuted,
+        ),
+      ),
+      const SizedBox(height: 2),
+      SelectableText.rich(
+        TextSpan(
+          children: buildDiffHighlightedAddressSpans(
+            address: address,
+            dimStyle: dimStyle,
+            middleStyle: midStyle,
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+Widget _buildDeepLinkLookalikeWarning({
+  required LookalikeAddressMatch match,
+  required String candidateAddress,
+  required String candidateLabel,
+}) {
+  return Builder(
+    builder: (BuildContext dialogContext) {
+      final SyriusThemeTokens tokens = dialogContext.syriusTheme;
+      return Container(
+        key: const Key('deep_link_lookalike_warning'),
+        margin: const EdgeInsets.only(top: 12),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: tokens.warningSurface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: tokens.warningBorder),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 16,
+                  color: tokens.warning,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    dialogContext.l10n.looksLikeContactButIsNot(match.label),
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              dialogContext.l10n.sameFirstAndLastDifferentMiddle,
+              style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
+            ),
+            const SizedBox(height: 10),
+            _buildDeepLinkLookalikeAddressLine(
+              tokens,
+              label: match.label,
+              address: match.address,
+              middleColor: tokens.textPrimary,
+            ),
+            const SizedBox(height: 8),
+            _buildDeepLinkLookalikeAddressLine(
+              tokens,
+              label: candidateLabel,
+              address: candidateAddress,
+              middleColor: tokens.warning,
+              boldMiddle: true,
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+/// Parses, confirms, and dispatches a desktop `syrius://` deep-link action.
+///
+/// Validates query arguments strictly, pins the active source address across
+/// asynchronous steps, checks destination/beneficiary addresses for look-alike
+/// poisoning before confirmation, and aborts if the wallet locks or switches
+/// active address before dispatch.
+@visibleForTesting
+Future<void> handleDesktopDeepLinkAction({
+  required BuildContext context,
+  required Uri uri,
+  required String redactedSummary,
+  required bool Function() isMounted,
+  required void Function(Tabs tab) navigateTo,
+  required void Function(BlocBase<dynamic> bloc) trackTransientBloc,
+  AppUiPreferencesNotifier? uiPrefs,
+  LatestTransactionsBloc? latestTransactionsBloc,
+  NotificationsBloc? notificationsBloc,
+  Future<Token?> Function(TokenStandard zts)? fetchTokenByZts,
+  SendTransactionBloc Function()? createSendTransactionBloc,
+  AccountBlockTemplate Function(int durationInSec, BigInt amount)?
+  createStakeBlock,
+  DelegationBloc Function()? createDelegationBloc,
+  FusePlasmaBloc Function()? createFusePlasmaBloc,
+}) async {
+  // Do not parse query params, issue RPC calls, or prompt actions while the
+  // wallet is locked or has no active address.
+  if (kCurrentPage == Tabs.lock || kSelectedAddress == null) {
+    return;
+  }
+
+  final NotificationsBloc? resolvedNotifications =
+      notificationsBloc ??
+      (sl.isRegistered<NotificationsBloc>() ? sl<NotificationsBloc>() : null);
+
+  Future<void> notify(WalletNotification notification) async {
+    if (resolvedNotifications != null) {
+      await resolvedNotifications.addNotification(notification);
+    }
+  }
+
+  // Deep link query parameters (parsed synchronously without throwing)
+  final Map<String, String> params = uri.queryParameters;
+  final String queryAddress = (params['address'] ?? '').trim();
+  final String queryAmount = (params['amount'] ?? '').trim();
+  final int? queryDuration = int.tryParse((params['duration'] ?? '').trim());
+  final String queryZTS = (params['zts'] ?? '').trim();
+  final String queryPillarName = (params['pillar'] ?? '').trim();
+  final String sourceAddress = kSelectedAddress!;
+
+  switch (uri.host) {
+    case 'transfer':
+      await notify(
+        WalletNotification(
+          title: 'Transfer action detected',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details: 'Deep link: $redactedSummary',
+          type: NotificationType.paymentReceived,
+        ),
+      );
+      if (!isMounted() ||
+          !context.mounted ||
+          kCurrentPage == Tabs.lock ||
+          kSelectedAddress != sourceAddress) {
+        return;
+      }
+
+      Token? token;
+      if (queryZTS.isNotEmpty) {
+        if (queryZTS.toLowerCase() == 'znn') {
+          token = kZnnCoin;
+        } else if (queryZTS.toLowerCase() == 'qsr') {
+          token = kQsrCoin;
+        } else {
+          try {
+            final TokenStandard parsedZts = TokenStandard.parse(queryZTS);
+            token = await (fetchTokenByZts ?? zenon!.embedded.token.getByZts)(
+              parsedZts,
+            );
+          } on Object catch (e) {
+            // Omit the exception object/message because Bech32 MixedCase
+            // embeds the raw rejected query value in its message (CWE-532).
+            Logger('MainAppContainer').warning(
+              'Invalid token standard in transfer deep link '
+              '(${e.runtimeType})',
+            );
+            return;
+          }
+        }
+      }
+      if (!isMounted() ||
+          !context.mounted ||
+          kCurrentPage == Tabs.lock ||
+          token == null ||
+          kSelectedAddress != sourceAddress) {
+        return;
+      }
+      final String? destinationAddress = parseDeepLinkAddress(queryAddress);
+      if (destinationAddress == null) {
+        Logger('MainAppContainer').warning(
+          'Ignoring transfer deep link with invalid destination address',
+        );
+        return;
+      }
+      final BigInt? transferAmount = parsePositiveDeepLinkAmount(
+        queryAmount,
+        token.decimals,
+      );
+      if (transferAmount == null) {
+        Logger(
+          'MainAppContainer',
+        ).warning('Ignoring transfer deep link with invalid amount');
+        return;
+      }
+
+      final LookalikeAddressMatch? lookalike = _detectDeepLinkLookalikeAddress(
+        destinationAddress,
+        uiPrefs: uiPrefs,
+        latestTransactionsBloc: latestTransactionsBloc,
+      );
+
+      navigateTo(Tabs.transfer);
+      final String displayAmount = transferAmount.addDecimals(token.decimals);
+      final String recipientLabel = context.l10n.recipient;
+      final bool? actionAccepted = await showDialogWithNoAndYesOptions(
+        context: context,
+        title: 'Transfer action',
+        isBarrierDismissible: false,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'Are you sure you want to transfer $displayAmount '
+              '${token.symbol} (${token.tokenStandard}) from '
+              '$sourceAddress to $destinationAddress?',
+            ),
+            if (lookalike != null)
+              _buildDeepLinkLookalikeWarning(
+                match: lookalike,
+                candidateAddress: destinationAddress,
+                candidateLabel: recipientLabel,
+              ),
+          ],
+        ),
+      );
+      if (!isMounted() ||
+          !context.mounted ||
+          kCurrentPage == Tabs.lock ||
+          kSelectedAddress != sourceAddress) {
+        return;
+      }
+
+      if (actionAccepted ?? false) {
+        final SendTransactionBloc sendBloc =
+            (createSendTransactionBloc ?? SendTransactionBloc.new)();
+        trackTransientBloc(sendBloc);
+        sendBloc.add(
+          SendTransactionInitiate(
+            fromAddress: sourceAddress,
+            toAddress: destinationAddress,
+            amount: transferAmount,
+            token: token,
+          ),
+        );
+      }
+    case 'stake':
+      await notify(
+        WalletNotification(
+          title: 'Stake action detected',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details: 'Deep link: $redactedSummary',
+          type: NotificationType.paymentReceived,
+        ),
+      );
+      if (!isMounted() ||
+          !context.mounted ||
+          kCurrentPage == Tabs.lock ||
+          kSelectedAddress != sourceAddress) {
+        return;
+      }
+
+      final BigInt? stakeAmount = parsePositiveDeepLinkAmount(
+        queryAmount,
+        kZnnCoin.decimals,
+      );
+      if (stakeAmount == null ||
+          queryDuration == null ||
+          queryDuration < 1 ||
+          queryDuration > 12) {
+        Logger(
+          'MainAppContainer',
+        ).warning('Ignoring stake deep link with invalid amount or duration');
+        return;
+      }
+
+      navigateTo(Tabs.staking);
+      final String displayStakeAmount = stakeAmount.addDecimals(
+        kZnnCoin.decimals,
+      );
+      final bool? actionAccepted = await showDialogWithNoAndYesOptions(
+        context: context,
+        title: 'Stake ${kZnnCoin.symbol} action',
+        isBarrierDismissible: false,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'Are you sure you want to stake $displayStakeAmount '
+              '${kZnnCoin.symbol} from $sourceAddress for $queryDuration '
+              'month(s)?',
+            ),
+          ],
+        ),
+      );
+      if (!isMounted() ||
+          !context.mounted ||
+          kCurrentPage == Tabs.lock ||
+          kSelectedAddress != sourceAddress) {
+        return;
+      }
+
+      if (actionAccepted ?? false) {
+        final AccountBlockTemplate block =
+            (createStakeBlock ??
+            (int durationSec, BigInt amount) => zenon!.embedded.stake.stake(
+              durationSec,
+              amount,
+            ))(queryDuration * stakeTimeUnitSec, stakeAmount);
+        final SendTransactionBloc sendBloc =
+            (createSendTransactionBloc ?? SendTransactionBloc.new)();
+        trackTransientBloc(sendBloc);
+        sendBloc.add(
+          SendTransactionInitiateFromBlock(
+            block: block,
+            fromAddress: sourceAddress,
+            reasonForGeneratingPlasma: context.l10n.createStake,
+          ),
+        );
+      }
+
+    case 'delegate':
+      await notify(
+        WalletNotification(
+          title: 'Delegate action detected',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details: 'Deep link: $redactedSummary',
+          type: NotificationType.paymentReceived,
+        ),
+      );
+      if (!isMounted() ||
+          !context.mounted ||
+          kCurrentPage == Tabs.lock ||
+          kSelectedAddress != sourceAddress) {
+        return;
+      }
+      if (queryPillarName.isEmpty) {
+        Logger(
+          'MainAppContainer',
+        ).warning('Ignoring delegate deep link with empty pillar name');
+        return;
+      }
+
+      navigateTo(Tabs.pillars);
+
+      final bool? actionAccepted = await showDialogWithNoAndYesOptions(
+        context: context,
+        title: 'Delegate ${kZnnCoin.symbol} action',
+        isBarrierDismissible: false,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'Are you sure you want to delegate the ${kZnnCoin.symbol} '
+              'from $sourceAddress to Pillar $queryPillarName?',
+            ),
+          ],
+        ),
+      );
+      if (!isMounted() ||
+          !context.mounted ||
+          kCurrentPage == Tabs.lock ||
+          kSelectedAddress != sourceAddress) {
+        return;
+      }
+
+      if (actionAccepted ?? false) {
+        final DelegationBloc delegationBloc =
+            (createDelegationBloc ??
+            () => DelegationBloc(
+              accountBlockUtils: AccountBlockUtils(),
+              zenon: zenon!,
+            ))();
+        trackTransientBloc(delegationBloc);
+        delegationBloc.add(
+          DelegationRequested(
+            address: Address.parse(sourceAddress),
+            pillarName: queryPillarName,
+          ),
+        );
+      }
+
+    case 'fuse':
+      await notify(
+        WalletNotification(
+          title: 'Fuse ${kQsrCoin.symbol} action detected',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details: 'Deep link: $redactedSummary',
+          type: NotificationType.paymentReceived,
+        ),
+      );
+      if (!isMounted() ||
+          !context.mounted ||
+          kCurrentPage == Tabs.lock ||
+          kSelectedAddress != sourceAddress) {
+        return;
+      }
+
+      final BigInt? fuseAmount = parsePositiveDeepLinkAmount(
+        queryAmount,
+        kQsrCoin.decimals,
+      );
+      final String? beneficiaryAddress = parseDeepLinkAddress(queryAddress);
+      if (beneficiaryAddress == null || fuseAmount == null) {
+        Logger(
+          'MainAppContainer',
+        ).warning('Ignoring fuse deep link with invalid address or amount');
+        return;
+      }
+
+      final LookalikeAddressMatch? lookalike = _detectDeepLinkLookalikeAddress(
+        beneficiaryAddress,
+        uiPrefs: uiPrefs,
+        latestTransactionsBloc: latestTransactionsBloc,
+      );
+
+      navigateTo(Tabs.plasma);
+      final String displayFuseAmount = fuseAmount.addDecimals(
+        kQsrCoin.decimals,
+      );
+      final String beneficiaryLabel = context.l10n.beneficiary;
+      final bool? actionAccepted = await showDialogWithNoAndYesOptions(
+        context: context,
+        title: 'Fuse ${kQsrCoin.symbol} action',
+        isBarrierDismissible: false,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'Are you sure you want to fuse $displayFuseAmount '
+              '${kQsrCoin.symbol} from $sourceAddress for address '
+              '$beneficiaryAddress?',
+            ),
+            if (lookalike != null)
+              _buildDeepLinkLookalikeWarning(
+                match: lookalike,
+                candidateAddress: beneficiaryAddress,
+                candidateLabel: beneficiaryLabel,
+              ),
+          ],
+        ),
+      );
+      if (!isMounted() ||
+          !context.mounted ||
+          kCurrentPage == Tabs.lock ||
+          kSelectedAddress != sourceAddress) {
+        return;
+      }
+
+      if (actionAccepted ?? false) {
+        final FusePlasmaBloc fusePlasmaBloc =
+            (createFusePlasmaBloc ??
+            () => FusePlasmaBloc(
+              accountBlockUtils: AccountBlockUtils(),
+              zenon: zenon!,
+              zenonAddressUtils: ZenonAddressUtils(),
+            ))();
+        trackTransientBloc(fusePlasmaBloc);
+        fusePlasmaBloc.add(
+          FusePlasmaRequested(
+            beneficiaryAddress: beneficiaryAddress,
+            amount: fuseAmount,
+            fromAddress: Address.parse(sourceAddress),
+          ),
+        );
+      }
+
+    case 'sentinel':
+      await notify(
+        WalletNotification(
+          title: 'Deploy Sentinel action detected',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details: 'Deep link: $redactedSummary',
+          type: NotificationType.paymentReceived,
+        ),
+      );
+      if (!isMounted()) return;
+
+      if (kCurrentPage != Tabs.lock) {
+        navigateTo(Tabs.sentinels);
+      }
+
+    case 'pillar':
+      await notify(
+        WalletNotification(
+          title: 'Deploy Pillar action detected',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details: 'Deep link: $redactedSummary',
+          type: NotificationType.paymentReceived,
+        ),
+      );
+      if (!isMounted()) return;
+
+      if (kCurrentPage != Tabs.lock) {
+        navigateTo(Tabs.pillars);
+      }
+
+    default:
+      await notify(
+        WalletNotification(
+          title: 'Incoming link detected',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details: 'Deep link: $redactedSummary',
+          type: NotificationType.paymentReceived,
+        ),
+      );
+  }
 }
 
 /// Builds the [MultiBlocProvider] list for [MainAppContainer].
@@ -1403,356 +1972,15 @@ class _MainAppContainerState extends State<MainAppContainer>
       return;
     }
 
-    // Do not parse query params, issue RPC calls, or prompt actions while the
-    // wallet is locked or has no active address.
-    if (kCurrentPage == Tabs.lock || kSelectedAddress == null) {
-      return;
-    }
-
-    // Deep link query parameters (parsed synchronously without throwing)
-    final Map<String, String> params = uri.queryParameters;
-    final String queryAddress = (params['address'] ?? '').trim();
-    final String queryAmount = (params['amount'] ?? '').trim();
-    final int? queryDuration = int.tryParse((params['duration'] ?? '').trim());
-    final String queryZTS = (params['zts'] ?? '').trim();
-    final String queryPillarName = (params['pillar'] ?? '').trim();
-    final String sourceAddress = kSelectedAddress!;
-
-    switch (uri.host) {
-      case 'transfer':
-        await sl<NotificationsBloc>().addNotification(
-          WalletNotification(
-            title: 'Transfer action detected',
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: 'Deep link: $redactedSummary',
-            type: NotificationType.paymentReceived,
-          ),
-        );
-        if (!mounted ||
-            kCurrentPage == Tabs.lock ||
-            kSelectedAddress != sourceAddress) {
-          return;
-        }
-
-        Token? token;
-        if (queryZTS.isNotEmpty) {
-          if (queryZTS.toLowerCase() == 'znn') {
-            token = kZnnCoin;
-          } else if (queryZTS.toLowerCase() == 'qsr') {
-            token = kQsrCoin;
-          } else {
-            try {
-              final TokenStandard parsedZts = TokenStandard.parse(queryZTS);
-              token = await zenon!.embedded.token.getByZts(parsedZts);
-            } on Object catch (e) {
-              // Omit the exception object/message because Bech32 MixedCase
-              // embeds the raw rejected query value in its message (CWE-532).
-              Logger('MainAppContainer').warning(
-                'Invalid token standard in transfer deep link '
-                '(${e.runtimeType})',
-              );
-              return;
-            }
-          }
-        }
-        if (!mounted ||
-            kCurrentPage == Tabs.lock ||
-            token == null ||
-            kSelectedAddress != sourceAddress) {
-          return;
-        }
-        final String? destinationAddress = parseDeepLinkAddress(queryAddress);
-        if (destinationAddress == null) {
-          Logger('MainAppContainer').warning(
-            'Ignoring transfer deep link with invalid destination address',
-          );
-          return;
-        }
-        final BigInt? transferAmount = parsePositiveDeepLinkAmount(
-          queryAmount,
-          token.decimals,
-        );
-        if (transferAmount == null) {
-          Logger('MainAppContainer').warning(
-            'Ignoring transfer deep link with invalid amount',
-          );
-          return;
-        }
-
-        _navigateTo(Tabs.transfer);
-        final String displayAmount = transferAmount.addDecimals(token.decimals);
-        final bool? actionAccepted = await showDialogWithNoAndYesOptions(
-          context: context,
-          title: 'Transfer action',
-          isBarrierDismissible: false,
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'Are you sure you want to transfer $displayAmount '
-                '${token.symbol} (${token.tokenStandard}) from '
-                '$sourceAddress to $destinationAddress?',
-              ),
-            ],
-          ),
-        );
-        if (!mounted ||
-            kCurrentPage == Tabs.lock ||
-            kSelectedAddress != sourceAddress) {
-          return;
-        }
-
-        if (actionAccepted ?? false) {
-          final SendTransactionBloc sendBloc = SendTransactionBloc();
-          _trackTransientDeepLinkBloc(sendBloc);
-          sendBloc.add(
-            SendTransactionInitiate(
-              fromAddress: sourceAddress,
-              toAddress: destinationAddress,
-              amount: transferAmount,
-              token: token,
-            ),
-          );
-        }
-      case 'stake':
-        await sl<NotificationsBloc>().addNotification(
-          WalletNotification(
-            title: 'Stake action detected',
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: 'Deep link: $redactedSummary',
-            type: NotificationType.paymentReceived,
-          ),
-        );
-        if (!mounted ||
-            kCurrentPage == Tabs.lock ||
-            kSelectedAddress != sourceAddress) {
-          return;
-        }
-
-        final BigInt? stakeAmount = parsePositiveDeepLinkAmount(
-          queryAmount,
-          kZnnCoin.decimals,
-        );
-        if (stakeAmount == null ||
-            queryDuration == null ||
-            queryDuration < 1 ||
-            queryDuration > 12) {
-          Logger('MainAppContainer').warning(
-            'Ignoring stake deep link with invalid amount or duration',
-          );
-          return;
-        }
-
-        _navigateTo(Tabs.staking);
-        final String displayStakeAmount = stakeAmount.addDecimals(
-          kZnnCoin.decimals,
-        );
-        final bool? actionAccepted = await showDialogWithNoAndYesOptions(
-          context: context,
-          title: 'Stake ${kZnnCoin.symbol} action',
-          isBarrierDismissible: false,
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'Are you sure you want to stake $displayStakeAmount '
-                '${kZnnCoin.symbol} from $sourceAddress for $queryDuration '
-                'month(s)?',
-              ),
-            ],
-          ),
-        );
-        if (!mounted ||
-            kCurrentPage == Tabs.lock ||
-            kSelectedAddress != sourceAddress) {
-          return;
-        }
-
-        if (actionAccepted ?? false) {
-          final AccountBlockTemplate block = zenon!.embedded.stake.stake(
-            queryDuration * stakeTimeUnitSec,
-            stakeAmount,
-          );
-          final SendTransactionBloc sendBloc = SendTransactionBloc();
-          _trackTransientDeepLinkBloc(sendBloc);
-          sendBloc.add(
-            SendTransactionInitiateFromBlock(
-              block: block,
-              fromAddress: sourceAddress,
-              reasonForGeneratingPlasma: context.l10n.createStake,
-            ),
-          );
-        }
-
-      case 'delegate':
-        await sl<NotificationsBloc>().addNotification(
-          WalletNotification(
-            title: 'Delegate action detected',
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: 'Deep link: $redactedSummary',
-            type: NotificationType.paymentReceived,
-          ),
-        );
-        if (!mounted ||
-            kCurrentPage == Tabs.lock ||
-            kSelectedAddress != sourceAddress) {
-          return;
-        }
-        if (queryPillarName.isEmpty) {
-          Logger('MainAppContainer').warning(
-            'Ignoring delegate deep link with empty pillar name',
-          );
-          return;
-        }
-
-        _navigateTo(Tabs.pillars);
-
-        final bool? actionAccepted = await showDialogWithNoAndYesOptions(
-          context: context,
-          title: 'Delegate ${kZnnCoin.symbol} action',
-          isBarrierDismissible: false,
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'Are you sure you want to delegate the ${kZnnCoin.symbol} '
-                'from $sourceAddress to Pillar $queryPillarName?',
-              ),
-            ],
-          ),
-        );
-        if (!mounted ||
-            kCurrentPage == Tabs.lock ||
-            kSelectedAddress != sourceAddress) {
-          return;
-        }
-
-        if (actionAccepted ?? false) {
-          final DelegationBloc delegationBloc = DelegationBloc(
-            accountBlockUtils: AccountBlockUtils(),
-            zenon: zenon!,
-          );
-          _trackTransientDeepLinkBloc(delegationBloc);
-          delegationBloc.add(
-            DelegationRequested(
-              address: Address.parse(sourceAddress),
-              pillarName: queryPillarName,
-            ),
-          );
-        }
-
-      case 'fuse':
-        await sl<NotificationsBloc>().addNotification(
-          WalletNotification(
-            title: 'Fuse ${kQsrCoin.symbol} action detected',
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: 'Deep link: $redactedSummary',
-            type: NotificationType.paymentReceived,
-          ),
-        );
-        if (!mounted ||
-            kCurrentPage == Tabs.lock ||
-            kSelectedAddress != sourceAddress) {
-          return;
-        }
-
-        final BigInt? fuseAmount = parsePositiveDeepLinkAmount(
-          queryAmount,
-          kQsrCoin.decimals,
-        );
-        final String? beneficiaryAddress = parseDeepLinkAddress(queryAddress);
-        if (beneficiaryAddress == null || fuseAmount == null) {
-          Logger('MainAppContainer').warning(
-            'Ignoring fuse deep link with invalid address or amount',
-          );
-          return;
-        }
-
-        _navigateTo(Tabs.plasma);
-        final String displayFuseAmount = fuseAmount.addDecimals(
-          kQsrCoin.decimals,
-        );
-        final bool? actionAccepted = await showDialogWithNoAndYesOptions(
-          context: context,
-          title: 'Fuse ${kQsrCoin.symbol} action',
-          isBarrierDismissible: false,
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'Are you sure you want to fuse $displayFuseAmount '
-                '${kQsrCoin.symbol} from $sourceAddress for address '
-                '$beneficiaryAddress?',
-              ),
-            ],
-          ),
-        );
-        if (!mounted ||
-            kCurrentPage == Tabs.lock ||
-            kSelectedAddress != sourceAddress) {
-          return;
-        }
-
-        if (actionAccepted ?? false) {
-          final FusePlasmaBloc fusePlasmaBloc = FusePlasmaBloc(
-            accountBlockUtils: AccountBlockUtils(),
-            zenon: zenon!,
-            zenonAddressUtils: ZenonAddressUtils(),
-          );
-          _trackTransientDeepLinkBloc(fusePlasmaBloc);
-          fusePlasmaBloc.add(
-            FusePlasmaRequested(
-              beneficiaryAddress: beneficiaryAddress,
-              amount: fuseAmount,
-              fromAddress: Address.parse(sourceAddress),
-            ),
-          );
-        }
-
-      case 'sentinel':
-        await sl<NotificationsBloc>().addNotification(
-          WalletNotification(
-            title: 'Deploy Sentinel action detected',
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: 'Deep link: $redactedSummary',
-            type: NotificationType.paymentReceived,
-          ),
-        );
-        if (!mounted) return;
-
-        if (kCurrentPage != Tabs.lock) {
-          _navigateTo(Tabs.sentinels);
-        }
-
-      case 'pillar':
-        await sl<NotificationsBloc>().addNotification(
-          WalletNotification(
-            title: 'Deploy Pillar action detected',
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: 'Deep link: $redactedSummary',
-            type: NotificationType.paymentReceived,
-          ),
-        );
-        if (!mounted) return;
-
-        if (kCurrentPage != Tabs.lock) {
-          _navigateTo(Tabs.pillars);
-        }
-
-      default:
-        await sl<NotificationsBloc>().addNotification(
-          WalletNotification(
-            title: 'Incoming link detected',
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-            details: 'Deep link: $redactedSummary',
-            type: NotificationType.paymentReceived,
-          ),
-        );
-    }
+    await handleDesktopDeepLinkAction(
+      context: context,
+      uri: uri,
+      redactedSummary: redactedSummary,
+      isMounted: () => mounted,
+      navigateTo: _navigateTo,
+      trackTransientBloc: _trackTransientDeepLinkBloc,
+      uiPrefs: _uiPrefsNotifier,
+    );
   }
 
   void _trackTransientDeepLinkBloc(BlocBase<dynamic> bloc) {

@@ -35,7 +35,7 @@
 ## Repo-specific gotchas
 - `pubspec.yaml` pins `znn_sdk_dart` to tag `v1.1.0` on `zenon-network/znn_sdk_dart` (with a matching `dependency_overrides` entry to override `znn_ledger_dart` `v1.0.0`'s transitive `v1.0.0` pin). Avoid changing this ref without intent.
 - Embedded node native libs are committed under `lib/embedded_node/blobs/` and loaded dynamically by `lib/embedded_node/embedded_node.dart`; do not delete/move these files.
-- CI refreshes `assets/community-nodes.json` from `zenon-network/zenon-node-database` during builds; if node list behavior changes, check that upstream source first.
+- `assets/community-nodes.json` in git is the source of truth for default community nodes and is validated in CI by `.github/scripts/verify_community_nodes.py` (`wss://`, valid host, explicit port).
 - On Linux with Ledger/HID usage, udev rules from `udev/` are required (`udev/README.md`).
 - Currently, the repo is going through a rearchitecture phase: from an MVVM architecture, using stacked, to a classical BLoC feature-based architecture.
 
