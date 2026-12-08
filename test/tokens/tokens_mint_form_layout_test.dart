@@ -48,6 +48,79 @@ Token _buildMintableToken({required Address owner}) => Token(
   true,
 );
 
+/// Estimates the rendered width of a monospace Zenon address using the live
+/// [EditableText]'s [TextStyle] and [TextScaler].
+///
+/// Under Flutter's headless test harness (where system monospace fonts are not
+/// loaded and the 1.0em-wide Ahem fallback font is active), this normalizes
+/// only the 1.0em Ahem glyph box to a conservative 0.65em monospace glyph
+/// advance while preserving actual [TextStyle.fontSize], [TextScaler], and
+/// [TextStyle.letterSpacing]. If a real monospace font is active, its direct
+/// [TextPainter] width is returned unchanged.
+double _measureAddressWidth({
+  required String address,
+  required TextStyle style,
+  required TextScaler textScaler,
+}) {
+  final TextPainter fullPainter = TextPainter(
+    text: TextSpan(text: address, style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: textScaler,
+    maxLines: 1,
+  )..layout();
+  final TextPainter glyphPainter = TextPainter(
+    text: TextSpan(text: '0', style: style.copyWith(letterSpacing: 0)),
+    textDirection: TextDirection.ltr,
+    textScaler: textScaler,
+    maxLines: 1,
+  )..layout();
+
+  final double scaledFontSize = textScaler.scale(style.fontSize ?? 14);
+  final double glyphAdvance = glyphPainter.width;
+  final double letterSpacingOverhead =
+      fullPainter.width - (glyphAdvance * address.length);
+  final double effectiveGlyphAdvance = glyphAdvance >= scaledFontSize * 0.85
+      ? scaledFontSize * 0.65
+      : glyphAdvance;
+  return (effectiveGlyphAdvance * address.length) + letterSpacingOverhead;
+}
+
+void _expectFullAddressFitsEditableViewport(
+  WidgetTester tester, {
+  required Finder addressFinder,
+  required String expectedAddress,
+}) {
+  final Finder editableFinder = find.descendant(
+    of: addressFinder,
+    matching: find.byType(EditableText),
+  );
+  expect(editableFinder, findsOneWidget);
+
+  final EditableText editable = tester.widget<EditableText>(editableFinder);
+  expect(editable.controller.text, expectedAddress);
+  expect(editable.controller.text.length, 40);
+
+  final BuildContext editableContext = tester.element(editableFinder);
+  final TextScaler textScaler = MediaQuery.textScalerOf(editableContext);
+  final double renderedAddressWidth = _measureAddressWidth(
+    address: expectedAddress,
+    style: editable.style,
+    textScaler: textScaler,
+  );
+  final double caretAllowance = editable.cursorWidth + 2.0;
+  final Rect editableRect = tester.getRect(editableFinder);
+
+  expect(
+    editableRect.width,
+    greaterThanOrEqualTo(renderedAddressWidth + caretAllowance),
+    reason:
+        'Editable viewport (${editableRect.width.toStringAsFixed(1)}px) must '
+        'fit the full 40-char address plus caret '
+        '(${(renderedAddressWidth + caretAllowance).toStringAsFixed(1)}px) '
+        'under style=${editable.style} and textScaler=$textScaler',
+  );
+}
+
 void main() {
   initHydratedStorage();
 
@@ -179,17 +252,16 @@ void main() {
             theme: AppTheme.darkTheme,
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: MediaQuery(
-              data: MediaQueryData(
-                size: viewportSize,
-                textScaler: textScaler,
-                disableAnimations: true,
-              ),
-              child: Scaffold(
-                body: TokensTabChild(
-                  onStepperNotificationSeeMorePressed: () {},
-                ),
-              ),
+            builder: (BuildContext context, Widget? child) {
+              return MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: textScaler, disableAnimations: true),
+                child: child!,
+              );
+            },
+            home: Scaffold(
+              body: TokensTabChild(onStepperNotificationSeeMorePressed: () {}),
             ),
           ),
         ),
@@ -219,24 +291,14 @@ void main() {
         final Finder submitFinder = find.byKey(
           const Key('token_mint_submit_button'),
         );
-        final Finder editableFinder = find.descendant(
-          of: addressFinder,
-          matching: find.byType(EditableText),
-        );
 
         expect(formFinder, findsOneWidget);
         expect(addressFinder, findsOneWidget);
-        expect(editableFinder, findsOneWidget);
-
-        final TextField addressField = tester.widget<TextField>(addressFinder);
-        expect(addressField.controller!.text, myAddress.toString());
-        expect(addressField.controller!.text.length, 40);
 
         final Rect formRect = tester.getRect(formFinder);
         final Rect amountRect = tester.getRect(amountFinder);
         final Rect addressRect = tester.getRect(addressFinder);
         final Rect submitRect = tester.getRect(submitFinder);
-        final Rect editableRect = tester.getRect(editableFinder);
 
         // Expanded beyond the old 720px cap up to the new 920px maxWidth.
         expect(formRect.width, closeTo(920, 1.0));
@@ -246,11 +308,13 @@ void main() {
         expect(amountRect.right, lessThan(addressRect.left));
         expect(addressRect.right, lessThan(submitRect.left));
 
-        // A 40-char z1 address in 12.5px monospace (0.60–0.65em) requires
-        // ~300–325px; verify the editable viewport comfortably exceeds that
-        // even under wider test font metrics for the "This address" suffix.
-        expect(addressRect.width, greaterThanOrEqualTo(550));
-        expect(editableRect.width, greaterThanOrEqualTo(350));
+        // Rendered 40-char address fits inside the editable viewport beside
+        // the "This address" badge.
+        _expectFullAddressFitsEditableViewport(
+          tester,
+          addressFinder: addressFinder,
+          expectedAddress: myAddress.toString(),
+        );
 
         // All controls stay within the form container bounds.
         expect(amountRect.left, greaterThanOrEqualTo(formRect.left));
@@ -271,20 +335,18 @@ void main() {
         final Finder addressFinder = find.byKey(
           const Key('token_mint_address_field'),
         );
-        final Finder editableFinder = find.descendant(
-          of: addressFinder,
-          matching: find.byType(EditableText),
-        );
 
         final Rect formRect = tester.getRect(formFinder);
         final Rect amountRect = tester.getRect(amountFinder);
         final Rect addressRect = tester.getRect(addressFinder);
-        final Rect editableRect = tester.getRect(editableFinder);
 
         expect(formRect.width, closeTo(920, 4.0));
         expect(amountRect.top, closeTo(addressRect.top, 1.0));
-        expect(addressRect.width, greaterThanOrEqualTo(550));
-        expect(editableRect.width, greaterThanOrEqualTo(350));
+        _expectFullAddressFitsEditableViewport(
+          tester,
+          addressFinder: addressFinder,
+          expectedAddress: myAddress.toString(),
+        );
       },
     );
 
@@ -305,25 +367,24 @@ void main() {
         final Finder submitFinder = find.byKey(
           const Key('token_mint_submit_button'),
         );
-        final Finder editableFinder = find.descendant(
-          of: addressFinder,
-          matching: find.byType(EditableText),
-        );
 
         final Rect formRect = tester.getRect(formFinder);
         final Rect amountRect = tester.getRect(amountFinder);
         final Rect addressRect = tester.getRect(addressFinder);
         final Rect submitRect = tester.getRect(submitFinder);
-        final Rect editableRect = tester.getRect(editableFinder);
 
         // Stacked 2-row layout: full-width address above [amount + Mint].
         expect(addressRect.bottom, lessThan(amountRect.top));
         expect(amountRect.top, closeTo(submitRect.top, 1.0));
         expect(amountRect.right, lessThan(submitRect.left));
 
-        // Full-width address field still comfortably fits a 40-char address.
+        // Full-width address field still fits the rendered 40-char address.
         expect(addressRect.width, closeTo(formRect.width - 26, 2.0));
-        expect(editableRect.width, greaterThanOrEqualTo(400));
+        _expectFullAddressFitsEditableViewport(
+          tester,
+          addressFinder: addressFinder,
+          expectedAddress: myAddress.toString(),
+        );
 
         // "This address" action still restores the selected address.
         await tester.enterText(addressFinder, 'z1invalid');
@@ -338,7 +399,8 @@ void main() {
     );
 
     testWidgets(
-      'stacks cleanly under 1.5x text scale without RenderFlex overflow',
+      'stacks cleanly under 1.5x text scale without RenderFlex overflow and '
+      'still fits the full address',
       (WidgetTester tester) async {
         await pumpMintForm(
           tester,
@@ -347,15 +409,16 @@ void main() {
         );
         expect(tester.takeException(), isNull);
 
+        final Finder addressFinder = find.byKey(
+          const Key('token_mint_address_field'),
+        );
         final Rect formRect = tester.getRect(
           find.byKey(const Key('token_mint_form')),
         );
         final Rect amountRect = tester.getRect(
           find.byKey(const Key('token_mint_amount_field')),
         );
-        final Rect addressRect = tester.getRect(
-          find.byKey(const Key('token_mint_address_field')),
-        );
+        final Rect addressRect = tester.getRect(addressFinder);
         final Rect submitRect = tester.getRect(
           find.byKey(const Key('token_mint_submit_button')),
         );
@@ -363,6 +426,97 @@ void main() {
         expect(addressRect.bottom, lessThan(amountRect.top));
         expect(addressRect.right, lessThanOrEqualTo(formRect.right));
         expect(submitRect.right, lessThanOrEqualTo(formRect.right));
+        _expectFullAddressFitsEditableViewport(
+          tester,
+          addressFinder: addressFinder,
+          expectedAddress: myAddress.toString(),
+        );
+      },
+    );
+
+    testWidgets(
+      'preserves focus for both amount and address fields when resizing across '
+      'the single-row and stacked layout breakpoint',
+      (WidgetTester tester) async {
+        await pumpMintForm(tester, viewportSize: const Size(1280, 820));
+        expect(tester.takeException(), isNull);
+
+        final Finder amountFinder = find.byKey(
+          const Key('token_mint_amount_field'),
+        );
+        final Finder addressFinder = find.byKey(
+          const Key('token_mint_address_field'),
+        );
+
+        // 1) Focus the beneficiary address field and resize wide -> narrow ->
+        // wide across the breakpoint.
+        await tester.tap(addressFinder);
+        await tester.pump();
+        expect(
+          tester.widget<TextField>(addressFinder).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+        expect(
+          tester.getRect(amountFinder).top,
+          closeTo(tester.getRect(addressFinder).top, 1.0),
+        );
+
+        tester.view.physicalSize = const Size(800, 820);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getRect(addressFinder).bottom,
+          lessThan(tester.getRect(amountFinder).top),
+        );
+        expect(
+          tester.widget<TextField>(addressFinder).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+
+        tester.view.physicalSize = const Size(1280, 820);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getRect(amountFinder).top,
+          closeTo(tester.getRect(addressFinder).top, 1.0),
+        );
+        expect(
+          tester.widget<TextField>(addressFinder).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+
+        // 2) Focus the amount field and resize wide -> narrow -> wide across
+        // the breakpoint.
+        await tester.tap(amountFinder);
+        await tester.pump();
+        expect(
+          tester.widget<TextField>(amountFinder).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+
+        tester.view.physicalSize = const Size(800, 820);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getRect(addressFinder).bottom,
+          lessThan(tester.getRect(amountFinder).top),
+        );
+        expect(
+          tester.widget<TextField>(amountFinder).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+
+        tester.view.physicalSize = const Size(1280, 820);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getRect(amountFinder).top,
+          closeTo(tester.getRect(addressFinder).top, 1.0),
+        );
+        expect(
+          tester.widget<TextField>(amountFinder).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
       },
     );
   });

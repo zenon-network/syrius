@@ -1423,6 +1423,10 @@ class _InlineMintFormState extends State<_InlineMintForm> {
   static const double _maxFormWidth = 920;
   static const double _singleRowMinInnerWidth = 760;
 
+  final GlobalKey _amountFieldKey = GlobalKey();
+  final GlobalKey _addressFieldKey = GlobalKey();
+  final FocusNode _amountFocusNode = FocusNode();
+  final FocusNode _addressFocusNode = FocusNode();
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _addressController = TextEditingController(
     text: kSelectedAddress ?? '',
@@ -1438,6 +1442,8 @@ class _InlineMintFormState extends State<_InlineMintForm> {
 
   @override
   void dispose() {
+    _amountFocusNode.dispose();
+    _addressFocusNode.dispose();
     _amountController.dispose();
     _addressController.dispose();
     super.dispose();
@@ -1557,36 +1563,40 @@ class _InlineMintFormState extends State<_InlineMintForm> {
     required bool mintEnabled,
     required String? amountErr,
   }) {
-    return TextField(
-      key: const Key('token_mint_amount_field'),
-      controller: _amountController,
-      enabled: !widget.isLoading && mintEnabled,
-      onChanged: (_) => setState(() {}),
-      inputFormatters: FormatUtils.getAmountTextInputFormatters(
-        _amountController.text,
-      ),
-      style: tokens.monoStyle(fontSize: 15),
-      decoration: InputDecoration(
-        isDense: true,
-        hintText: '0',
-        errorText: _amountController.text.isEmpty ? null : amountErr,
-        suffixIcon: Padding(
-          padding: const EdgeInsets.only(right: 12),
-          child: Center(
-            widthFactor: 1,
-            child: Text(
-              widget.token.symbol,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: tokens.ztsMagenta,
+    return KeyedSubtree(
+      key: _amountFieldKey,
+      child: TextField(
+        key: const Key('token_mint_amount_field'),
+        controller: _amountController,
+        focusNode: _amountFocusNode,
+        enabled: !widget.isLoading && mintEnabled,
+        onChanged: (_) => setState(() {}),
+        inputFormatters: FormatUtils.getAmountTextInputFormatters(
+          _amountController.text,
+        ),
+        style: tokens.monoStyle(fontSize: 15),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: '0',
+          errorText: _amountController.text.isEmpty ? null : amountErr,
+          suffixIcon: Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Center(
+              widthFactor: 1,
+              child: Text(
+                widget.token.symbol,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.ztsMagenta,
+                ),
               ),
             ),
           ),
-        ),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 11,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 11,
+          ),
         ),
       ),
     );
@@ -1598,37 +1608,41 @@ class _InlineMintFormState extends State<_InlineMintForm> {
     required bool mintEnabled,
     required String? addrErr,
   }) {
-    return TextField(
-      key: const Key('token_mint_address_field'),
-      controller: _addressController,
-      enabled: !widget.isLoading && mintEnabled,
-      onChanged: (_) => setState(() {}),
-      inputFormatters: <TextInputFormatter>[
-        FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
-      ],
-      style: tokens.monoStyle(fontSize: 12.5),
-      decoration: InputDecoration(
-        isDense: true,
-        hintText: context.l10n.beneficiaryAddress,
-        errorText: _addressController.text.isEmpty ? null : addrErr,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 11,
-        ),
-        suffixIcon: Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: Center(
-            widthFactor: 1,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: widget.isLoading || !mintEnabled
-                  ? null
-                  : () {
-                      setState(() {
-                        _addressController.text = kSelectedAddress ?? '';
-                      });
-                    },
-              child: SyriusStatusBadge(label: context.l10n.thisAddress),
+    return KeyedSubtree(
+      key: _addressFieldKey,
+      child: TextField(
+        key: const Key('token_mint_address_field'),
+        controller: _addressController,
+        focusNode: _addressFocusNode,
+        enabled: !widget.isLoading && mintEnabled,
+        onChanged: (_) => setState(() {}),
+        inputFormatters: <TextInputFormatter>[
+          FilteringTextInputFormatter.allow(RegExp('[0-9a-z]')),
+        ],
+        style: tokens.monoStyle(fontSize: 12.5),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: context.l10n.beneficiaryAddress,
+          errorText: _addressController.text.isEmpty ? null : addrErr,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 11,
+          ),
+          suffixIcon: Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Center(
+              widthFactor: 1,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: widget.isLoading || !mintEnabled
+                    ? null
+                    : () {
+                        setState(() {
+                          _addressController.text = kSelectedAddress ?? '';
+                        });
+                      },
+                child: SyriusStatusBadge(label: context.l10n.thisAddress),
+              ),
             ),
           ),
         ),
