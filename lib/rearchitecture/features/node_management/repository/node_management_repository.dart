@@ -250,12 +250,9 @@ final class DefaultNodeManagementRepository
     final List<String> merged = NodeUtils.mergeDefaultCommunityNodes(
       kDefaultCommunityNodes,
     );
-    if (_caps.supportsEmbeddedNode) {
-      return merged;
-    }
     return merged.where(
       (String node) =>
-          node != kEmbeddedNode && node != kLocalhostDefaultNodeUrl,
+          NodeUtils.isAllowedNodeSelection(node, capabilities: _caps),
     );
   }
 
@@ -272,12 +269,10 @@ final class DefaultNodeManagementRepository
     final Iterable<String> defaults = NodeUtils.defaultNodesForPlatform(
       capabilities: _caps,
     );
-    final Iterable<String> customNodes = _caps.supportsEmbeddedNode
-        ? kDbNodes
-        : kDbNodes.where(
-            (String node) =>
-                node != kEmbeddedNode && node != kLocalhostDefaultNodeUrl,
-          );
+    final Iterable<String> customNodes = kDbNodes.where(
+      (String node) =>
+          NodeUtils.isAllowedNodeSelection(node, capabilities: _caps),
+    );
     return <String>{
       ...defaults,
       ..._effectiveCommunityNodes(),
@@ -296,25 +291,26 @@ final class DefaultNodeManagementRepository
 
   @override
   String getCurrentNode({required String fallback}) {
+    if (NodeUtils.isAllowedNodeSelection(kCurrentNode, capabilities: _caps)) {
+      return kCurrentNode!;
+    }
     if (!_caps.supportsEmbeddedNode) {
-      if (kCurrentNode != null &&
-          kCurrentNode!.isNotEmpty &&
-          kCurrentNode != kEmbeddedNode) {
-        return kCurrentNode!;
-      }
       final String? resolved = NodeUtils.resolveDefaultNode(
         capabilities: _caps,
       );
       if (resolved != null) {
         return resolved;
       }
-      if (fallback != kEmbeddedNode && fallback.isNotEmpty) {
+      if (NodeUtils.isAllowedNodeSelection(fallback, capabilities: _caps)) {
         return fallback;
       }
       final List<String> available = getAvailableNodes();
       return available.isNotEmpty ? available.first : '';
     }
-    return kCurrentNode ?? fallback;
+    if (NodeUtils.isAllowedNodeSelection(fallback, capabilities: _caps)) {
+      return fallback;
+    }
+    return NodeUtils.resolveDefaultNode(capabilities: _caps) ?? kEmbeddedNode;
   }
 
   @override
@@ -378,9 +374,10 @@ final class DefaultNodeManagementRepository
   }
 
   Future<void> _defaultSpawnEmbeddedNode() async {
+    final String manifestJson = await EmbeddedNode.loadBundledManifestJson();
     await Isolate.spawn(
       EmbeddedNode.runNode,
-      <String>[''],
+      <String>[manifestJson],
       onExit: sl<ReceivePort>(instanceName: 'embeddedStoppedPort').sendPort,
       debugName: 'EmbeddedNodeIsolate',
     );
@@ -468,10 +465,19 @@ final class DefaultNodeManagementRepository
         SyriusErrorCode.embeddedNodeNotSupportedOnMobile,
       );
     }
+    if (node != kEmbeddedNode &&
+        !InputValidators.isValidNodeUrl(
+          node,
+          allowLoopbackWs: _caps.supportsEmbeddedNode,
+        )) {
+      throw LocalizedSyriusException(SyriusErrorCode.remoteNodeRequiresWss);
+    }
 
     final String targetUrl = NodeUtils.resolveWebSocketUrl(node);
     final Future<bool> Function(String url) establish =
-        _establishConnection ?? NodeUtils.establishConnectionToNode;
+        _establishConnection ??
+        (String url) =>
+            NodeUtils.establishConnectionToNode(url, capabilities: _caps);
 
     if (node == kEmbeddedNode) {
       final bool previousStopFinished = await waitForPendingEmbeddedStop();
@@ -806,11 +812,17 @@ final class DefaultNodeManagementRepository
 
   @override
   Future<void> addCustomNode(String node) async {
+    if (!InputValidators.isValidNodeUrl(
+      node,
+      allowLoopbackWs: _caps.supportsEmbeddedNode,
+    )) {
+      throw LocalizedSyriusException(SyriusErrorCode.remoteNodeRequiresWss);
+    }
     if (!Hive.isBoxOpen(kNodesBox)) {
       await Hive.openBox<String>(kNodesBox);
     }
     await Hive.box<String>(kNodesBox).add(node);
-    await NodeUtils.loadDbNodes();
+    await NodeUtils.loadDbNodes(capabilities: _caps);
   }
 
   @override
@@ -818,6 +830,12 @@ final class DefaultNodeManagementRepository
     required String oldNode,
     required String newNode,
   }) async {
+    if (!InputValidators.isValidNodeUrl(
+      newNode,
+      allowLoopbackWs: _caps.supportsEmbeddedNode,
+    )) {
+      throw LocalizedSyriusException(SyriusErrorCode.remoteNodeRequiresWss);
+    }
     if (!Hive.isBoxOpen(kNodesBox)) {
       await Hive.openBox<String>(kNodesBox);
     }
@@ -826,7 +844,7 @@ final class DefaultNodeManagementRepository
       (dynamic key) => nodesBox.get(key) == oldNode,
     );
     await nodesBox.put(nodeKey, newNode);
-    await NodeUtils.loadDbNodes();
+    await NodeUtils.loadDbNodes(capabilities: _caps);
   }
 
   @override

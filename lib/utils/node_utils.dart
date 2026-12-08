@@ -489,28 +489,45 @@ class NodeUtils {
   static bool isWebSocketConnectedToCurrentNode() =>
       isWebSocketConnectedToNode(kCurrentNode);
 
+  /// Returns `true` when [node] is permitted for the active platform:
+  /// [kEmbeddedNode] or loopback `ws://` on desktop, or an encrypted `wss://`
+  /// URL with a valid host and explicit port on all platforms.
+  static bool isAllowedNodeSelection(
+    String? node, {
+    PlatformCapabilities? capabilities,
+  }) {
+    if (node == null || node.isEmpty) {
+      return false;
+    }
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (node == kEmbeddedNode) {
+      return caps.supportsEmbeddedNode;
+    }
+    return InputValidators.isValidNodeUrl(
+      node,
+      allowLoopbackWs: caps.supportsEmbeddedNode,
+    );
+  }
+
   /// Returns built-in default nodes permitted for the active platform.
   ///
-  /// Mobile platforms exclude [kEmbeddedNode] and [kLocalhostDefaultNodeUrl]
-  /// from built-in defaults.
+  /// Mobile platforms exclude [kEmbeddedNode] and loopback `ws://` endpoints
+  /// from built-in defaults, and all platforms exclude remote plaintext `ws://`
+  /// URLs.
   static List<String> defaultNodesForPlatform({
     PlatformCapabilities? capabilities,
   }) {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
-    if (!caps.supportsEmbeddedNode) {
-      return kDefaultNodes
-          .where(
-            (String node) =>
-                node != kEmbeddedNode && node != kLocalhostDefaultNodeUrl,
-          )
-          .toList(growable: false);
-    }
-    return List<String>.of(kDefaultNodes);
+    return kDefaultNodes
+        .where(
+          (String node) => isAllowedNodeSelection(node, capabilities: caps),
+        )
+        .toList(growable: false);
   }
 
-  /// Merges validated node URLs from [assetNodes] with [fallbackNodes]
-  /// (defaulting to [kDefaultPublicCommunityNodes]), deduplicating entries
-  /// case-insensitively while preserving valid order.
+  /// Merges validated `wss://` node URLs from [assetNodes] with
+  /// [fallbackNodes] (defaulting to [kDefaultPublicCommunityNodes]),
+  /// deduplicating entries case-insensitively while preserving valid order.
   static List<String> mergeDefaultCommunityNodes(
     Iterable<dynamic> assetNodes, {
     Iterable<String> fallbackNodes = kDefaultPublicCommunityNodes,
@@ -523,7 +540,8 @@ class NodeUtils {
         return;
       }
       final String candidate = raw.toString().trim();
-      if (candidate.isEmpty || InputValidators.node(candidate) != null) {
+      if (candidate.isEmpty ||
+          !InputValidators.isValidNodeUrl(candidate, allowLoopbackWs: false)) {
         return;
       }
       if (seen.add(candidate.toLowerCase())) {
@@ -541,8 +559,7 @@ class NodeUtils {
   /// On desktop, returns [kEmbeddedNode]. On mobile, shuffles valid `wss://`
   /// entries from [communityNodes] (defaulting to [kDefaultCommunityNodes], or
   /// [kDefaultPublicCommunityNodes] when [kDefaultCommunityNodes] is empty) and
-  /// returns the first match, falling back to any other valid non-embedded
-  /// community node or `null` if none are available.
+  /// returns the first match, or `null` if none are available.
   static String? resolveDefaultNode({
     PlatformCapabilities? capabilities,
     List<String>? communityNodes,
@@ -561,20 +578,10 @@ class NodeUtils {
 
     final List<String> candidates = sourceNodes
         .where(
-          (String node) =>
-              node != kEmbeddedNode &&
-              node != kLocalhostDefaultNodeUrl &&
-              InputValidators.node(node) == null,
+          (String node) => isAllowedNodeSelection(node, capabilities: caps),
         )
         .toList();
 
-    final List<String> secureNodes = candidates
-        .where((String node) => node.toLowerCase().startsWith('wss://'))
-        .toList();
-    if (secureNodes.isNotEmpty) {
-      secureNodes.shuffle(random);
-      return secureNodes.first;
-    }
     if (candidates.isNotEmpty) {
       candidates.shuffle(random);
       return candidates.first;
@@ -649,10 +656,24 @@ class NodeUtils {
   /// stopping any previously running WebSocket client first so old sockets do
   /// not remain open or trigger stale `restart()` callbacks.
   ///
+  /// Throws [LocalizedSyriusException] with
+  /// [SyriusErrorCode.remoteNodeRequiresWss] if [url] is malformed or uses
+  /// unencrypted `ws://` for a remote (or, on mobile, any) host.
+  ///
   /// All live dials are serialized and generation-fenced so an older in-flight
   /// `WsClient.initialize` call can never complete after a newer node switch
   /// and hijack the active RPC client.
-  static Future<bool> establishConnectionToNode(String url) async {
+  static Future<bool> establishConnectionToNode(
+    String url, {
+    PlatformCapabilities? capabilities,
+  }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (!InputValidators.isValidNodeUrl(
+      url,
+      allowLoopbackWs: caps.supportsEmbeddedNode,
+    )) {
+      throw LocalizedSyriusException(SyriusErrorCode.remoteNodeRequiresWss);
+    }
     final int sessionGeneration = _wsSessionGeneration;
     final Future<void> previousDial = _wsDialQueue;
     final Completer<void> currentDialDone = Completer<void>();
@@ -783,19 +804,23 @@ class NodeUtils {
   /// WebSocket client.
   static Future<NodeChainProbeResult> probeNodeChainIdentifier(
     String node, {
+    PlatformCapabilities? capabilities,
     Duration connectTimeout = const Duration(seconds: 5),
     Duration responseTimeout = const Duration(seconds: 5),
     @visibleForTesting Future<WebSocket> Function(String url)? connectWebSocket,
     @visibleForTesting
     Future<bool> Function(String host, int port)? probeTcpPort,
   }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     final String url = resolveWebSocketUrl(node);
-    final Uri? uri = Uri.tryParse(url);
     if (url.isEmpty ||
-        uri == null ||
-        (uri.scheme != 'ws' && uri.scheme != 'wss')) {
+        !InputValidators.isValidNodeUrl(
+          url,
+          allowLoopbackWs: caps.supportsEmbeddedNode,
+        )) {
       return const NodeChainProbeResult.unreachable();
     }
+    final Uri uri = Uri.parse(url);
 
     final Stopwatch stopwatch = Stopwatch()..start();
     final int port = uri.hasPort ? uri.port : (uri.scheme == 'wss' ? 443 : 80);
@@ -1273,6 +1298,7 @@ class NodeUtils {
   static bool _shouldContinueRetryLoop({
     required int sessionGeneration,
     required String url,
+    PlatformCapabilities? capabilities,
   }) {
     if (sessionGeneration != _wsSessionGeneration) {
       return false;
@@ -1283,12 +1309,20 @@ class NodeUtils {
     if (url.isEmpty || resolveWebSocketUrl(kCurrentNode) != url) {
       return false;
     }
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    if (!InputValidators.isValidNodeUrl(
+      url,
+      allowLoopbackWs: caps.supportsEmbeddedNode,
+    )) {
+      return false;
+    }
     return true;
   }
 
   static void _scheduleWebSocketRetry({
     required int sessionGeneration,
     required String url,
+    PlatformCapabilities? capabilities,
   }) {
     _wsRetryTimer?.cancel();
     _wsRetryTimer = Timer(wsRetryDelay, () {
@@ -1297,6 +1331,7 @@ class NodeUtils {
         _runWebSocketRetryAttempt(
           sessionGeneration: sessionGeneration,
           url: url,
+          capabilities: capabilities,
         ),
       );
     });
@@ -1305,10 +1340,12 @@ class NodeUtils {
   static Future<void> _runWebSocketRetryAttempt({
     required int sessionGeneration,
     required String url,
+    PlatformCapabilities? capabilities,
   }) async {
     if (!_shouldContinueRetryLoop(
       sessionGeneration: sessionGeneration,
       url: url,
+      capabilities: capabilities,
     )) {
       if (sessionGeneration == _wsSessionGeneration) {
         _retryLoopActive = false;
@@ -1339,6 +1376,7 @@ class NodeUtils {
     if (!_shouldContinueRetryLoop(
       sessionGeneration: sessionGeneration,
       url: url,
+      capabilities: capabilities,
     )) {
       if (sessionGeneration == _wsSessionGeneration) {
         _retryLoopActive = false;
@@ -1353,12 +1391,16 @@ class NodeUtils {
 
     bool connected = false;
     try {
-      connected = await establishConnectionToNode(url);
+      connected = await establishConnectionToNode(
+        url,
+        capabilities: capabilities,
+      );
     } on Object catch (_) {}
 
     if (!_shouldContinueRetryLoop(
       sessionGeneration: sessionGeneration,
       url: url,
+      capabilities: capabilities,
     )) {
       if (connected &&
           _activeWebSocketUrl() == url &&
@@ -1376,7 +1418,11 @@ class NodeUtils {
       return;
     }
 
-    _scheduleWebSocketRetry(sessionGeneration: sessionGeneration, url: url);
+    _scheduleWebSocketRetry(
+      sessionGeneration: sessionGeneration,
+      url: url,
+      capabilities: capabilities,
+    );
   }
 
   /// Reconnects the active Zenon WebSocket client only when it is not already
@@ -1421,15 +1467,28 @@ class NodeUtils {
   /// mismatched/foreign listener occupies localhost without explicit mismatch
   /// acceptance.
   static Future<void> initWebSocketClient({
+    PlatformCapabilities? capabilities,
     @visibleForTesting
     Future<NodeChainProbeResult> Function(String url)? probeNodeChainId,
   }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     final int sessionGeneration = _wsSessionGeneration;
-    unawaited(addOnWebSocketConnectedCallback());
     final String url = resolveWebSocketUrl(kCurrentNode);
     if (url.isEmpty) {
       return;
     }
+    if (!InputValidators.isValidNodeUrl(
+      url,
+      allowLoopbackWs: caps.supportsEmbeddedNode,
+    )) {
+      Logger('NodeUtils').warning(
+        'initWebSocketClient: refusing to dial disallowed node URL $url',
+      );
+      _retryLoopActive = false;
+      stopWebSocketClient();
+      return;
+    }
+    unawaited(addOnWebSocketConnectedCallback());
     final bool localhostDialBlocked = await _isStandaloneLocalhostDialBlocked(
       url,
       probeNodeChainId: probeNodeChainId,
@@ -1454,7 +1513,7 @@ class NodeUtils {
         !_wsDialInFlight;
     bool connected = false;
     try {
-      connected = await establishConnectionToNode(url);
+      connected = await establishConnectionToNode(url, capabilities: caps);
     } on Object catch (_) {}
     if (sessionGeneration != _wsSessionGeneration ||
         resolveWebSocketUrl(kCurrentNode) != url) {
@@ -1474,7 +1533,11 @@ class NodeUtils {
           !wasAlreadyExternallyConnecting) {
         _retryLoopActive = true;
         _lastProbeLeftStaleConnecting = false;
-        _scheduleWebSocketRetry(sessionGeneration: sessionGeneration, url: url);
+        _scheduleWebSocketRetry(
+          sessionGeneration: sessionGeneration,
+          url: url,
+          capabilities: caps,
+        );
       }
     }
   }
@@ -1759,29 +1822,73 @@ class NodeUtils {
   static Future<void> _getSubscriptionForAllAccountEvents() =>
       zenon!.subscribe.toAllAccountBlocks();
 
-  /// Loads persisted user node URLs from Hive into [kDbNodes].
+  static Future<void> _notifyReplacedInsecureNode({
+    required String replacedNode,
+    required String fallbackNode,
+  }) async {
+    Logger('NodeUtils').warning(
+      'Replaced disallowed saved node $replacedNode with $fallbackNode '
+      '(remote nodes must use encrypted wss://)',
+    );
+    if (!sl.isRegistered<NotificationsBloc>()) {
+      return;
+    }
+    final AppLocalizations l10n = resolveAppLocalizations();
+    try {
+      await sl.get<NotificationsBloc>().addNotification(
+        WalletNotification(
+          title: l10n.savedNodeReplaced,
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details: l10n.savedNodeReplacedRequiresWss(
+            replacedNode,
+            fallbackNode,
+          ),
+          type: NotificationType.changedNode,
+        ),
+      );
+    } on Object catch (error, stackTrace) {
+      Logger(
+        'NodeUtils',
+      ).log(Level.WARNING, '_notifyReplacedInsecureNode', error, stackTrace);
+    }
+  }
+
+  /// Loads persisted user node URLs from Hive into [kDbNodes], pruning any
+  /// persisted remote plaintext `ws://` or malformed entries.
   static Future<void> loadDbNodes({PlatformCapabilities? capabilities}) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     if (!Hive.isBoxOpen(kNodesBox)) {
       await Hive.openBox<String>(kNodesBox);
     }
     final Box<String> nodesBox = Hive.box<String>(kNodesBox);
+    final List<dynamic> invalidKeys = <dynamic>[];
+    for (final dynamic key in nodesBox.keys) {
+      final String? value = nodesBox.get(key);
+      if (value == null ||
+          (value != kEmbeddedNode && !InputValidators.isValidNodeUrl(value))) {
+        invalidKeys.add(key);
+      }
+    }
+    if (invalidKeys.isNotEmpty) {
+      await nodesBox.deleteAll(invalidKeys);
+      Logger('NodeUtils').warning(
+        'loadDbNodes: removed ${invalidKeys.length} disallowed custom '
+        'node entr${invalidKeys.length == 1 ? 'y' : 'ies'}',
+      );
+    }
     if (kDbNodes.isNotEmpty) {
       kDbNodes.clear();
     }
     kDbNodes.addAll(
-      caps.supportsEmbeddedNode
-          ? nodesBox.values
-          : nodesBox.values.where((String node) => node != kEmbeddedNode),
+      nodesBox.values.where(
+        (String node) => isAllowedNodeSelection(node, capabilities: caps),
+      ),
     );
     // Handle the case in which some default nodes were deleted
     // so they can't be found in the cache
     final String? currentNode = kCurrentNode;
     if (currentNode != null &&
-        currentNode.isNotEmpty &&
-        (caps.supportsEmbeddedNode ||
-            (currentNode != kEmbeddedNode &&
-                currentNode != kLocalhostDefaultNodeUrl)) &&
+        isAllowedNodeSelection(currentNode, capabilities: caps) &&
         !kDefaultNodes.contains(currentNode) &&
         !kDefaultCommunityNodes.contains(currentNode) &&
         !kDefaultPublicCommunityNodes.contains(currentNode) &&
@@ -1791,8 +1898,10 @@ class NodeUtils {
   }
 
   /// Ensures a node is configured (defaulting to [kEmbeddedNode] on desktop
-  /// or a shuffled `wss://` community node on mobile) and starts the embedded
-  /// node if selected on desktop and not yet running.
+  /// or a shuffled `wss://` community node on mobile), migrates any
+  /// disallowed persisted remote `ws://` selection to the platform default
+  /// with a user-visible notification, and starts the embedded node if
+  /// selected on desktop and not yet running.
   static Future<void> ensureSelectedNodeStarted({
     PlatformCapabilities? capabilities,
     @visibleForTesting Future<void> Function()? startNode,
@@ -1805,28 +1914,49 @@ class NodeUtils {
         : (persistedNode != null && persistedNode.isNotEmpty)
         ? persistedNode
         : null;
-    if (!caps.supportsEmbeddedNode) {
-      if (selectedNode == null || selectedNode == kEmbeddedNode) {
-        selectedNode = resolveDefaultNode(capabilities: caps);
+    String? replacedInsecureNode;
+    if (selectedNode != null &&
+        selectedNode.isNotEmpty &&
+        !isAllowedNodeSelection(selectedNode, capabilities: caps)) {
+      if (selectedNode != kEmbeddedNode) {
+        replacedInsecureNode = selectedNode;
       }
+      selectedNode = resolveDefaultNode(capabilities: caps);
+    }
+    if (!caps.supportsEmbeddedNode) {
+      selectedNode ??= resolveDefaultNode(capabilities: caps);
       setCurrentNode(selectedNode);
       if (selectedNode != null &&
           (persistedNode == null ||
               persistedNode.isEmpty ||
-              persistedNode == kEmbeddedNode)) {
+              !isAllowedNodeSelection(persistedNode, capabilities: caps))) {
         try {
           await sharedPrefsService?.put(kSelectedNodeKey, selectedNode);
         } on Object catch (_) {}
+      }
+      if (replacedInsecureNode != null && selectedNode != null) {
+        await _notifyReplacedInsecureNode(
+          replacedNode: replacedInsecureNode,
+          fallbackNode: selectedNode,
+        );
       }
       return;
     }
 
     selectedNode ??= kEmbeddedNode;
     setCurrentNode(selectedNode);
-    if (persistedNode == null || persistedNode.isEmpty) {
+    if (persistedNode == null ||
+        persistedNode.isEmpty ||
+        !isAllowedNodeSelection(persistedNode, capabilities: caps)) {
       try {
         await sharedPrefsService?.put(kSelectedNodeKey, selectedNode);
       } on Object catch (_) {}
+    }
+    if (replacedInsecureNode != null) {
+      await _notifyReplacedInsecureNode(
+        replacedNode: replacedInsecureNode,
+        fallbackNode: selectedNode,
+      );
     }
 
     if (selectedNode == kEmbeddedNode && !kEmbeddedNodeRunning) {
@@ -1836,6 +1966,10 @@ class NodeUtils {
 
   /// Restores the saved node selection into [kCurrentNode] and starts the
   /// embedded full node when selected and not already reachable on desktop.
+  ///
+  /// Any saved remote plaintext `ws://` or malformed selection is replaced
+  /// with the platform default, persisted to [kSelectedNodeKey], and surfaced
+  /// via a wallet notification.
   ///
   /// On mobile platforms, embedded node selection is rejected and first-run
   /// startup defaults to a shuffled `wss://` community node without enabling
@@ -1860,7 +1994,7 @@ class NodeUtils {
     if (!caps.supportsEmbeddedNode) {
       if (savedNode == null ||
           savedNode.isEmpty ||
-          savedNode == kEmbeddedNode) {
+          !isAllowedNodeSelection(savedNode, capabilities: caps)) {
         final String? mobileDefault = resolveDefaultNode(
           capabilities: caps,
           communityNodes: communityNodes,
@@ -1869,6 +2003,14 @@ class NodeUtils {
         setCurrentNode(mobileDefault);
         if (mobileDefault != null) {
           await sharedPrefsService!.put(kSelectedNodeKey, mobileDefault);
+          if (savedNode != null &&
+              savedNode.isNotEmpty &&
+              savedNode != kEmbeddedNode) {
+            await _notifyReplacedInsecureNode(
+              replacedNode: savedNode,
+              fallbackNode: mobileDefault,
+            );
+          }
         }
       } else {
         setCurrentNode(savedNode);
@@ -1876,9 +2018,38 @@ class NodeUtils {
       return;
     }
 
-    setCurrentNode(savedNode);
+    String? effectiveNode = savedNode;
+    if (effectiveNode != null &&
+        effectiveNode.isNotEmpty &&
+        !isAllowedNodeSelection(effectiveNode, capabilities: caps)) {
+      final String replacedNode = effectiveNode;
+      final String? fallbackNode = resolveDefaultNode(
+        capabilities: caps,
+        communityNodes: communityNodes,
+        random: random,
+      );
+      effectiveNode = fallbackNode;
+      if (fallbackNode != null) {
+        try {
+          await sharedPrefsService!.put(kSelectedNodeKey, fallbackNode);
+        } on Object catch (error, stackTrace) {
+          Logger('NodeUtils').log(
+            Level.WARNING,
+            'setNode: failed to persist replacement node',
+            error,
+            stackTrace,
+          );
+        }
+        await _notifyReplacedInsecureNode(
+          replacedNode: replacedNode,
+          fallbackNode: fallbackNode,
+        );
+      }
+    }
 
-    if (savedNode == kEmbeddedNode) {
+    setCurrentNode(effectiveNode);
+
+    if (effectiveNode == kEmbeddedNode) {
       if (isEmbeddedNodeStopPending) {
         final bool previousStopFinished = embeddedStopWaitTimeout != null
             ? await waitForPendingEmbeddedNodeStop(
@@ -1902,7 +2073,9 @@ class NodeUtils {
         // node ONLY when its frontier chain matches targetChainId, and never
         // binds a wrong-chain node or spawns a conflicting embedded isolate.
         final Future<NodeChainProbeResult> Function(String url) probeLocalhost =
-            probeNodeChainId ?? NodeUtils.probeNodeChainIdentifier;
+            probeNodeChainId ??
+            (String url) =>
+                NodeUtils.probeNodeChainIdentifier(url, capabilities: caps);
         final NodeChainProbeResult probe = await probeLocalhost(
           kLocalhostDefaultNodeUrl,
         );
@@ -1916,9 +2089,10 @@ class NodeUtils {
             try {
               connected =
                   await (establishConnection ??
-                      NodeUtils.establishConnectionToNode)(
-                    kLocalhostDefaultNodeUrl,
-                  );
+                      (String url) => NodeUtils.establishConnectionToNode(
+                        url,
+                        capabilities: caps,
+                      ))(kLocalhostDefaultNodeUrl);
             } on Object catch (error, stackTrace) {
               Logger('NodeUtils').log(
                 Level.WARNING,
@@ -2021,14 +2195,16 @@ class NodeUtils {
             stackTrace,
           );
         }
-
-        // Initialize local full node
+        // Initialize local full node with bundled provenance manifest for
+        // runtime SHA-256 verification before DynamicLibrary.open.
         if (spawnEmbeddedNode != null) {
           await spawnEmbeddedNode();
         } else {
+          final String manifestJson =
+              await EmbeddedNode.loadBundledManifestJson();
           await Isolate.spawn(
             EmbeddedNode.runNode,
-            <String>[''],
+            <String>[manifestJson],
             onExit: sl<ReceivePort>(
               instanceName: 'embeddedStoppedPort',
             ).sendPort,

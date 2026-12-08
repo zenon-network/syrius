@@ -240,6 +240,10 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
 
   @override
   String get notConnectedToNetwork => '[L10N] notConnectedToNetwork';
+
+  @override
+  String get remoteNodesMustUseEncryptedWss =>
+      '[L10N] remoteNodesMustUseEncryptedWss';
 }
 
 class _CustomL10nDelegate extends LocalizationsDelegate<AppLocalizations> {

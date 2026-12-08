@@ -3534,6 +3534,10 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get remoteNodesMustUseEncryptedWss =>
+      'Remote nodes must use encrypted wss:// with a valid host and port';
+
+  @override
   String get remove => 'Remove';
 
   @override
@@ -3646,6 +3650,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get save => 'Save';
+
+  @override
+  String get savedNodeReplaced => 'Saved node replaced';
+
+  @override
+  String savedNodeReplacedRequiresWss(String node, String fallbackNode) {
+    return 'Saved node $node is no longer permitted and was replaced with $fallbackNode. Remote nodes must use encrypted wss://.';
+  }
 
   @override
   String get saveQr => 'Save QR';

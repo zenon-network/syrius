@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive_ce.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
@@ -10,6 +11,7 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -1401,11 +1403,9 @@ void main() {
       },
     );
 
-    test(
-      'setNode stays disconnected without spawning when live dial after '
-      'matching probe fails and re-probe shows localhost occupied or '
-      'on another chain',
-      () async {
+    test('setNode stays disconnected without spawning when live dial after '
+        'matching probe fails and re-probe shows localhost occupied or '
+        'on another chain', () async {
       final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
       prefs.store[kSelectedNodeKey] = kEmbeddedNode;
       prefs.store[kChainIdKey] = 1;
@@ -1613,76 +1613,73 @@ void main() {
       },
     );
 
-    test(
-      'initWebSocketClient and background retry discard stale blocked '
-      'localhost probe after switching to a remote node without calling '
-      'stopWebSocketClient',
-      () async {
-        final Zenon? originalZenon = zenon;
-        final _MockZenon mockZenon = _MockZenon();
-        final _MockWsClient mockWs = _MockWsClient();
-        addTearDown(() => zenon = originalZenon);
+    test('initWebSocketClient and background retry discard stale blocked '
+        'localhost probe after switching to a remote node without calling '
+        'stopWebSocketClient', () async {
+      final Zenon? originalZenon = zenon;
+      final _MockZenon mockZenon = _MockZenon();
+      final _MockWsClient mockWs = _MockWsClient();
+      addTearDown(() => zenon = originalZenon);
 
-        when(() => mockZenon.wsClient).thenReturn(mockWs);
-        when(
-          () => mockWs.addOnConnectionEstablishedCallback(any()),
-        ).thenReturn(null);
-        when(mockWs.stop).thenReturn(null);
-        when(mockWs.status).thenReturn(WebsocketStatus.stopped);
-        when(mockWs.isClosed).thenReturn(true);
-        when(
-          () => mockWs.initialize(any(), retry: false),
-        ).thenAnswer((_) async => false);
+      when(() => mockZenon.wsClient).thenReturn(mockWs);
+      when(
+        () => mockWs.addOnConnectionEstablishedCallback(any()),
+      ).thenReturn(null);
+      when(mockWs.stop).thenReturn(null);
+      when(mockWs.status).thenReturn(WebsocketStatus.stopped);
+      when(mockWs.isClosed).thenReturn(true);
+      when(
+        () => mockWs.initialize(any(), retry: false),
+      ).thenAnswer((_) async => false);
 
-        zenon = mockZenon;
-        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
-        prefs.store[kChainIdKey] = 73404;
-        sharedPrefsService = prefs;
-        setChainIdentifier(chainIdentifier: 73404);
-        kCurrentNode = kEmbeddedNode;
-        kEmbeddedNodeRunning = false;
+      zenon = mockZenon;
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kChainIdKey] = 73404;
+      sharedPrefsService = prefs;
+      setChainIdentifier(chainIdentifier: 73404);
+      kCurrentNode = kEmbeddedNode;
+      kEmbeddedNodeRunning = false;
 
-        // 1. In-flight initWebSocketClient probe completes as blocked AFTER
-        //    switching to a remote node -> MUST NOT call mockWs.stop()!
-        final Completer<NodeChainProbeResult> initProbe =
-            Completer<NodeChainProbeResult>();
-        final Future<void> initFuture = NodeUtils.initWebSocketClient(
-          probeNodeChainId: (_) => initProbe.future,
-        );
-        await Future<void>.delayed(Duration.zero);
+      // 1. In-flight initWebSocketClient probe completes as blocked AFTER
+      //    switching to a remote node -> MUST NOT call mockWs.stop()!
+      final Completer<NodeChainProbeResult> initProbe =
+          Completer<NodeChainProbeResult>();
+      final Future<void> initFuture = NodeUtils.initWebSocketClient(
+        probeNodeChainId: (_) => initProbe.future,
+      );
+      await Future<void>.delayed(Duration.zero);
 
-        NodeUtils.setCurrentNode('wss://remote.example:35998');
-        initProbe.complete(const NodeChainProbeResult.portOccupied());
-        await initFuture;
-        verifyNever(mockWs.stop);
+      NodeUtils.setCurrentNode('wss://remote.example:35998');
+      initProbe.complete(const NodeChainProbeResult.portOccupied());
+      await initFuture;
+      verifyNever(mockWs.stop);
 
-        // 2. In-flight background retry probe completes as blocked AFTER
-        //    switching to a remote node -> MUST NOT call mockWs.stop()!
-        kCurrentNode = kEmbeddedNode;
-        NodeUtils.wsRetryDelay = const Duration(milliseconds: 10);
-        int retryProbeCalls = 0;
-        final Completer<NodeChainProbeResult> retryProbe =
-            Completer<NodeChainProbeResult>();
-        NodeUtils.debugLocalhostProbeForTesting = (_) {
-          retryProbeCalls += 1;
-          if (retryProbeCalls == 1) {
-            return Future<NodeChainProbeResult>.value(
-              const NodeChainProbeResult.unreachable(),
-            );
-          }
-          return retryProbe.future;
-        };
+      // 2. In-flight background retry probe completes as blocked AFTER
+      //    switching to a remote node -> MUST NOT call mockWs.stop()!
+      kCurrentNode = kEmbeddedNode;
+      NodeUtils.wsRetryDelay = const Duration(milliseconds: 10);
+      int retryProbeCalls = 0;
+      final Completer<NodeChainProbeResult> retryProbe =
+          Completer<NodeChainProbeResult>();
+      NodeUtils.debugLocalhostProbeForTesting = (_) {
+        retryProbeCalls += 1;
+        if (retryProbeCalls == 1) {
+          return Future<NodeChainProbeResult>.value(
+            const NodeChainProbeResult.unreachable(),
+          );
+        }
+        return retryProbe.future;
+      };
 
-        await NodeUtils.initWebSocketClient();
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-        expect(retryProbeCalls, 2);
+      await NodeUtils.initWebSocketClient();
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      expect(retryProbeCalls, 2);
 
-        NodeUtils.setCurrentNode('wss://remote.example:35998');
-        retryProbe.complete(const NodeChainProbeResult.portOccupied());
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        verifyNever(mockWs.stop);
-      },
-    );
+      NodeUtils.setCurrentNode('wss://remote.example:35998');
+      retryProbe.complete(const NodeChainProbeResult.portOccupied());
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      verifyNever(mockWs.stop);
+    });
 
     test(
       'setNode continues embedded node startup with in-memory consent '
@@ -1743,5 +1740,322 @@ void main() {
         );
       },
     );
+  });
+
+  group('Remote plaintext ws:// enforcement & startup migration', () {
+    late Zenon? originalZenon;
+    late SharedPrefsService? originalSharedPrefs;
+    late String? originalCurrentNode;
+    late bool originalEmbeddedNodeRunning;
+    late int? originalEmbeddedNodeChainId;
+    late List<String> originalDefaultNodes;
+    late List<String> originalDbNodes;
+    late List<String> originalCommunityNodes;
+
+    setUpAll(() {
+      registerFallbackValue(_FakeWalletNotification());
+    });
+
+    setUp(() async {
+      originalZenon = zenon;
+      originalSharedPrefs = sharedPrefsService;
+      originalCurrentNode = kCurrentNode;
+      originalEmbeddedNodeRunning = kEmbeddedNodeRunning;
+      originalEmbeddedNodeChainId = kEmbeddedNodeChainId;
+      originalDefaultNodes = List<String>.of(kDefaultNodes);
+      originalDbNodes = List<String>.of(kDbNodes);
+      originalCommunityNodes = List<String>.of(kDefaultCommunityNodes);
+      kEmbeddedNodeRunning = false;
+      kEmbeddedNodeChainId = null;
+      NodeUtils.resetWebSocketCallbackStateForTesting();
+    });
+
+    tearDown(() async {
+      NodeUtils.resetWebSocketCallbackStateForTesting();
+      zenon = originalZenon;
+      sharedPrefsService = originalSharedPrefs;
+      kCurrentNode = originalCurrentNode;
+      kEmbeddedNodeRunning = originalEmbeddedNodeRunning;
+      kEmbeddedNodeChainId = originalEmbeddedNodeChainId;
+      kDefaultNodes = originalDefaultNodes;
+      kDbNodes = originalDbNodes;
+      kDefaultCommunityNodes = originalCommunityNodes;
+      if (sl.isRegistered<NotificationsBloc>()) {
+        await sl.unregister<NotificationsBloc>();
+      }
+    });
+
+    test('establishConnectionToNode throws LocalizedSyriusException on remote '
+        'ws:// and mobile loopback ws:// without dialing wsClient', () async {
+      final _MockZenon mockZenon = _MockZenon();
+      final _MockWsClient mockWs = _MockWsClient();
+      when(() => mockZenon.wsClient).thenReturn(mockWs);
+      when(mockWs.status).thenReturn(WebsocketStatus.running);
+      zenon = mockZenon;
+
+      await expectLater(
+        () => NodeUtils.establishConnectionToNode(
+          'ws://1.2.3.4:35998',
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+        ),
+        throwsA(
+          isA<LocalizedSyriusException>().having(
+            (LocalizedSyriusException e) => e.code,
+            'code',
+            SyriusErrorCode.remoteNodeRequiresWss,
+          ),
+        ),
+      );
+
+      await expectLater(
+        () => NodeUtils.establishConnectionToNode(
+          'ws://127.0.0.1:35998',
+          capabilities: const RuntimePlatformCapabilities.ios(),
+        ),
+        throwsA(
+          isA<LocalizedSyriusException>().having(
+            (LocalizedSyriusException e) => e.code,
+            'code',
+            SyriusErrorCode.remoteNodeRequiresWss,
+          ),
+        ),
+      );
+
+      verifyNever(() => mockWs.initialize(any(), retry: any(named: 'retry')));
+      verifyNever(mockWs.stop);
+    });
+
+    test(
+      'initWebSocketClient refuses to dial or schedule retries for remote ws://',
+      () async {
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(mockWs.status).thenReturn(WebsocketStatus.stopped);
+        when(mockWs.stop).thenReturn(null);
+        zenon = mockZenon;
+        kCurrentNode = 'ws://1.2.3.4:35998';
+        NodeUtils.wsRetryDelay = const Duration(milliseconds: 10);
+
+        await NodeUtils.initWebSocketClient(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        verifyNever(() => mockWs.initialize(any(), retry: any(named: 'retry')));
+      },
+    );
+
+    test(
+      'probeNodeChainIdentifier rejects remote plaintext ws:// without dialing',
+      () async {
+        int dialAttempts = 0;
+        final NodeChainProbeResult result =
+            await NodeUtils.probeNodeChainIdentifier(
+              'ws://1.2.3.4:35998',
+              capabilities: const RuntimePlatformCapabilities.macOS(),
+              connectWebSocket: (String _) async {
+                dialAttempts += 1;
+                return _MockWebSocket();
+              },
+            );
+
+        expect(result, const NodeChainProbeResult.unreachable());
+        expect(dialAttempts, 0);
+      },
+    );
+
+    test(
+      'setNode on desktop migrates saved remote ws:// to Embedded Node, '
+      'persists replacement, notifies user, and starts embedded node',
+      () async {
+        final Directory tempRoot = await Directory.systemTemp.createTemp(
+          'syrius_wss_migration_desktop_',
+        );
+        addTearDown(() async {
+          if (tempRoot.existsSync()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kSelectedNodeKey] = 'ws://1.2.3.4:35998';
+        prefs.store[kChainIdKey] = 1;
+        sharedPrefsService = prefs;
+
+        final _MockNotificationsBloc mockNotifications =
+            _MockNotificationsBloc();
+        final List<WalletNotification> emitted = <WalletNotification>[];
+        when(() => mockNotifications.addNotification(any())).thenAnswer((
+          Invocation inv,
+        ) async {
+          final WalletNotification? n =
+              inv.positionalArguments.first as WalletNotification?;
+          if (n != null) {
+            emitted.add(n);
+          }
+        });
+        sl.registerSingleton<NotificationsBloc>(mockNotifications);
+
+        int spawns = 0;
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          probeNodeChainId: (_) async =>
+              const NodeChainProbeResult.unreachable(),
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async => spawns += 1,
+        );
+
+        expect(kCurrentNode, kEmbeddedNode);
+        expect(prefs.store[kSelectedNodeKey], kEmbeddedNode);
+        expect(spawns, 1);
+        expect(emitted.length, 1);
+        expect(emitted.single.details, contains('ws://1.2.3.4:35998'));
+        expect(emitted.single.details, contains(kEmbeddedNode));
+      },
+    );
+
+    test('setNode on desktop preserves saved loopback ws://127.0.0.1:35998 '
+        'without notification', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = kLocalhostDefaultNodeUrl;
+      sharedPrefsService = prefs;
+
+      final _MockNotificationsBloc mockNotifications = _MockNotificationsBloc();
+      when(
+        () => mockNotifications.addNotification(any()),
+      ).thenAnswer((_) async {});
+      sl.registerSingleton<NotificationsBloc>(mockNotifications);
+
+      await NodeUtils.setNode(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+      );
+
+      expect(kCurrentNode, kLocalhostDefaultNodeUrl);
+      expect(prefs.store[kSelectedNodeKey], kLocalhostDefaultNodeUrl);
+      verifyNever(() => mockNotifications.addNotification(any()));
+    });
+
+    test('setNode on mobile migrates saved remote ws:// to a wss:// community '
+        'node, persists it, and notifies user', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = 'ws://1.2.3.4:35998';
+      sharedPrefsService = prefs;
+
+      final _MockNotificationsBloc mockNotifications = _MockNotificationsBloc();
+      final List<WalletNotification> emitted = <WalletNotification>[];
+      when(() => mockNotifications.addNotification(any())).thenAnswer((
+        Invocation inv,
+      ) async {
+        final WalletNotification? n =
+            inv.positionalArguments.first as WalletNotification?;
+        if (n != null) {
+          emitted.add(n);
+        }
+      });
+      sl.registerSingleton<NotificationsBloc>(mockNotifications);
+
+      const List<String> community = <String>[
+        'wss://community-a.zenon.example:35998',
+      ];
+      await NodeUtils.setNode(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        communityNodes: community,
+      );
+
+      expect(kCurrentNode, 'wss://community-a.zenon.example:35998');
+      expect(
+        prefs.store[kSelectedNodeKey],
+        'wss://community-a.zenon.example:35998',
+      );
+      expect(emitted.length, 1);
+      expect(emitted.single.details, contains('ws://1.2.3.4:35998'));
+      expect(
+        emitted.single.details,
+        contains('wss://community-a.zenon.example:35998'),
+      );
+    });
+
+    test('ensureSelectedNodeStarted migrates disallowed persisted ws:// node, '
+        'notifies user, and invokes startNode on desktop', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = 'ws://1.2.3.4:35998';
+      sharedPrefsService = prefs;
+      kCurrentNode = 'ws://1.2.3.4:35998';
+
+      final _MockNotificationsBloc mockNotifications = _MockNotificationsBloc();
+      final List<WalletNotification> emitted = <WalletNotification>[];
+      when(() => mockNotifications.addNotification(any())).thenAnswer((
+        Invocation inv,
+      ) async {
+        final WalletNotification? n =
+            inv.positionalArguments.first as WalletNotification?;
+        if (n != null) {
+          emitted.add(n);
+        }
+      });
+      sl.registerSingleton<NotificationsBloc>(mockNotifications);
+
+      int startCalls = 0;
+      await NodeUtils.ensureSelectedNodeStarted(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        startNode: () async => startCalls += 1,
+      );
+
+      expect(kCurrentNode, kEmbeddedNode);
+      expect(prefs.store[kSelectedNodeKey], kEmbeddedNode);
+      expect(startCalls, 1);
+      expect(emitted.length, 1);
+      expect(emitted.single.details, contains('ws://1.2.3.4:35998'));
+    });
+
+    test('loadDbNodes prunes persisted remote ws:// entries from Hive and '
+        'excludes disallowed kCurrentNode from kDefaultNodes', () async {
+      final Directory hiveDir = await Directory.systemTemp.createTemp(
+        'syrius_load_db_nodes_',
+      );
+      Hive.init(hiveDir.path);
+      addTearDown(() async {
+        if (Hive.isBoxOpen(kNodesBox)) {
+          await Hive.box<String>(kNodesBox).close();
+        }
+        await Hive.close();
+        if (hiveDir.existsSync()) {
+          await hiveDir.delete(recursive: true);
+        }
+      });
+
+      final Box<String> box = await Hive.openBox<String>(kNodesBox);
+      await box.addAll(<String>[
+        'ws://1.2.3.4:35998',
+        'ws://192.168.1.10:35998',
+        'ws://127.0.0.1:35998',
+        'wss://custom.zenon.example:35998',
+      ]);
+      kCurrentNode = 'ws://1.2.3.4:35998';
+      kDefaultNodes = <String>[kEmbeddedNode];
+
+      await NodeUtils.loadDbNodes(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+      );
+
+      expect(box.values.toList(), <String>[
+        'ws://127.0.0.1:35998',
+        'wss://custom.zenon.example:35998',
+      ]);
+      expect(kDbNodes, <String>[
+        'ws://127.0.0.1:35998',
+        'wss://custom.zenon.example:35998',
+      ]);
+      expect(kDefaultNodes, isNot(contains('ws://1.2.3.4:35998')));
+
+      // On mobile, loopback ws:// is also hidden from kDbNodes.
+      await NodeUtils.loadDbNodes(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+      );
+      expect(kDbNodes, <String>['wss://custom.zenon.example:35998']);
+    });
   });
 }

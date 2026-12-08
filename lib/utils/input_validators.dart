@@ -21,13 +21,104 @@ class InputValidators {
     return (l10n ?? resolveAppLocalizations()).invalidAddress;
   }
 
-  /// Validates that [node] is a `ws://` or `wss://` node URL with an explicit
-  /// port.
+  static final RegExp _hostnamePattern = RegExp(
+    r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$',
+  );
+
+  static bool _isValidIpv4(String host) {
+    final List<String> parts = host.split('.');
+    if (parts.length != 4) {
+      return false;
+    }
+    for (final String part in parts) {
+      if (part.isEmpty || part.length > 3) {
+        return false;
+      }
+      final int? octet = int.tryParse(part);
+      if (octet == null || octet < 0 || octet > 255) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _isValidIpv6(String host) {
+    if (!host.contains(':')) {
+      return false;
+    }
+    try {
+      Uri.parseIPv6Address(host);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  static bool _isLoopbackHost(String host) {
+    final String lower = host.toLowerCase();
+    return lower == 'localhost' || lower == '127.0.0.1' || lower == '::1';
+  }
+
+  /// Returns `true` when [node] is a well-formed WebSocket node URL with an
+  /// explicit port in `1..65535`.
+  ///
+  /// Encrypted `wss://` is required for all remote hosts; plaintext `ws://` is
+  /// permitted only for loopback hosts (`127.0.0.1`, `localhost`, `[::1]`) when
+  /// [allowLoopbackWs] is `true`.
+  static bool isValidNodeUrl(String? node, {bool allowLoopbackWs = true}) {
+    if (node == null || node.isEmpty || node != node.trim()) {
+      return false;
+    }
+    try {
+      final Uri? uri = Uri.tryParse(node);
+      if (uri == null || !uri.hasAuthority || !uri.hasPort) {
+        return false;
+      }
+      if (uri.userInfo.isNotEmpty ||
+          uri.path.isNotEmpty ||
+          uri.hasQuery ||
+          uri.hasFragment) {
+        return false;
+      }
+      final String scheme = uri.scheme.toLowerCase();
+      if (scheme != 'wss' && scheme != 'ws') {
+        return false;
+      }
+      final int port = uri.port;
+      if (port < 1 || port > 65535) {
+        return false;
+      }
+      final String host = uri.host;
+      if (host.isEmpty) {
+        return false;
+      }
+      final bool validHost;
+      if (host.contains(':')) {
+        validHost = _isValidIpv6(host);
+      } else {
+        final bool isAllNumericLabels = host
+            .split('.')
+            .every((String label) => RegExp(r'^\d+$').hasMatch(label));
+        validHost = isAllNumericLabels
+            ? _isValidIpv4(host)
+            : _hostnamePattern.hasMatch(host);
+      }
+      if (!validHost) {
+        return false;
+      }
+      if (scheme == 'ws') {
+        return allowLoopbackWs && _isLoopbackHost(host);
+      }
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  /// Validates that [node] is a secure `wss://` node URL (or loopback `ws://`)
+  /// with an explicit port in `1..65535`.
   static String? node(String? node, {AppLocalizations? l10n}) {
-    if (node != null &&
-        RegExp(
-          r'^(wss?://)([0-9]{1,3}(?:.[0-9]{1,3}){3}|[^/]+):([0-9]{1,5})$',
-        ).hasMatch(node)) {
+    if (isValidNodeUrl(node)) {
       return null;
     }
     return (l10n ?? resolveAppLocalizations()).invalidNode;
