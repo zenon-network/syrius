@@ -64,8 +64,14 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   final Set<String> _seedingZapAddresses = <String>{};
   final Map<String, int> _sessionZapBaselineHeight = <String, int>{};
   final Map<String, int> _sessionZapBaselineTimestampMs = <String, int>{};
+  static const int _kZapPairingWindowMs = 2 * 60 * 1000;
+  static const int _kMaxRetainedUnmatchedZapLegs = 64;
+  static final Expando<List<_RecentUnmatchedZapLeg>> _unmatchedZapLegsByPrefs =
+      Expando<List<_RecentUnmatchedZapLeg>>('unmatchedZapLegs');
+
   bool _zapModalOpen = false;
   bool _zapModalPending = false;
+  _LiveZapModalState? _activeZapModal;
   String? _deferredZapSelectedAddress;
   List<AccountBlock>? _deferredZapBlocks;
 
@@ -123,6 +129,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   void dispose() {
     _copiedResetTimer?.cancel();
     _risingResetTimer?.cancel();
+    _activeZapModal = null;
     _deferredZapSelectedAddress = null;
     _deferredZapBlocks = null;
     _uiPrefsNotifier?.removeListener(_syncFiatPolling);
@@ -234,6 +241,385 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     return info.confirmationTimestampMs;
   }
 
+  static int _zapPairTimestampMs(AccountBlock block, AccountBlock info) {
+    final int sendTs = info.confirmationTimestampMs;
+    if (sendTs > 0) {
+      return sendTs;
+    }
+    return block.confirmationTimestampMs;
+  }
+
+  static bool _isWithinZapPairingWindow(
+    int tsA,
+    int tsB, {
+    required int nowMs,
+  }) {
+    if (tsA > 0 && tsB > 0) {
+      return (tsA - tsB).abs() <= _kZapPairingWindowMs;
+    }
+    if (tsA == 0 && tsB == 0) {
+      return true;
+    }
+    final int confirmedTs = tsA > 0 ? tsA : tsB;
+    return (nowMs - confirmedTs).abs() <= _kZapPairingWindowMs;
+  }
+
+  static bool _canPairZapMessages(
+    String currentMessage,
+    ZapDecodeResult candidate,
+  ) {
+    return currentMessage.isEmpty ||
+        !candidate.hasMessage ||
+        candidate.message == currentMessage;
+  }
+
+  static int _zapTokenSortOrder(TokenStandard tokenStandard) {
+    if (tokenStandard == kZnnCoin.tokenStandard) {
+      return 0;
+    }
+    if (tokenStandard == kQsrCoin.tokenStandard) {
+      return 1;
+    }
+    return 2;
+  }
+
+  static String _formatZapAmountDisplay(List<AccountBlock> infos) {
+    final List<AccountBlock> nonZero =
+        infos.where((AccountBlock info) => info.amount > BigInt.zero).toList()
+          ..sort(
+            (AccountBlock a, AccountBlock b) => _zapTokenSortOrder(
+              a.tokenStandard,
+            ).compareTo(_zapTokenSortOrder(b.tokenStandard)),
+          );
+    if (nonZero.isEmpty) {
+      return '0 ZNN';
+    }
+    return nonZero
+        .map((AccountBlock info) {
+          final bool isQsr = info.tokenStandard == kQsrCoin.tokenStandard;
+          final String symbol =
+              info.token?.symbol ??
+              (isQsr ? kQsrCoin.symbol : kZnnCoin.symbol);
+          final int decimals =
+              info.token?.decimals ??
+              (isQsr ? kQsrCoin.decimals : kZnnCoin.decimals);
+          return '${_formatRawAmount(info.amount, decimals)} $symbol';
+        })
+        .join(' + ');
+  }
+
+  bool _isZapBlockSeen(
+    AppUiPreferencesNotifier uiPrefs,
+    String selected,
+    AccountBlock block,
+    AccountBlock info,
+  ) {
+    final String hashStr = block.hash.toString();
+    final int blockTsMs = _effectiveBlockTimestampMs(block, info);
+    return _sessionCelebratedZapHashes.contains(hashStr) ||
+        uiPrefs.hasSeenZapHash(selected, hashStr) ||
+        _isAtOrBelowZapWatermark(
+          uiPrefs,
+          selected,
+          blockHeight: block.height,
+          timestampMs: blockTsMs,
+        );
+  }
+
+  List<_RecentUnmatchedZapLeg> _unmatchedZapLegsFor(
+    AppUiPreferencesNotifier uiPrefs, {
+    required int nowMs,
+  }) {
+    final List<_RecentUnmatchedZapLeg> legs =
+        (_unmatchedZapLegsByPrefs[uiPrefs] ??= <_RecentUnmatchedZapLeg>[])
+          ..removeWhere(
+            (_RecentUnmatchedZapLeg leg) =>
+                (nowMs - leg.displayedAtMs).abs() > _kZapPairingWindowMs * 2,
+          );
+    if (legs.length > _kMaxRetainedUnmatchedZapLegs) {
+      legs.removeRange(0, legs.length - _kMaxRetainedUnmatchedZapLegs);
+    }
+    return legs;
+  }
+
+  void _recordDisplayedUnmatchedZapLeg(
+    AppUiPreferencesNotifier uiPrefs,
+    _LiveZapModalState liveState,
+  ) {
+    if (!liveState.attachedToDialog ||
+        liveState.pairedInfos.length != 1 ||
+        liveState.blockHashes.length != 1) {
+      return;
+    }
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final List<_RecentUnmatchedZapLeg> legs = _unmatchedZapLegsFor(
+      uiPrefs,
+      nowMs: nowMs,
+    );
+    final String hashStr = liveState.blockHashes.first;
+    if (legs.any(
+      (_RecentUnmatchedZapLeg leg) =>
+          leg.selectedAddress == liveState.selectedAddress &&
+          leg.blockHash == hashStr,
+    )) {
+      return;
+    }
+    legs.add(
+      _RecentUnmatchedZapLeg(
+        selectedAddress: liveState.selectedAddress,
+        blockHash: hashStr,
+        senderAddress: liveState.senderAddress,
+        tokenStandard: liveState.pairedInfos.first.tokenStandard,
+        referenceTsMs: liveState.referenceTsMs,
+        displayedAtMs: nowMs,
+      ),
+    );
+  }
+
+  void _refreshReferenceTimestampsFromSnapshot(
+    List<AccountBlock> blocks,
+    String selected, {
+    AppUiPreferencesNotifier? uiPrefs,
+    _LiveZapModalState? liveState,
+    int? nowMs,
+  }) {
+    final bool needsLiveTs =
+        liveState != null &&
+        liveState.selectedAddress == selected &&
+        liveState.referenceTsMs == 0;
+    final List<_RecentUnmatchedZapLeg>? unmatchedLegs = uiPrefs != null
+        ? _unmatchedZapLegsFor(
+            uiPrefs,
+            nowMs: nowMs ?? DateTime.now().millisecondsSinceEpoch,
+          )
+        : null;
+    final bool needsUnmatchedTs =
+        unmatchedLegs != null &&
+        unmatchedLegs.any(
+          (_RecentUnmatchedZapLeg leg) =>
+              leg.selectedAddress == selected && leg.referenceTsMs == 0,
+        );
+    if (!needsLiveTs && !needsUnmatchedTs) {
+      return;
+    }
+    for (final AccountBlock block in blocks) {
+      if (!BlockUtils.isReceiveBlock(block.blockType)) {
+        continue;
+      }
+      final AccountBlock info = block.pairedAccountBlock ?? block;
+      if (info.toAddress.toString() != selected) {
+        continue;
+      }
+      final int tsMs = _zapPairTimestampMs(block, info);
+      if (tsMs <= 0) {
+        continue;
+      }
+      final String hashStr = block.hash.toString();
+      if (needsLiveTs &&
+          liveState.referenceTsMs == 0 &&
+          liveState.blockHashes.contains(hashStr)) {
+        liveState.referenceTsMs = tsMs;
+      }
+      if (needsUnmatchedTs) {
+        for (final _RecentUnmatchedZapLeg leg in unmatchedLegs) {
+          if (leg.selectedAddress == selected &&
+              leg.referenceTsMs == 0 &&
+              leg.blockHash == hashStr) {
+            leg.referenceTsMs = tsMs;
+          }
+        }
+      }
+    }
+  }
+
+  bool _consumeMatchingUnmatchedZapLeg(
+    AppUiPreferencesNotifier uiPrefs,
+    String selected,
+    List<AccountBlock> blocks,
+    AccountBlock candidateBlock,
+    AccountBlock candidateInfo, {
+    required int nowMs,
+  }) {
+    _refreshReferenceTimestampsFromSnapshot(
+      blocks,
+      selected,
+      uiPrefs: uiPrefs,
+      nowMs: nowMs,
+    );
+    final List<_RecentUnmatchedZapLeg> legs = _unmatchedZapLegsFor(
+      uiPrefs,
+      nowMs: nowMs,
+    );
+    if (legs.isEmpty) {
+      return false;
+    }
+    final String senderAddress = candidateInfo.address.toString();
+    final int candidateTsMs = _zapPairTimestampMs(
+      candidateBlock,
+      candidateInfo,
+    );
+    for (int i = legs.length - 1; i >= 0; i -= 1) {
+      final _RecentUnmatchedZapLeg leg = legs[i];
+      if (leg.selectedAddress != selected ||
+          leg.senderAddress != senderAddress ||
+          leg.tokenStandard == candidateInfo.tokenStandard) {
+        continue;
+      }
+      if (_isWithinZapPairingWindow(
+        candidateTsMs,
+        leg.referenceTsMs,
+        nowMs: nowMs,
+      )) {
+        legs.removeAt(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _hasUnseenWaitingPairInSnapshot(
+    AppUiPreferencesNotifier uiPrefs,
+    String selected,
+    List<AccountBlock> blocks,
+    AccountBlock candidateBlock,
+    AccountBlock candidateInfo,
+    ZapDecodeResult candidateDecoded, {
+    required int nowMs,
+  }) {
+    final String candidateHash = candidateBlock.hash.toString();
+    final String senderAddress = candidateInfo.address.toString();
+    final int candidateTsMs = _zapPairTimestampMs(
+      candidateBlock,
+      candidateInfo,
+    );
+    for (final AccountBlock other in blocks) {
+      final String otherHash = other.hash.toString();
+      if (otherHash == candidateHash ||
+          !BlockUtils.isReceiveBlock(other.blockType)) {
+        continue;
+      }
+      final AccountBlock otherInfo = other.pairedAccountBlock ?? other;
+      if (otherInfo.toAddress.toString() != selected ||
+          otherInfo.address.toString() != senderAddress) {
+        continue;
+      }
+      if (_isZapBlockSeen(uiPrefs, selected, other, otherInfo)) {
+        continue;
+      }
+      if (otherInfo.tokenStandard == candidateInfo.tokenStandard) {
+        continue;
+      }
+      final int otherTsMs = _zapPairTimestampMs(other, otherInfo);
+      if (!_isWithinZapPairingWindow(
+        candidateTsMs,
+        otherTsMs,
+        nowMs: nowMs,
+      )) {
+        continue;
+      }
+      final ZapDecodeResult? otherDecoded = ZapMessageCodec.decode(
+        otherInfo.data,
+        allowLegacyUtf8: false,
+      );
+      if (otherDecoded == null || !otherDecoded.hasMagicPrefix) {
+        continue;
+      }
+      if (_canPairZapMessages(candidateDecoded.message, otherDecoded)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _absorbPairedBlocksIntoLiveState(
+    AppUiPreferencesNotifier uiPrefs,
+    String selected,
+    List<AccountBlock> blocks,
+    _LiveZapModalState liveState,
+  ) {
+    if (liveState.selectedAddress != selected || liveState.isDisposed) {
+      return;
+    }
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    // Update the open modal's pairing reference timestamp if its own leg just
+    // confirmed before evaluating any companion blocks.
+    _refreshReferenceTimestampsFromSnapshot(
+      blocks,
+      selected,
+      liveState: liveState,
+      nowMs: nowMs,
+    );
+    final List<String> absorbedHashes = <String>[];
+    for (final AccountBlock block in blocks) {
+      if (!BlockUtils.isReceiveBlock(block.blockType)) {
+        continue;
+      }
+      final AccountBlock info = block.pairedAccountBlock ?? block;
+      if (info.toAddress.toString() != selected ||
+          info.address.toString() != liveState.senderAddress) {
+        continue;
+      }
+      if (_isZapBlockSeen(uiPrefs, selected, block, info)) {
+        continue;
+      }
+      if (liveState.tokenStandards.contains(info.tokenStandard)) {
+        continue;
+      }
+      final int candidateTsMs = _zapPairTimestampMs(block, info);
+      if (!_isWithinZapPairingWindow(
+        liveState.referenceTsMs,
+        candidateTsMs,
+        nowMs: nowMs,
+      )) {
+        continue;
+      }
+      final ZapDecodeResult? decoded = ZapMessageCodec.decode(
+        info.data,
+        allowLegacyUtf8: false,
+      );
+      if (decoded == null || !decoded.hasMagicPrefix) {
+        continue;
+      }
+      if (!_canPairZapMessages(liveState.latestMessage, decoded)) {
+        continue;
+      }
+      // Prefer keeping a complete unseen pair in the waiting snapshot together
+      // instead of pulling one of its legs into the currently open modal.
+      if (_hasUnseenWaitingPairInSnapshot(
+        uiPrefs,
+        selected,
+        blocks,
+        block,
+        info,
+        decoded,
+        nowMs: nowMs,
+      )) {
+        continue;
+      }
+      final String hashStr = block.hash.toString();
+      _sessionCelebratedZapHashes.add(hashStr);
+      absorbedHashes.add(hashStr);
+      liveState.blockHashes.add(hashStr);
+      liveState.pairedInfos.add(info);
+      liveState.tokenStandards.add(info.tokenStandard);
+      if (liveState.referenceTsMs == 0 && candidateTsMs > 0) {
+        liveState.referenceTsMs = candidateTsMs;
+      }
+      if (liveState.latestMessage.isEmpty && decoded.hasMessage) {
+        liveState.latestMessage = decoded.message;
+      }
+    }
+    if (absorbedHashes.isEmpty) {
+      return;
+    }
+    final String nextAmountDisplay = _formatZapAmountDisplay(
+      liveState.pairedInfos,
+    );
+    final String nextMessage = liveState.latestMessage;
+    unawaited(uiPrefs.markZapHashesSeen(selected, absorbedHashes));
+    liveState.updateDisplay(amount: nextAmountDisplay, message: nextMessage);
+  }
+
   bool _isAtOrBelowZapWatermark(
     AppUiPreferencesNotifier uiPrefs,
     String address, {
@@ -340,9 +726,47 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     if (selected == null || selected.isEmpty) {
       return;
     }
-    if (_zapModalOpen ||
-        _zapModalPending ||
-        _seedingZapAddresses.contains(selected)) {
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    // Refresh unconfirmed reference timestamps on every snapshot before seen
+    // blocks are skipped so a later confirmation is recorded even if the block
+    // leaves the activity page before a subsequent zap arrives.
+    _refreshReferenceTimestampsFromSnapshot(
+      blocks,
+      selected,
+      uiPrefs: uiPrefs,
+      liveState: _activeZapModal,
+      nowMs: nowMs,
+    );
+    if (_zapModalOpen) {
+      _deferZapBlocks(selected, blocks);
+      final _LiveZapModalState? activeModal = _activeZapModal;
+      if (activeModal != null &&
+          activeModal.selectedAddress == selected &&
+          !activeModal.absorptionScheduled) {
+        activeModal.absorptionScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          activeModal.absorptionScheduled = false;
+          if (!mounted ||
+              !identical(_activeZapModal, activeModal) ||
+              activeModal.isDisposed) {
+            return;
+          }
+          final List<AccountBlock>? pending =
+              _deferredZapSelectedAddress == selected
+              ? _deferredZapBlocks
+              : null;
+          _absorbPairedBlocksIntoLiveState(
+            uiPrefs,
+            selected,
+            pending ?? blocks,
+            activeModal,
+          );
+        });
+        SchedulerBinding.instance.ensureVisualUpdate();
+      }
+      return;
+    }
+    if (_zapModalPending || _seedingZapAddresses.contains(selected)) {
       _deferZapBlocks(selected, blocks);
       return;
     }
@@ -413,10 +837,13 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       return;
     }
 
-    AccountBlock? primaryZap;
-    AccountBlock? primaryInfo;
-    ZapDecodeResult? primaryDecoded;
-    final List<String> suppressedUnknownHashes = <String>[];
+    String? senderAddress;
+    int primaryTsMs = 0;
+    List<String> groupHashes = const <String>[];
+    List<AccountBlock> pairedInfos = const <AccountBlock>[];
+    String message = '';
+    final List<String> suppressedHashes = <String>[];
+
     for (final AccountBlock block in blocks) {
       final bool isReceive = BlockUtils.isReceiveBlock(block.blockType);
       if (!isReceive) {
@@ -426,105 +853,121 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       if (info.toAddress.toString() != selected) {
         continue;
       }
-      final String hashStr = block.hash.toString();
-      final int blockTsMs = _effectiveBlockTimestampMs(block, info);
-      if (_sessionCelebratedZapHashes.contains(hashStr) ||
-          uiPrefs.hasSeenZapHash(selected, hashStr) ||
-          _isAtOrBelowZapWatermark(
-            uiPrefs,
-            selected,
-            blockHeight: block.height,
-            timestampMs: blockTsMs,
-          )) {
+      if (_isZapBlockSeen(uiPrefs, selected, block, info)) {
         continue;
       }
       final ZapDecodeResult? decoded = ZapMessageCodec.decode(
         info.data,
         allowLegacyUtf8: false,
       );
-      if (decoded != null && decoded.hasMagicPrefix) {
-        // Only auto-open the Zap arrival modal for saved contacts or own
-        // wallet addresses; unknown senders stay quietly in Activity (still
-        // clickable via the row's Message button).
-        if (_knownZapSenderLabel(uiPrefs, info.address.toString()) == null) {
-          _sessionCelebratedZapHashes.add(hashStr);
-          suppressedUnknownHashes.add(hashStr);
+      if (decoded == null || !decoded.hasMagicPrefix) {
+        continue;
+      }
+      final String hashStr = block.hash.toString();
+      final String candidateSender = info.address.toString();
+      // Only auto-open the Zap arrival modal for saved contacts or own
+      // wallet addresses; unknown senders stay quietly in Activity (still
+      // clickable via the row's Message button).
+      if (_knownZapSenderLabel(uiPrefs, candidateSender) == null) {
+        _sessionCelebratedZapHashes.add(hashStr);
+        suppressedHashes.add(hashStr);
+        continue;
+      }
+
+      // Group paired ZNN + QSR zap blocks from the same sender within 2
+      // minutes, tolerating unconfirmed (ts == 0) legs and never merging two
+      // blocks of the same token or with distinct messages.
+      int candidateTsMs = _zapPairTimestampMs(block, info);
+      final List<String> candidateHashes = <String>[hashStr];
+      final List<AccountBlock> candidateInfos = <AccountBlock>[info];
+      final Set<TokenStandard> pairedTokens = <TokenStandard>{
+        info.tokenStandard,
+      };
+      String candidateMessage = decoded.message;
+
+      for (final AccountBlock other in blocks) {
+        final String otherHash = other.hash.toString();
+        if (otherHash == hashStr ||
+            !BlockUtils.isReceiveBlock(other.blockType)) {
           continue;
         }
-        primaryZap = block;
-        primaryInfo = info;
-        primaryDecoded = decoded;
-        break;
-      }
-    }
-
-    if (suppressedUnknownHashes.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(uiPrefs.markZapHashesSeen(selected, suppressedUnknownHashes));
-      });
-    }
-
-    if (primaryZap == null || primaryInfo == null || primaryDecoded == null) {
-      return;
-    }
-
-    // Group paired ZNN + QSR zap blocks from the same sender within 2 minutes.
-    final String senderAddress = primaryInfo.address.toString();
-    final int primaryTsMs = primaryInfo.confirmationTimestampMs;
-    final List<String> groupHashes = <String>[primaryZap.hash.toString()];
-    final List<String> amountParts = <String>[];
-    String message = primaryDecoded.message;
-
-    void addAmount(AccountBlock info) {
-      if (info.amount <= BigInt.zero) {
-        return;
-      }
-      final String symbol = info.token?.symbol ?? kZnnCoin.symbol;
-      final int decimals = info.token?.decimals ?? kZnnCoin.decimals;
-      amountParts.add('${_formatRawAmount(info.amount, decimals)} $symbol');
-    }
-
-    addAmount(primaryInfo);
-
-    for (final AccountBlock block in blocks) {
-      final String hashStr = block.hash.toString();
-      if (hashStr == primaryZap.hash.toString()) {
-        continue;
-      }
-      if (!BlockUtils.isReceiveBlock(block.blockType)) {
-        continue;
-      }
-      final AccountBlock info = block.pairedAccountBlock ?? block;
-      if (info.toAddress.toString() != selected ||
-          info.address.toString() != senderAddress) {
-        continue;
-      }
-      final int blockTsMs = _effectiveBlockTimestampMs(block, info);
-      if (_sessionCelebratedZapHashes.contains(hashStr) ||
-          uiPrefs.hasSeenZapHash(selected, hashStr) ||
-          _isAtOrBelowZapWatermark(
-            uiPrefs,
-            selected,
-            blockHeight: block.height,
-            timestampMs: blockTsMs,
-          )) {
-        continue;
-      }
-      final int dtMs = (info.confirmationTimestampMs - primaryTsMs).abs();
-      if (dtMs > const Duration(minutes: 2).inMilliseconds) {
-        continue;
-      }
-      final ZapDecodeResult? decoded = ZapMessageCodec.decode(
-        info.data,
-        allowLegacyUtf8: false,
-      );
-      if (decoded != null && decoded.hasMagicPrefix) {
-        groupHashes.add(hashStr);
-        addAmount(info);
-        if (message.isEmpty && decoded.hasMessage) {
-          message = decoded.message;
+        final AccountBlock otherInfo = other.pairedAccountBlock ?? other;
+        if (otherInfo.toAddress.toString() != selected ||
+            otherInfo.address.toString() != candidateSender) {
+          continue;
+        }
+        if (_isZapBlockSeen(uiPrefs, selected, other, otherInfo)) {
+          continue;
+        }
+        if (pairedTokens.contains(otherInfo.tokenStandard)) {
+          continue;
+        }
+        final int otherTsMs = _zapPairTimestampMs(other, otherInfo);
+        if (!_isWithinZapPairingWindow(
+          candidateTsMs,
+          otherTsMs,
+          nowMs: nowMs,
+        )) {
+          continue;
+        }
+        final ZapDecodeResult? otherDecoded = ZapMessageCodec.decode(
+          otherInfo.data,
+          allowLegacyUtf8: false,
+        );
+        if (otherDecoded == null || !otherDecoded.hasMagicPrefix) {
+          continue;
+        }
+        if (!_canPairZapMessages(candidateMessage, otherDecoded)) {
+          continue;
+        }
+        candidateHashes.add(otherHash);
+        candidateInfos.add(otherInfo);
+        pairedTokens.add(otherInfo.tokenStandard);
+        if (candidateTsMs == 0 && otherTsMs > 0) {
+          candidateTsMs = otherTsMs;
+        }
+        if (candidateMessage.isEmpty && otherDecoded.hasMessage) {
+          candidateMessage = otherDecoded.message;
         }
       }
+
+      // If this is an unpaired marker-only block (e.g. the QSR leg of a
+      // dual-coin Zap) matching a recently displayed, still-unmatched companion
+      // leg from the same sender within the pairing window, consume that
+      // unmatched leg, suppress popping a second empty modal, and keep
+      // scanning for any other unseen Zap.
+      if (candidateHashes.length == 1 &&
+          !decoded.hasMessage &&
+          _consumeMatchingUnmatchedZapLeg(
+            uiPrefs,
+            selected,
+            blocks,
+            block,
+            info,
+            nowMs: nowMs,
+          )) {
+        _sessionCelebratedZapHashes.add(hashStr);
+        suppressedHashes.add(hashStr);
+        continue;
+      }
+
+      senderAddress = candidateSender;
+      primaryTsMs = candidateTsMs;
+      groupHashes = candidateHashes;
+      pairedInfos = candidateInfos;
+      message = candidateMessage;
+      break;
+    }
+
+    if (suppressedHashes.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(uiPrefs.markZapHashesSeen(selected, suppressedHashes));
+      });
+      SchedulerBinding.instance.ensureVisualUpdate();
+    }
+
+    if (senderAddress == null || groupHashes.isEmpty) {
+      return;
     }
 
     // Check whether this same snapshot contains another unseen zap from a
@@ -541,16 +984,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         continue;
       }
       final String hashStr = block.hash.toString();
-      final int blockTsMs = _effectiveBlockTimestampMs(block, info);
       if (groupHashSet.contains(hashStr) ||
-          _sessionCelebratedZapHashes.contains(hashStr) ||
-          uiPrefs.hasSeenZapHash(selected, hashStr) ||
-          _isAtOrBelowZapWatermark(
-            uiPrefs,
-            selected,
-            blockHeight: block.height,
-            timestampMs: blockTsMs,
-          )) {
+          _isZapBlockSeen(uiPrefs, selected, block, info)) {
         continue;
       }
       final ZapDecodeResult? decoded = ZapMessageCodec.decode(
@@ -565,9 +1000,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       }
     }
 
-    final String amountDisplay = amountParts.isNotEmpty
-        ? amountParts.join(' + ')
-        : '0 ZNN';
+    final String amountDisplay = _formatZapAmountDisplay(pairedInfos);
+    final String resolvedSender = senderAddress;
 
     _zapModalPending = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -597,6 +1031,15 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         return;
       }
       if (_zapModalOpen) {
+        final _LiveZapModalState? activeModal = _activeZapModal;
+        if (activeModal != null) {
+          _absorbPairedBlocksIntoLiveState(
+            uiPrefs,
+            selected,
+            blocks,
+            activeModal,
+          );
+        }
         _deferZapBlocks(selected, blocks);
         return;
       }
@@ -605,13 +1048,32 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       if (hasAdditionalUnseenZaps) {
         _deferZapBlocks(selected, blocks);
       }
+      final _LiveZapModalState liveState = _LiveZapModalState(
+        selectedAddress: selected,
+        senderAddress: resolvedSender,
+        referenceTsMs: primaryTsMs,
+        blockHashes: groupHashes,
+        pairedInfos: pairedInfos,
+        initialAmountDisplay: amountDisplay,
+        initialMessage: message,
+      );
+      if (_deferredZapSelectedAddress == selected &&
+          _deferredZapBlocks != null) {
+        _absorbPairedBlocksIntoLiveState(
+          uiPrefs,
+          selected,
+          _deferredZapBlocks!,
+          liveState,
+        );
+      }
       _triggerZapBurstOverlay(context);
       unawaited(
         _showZapMessageModal(
           context,
-          fromAddress: senderAddress,
-          amountDisplay: amountDisplay,
-          message: message,
+          fromAddress: resolvedSender,
+          amountDisplay: liveState.amountNotifier.value,
+          message: liveState.messageNotifier.value,
+          liveState: liveState,
         ),
       );
     });
@@ -1990,11 +2452,14 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     required String fromAddress,
     required String amountDisplay,
     required String message,
+    _LiveZapModalState? liveState,
   }) async {
     if (_zapModalOpen) {
+      liveState?.dispose();
       return;
     }
     _zapModalOpen = true;
+    _activeZapModal = liveState;
     final SyriusThemeTokens tokens = context.syriusTheme;
     final AppUiPreferencesNotifier? uiPrefs =
         _tryReadProvider<AppUiPreferencesNotifier>(context);
@@ -2028,93 +2493,27 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                 onPressed: () => Navigator.of(dialogContext).pop(),
               ),
             ],
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                SyriusKeyValueRow(
-                  label: context.l10n.from,
-                  value: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      if (senderLabel != null)
-                        Text(
-                          senderLabel,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: tokens.textPrimary,
-                          ),
-                        )
-                      else
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: SyriusStatusBadge(
-                            label: context.l10n.unknownAddress,
-                            tone: SyriusBadgeTone.warning,
-                          ),
-                        ),
-                      SelectableText(
-                        fromAddress,
-                        style: tokens.monoStyle(
-                          fontSize: 12.5,
-                          color: senderLabel != null
-                              ? tokens.textSecondary
-                              : tokens.textPrimary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                SyriusKeyValueRow(
-                  label: context.l10n.amount,
-                  value: Text(
-                    amountDisplay,
-                    style: tokens.monoStyle(
-                      fontWeight: FontWeight.w600,
-                      color: tokens.textPrimary,
-                    ),
-                  ),
-                ),
-                if (message.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: tokens.surfaceElevated,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: tokens.border),
-                    ),
-                    child: Text(
-                      message,
-                      style: TextStyle(
-                        fontSize: 15,
-                        height: 1.45,
-                        color: tokens.textPrimary,
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                Row(
-                  children: <Widget>[
-                    Icon(Icons.info_outline, size: 14, color: tokens.textMuted),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        context.l10n.writtenBySenderNotSyrius,
-                        style: TextStyle(fontSize: 12, color: tokens.textMuted),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+            child: _ZapModalBody(
+              fromAddress: fromAddress,
+              senderLabel: senderLabel,
+              initialAmountDisplay: amountDisplay,
+              initialMessage: message,
+              liveState: liveState,
             ),
           );
         },
       );
     } finally {
       _zapModalOpen = false;
+      if (identical(_activeZapModal, liveState)) {
+        _activeZapModal = null;
+      }
+      if (liveState != null && uiPrefs != null) {
+        _recordDisplayedUnmatchedZapLeg(uiPrefs, liveState);
+      }
+      if (liveState != null && !liveState.attachedToDialog) {
+        liveState.dispose();
+      }
       final String? deferredAddress = _deferredZapSelectedAddress;
       final List<AccountBlock>? deferredBlocks = _deferredZapBlocks;
       _deferredZapSelectedAddress = null;
@@ -2703,6 +3102,217 @@ class _ZapBurstPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ZapBurstPainter oldDelegate) =>
       oldDelegate.progress != progress;
+}
+
+class _RecentUnmatchedZapLeg {
+  _RecentUnmatchedZapLeg({
+    required this.selectedAddress,
+    required this.blockHash,
+    required this.senderAddress,
+    required this.tokenStandard,
+    required this.referenceTsMs,
+    required this.displayedAtMs,
+  });
+
+  final String selectedAddress;
+  final String blockHash;
+  final String senderAddress;
+  final TokenStandard tokenStandard;
+  int referenceTsMs;
+  final int displayedAtMs;
+}
+
+class _LiveZapModalState {
+  _LiveZapModalState({
+    required this.selectedAddress,
+    required this.senderAddress,
+    required this.referenceTsMs,
+    required Iterable<String> blockHashes,
+    required List<AccountBlock> pairedInfos,
+    required String initialAmountDisplay,
+    required String initialMessage,
+  }) : blockHashes = Set<String>.of(blockHashes),
+       pairedInfos = List<AccountBlock>.of(pairedInfos),
+       tokenStandards = pairedInfos
+           .map((AccountBlock info) => info.tokenStandard)
+           .toSet(),
+       latestMessage = initialMessage,
+       amountNotifier = ValueNotifier<String>(initialAmountDisplay),
+       messageNotifier = ValueNotifier<String>(initialMessage);
+
+  final String selectedAddress;
+  final String senderAddress;
+  int referenceTsMs;
+  final Set<String> blockHashes;
+  final List<AccountBlock> pairedInfos;
+  final Set<TokenStandard> tokenStandards;
+  String latestMessage;
+  bool attachedToDialog = false;
+  bool absorptionScheduled = false;
+  bool _disposed = false;
+  final ValueNotifier<String> amountNotifier;
+  final ValueNotifier<String> messageNotifier;
+
+  bool get isDisposed => _disposed;
+
+  void updateDisplay({required String amount, required String message}) {
+    if (_disposed) {
+      return;
+    }
+    amountNotifier.value = amount;
+    messageNotifier.value = message;
+  }
+
+  void dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    amountNotifier.dispose();
+    messageNotifier.dispose();
+  }
+}
+
+class _ZapModalBody extends StatefulWidget {
+  const _ZapModalBody({
+    required this.fromAddress,
+    required this.senderLabel,
+    required this.initialAmountDisplay,
+    required this.initialMessage,
+    this.liveState,
+  });
+
+  final String fromAddress;
+  final String? senderLabel;
+  final String initialAmountDisplay;
+  final String initialMessage;
+  final _LiveZapModalState? liveState;
+
+  @override
+  State<_ZapModalBody> createState() => _ZapModalBodyState();
+}
+
+class _ZapModalBodyState extends State<_ZapModalBody> {
+  @override
+  void initState() {
+    super.initState();
+    final _LiveZapModalState? liveState = widget.liveState;
+    if (liveState != null) {
+      liveState.attachedToDialog = true;
+      liveState.amountNotifier.addListener(_onLiveChange);
+      liveState.messageNotifier.addListener(_onLiveChange);
+    }
+  }
+
+  @override
+  void dispose() {
+    final _LiveZapModalState? liveState = widget.liveState;
+    if (liveState != null) {
+      liveState.amountNotifier.removeListener(_onLiveChange);
+      liveState.messageNotifier.removeListener(_onLiveChange);
+      liveState.dispose();
+    }
+    super.dispose();
+  }
+
+  void _onLiveChange() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final _LiveZapModalState? liveState = widget.liveState;
+    final String amountDisplay =
+        liveState?.amountNotifier.value ?? widget.initialAmountDisplay;
+    final String message =
+        liveState?.messageNotifier.value ?? widget.initialMessage;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        SyriusKeyValueRow(
+          label: context.l10n.from,
+          value: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              if (widget.senderLabel != null)
+                Text(
+                  widget.senderLabel!,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: SyriusStatusBadge(
+                    label: context.l10n.unknownAddress,
+                    tone: SyriusBadgeTone.warning,
+                  ),
+                ),
+              SelectableText(
+                widget.fromAddress,
+                style: tokens.monoStyle(
+                  fontSize: 12.5,
+                  color: widget.senderLabel != null
+                      ? tokens.textSecondary
+                      : tokens.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        SyriusKeyValueRow(
+          label: context.l10n.amount,
+          value: Text(
+            amountDisplay,
+            style: tokens.monoStyle(
+              fontWeight: FontWeight.w600,
+              color: tokens.textPrimary,
+            ),
+          ),
+        ),
+        if (message.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: tokens.surfaceElevated,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: tokens.border),
+            ),
+            child: Text(
+              message,
+              style: TextStyle(
+                fontSize: 15,
+                height: 1.45,
+                color: tokens.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Icon(Icons.info_outline, size: 14, color: tokens.textMuted),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  context.l10n.writtenBySenderNotSyrius,
+                  style: TextStyle(fontSize: 12, color: tokens.textMuted),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
 }
 
 class _ActivityMeta {
