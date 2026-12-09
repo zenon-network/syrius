@@ -30,6 +30,25 @@ class _MockFusePlasmaBloc extends MockBloc<FusePlasmaEvent, FusePlasmaState>
 
 class _FakeWalletNotification extends Fake implements WalletNotification {}
 
+PillarInfo _pillarInfo(String name) => PillarInfo.fromJson(<String, dynamic>{
+  'name': name,
+  'rank': 0,
+  'type': PillarInfo.regularPillarType,
+  'ownerAddress': emptyAddress.toString(),
+  'producerAddress': emptyAddress.toString(),
+  'withdrawAddress': emptyAddress.toString(),
+  'isRevocable': false,
+  'revokeCooldown': 0,
+  'revokeTimestamp': 0,
+  'currentStats': const <String, dynamic>{
+    'producedMomentums': 10,
+    'expectedMomentums': 10,
+  },
+  'weight': '1500000000000',
+  'giveMomentumRewardPercentage': 0,
+  'giveDelegateRewardPercentage': 100,
+});
+
 void main() {
   const String sourcePrimary = 'z1qxemdeddedxt0kenxxxxxxxxxxxxxxxxh9amk0';
   const String sourceSecondary = 'z1qxemdeddedxstakexxxxxxxxxxxxxxxxjv8v62';
@@ -478,10 +497,14 @@ void main() {
           'syrius://stake?amount=5&duration=0',
           'syrius://stake?amount=5&duration=13',
           'syrius://delegate?pillar=',
+          'syrius://delegate?pillar=Foo%0A%0ASpoofed%20message',
+          'syrius://delegate?pillar=Alpha%20Pillar',
+          'syrius://delegate?pillar=${'a' * 41}',
           'syrius://fuse?address=bad&amount=10',
           'syrius://fuse?address=$trustedAddress&amount=1',
           'syrius://fuse?address=$trustedAddress&amount=9.99999999',
         ]) {
+          int pillarLookups = 0;
           final Uri uri = Uri.parse(raw);
           final Future<void> flow = handleDesktopDeepLinkAction(
             context: context,
@@ -491,6 +514,10 @@ void main() {
             navigateTo: (_) {},
             trackTransientBloc: (_) {},
             notificationsBloc: mockNotifications,
+            fetchPillarByName: (String name) async {
+              pillarLookups += 1;
+              return _pillarInfo(name);
+            },
           );
           await tester.pumpAndSettle();
           expect(
@@ -499,6 +526,11 @@ void main() {
             reason: 'Expected no dialog for malformed URI $raw',
           );
           await flow;
+          expect(
+            pillarLookups,
+            0,
+            reason: 'Expected no pillar RPC lookup for malformed URI $raw',
+          );
         }
 
         // Exact minimum stake (1 ZNN, 1 month) dispatches cleanly.
@@ -570,7 +602,8 @@ void main() {
           fuseMinQsrAmount,
         );
 
-        // Valid delegate dispatches DelegationRequested with pinned address.
+        // Valid delegate resolves canonical pillar name on-chain and dispatches
+        // DelegationRequested with pinned address.
         final _MockDelegationBloc delegationBloc = _MockDelegationBloc();
         final List<DelegationEvent> delegationEvents = <DelegationEvent>[];
         when(() => delegationBloc.add(any())).thenAnswer((Invocation inv) {
@@ -579,8 +612,10 @@ void main() {
           );
         });
         final Uri delegateUri = Uri.parse(
-          'syrius://delegate?pillar=AlphaPillar',
+          'syrius://delegate?pillar=alphapillar',
         );
+        final PillarInfo expectedPillar = _pillarInfo('AlphaPillar');
+        String? lookedUpPillarName;
         final Future<void> delegateFlow = handleDesktopDeepLinkAction(
           context: context,
           uri: delegateUri,
@@ -589,9 +624,17 @@ void main() {
           navigateTo: (_) {},
           trackTransientBloc: (_) {},
           notificationsBloc: mockNotifications,
+          fetchPillarByName: (String name) async {
+            lookedUpPillarName = name;
+            return expectedPillar;
+          },
           createDelegationBloc: () => delegationBloc,
         );
+        await tester.pump();
         await tester.pumpAndSettle();
+        expect(lookedUpPillarName, 'alphapillar');
+        expect(find.byKey(const Key('dialog_yes_button')), findsOneWidget);
+        expect(find.textContaining('to Pillar AlphaPillar?'), findsOneWidget);
         await tester.tap(find.byKey(const Key('dialog_yes_button')));
         await tester.pumpAndSettle();
         await delegateFlow;
@@ -603,6 +646,129 @@ void main() {
         expect(req.pillarName, 'AlphaPillar');
       },
     );
+
+    testWidgets(
+      'rejects unknown, RPC-failing, mismatched, or session-expired delegate '
+      'deep links without showing a dialog',
+      (WidgetTester tester) async {
+        final BuildContext context = await pumpHost(tester);
+        final List<Tabs> navigated = <Tabs>[];
+        int blocCreations = 0;
+
+        // Unknown pillar returns null from RPC.
+        final Uri unknownUri = Uri.parse('syrius://delegate?pillar=NoSuchOne');
+        final Future<void> unknownFlow = handleDesktopDeepLinkAction(
+          context: context,
+          uri: unknownUri,
+          redactedSummary: redactDeepLinkUriForDisplay(unknownUri),
+          isMounted: () => true,
+          navigateTo: navigated.add,
+          trackTransientBloc: (_) {},
+          notificationsBloc: mockNotifications,
+          fetchPillarByName: (_) async => null,
+          createDelegationBloc: () {
+            blocCreations += 1;
+            return _MockDelegationBloc();
+          },
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('dialog_yes_button')), findsNothing);
+        await unknownFlow;
+
+        // RPC lookup throws.
+        final Future<void> errorFlow = handleDesktopDeepLinkAction(
+          context: context,
+          uri: unknownUri,
+          redactedSummary: redactDeepLinkUriForDisplay(unknownUri),
+          isMounted: () => true,
+          navigateTo: navigated.add,
+          trackTransientBloc: (_) {},
+          notificationsBloc: mockNotifications,
+          fetchPillarByName: (_) async => throw StateError('offline'),
+          createDelegationBloc: () {
+            blocCreations += 1;
+            return _MockDelegationBloc();
+          },
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('dialog_yes_button')), findsNothing);
+        await errorFlow;
+
+        // Compromised node returns unrelated or newline-injected pillar name.
+        for (final String badRpcName in <String>[
+          'EvilPillar',
+          'NoSuchOne\nInjected',
+        ]) {
+          final Future<void> badRpcFlow = handleDesktopDeepLinkAction(
+            context: context,
+            uri: unknownUri,
+            redactedSummary: redactDeepLinkUriForDisplay(unknownUri),
+            isMounted: () => true,
+            navigateTo: navigated.add,
+            trackTransientBloc: (_) {},
+            notificationsBloc: mockNotifications,
+            fetchPillarByName: (_) async => _pillarInfo(badRpcName),
+            createDelegationBloc: () {
+              blocCreations += 1;
+              return _MockDelegationBloc();
+            },
+          );
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('dialog_yes_button')), findsNothing);
+          await badRpcFlow;
+        }
+
+        // Session epoch advances while pillar RPC is in flight.
+        int sessionEpoch = 1;
+        final Completer<PillarInfo?> pendingLookup = Completer<PillarInfo?>();
+        final Uri validUri = Uri.parse('syrius://delegate?pillar=AlphaPillar');
+        final Future<void> expiredFlow = handleDesktopDeepLinkAction(
+          context: context,
+          uri: validUri,
+          redactedSummary: redactDeepLinkUriForDisplay(validUri),
+          isMounted: () => true,
+          navigateTo: navigated.add,
+          trackTransientBloc: (_) {},
+          getSessionEpoch: () => sessionEpoch,
+          notificationsBloc: mockNotifications,
+          fetchPillarByName: (_) => pendingLookup.future,
+          createDelegationBloc: () {
+            blocCreations += 1;
+            return _MockDelegationBloc();
+          },
+        );
+        await tester.pump();
+        sessionEpoch += 1;
+        pendingLookup.complete(_pillarInfo('AlphaPillar'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('dialog_yes_button')), findsNothing);
+        await expiredFlow;
+
+        expect(navigated, isEmpty);
+        expect(blocCreations, 0);
+      },
+    );
+
+    test('parseDeepLinkPillarName validates strictly in linear time', () {
+      expect(parseDeepLinkPillarName('AlphaPillar'), 'AlphaPillar');
+      expect(parseDeepLinkPillarName('my_pillar-1.2'), 'my_pillar-1.2');
+      expect(parseDeepLinkPillarName('a' * 40), 'a' * 40);
+
+      expect(parseDeepLinkPillarName(''), isNull);
+      expect(parseDeepLinkPillarName('   '), isNull);
+      expect(parseDeepLinkPillarName('a' * 41), isNull);
+      expect(parseDeepLinkPillarName('Foo\n\nSend 100 ZNN'), isNull);
+      expect(parseDeepLinkPillarName('Foo\rBar'), isNull);
+      expect(parseDeepLinkPillarName('Alpha Pillar'), isNull);
+      expect(parseDeepLinkPillarName('Foo?bar=1'), isNull);
+
+      // Long non-matching input that triggers exponential backtracking in the
+      // SDK's pillarNameRegExp must fail immediately.
+      final Stopwatch sw = Stopwatch()..start();
+      expect(parseDeepLinkPillarName('${'a' * 5000}!'), isNull);
+      sw.stop();
+      expect(sw.elapsedMilliseconds, lessThan(100));
+    });
 
     testWidgets(
       'discards pending transfer token lookup when wallet locks and unlocks '

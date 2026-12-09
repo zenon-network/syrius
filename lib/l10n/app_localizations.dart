@@ -6186,6 +6186,12 @@ abstract class AppLocalizations {
   /// **'Saved node replaced'**
   String get savedNodeReplaced;
 
+  /// No description provided for @savedNodeReplacedInvalidFormat.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved node {node} is no longer supported and was replaced with {fallbackNode}. Node URLs must include only scheme, host, and port without credentials or paths.'**
+  String savedNodeReplacedInvalidFormat(String node, String fallbackNode);
+
   /// No description provided for @savedNodeReplacedRequiresWss.
   ///
   /// In en, this message translates to:

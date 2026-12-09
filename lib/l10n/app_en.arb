@@ -2108,6 +2108,17 @@
   "sameFirstAndLastDifferentMiddle": "Same first and last characters, different middle.",
   "save": "Save",
   "savedNodeReplaced": "Saved node replaced",
+  "savedNodeReplacedInvalidFormat": "Saved node {node} is no longer supported and was replaced with {fallbackNode}. Node URLs must include only scheme, host, and port without credentials or paths.",
+  "@savedNodeReplacedInvalidFormat": {
+    "placeholders": {
+      "node": {
+        "type": "String"
+      },
+      "fallbackNode": {
+        "type": "String"
+      }
+    }
+  },
   "savedNodeReplacedRequiresWss": "Saved node {node} is no longer permitted and was replaced with {fallbackNode}. Remote nodes must use encrypted wss://.",
   "@savedNodeReplacedRequiresWss": {
     "placeholders": {

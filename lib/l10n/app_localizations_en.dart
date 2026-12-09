@@ -3655,6 +3655,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get savedNodeReplaced => 'Saved node replaced';
 
   @override
+  String savedNodeReplacedInvalidFormat(String node, String fallbackNode) {
+    return 'Saved node $node is no longer supported and was replaced with $fallbackNode. Node URLs must include only scheme, host, and port without credentials or paths.';
+  }
+
+  @override
   String savedNodeReplacedRequiresWss(String node, String fallbackNode) {
     return 'Saved node $node is no longer permitted and was replaced with $fallbackNode. Remote nodes must use encrypted wss://.';
   }

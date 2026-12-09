@@ -1482,7 +1482,8 @@ class NodeUtils {
       allowLoopbackWs: caps.supportsEmbeddedNode,
     )) {
       Logger('NodeUtils').warning(
-        'initWebSocketClient: refusing to dial disallowed node URL $url',
+        'initWebSocketClient: refusing to dial disallowed node URL '
+        '${InputValidators.redactNodeUrlForDisplay(url)}',
       );
       _retryLoopActive = false;
       stopWebSocketClient();
@@ -1822,13 +1823,50 @@ class NodeUtils {
   static Future<void> _getSubscriptionForAllAccountEvents() =>
       zenon!.subscribe.toAllAccountBlocks();
 
-  static Future<void> _notifyReplacedInsecureNode({
+  static bool _isDisallowedPlaintextWsNode(
+    String rawUrl, {
+    required PlatformCapabilities capabilities,
+  }) {
+    if (rawUrl.isEmpty || rawUrl != rawUrl.trim() || rawUrl.contains('@')) {
+      return false;
+    }
+    final Uri? uri = Uri.tryParse(rawUrl);
+    if (uri == null || uri.scheme.toLowerCase() != 'ws') {
+      return false;
+    }
+    // Classify as plaintext ws:// only when upgrading the scheme to wss://
+    // produces an otherwise valid node URL (no embedded credentials, path,
+    // query, fragment, or invalid host/port).
+    final Uri upgraded = uri.replace(scheme: 'wss');
+    return InputValidators.isValidNodeUrl(
+      upgraded.toString(),
+      allowLoopbackWs: capabilities.supportsEmbeddedNode,
+    );
+  }
+
+  static Future<void> _notifyReplacedDisallowedNode({
     required String replacedNode,
     required String fallbackNode,
+    required PlatformCapabilities capabilities,
   }) async {
+    final String redactedReplacedNode = InputValidators.redactNodeUrlForDisplay(
+      replacedNode,
+    );
+    final String redactedFallbackNode = fallbackNode == kEmbeddedNode
+        ? fallbackNode
+        : InputValidators.redactNodeUrlForDisplay(fallbackNode);
+    final bool isPlaintextWs = _isDisallowedPlaintextWsNode(
+      replacedNode,
+      capabilities: capabilities,
+    );
     Logger('NodeUtils').warning(
-      'Replaced disallowed saved node $replacedNode with $fallbackNode '
-      '(remote nodes must use encrypted wss://)',
+      isPlaintextWs
+          ? 'Replaced disallowed plaintext saved node $redactedReplacedNode '
+                'with $redactedFallbackNode (remote nodes must use encrypted '
+                'wss://)'
+          : 'Replaced invalid or unsupported saved node $redactedReplacedNode '
+                'with $redactedFallbackNode (node URLs must include only '
+                'scheme, host, and port without credentials or paths)',
     );
     if (!sl.isRegistered<NotificationsBloc>()) {
       return;
@@ -1839,17 +1877,22 @@ class NodeUtils {
         WalletNotification(
           title: l10n.savedNodeReplaced,
           timestamp: DateTime.now().millisecondsSinceEpoch,
-          details: l10n.savedNodeReplacedRequiresWss(
-            replacedNode,
-            fallbackNode,
-          ),
+          details: isPlaintextWs
+              ? l10n.savedNodeReplacedRequiresWss(
+                  redactedReplacedNode,
+                  redactedFallbackNode,
+                )
+              : l10n.savedNodeReplacedInvalidFormat(
+                  redactedReplacedNode,
+                  redactedFallbackNode,
+                ),
           type: NotificationType.changedNode,
         ),
       );
     } on Object catch (error, stackTrace) {
       Logger(
         'NodeUtils',
-      ).log(Level.WARNING, '_notifyReplacedInsecureNode', error, stackTrace);
+      ).log(Level.WARNING, '_notifyReplacedDisallowedNode', error, stackTrace);
     }
   }
 
@@ -1935,9 +1978,10 @@ class NodeUtils {
         } on Object catch (_) {}
       }
       if (replacedInsecureNode != null && selectedNode != null) {
-        await _notifyReplacedInsecureNode(
+        await _notifyReplacedDisallowedNode(
           replacedNode: replacedInsecureNode,
           fallbackNode: selectedNode,
+          capabilities: caps,
         );
       }
       return;
@@ -1953,9 +1997,10 @@ class NodeUtils {
       } on Object catch (_) {}
     }
     if (replacedInsecureNode != null) {
-      await _notifyReplacedInsecureNode(
+      await _notifyReplacedDisallowedNode(
         replacedNode: replacedInsecureNode,
         fallbackNode: selectedNode,
+        capabilities: caps,
       );
     }
 
@@ -2006,9 +2051,10 @@ class NodeUtils {
           if (savedNode != null &&
               savedNode.isNotEmpty &&
               savedNode != kEmbeddedNode) {
-            await _notifyReplacedInsecureNode(
+            await _notifyReplacedDisallowedNode(
               replacedNode: savedNode,
               fallbackNode: mobileDefault,
+              capabilities: caps,
             );
           }
         }
@@ -2040,9 +2086,10 @@ class NodeUtils {
             stackTrace,
           );
         }
-        await _notifyReplacedInsecureNode(
+        await _notifyReplacedDisallowedNode(
           replacedNode: replacedNode,
           fallbackNode: fallbackNode,
+          capabilities: caps,
         );
       }
     }

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
+import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
@@ -2057,5 +2058,145 @@ void main() {
       );
       expect(kDbNodes, <String>['wss://custom.zenon.example:35998']);
     });
+
+    test(
+      'setNode strips credentials from logs and notifications and reports '
+      'invalid format instead of missing wss:// for authenticated wss:// URLs',
+      () async {
+        final Directory tempRoot = await Directory.systemTemp.createTemp(
+          'syrius_userinfo_migration_desktop_',
+        );
+        addTearDown(() async {
+          if (tempRoot.existsSync()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kSelectedNodeKey] =
+            'wss://alice:supersecret-token@node.example.com:35998';
+        prefs.store[kChainIdKey] = 1;
+        sharedPrefsService = prefs;
+
+        final _MockNotificationsBloc mockNotifications =
+            _MockNotificationsBloc();
+        final List<WalletNotification> emitted = <WalletNotification>[];
+        when(() => mockNotifications.addNotification(any())).thenAnswer((
+          Invocation inv,
+        ) async {
+          final WalletNotification? n =
+              inv.positionalArguments.first as WalletNotification?;
+          if (n != null) {
+            emitted.add(n);
+          }
+        });
+        sl.registerSingleton<NotificationsBloc>(mockNotifications);
+
+        final List<String> logMessages = <String>[];
+        final StreamSubscription<LogRecord> logSub = Logger('NodeUtils')
+            .onRecord
+            .listen((LogRecord record) => logMessages.add(record.message));
+        addTearDown(logSub.cancel);
+
+        await NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          probeNodeChainId: (_) async =>
+              const NodeChainProbeResult.unreachable(),
+          isWakelockEnabled: () async => true,
+          enableWakelock: () async {},
+          spawnEmbeddedNode: () async {},
+        );
+
+        expect(kCurrentNode, kEmbeddedNode);
+        expect(prefs.store[kSelectedNodeKey], kEmbeddedNode);
+        expect(emitted, hasLength(1));
+        final String details = emitted.single.details!;
+        expect(details, contains('wss://node.example.com:35998'));
+        expect(details, contains(kEmbeddedNode));
+        expect(details, isNot(contains('alice')));
+        expect(details, isNot(contains('supersecret-token')));
+        expect(
+          details,
+          isNot(contains('Remote nodes must use encrypted wss://')),
+        );
+        expect(details, contains('without credentials or paths'));
+
+        final String combinedLogs = logMessages.join('\n');
+        expect(combinedLogs, contains('wss://node.example.com:35998'));
+        expect(combinedLogs, isNot(contains('alice')));
+        expect(combinedLogs, isNot(contains('supersecret-token')));
+        expect(
+          combinedLogs,
+          isNot(contains('remote nodes must use encrypted wss://')),
+        );
+      },
+    );
+
+    test(
+      'ensureSelectedNodeStarted and initWebSocketClient strip credentials '
+      'from logs and notifications for legacy authenticated node URLs',
+      () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kSelectedNodeKey] =
+            'ws://proxyuser:secret123@1.2.3.4:35998';
+        sharedPrefsService = prefs;
+        kCurrentNode = 'ws://proxyuser:secret123@1.2.3.4:35998';
+
+        final _MockNotificationsBloc mockNotifications =
+            _MockNotificationsBloc();
+        final List<WalletNotification> emitted = <WalletNotification>[];
+        when(() => mockNotifications.addNotification(any())).thenAnswer((
+          Invocation inv,
+        ) async {
+          final WalletNotification? n =
+              inv.positionalArguments.first as WalletNotification?;
+          if (n != null) {
+            emitted.add(n);
+          }
+        });
+        sl.registerSingleton<NotificationsBloc>(mockNotifications);
+
+        final List<String> logMessages = <String>[];
+        final StreamSubscription<LogRecord> logSub = Logger('NodeUtils')
+            .onRecord
+            .listen((LogRecord record) => logMessages.add(record.message));
+        addTearDown(logSub.cancel);
+
+        await NodeUtils.ensureSelectedNodeStarted(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          startNode: () async {},
+        );
+
+        expect(emitted, hasLength(1));
+        expect(emitted.single.details, contains('ws://1.2.3.4:35998'));
+        expect(emitted.single.details, isNot(contains('proxyuser')));
+        expect(emitted.single.details, isNot(contains('secret123')));
+        expect(
+          emitted.single.details,
+          contains('without credentials or paths'),
+        );
+
+        // Also verify initWebSocketClient refusal log strips userinfo.
+        logMessages.clear();
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWs = _MockWsClient();
+        when(() => mockZenon.wsClient).thenReturn(mockWs);
+        when(mockWs.status).thenReturn(WebsocketStatus.stopped);
+        when(mockWs.stop).thenReturn(null);
+        zenon = mockZenon;
+        kCurrentNode = 'wss://bob:topsecret@node.example.com:35998';
+
+        await NodeUtils.initWebSocketClient(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+        );
+
+        final String refusalLogs = logMessages.join('\n');
+        expect(refusalLogs, contains('wss://node.example.com:35998'));
+        expect(refusalLogs, isNot(contains('bob')));
+        expect(refusalLogs, isNot(contains('topsecret')));
+        verifyNever(() => mockWs.initialize(any(), retry: any(named: 'retry')));
+      },
+    );
   });
 }
