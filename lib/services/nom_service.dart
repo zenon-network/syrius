@@ -10,6 +10,7 @@ import 'package:zenon_syrius_wallet_flutter/model/block_data.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/wallet_connect_metadata_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/wallet_connect_dapp_badge.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_chain.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
@@ -552,42 +553,98 @@ class NoMService extends IChain {
     return null;
   }
 
+  /// Extracts the set of Zenon addresses authorized in [session]'s `zenon`
+  /// namespace.
+  @visibleForTesting
+  static Set<String> extractSessionAuthorizedAddresses(SessionData session) {
+    final List<String> accounts =
+        session.namespaces[namespace]?.accounts ?? const <String>[];
+    final Set<String> addresses = <String>{};
+    for (final String account in accounts) {
+      final List<String> parts = account.split(':');
+      final String candidate = parts.isNotEmpty ? parts.last.trim() : '';
+      if (candidate.isNotEmpty) {
+        addresses.add(candidate);
+      }
+    }
+    return addresses;
+  }
+
   /// Resolves the wallet address that will sign or submit a request, rejecting
-  /// any requested `fromAddress` that is not owned by this wallet.
+  /// any requested `fromAddress` that is not owned by this wallet or (when
+  /// [sessionAccounts] is provided) not authorized for the active session.
   @visibleForTesting
   String resolveSignerAddress({
     required String activeAddress,
     required String? requestedFromAddress,
     required String method,
     required String topic,
+    Set<String>? sessionAccounts,
   }) {
+    final bool hasSessionScope =
+        sessionAccounts != null && sessionAccounts.isNotEmpty;
+
     if (requestedFromAddress == null || requestedFromAddress.isEmpty) {
-      return activeAddress;
+      if (!hasSessionScope) {
+        return activeAddress;
+      }
+      if (sessionAccounts.contains(activeAddress) &&
+          _isWalletOwnedAddress(activeAddress)) {
+        return activeAddress;
+      }
+      for (final String authorized in sessionAccounts) {
+        if (_isWalletOwnedAddress(authorized)) {
+          return authorized;
+        }
+      }
+      _logger.warning(
+        'WalletConnect session has no wallet-owned authorized accounts; '
+        'rejecting request - method=$method topic=$topic active=$activeAddress',
+      );
+      // ReownCoreError does not implement Error/Exception upstream.
+      // ignore: only_throw_errors
+      throw ReownCoreError(
+        code: Errors.getSdkError(Errors.UNSUPPORTED_ACCOUNTS).code,
+        message: 'No session account is owned by this wallet',
+      );
     }
 
     final bool isWalletOwned = _isWalletOwnedAddress(requestedFromAddress);
-
-    if (isWalletOwned) {
-      if (requestedFromAddress != activeAddress) {
-        _logger.info(
-          'WalletConnect using requested fromAddress for method=$method '
-          'topic=$topic requested=$requestedFromAddress active=$activeAddress',
-        );
-      }
-      return requestedFromAddress;
+    if (!isWalletOwned) {
+      _logger.warning(
+        'WalletConnect requested fromAddress not wallet-owned; '
+        'rejecting request - method=$method topic=$topic '
+        'requested=$requestedFromAddress active=$activeAddress',
+      );
+      // ReownCoreError does not implement Error/Exception upstream.
+      // ignore: only_throw_errors
+      throw ReownCoreError(
+        code: Errors.getSdkError(Errors.UNSUPPORTED_ACCOUNTS).code,
+        message: 'fromAddress is not owned by this wallet',
+      );
     }
 
-    _logger.warning(
-      'WalletConnect requested fromAddress not wallet-owned; '
-      'rejecting request - method=$method topic=$topic '
-      'requested=$requestedFromAddress active=$activeAddress',
-    );
-    // ReownCoreError does not implement Error/Exception upstream.
-    // ignore: only_throw_errors
-    throw ReownCoreError(
-      code: Errors.getSdkError(Errors.UNSUPPORTED_ACCOUNTS).code,
-      message: 'fromAddress is not owned by this wallet',
-    );
+    if (hasSessionScope && !sessionAccounts.contains(requestedFromAddress)) {
+      _logger.warning(
+        'WalletConnect requested fromAddress not authorized in session; '
+        'rejecting request - method=$method topic=$topic '
+        'requested=$requestedFromAddress active=$activeAddress',
+      );
+      // ReownCoreError does not implement Error/Exception upstream.
+      // ignore: only_throw_errors
+      throw ReownCoreError(
+        code: Errors.getSdkError(Errors.UNSUPPORTED_ACCOUNTS).code,
+        message: 'fromAddress is not authorized for this session',
+      );
+    }
+
+    if (requestedFromAddress != activeAddress) {
+      _logger.info(
+        'WalletConnect using requested fromAddress for method=$method '
+        'topic=$topic requested=$requestedFromAddress active=$activeAddress',
+      );
+    }
+    return requestedFromAddress;
   }
 
   bool _isWalletOwnedAddress(String address) {
@@ -641,9 +698,17 @@ class NoMService extends IChain {
     final String dAppName = _dAppName(dAppMetadata);
     final String dAppDescription = _dAppDescription(dAppMetadata);
     final String? dAppUrl = _dAppUrl(dAppMetadata);
-    final String? dAppIconUrl = _dAppIconUrl(dAppMetadata);
 
-    final String activeAddress = _resolveActiveAddress();
+    final Set<String> sessionAccounts = extractSessionAuthorizedAddresses(
+      session,
+    );
+    final String activeAddress = resolveSignerAddress(
+      activeAddress: _resolveActiveAddress(),
+      requestedFromAddress: null,
+      method: 'znn_info',
+      topic: topic,
+      sessionAccounts: sessionAccounts,
+    );
     _logger.info(
       'WalletConnect request method=znn_info topic=$topic '
       'activeAddress=$activeAddress',
@@ -669,12 +734,9 @@ class NoMService extends IChain {
               kVerticalSpacing,
               Text('Network: ${_networkLabel()}'),
               kVerticalSpacing,
-              if (dAppIconUrl != null)
-                Image(
-                  image: NetworkImage(dAppIconUrl),
-                  height: 100,
-                  fit: BoxFit.fitHeight,
-                ),
+              Text('Address: $activeAddress'),
+              kVerticalSpacing,
+              WalletConnectDAppBadge(dAppName: dAppName),
               kVerticalSpacing,
               Text(dAppDescription),
               kVerticalSpacing,
@@ -738,7 +800,6 @@ class NoMService extends IChain {
     final String dAppName = _dAppName(dAppMetadata);
     final String dAppDescription = _dAppDescription(dAppMetadata);
     final String? dAppUrl = _dAppUrl(dAppMetadata);
-    final String? dAppIconUrl = _dAppIconUrl(dAppMetadata);
     final String activeAddress = _resolveActiveAddress();
     final String? requestedFromAddress = extractRequestedFromAddress(params);
     final String signerAddress = resolveSignerAddress(
@@ -746,6 +807,7 @@ class NoMService extends IChain {
       requestedFromAddress: requestedFromAddress,
       method: 'znn_sign',
       topic: topic,
+      sessionAccounts: extractSessionAuthorizedAddresses(session),
     );
 
     if (kCurrentPage == Tabs.lock) {
@@ -794,12 +856,7 @@ class NoMService extends IChain {
             kVerticalSpacing,
             Text('Signing address: $signerAddress'),
             kVerticalSpacing,
-            if (dAppIconUrl != null)
-              Image(
-                image: NetworkImage(dAppIconUrl),
-                height: 100,
-                fit: BoxFit.fitHeight,
-              ),
+            WalletConnectDAppBadge(dAppName: dAppName),
             kVerticalSpacing,
             Text(dAppDescription),
             kVerticalSpacing,
@@ -848,6 +905,33 @@ class NoMService extends IChain {
     }
   }
 
+  /// Validates that [token] returned by `embedded.token.getByZts` is non-null
+  /// and matches [requestedStandard] before formatting amounts or displaying
+  /// the send confirmation dialog.
+  @visibleForTesting
+  static Token requireMatchingTokenMetadata(
+    Token? token,
+    TokenStandard requestedStandard,
+  ) {
+    if (token == null) {
+      // ReownCoreError does not implement Error/Exception upstream.
+      // ignore: only_throw_errors
+      throw ReownCoreError(
+        code: 5004,
+        message: 'Unknown token standard $requestedStandard',
+      );
+    }
+    if (token.tokenStandard.toString() != requestedStandard.toString()) {
+      // ReownCoreError does not implement Error/Exception upstream.
+      // ignore: only_throw_errors
+      throw ReownCoreError(
+        code: 5004,
+        message: 'Token metadata does not match $requestedStandard',
+      );
+    }
+    return token;
+  }
+
   Future<dynamic> _methodZnnSend(
     String topic,
     dynamic params, {
@@ -861,7 +945,6 @@ class NoMService extends IChain {
     final String dAppName = _dAppName(dAppMetadata);
     final String dAppDescription = _dAppDescription(dAppMetadata);
     final String? dAppUrl = _dAppUrl(dAppMetadata);
-    final String? dAppIconUrl = _dAppIconUrl(dAppMetadata);
     final String activeAddress = _resolveActiveAddress();
     final String? requestedFromAddress = extractRequestedFromAddress(params);
     final String signerAddress = resolveSignerAddress(
@@ -869,6 +952,7 @@ class NoMService extends IChain {
       requestedFromAddress: requestedFromAddress,
       method: 'znn_send',
       topic: topic,
+      sessionAccounts: extractSessionAuthorizedAddresses(session),
     );
 
     if (kCurrentPage == Tabs.lock) {
@@ -907,17 +991,13 @@ class NoMService extends IChain {
       accountBlock.toAddress.toString(),
     );
 
-    final Token? token = await zenon!.embedded.token.getByZts(
+    final Token? fetchedToken = await zenon!.embedded.token.getByZts(
       accountBlock.tokenStandard,
     );
-    if (token == null) {
-      // ReownCoreError does not implement Error/Exception upstream.
-      // ignore: only_throw_errors
-      throw ReownCoreError(
-        code: 5004,
-        message: 'Unknown token standard ${accountBlock.tokenStandard}',
-      );
-    }
+    final Token token = requireMatchingTokenMetadata(
+      fetchedToken,
+      accountBlock.tokenStandard,
+    );
 
     final String amount = accountBlock.amount.addDecimals(token.decimals);
 
@@ -938,7 +1018,7 @@ class NoMService extends IChain {
           children: <Widget>[
             Text(
               'Are you sure you want to transfer '
-              '$amount ${token.symbol} to '
+              '$amount ${token.symbol} (${token.tokenStandard}) to '
               '$toAddress ?',
             ),
             kVerticalSpacing,
@@ -952,12 +1032,7 @@ class NoMService extends IChain {
               _buildAccountBlockDataDetails(dataInspection),
             ],
             kVerticalSpacing,
-            if (dAppIconUrl != null)
-              Image(
-                image: NetworkImage(dAppIconUrl),
-                height: 100,
-                fit: BoxFit.fitHeight,
-              ),
+            WalletConnectDAppBadge(dAppName: dAppName),
             kVerticalSpacing,
             Text(dAppDescription),
             kVerticalSpacing,
@@ -976,7 +1051,7 @@ class NoMService extends IChain {
       ),
       description:
           'Are you sure you want to transfer '
-          '$amount ${token.symbol} to '
+          '$amount ${token.symbol} (${token.tokenStandard}) to '
           '$toAddress from $signerAddress on ${_networkLabel()} ?',
     );
 
@@ -1044,15 +1119,5 @@ class NoMService extends IChain {
 
   String? _dAppUrl(PairingMetadata metadata) {
     return sanitizeWalletConnectHttpUrl(metadata.url);
-  }
-
-  String? _dAppIconUrl(PairingMetadata metadata) {
-    for (final String icon in metadata.icons) {
-      final String? sanitized = sanitizeWalletConnectHttpUrl(icon);
-      if (sanitized != null) {
-        return sanitized;
-      }
-    }
-    return null;
   }
 }

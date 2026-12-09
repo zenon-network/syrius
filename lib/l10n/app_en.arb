@@ -2994,5 +2994,11 @@
   "znnController": "znn-controller ",
   "znnDonationSubmittedQsrFailed": "ZNN donation was submitted, but the QSR donation failed. Retry to submit only the remaining QSR donation.",
   "ztsAnimation": "ZTS",
+  "accountsToShare": "Accounts to share",
+  "osKeychainRestored": "OS keychain restored and session keys migrated.",
+  "osKeychainStillUnavailable": "OS keychain is still unavailable.",
+  "osKeychainUnavailable": "OS keychain unavailable",
+  "retryOsKeychain": "Retry OS Keychain",
+  "sessionKeysStoredUnencrypted": "WalletConnect session keys are stored unencrypted because OS secure storage is unavailable.",
   "ztsSearchDescription": "Coins and tokens can be searched by name - \"Zenon\" -, by symbol - \"ZNN\" -, and by token standard - \"zts1znnxxxxxxxxxxxxx9z4ulx\""
 }

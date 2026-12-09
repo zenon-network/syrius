@@ -5336,6 +5336,26 @@ class AppLocalizationsEn extends AppLocalizations {
   String get ztsAnimation => 'ZTS';
 
   @override
+  String get accountsToShare => 'Accounts to share';
+
+  @override
+  String get osKeychainRestored =>
+      'OS keychain restored and session keys migrated.';
+
+  @override
+  String get osKeychainStillUnavailable => 'OS keychain is still unavailable.';
+
+  @override
+  String get osKeychainUnavailable => 'OS keychain unavailable';
+
+  @override
+  String get retryOsKeychain => 'Retry OS Keychain';
+
+  @override
+  String get sessionKeysStoredUnencrypted =>
+      'WalletConnect session keys are stored unencrypted because OS secure storage is unavailable.';
+
+  @override
   String get ztsSearchDescription =>
       'Coins and tokens can be searched by name - \"Zenon\" -, by symbol - \"ZNN\" -, and by token standard - \"zts1znnxxxxxxxxxxxxx9z4ulx\"';
 }

@@ -74,14 +74,15 @@ class MobileWalletConnectScreen extends StatelessWidget {
           create: (_) => WalletConnectPairingsBloc(web3WalletService: service),
         ),
       ],
-      child: _MobileWalletConnectView(initialUri: initialUri),
+      child: _MobileWalletConnectView(initialUri: initialUri, service: service),
     );
   }
 }
 
 class _MobileWalletConnectView extends StatefulWidget {
-  const _MobileWalletConnectView({this.initialUri});
+  const _MobileWalletConnectView({required this.service, this.initialUri});
 
+  final IWeb3WalletService service;
   final String? initialUri;
 
   @override
@@ -197,6 +198,7 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
                 24 + MediaQuery.viewInsetsOf(context).bottom,
               ),
               children: <Widget>[
+                WalletConnectFallbackBanner(service: widget.service),
                 _buildPairCard(context, tokens, isPairing: isPairing),
                 const SizedBox(height: 12),
                 _buildSessionsCard(context, tokens),
