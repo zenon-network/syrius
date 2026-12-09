@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 
@@ -9,6 +9,15 @@ abstract class IWeb3WalletService extends Disposable {
 
   /// Currently active WalletConnect sessions.
   abstract ValueNotifier<List<SessionData>> sessions;
+
+  /// Emits `true` when WalletConnect's secure store has fallen back to
+  /// unencrypted storage because the OS keychain failed, or `null` when not
+  /// backed by a fallback-capable store.
+  ValueListenable<bool>? get isUsingInsecureFallbackStorage => null;
+
+  /// Explicitly retries OS keychain access and migrates WalletConnect session
+  /// keys back out of plaintext fallback storage.
+  Future<bool> retrySecureStorage() async => true;
 
   /// Creates the underlying WalletConnect client and subscribes to events.
   void create();

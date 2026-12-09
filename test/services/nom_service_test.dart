@@ -552,6 +552,44 @@ void main() {
           );
         },
       );
+
+      test(
+        'rejects wallet-owned fromAddress outside session accounts and bounds '
+        'default address to session accounts (F4)',
+        () {
+          final Set<String> sessionAccounts = <String>{ownedActive};
+
+          expect(
+            () => nomService.resolveSignerAddress(
+              activeAddress: ownedActive,
+              requestedFromAddress: ownedSecondary,
+              method: 'znn_sign',
+              topic: 'topic-1',
+              sessionAccounts: sessionAccounts,
+            ),
+            throwsA(
+              isA<ReownCoreError>().having(
+                (ReownCoreError e) => e.code,
+                'code',
+                Errors.getSdkError(Errors.UNSUPPORTED_ACCOUNTS).code,
+              ),
+            ),
+          );
+
+          // When activeAddress was switched outside sessionAccounts, omitted
+          // fromAddress falls back to the session's approved wallet-owned addr.
+          expect(
+            nomService.resolveSignerAddress(
+              activeAddress: ownedSecondary,
+              requestedFromAddress: null,
+              method: 'znn_info',
+              topic: 'topic-1',
+              sessionAccounts: sessionAccounts,
+            ),
+            ownedActive,
+          );
+        },
+      );
     });
 
     group('single-flight request execution', () {
@@ -614,6 +652,78 @@ void main() {
           );
 
           expect(unhandledErrors, isEmpty);
+        },
+      );
+    });
+
+    group('requireMatchingTokenMetadata', () {
+      test('returns token when metadata matches requested standard', () {
+        final Token znnToken = Token.fromJson(<String, dynamic>{
+          'name': 'Zenon',
+          'symbol': 'ZNN',
+          'domain': 'zenon.network',
+          'totalSupply': '100000000',
+          'decimals': 8,
+          'owner': ownedActive,
+          'tokenStandard': znnZts.toString(),
+          'maxSupply': '100000000',
+          'isBurnable': false,
+          'isMintable': false,
+          'isUtility': true,
+        });
+
+        expect(
+          NoMService.requireMatchingTokenMetadata(znnToken, znnZts),
+          same(znnToken),
+        );
+      });
+
+      test('throws ReownCoreError(5004) when token metadata is null', () {
+        expect(
+          () => NoMService.requireMatchingTokenMetadata(null, znnZts),
+          throwsA(
+            isA<ReownCoreError>().having(
+              (ReownCoreError e) => e.code,
+              'code',
+              5004,
+            ),
+          ),
+        );
+      });
+
+      test(
+        'throws ReownCoreError(5004) when returned token standard differs '
+        'from requested standard',
+        () {
+          final Token mismatchedToken = Token.fromJson(<String, dynamic>{
+            'name': 'Quasar',
+            'symbol': 'QSR',
+            'domain': 'zenon.network',
+            'totalSupply': '100000000',
+            'decimals': 6,
+            'owner': ownedActive,
+            'tokenStandard': qsrZts.toString(),
+            'maxSupply': '100000000',
+            'isBurnable': false,
+            'isMintable': false,
+            'isUtility': true,
+          });
+
+          expect(
+            () => NoMService.requireMatchingTokenMetadata(
+              mismatchedToken,
+              znnZts,
+            ),
+            throwsA(
+              isA<ReownCoreError>()
+                  .having((ReownCoreError e) => e.code, 'code', 5004)
+                  .having(
+                    (ReownCoreError e) => e.message,
+                    'message',
+                    contains(znnZts.toString()),
+                  ),
+            ),
+          );
         },
       );
     });

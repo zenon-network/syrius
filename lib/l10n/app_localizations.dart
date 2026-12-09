@@ -9016,6 +9016,42 @@ abstract class AppLocalizations {
   /// **'ZTS'**
   String get ztsAnimation;
 
+  /// No description provided for @accountsToShare.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts to share'**
+  String get accountsToShare;
+
+  /// No description provided for @osKeychainRestored.
+  ///
+  /// In en, this message translates to:
+  /// **'OS keychain restored and session keys migrated.'**
+  String get osKeychainRestored;
+
+  /// No description provided for @osKeychainStillUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'OS keychain is still unavailable.'**
+  String get osKeychainStillUnavailable;
+
+  /// No description provided for @osKeychainUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'OS keychain unavailable'**
+  String get osKeychainUnavailable;
+
+  /// No description provided for @retryOsKeychain.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry OS Keychain'**
+  String get retryOsKeychain;
+
+  /// No description provided for @sessionKeysStoredUnencrypted.
+  ///
+  /// In en, this message translates to:
+  /// **'WalletConnect session keys are stored unencrypted because OS secure storage is unavailable.'**
+  String get sessionKeysStoredUnencrypted;
+
   /// No description provided for @ztsSearchDescription.
   ///
   /// In en, this message translates to:

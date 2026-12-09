@@ -1,15 +1,18 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reown_core/relay_client/i_relay_client.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
+import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/wallet_notification.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/wallet_connect_metadata_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/wallet_connect_dapp_badge.dart';
 import 'package:zenon_syrius_wallet_flutter/services/desktop_signing_wallet_kit.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_chain.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
@@ -168,6 +171,93 @@ class Web3WalletService extends IWeb3WalletService {
     <SessionData>[],
   );
 
+  final ValueNotifier<bool> _isUsingInsecureFallbackStorage =
+      ValueNotifier<bool>(false);
+  StickyFallbackSecureStore? _attachedSecureStore;
+  bool _hasNotifiedFallbackWarning = false;
+
+  @override
+  ValueListenable<bool> get isUsingInsecureFallbackStorage =>
+      _isUsingInsecureFallbackStorage;
+
+  @override
+  Future<bool> retrySecureStorage() async {
+    _attachSecureStoreFallbackListener();
+    final StickyFallbackSecureStore? store = _attachedSecureStore;
+    if (store == null) {
+      return true;
+    }
+    final bool restored = await store.retrySecureStorage();
+    _syncFallbackWarningState();
+    return restored;
+  }
+
+  void _attachSecureStoreFallbackListener() {
+    Object? secureStorage;
+    try {
+      secureStorage = _wcClient?.core.secureStorage;
+    } on Object {
+      return;
+    }
+    if (secureStorage is! StickyFallbackSecureStore) {
+      return;
+    }
+    if (identical(_attachedSecureStore, secureStorage)) {
+      _syncFallbackWarningState();
+      return;
+    }
+    _attachedSecureStore?.isUsingFallbackListenable.removeListener(
+      _syncFallbackWarningState,
+    );
+    _attachedSecureStore = secureStorage;
+    secureStorage.isUsingFallbackListenable.addListener(
+      _syncFallbackWarningState,
+    );
+    _syncFallbackWarningState();
+  }
+
+  void _detachSecureStoreFallbackListener() {
+    _attachedSecureStore?.isUsingFallbackListenable.removeListener(
+      _syncFallbackWarningState,
+    );
+    _attachedSecureStore = null;
+  }
+
+  void _syncFallbackWarningState() {
+    if (_isDisposed) {
+      return;
+    }
+    final bool usingFallback = _attachedSecureStore?.isUsingFallback ?? false;
+    if (_isUsingInsecureFallbackStorage.value != usingFallback) {
+      _isUsingInsecureFallbackStorage.value = usingFallback;
+    }
+    if (usingFallback && !_hasNotifiedFallbackWarning) {
+      _hasNotifiedFallbackWarning = true;
+      _notifyInsecureFallbackActive();
+    } else if (!usingFallback) {
+      _hasNotifiedFallbackWarning = false;
+    }
+  }
+
+  void _notifyInsecureFallbackActive() {
+    if (!sl.isRegistered<NotificationsBloc>()) {
+      return;
+    }
+    unawaited(
+      sl<NotificationsBloc>().addNotification(
+        WalletNotification(
+          title: 'WalletConnect OS keychain unavailable',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details:
+              'WalletConnect session keys fell back to unencrypted local '
+              'storage because OS secure storage failed. You can retry OS '
+              'keychain access from WalletConnect settings.',
+          type: NotificationType.error,
+        ),
+      ),
+    );
+  }
+
   bool get _isCreated => _wcClient != null;
   String get _namespaceChainId => 'zenon:${getChainIdentifier()}';
   List<String> get _supportedNoMChainIds =>
@@ -199,6 +289,7 @@ class Web3WalletService extends IWeb3WalletService {
     if (!_listenersSubscribed) {
       _subscribeListeners();
     }
+    _attachSecureStoreFallbackListener();
   }
 
   @override
@@ -240,6 +331,7 @@ class Web3WalletService extends IWeb3WalletService {
     if (_isDisposed || _wcClient == null) {
       return;
     }
+    _attachSecureStoreFallbackListener();
 
     registerAccountsIfNeeded();
 
@@ -327,6 +419,7 @@ class Web3WalletService extends IWeb3WalletService {
     if (_wcClient != null && _listenersSubscribed) {
       _unsubscribeListeners();
     }
+    _detachSecureStoreFallbackListener();
 
     _approvedProposalIds.clear();
     _proposalIdsInFlight.clear();
@@ -4562,7 +4655,6 @@ class Web3WalletService extends IWeb3WalletService {
       final String dAppName = _dAppName(dAppMetadata);
       final String dAppDescription = _dAppDescription(dAppMetadata);
       final String? dAppUrl = _dAppUrl(dAppMetadata);
-      final String? dAppIconUrl = _dAppIconUrl(dAppMetadata);
       final String? unsupportedProposalReason =
           unsupportedRequiredNamespaceReason(event.params.requiredNamespaces);
 
@@ -4634,12 +4726,18 @@ class Web3WalletService extends IWeb3WalletService {
         return;
       }
 
-      final Map<String, Namespace> approvedNamespaces = buildApprovedNamespaces(
+      final String previewChainId = _namespaceChainId;
+      final List<String> availableAddresses = _availableWalletAddresses();
+      final Set<String> selectedAddresses = _defaultApprovedAddresses(
+        availableAddresses,
+      ).toSet();
+      final Map<String, Namespace> previewNamespaces = buildApprovedNamespaces(
         event.params,
+        approvedAddresses: selectedAddresses.toList(),
       );
-      final String approvedChains = _approvedChainsLabel(approvedNamespaces);
-      final String approvedMethods = _approvedMethodsLabel(approvedNamespaces);
-      final String approvedEvents = _approvedEventsLabel(approvedNamespaces);
+      final String approvedChains = _approvedChainsLabel(previewNamespaces);
+      final String approvedMethods = _approvedMethodsLabel(previewNamespaces);
+      final String approvedEvents = _approvedEventsLabel(previewNamespaces);
       final WalletConnectVerifySummary verifySummary =
           describeWalletConnectVerifyContext(event.verifyContext);
 
@@ -4647,41 +4745,89 @@ class Web3WalletService extends IWeb3WalletService {
         context: context,
         isBarrierDismissible: false,
         title: 'Approve session',
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text('Are you sure you want to connect to $dAppName?'),
-              kVerticalSpacing,
-              _buildVerifyStatusBanner(verifySummary),
-              kVerticalSpacing,
-              Text('Chains: $approvedChains'),
-              kVerticalSpacing,
-              Text('Methods: $approvedMethods'),
-              kVerticalSpacing,
-              Text('Events: $approvedEvents'),
-              kVerticalSpacing,
-              if (dAppIconUrl != null)
-                Image(
-                  image: NetworkImage(dAppIconUrl),
-                  height: 100,
-                  fit: BoxFit.fitHeight,
-                ),
-              kVerticalSpacing,
-              Text(dAppDescription),
-              kVerticalSpacing,
-              if (dAppUrl != null)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    Flexible(
-                      child: Text(dAppUrl, overflow: TextOverflow.ellipsis),
+        content: StatefulBuilder(
+          builder: (BuildContext dialogContext, StateSetter setDialogState) {
+            return SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text('Are you sure you want to connect to $dAppName?'),
+                  kVerticalSpacing,
+                  _buildVerifyStatusBanner(verifySummary),
+                  kVerticalSpacing,
+                  Text('Chains: $approvedChains'),
+                  kVerticalSpacing,
+                  Text('Methods: $approvedMethods'),
+                  kVerticalSpacing,
+                  Text('Events: $approvedEvents'),
+                  if (availableAddresses.isNotEmpty) ...<Widget>[
+                    kVerticalSpacing,
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '${AppLocalizations.of(
+                              dialogContext,
+                            )?.accountsToShare ??
+                            'Accounts to share'}:',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
                     ),
-                    LinkIcon(url: dAppUrl),
+                    ...availableAddresses.map((String address) {
+                      final String label = kAddressLabelMap[address] ?? '';
+                      final bool checked = selectedAddresses.contains(address);
+                      return CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: checked,
+                        title: Text(
+                          label.isNotEmpty ? label : address,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: label.isNotEmpty
+                            ? Text(
+                                address,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11),
+                              )
+                            : null,
+                        onChanged: (bool? next) {
+                          if (next == null) {
+                            return;
+                          }
+                          if (!next && selectedAddresses.length <= 1) {
+                            return;
+                          }
+                          setDialogState(() {
+                            if (next) {
+                              selectedAddresses.add(address);
+                            } else {
+                              selectedAddresses.remove(address);
+                            }
+                          });
+                        },
+                      );
+                    }),
                   ],
-                ),
-            ],
-          ),
+                  kVerticalSpacing,
+                  WalletConnectDAppBadge(dAppName: dAppName),
+                  kVerticalSpacing,
+                  Text(dAppDescription),
+                  kVerticalSpacing,
+                  if (dAppUrl != null)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(dAppUrl, overflow: TextOverflow.ellipsis),
+                        ),
+                        LinkIcon(url: dAppUrl),
+                      ],
+                    ),
+                ],
+              ),
+            );
+          },
         ),
       );
 
@@ -4695,6 +4841,47 @@ class Web3WalletService extends IWeb3WalletService {
       }
 
       if (accepted ?? false) {
+        if (_namespaceChainId != previewChainId) {
+          _logger.warning(
+            'Rejecting WalletConnect session proposal ${event.id} because '
+            'active chain changed from $previewChainId to $_namespaceChainId '
+            'while awaiting user confirmation',
+          );
+          _approvedProposalIds.add(event.id);
+          try {
+            await _wcClient!.rejectSession(
+              id: event.id,
+              reason: Errors.getSdkError(
+                Errors.USER_REJECTED_CHAINS,
+              ).toSignError(),
+            );
+          } on Object catch (e, s) {
+            _logger.warning(
+              'Failed rejecting WalletConnect session after chain change',
+              e,
+              s,
+            );
+          } finally {
+            _reloadStores();
+          }
+          await NotificationUtils.sendNotificationError(
+            'The active network changed while confirming this connection '
+            '($previewChainId -> $_namespaceChainId). Please reconnect and '
+            'confirm again.',
+            'WalletConnect session approval cancelled',
+          );
+          return;
+        }
+
+        final Map<String, Namespace> approvedNamespaces =
+            applySelectedAccountsToPreviewNamespaces(
+              previewNamespaces,
+              approvedAddresses: availableAddresses
+                  .where(selectedAddresses.contains)
+                  .toList(),
+              expectedChainId: previewChainId,
+            );
+
         try {
           final ApproveResponse approveResponse = await approveSession(
             id: event.id,
@@ -4797,10 +4984,14 @@ class Web3WalletService extends IWeb3WalletService {
   }
 
   /// Builds the effective approved [Namespace] map for [proposal] containing
-  /// the active Zenon chain, wallet accounts, all required methods/events, and
-  /// only the optional methods/events supported by this wallet.
+  /// the active Zenon chain, user-approved wallet accounts (defaulting to only
+  /// the currently selected address), all required methods/events, and only the
+  /// optional methods/events supported by this wallet.
   @visibleForTesting
-  Map<String, Namespace> buildApprovedNamespaces(ProposalData proposal) {
+  Map<String, Namespace> buildApprovedNamespaces(
+    ProposalData proposal, {
+    List<String>? approvedAddresses,
+  }) {
     final Set<String> approvedMethods = <String>{};
     final Set<String> approvedEvents = <String>{};
     final bool hasAnyRequestedNamespace =
@@ -4848,9 +5039,49 @@ class Web3WalletService extends IWeb3WalletService {
     return <String, Namespace>{
       NoMService.namespace: Namespace(
         chains: <String>[_namespaceChainId],
-        accounts: _walletAccounts(),
+        accounts: _walletAccounts(approvedAddresses: approvedAddresses),
         methods: methods,
         events: events,
+      ),
+    };
+  }
+
+  /// Applies user-selected [approvedAddresses] onto [previewNamespaces] while
+  /// preserving the exact chain, methods, and events previewed in the approval
+  /// dialog.
+  ///
+  /// Throws [StateError] if the active chain no longer matches
+  /// [expectedChainId], preventing silent approval on a different network.
+  @visibleForTesting
+  Map<String, Namespace> applySelectedAccountsToPreviewNamespaces(
+    Map<String, Namespace> previewNamespaces, {
+    required List<String> approvedAddresses,
+    required String expectedChainId,
+  }) {
+    if (_namespaceChainId != expectedChainId) {
+      throw StateError(
+        'Active chain changed from $expectedChainId to $_namespaceChainId '
+        'while applying approved accounts',
+      );
+    }
+    final Namespace? preview = previewNamespaces[NoMService.namespace];
+    if (preview == null) {
+      return Map<String, Namespace>.from(previewNamespaces);
+    }
+    final List<String> previewChains =
+        preview.chains != null && preview.chains!.isNotEmpty
+        ? List<String>.from(preview.chains!)
+        : <String>[expectedChainId];
+    return <String, Namespace>{
+      ...previewNamespaces,
+      NoMService.namespace: Namespace(
+        chains: previewChains,
+        accounts: _walletAccounts(
+          approvedAddresses: approvedAddresses,
+          chainIdOverride: previewChains.first,
+        ),
+        methods: List<String>.from(preview.methods),
+        events: List<String>.from(preview.events),
       ),
     };
   }
@@ -5014,11 +5245,56 @@ class Web3WalletService extends IWeb3WalletService {
     }
   }
 
-  List<String> _walletAccounts() {
-    final int chainId = getChainIdentifier();
-    return kAddressLabelMap.keys
-        .map((String address) => '$kZenonNameSpace:$chainId:$address')
-        .toList();
+  List<String> _availableWalletAddresses() {
+    final Set<String> ordered = <String>{};
+    for (final String address in kAddressLabelMap.keys) {
+      if (address.isNotEmpty) {
+        ordered.add(address);
+      }
+    }
+    for (final String? address in kDefaultAddressList) {
+      if (address != null && address.isNotEmpty) {
+        ordered.add(address);
+      }
+    }
+    return ordered.toList();
+  }
+
+  List<String> _defaultApprovedAddresses(List<String> availableAddresses) {
+    final String? selected = kSelectedAddress;
+    if (selected != null &&
+        selected.isNotEmpty &&
+        (availableAddresses.isEmpty || availableAddresses.contains(selected))) {
+      return <String>[selected];
+    }
+    if (availableAddresses.isNotEmpty) {
+      return <String>[availableAddresses.first];
+    }
+    return const <String>[];
+  }
+
+  List<String> _walletAccounts({
+    List<String>? approvedAddresses,
+    String? chainIdOverride,
+  }) {
+    final String chainPrefix =
+        chainIdOverride ?? '$kZenonNameSpace:${getChainIdentifier()}';
+    final List<String> available = _availableWalletAddresses();
+    final List<String> chosen;
+    if (approvedAddresses != null) {
+      final Set<String> ownedSet = available.toSet();
+      chosen = approvedAddresses
+          .where(
+            (String address) =>
+                address.isNotEmpty &&
+                (ownedSet.isEmpty || ownedSet.contains(address)),
+          )
+          .toSet()
+          .toList();
+    } else {
+      chosen = _defaultApprovedAddresses(available);
+    }
+    return chosen.map((String address) => '$chainPrefix:$address').toList();
   }
 
   Widget _buildVerifyStatusBanner(WalletConnectVerifySummary summary) {
@@ -5066,16 +5342,6 @@ class Web3WalletService extends IWeb3WalletService {
     return sanitizeWalletConnectHttpUrl(metadata.url);
   }
 
-  String? _dAppIconUrl(PairingMetadata metadata) {
-    for (final String icon in metadata.icons) {
-      final String? sanitized = sanitizeWalletConnectHttpUrl(icon);
-      if (sanitized != null) {
-        return sanitized;
-      }
-    }
-    return null;
-  }
-
   void _upsertSession(SessionData session) {
     if (_isDisposed) {
       return;
@@ -5111,6 +5377,17 @@ class Web3WalletService extends IWeb3WalletService {
       final Namespace? nomNamespace = session.namespaces[NoMService.namespace];
       if (nomNamespace != null && !nomNamespace.events.contains(changeName)) {
         continue;
+      }
+      if (changeName == 'addressChange' &&
+          nomNamespace != null &&
+          nomNamespace.accounts.isNotEmpty) {
+        final Set<String> authorizedAddresses = nomNamespace.accounts
+            .map((String account) => account.split(':').last)
+            .where((String address) => address.isNotEmpty)
+            .toSet();
+        if (!authorizedAddresses.contains(newValue)) {
+          continue;
+        }
       }
       final List<String>? chains = nomNamespace?.chains;
       final String sessionChainId = (chains != null && chains.isNotEmpty)

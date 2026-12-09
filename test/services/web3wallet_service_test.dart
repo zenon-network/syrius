@@ -683,7 +683,7 @@ void main() {
         await service.init();
 
         await service.emitAddressChangeEvent(
-          'z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz',
+          'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
         );
 
         verify(
@@ -700,6 +700,19 @@ void main() {
             event: any(named: 'event'),
           ),
         ).called(1);
+
+        // Unauthorized addresses must NOT be broadcast to sessions that did
+        // not approve them (F4).
+        await service.emitAddressChangeEvent(
+          'z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz',
+        );
+        verifyNever(
+          () => walletKit.emitSessionEvent(
+            topic: any(named: 'topic'),
+            chainId: any(named: 'chainId'),
+            event: any(named: 'event'),
+          ),
+        );
       },
     );
 
@@ -1903,6 +1916,145 @@ void main() {
         expect(approved['zenon']!.methods, isEmpty);
         expect(approved['zenon']!.events, isEmpty);
       });
+
+      test(
+        'defaults approved accounts to only the selected address instead of '
+        'exposing all wallet addresses (F4)',
+        () {
+          final String? prevSelected = kSelectedAddress;
+          final Map<String, String> prevLabels = Map<String, String>.from(
+            kAddressLabelMap,
+          );
+          final List<String?> prevList = List<String?>.from(
+            kDefaultAddressList,
+          );
+          addTearDown(() {
+            kSelectedAddress = prevSelected;
+            kAddressLabelMap = prevLabels;
+            kDefaultAddressList = prevList;
+          });
+
+          const String addr1 = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+          const String addr2 = 'z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz';
+          kAddressLabelMap = <String, String>{addr1: 'Main', addr2: 'Savings'};
+          kDefaultAddressList = <String?>[addr1, addr2];
+          kSelectedAddress = addr2;
+
+          final Web3WalletService service = buildService();
+          addTearDown(service.onDispose);
+
+          final Map<String, Namespace> defaultApproved = service
+              .buildApprovedNamespaces(buildProposal());
+          expect(
+            defaultApproved['zenon']!.accounts,
+            equals(<String>['zenon:1:$addr2']),
+          );
+
+          final Map<String, Namespace> explicitApproved = service
+              .buildApprovedNamespaces(
+                buildProposal(),
+                approvedAddresses: <String>[addr1, addr2],
+              );
+          expect(
+            explicitApproved['zenon']!.accounts,
+            equals(<String>['zenon:1:$addr1', 'zenon:1:$addr2']),
+          );
+        },
+      );
+
+      test(
+        'applySelectedAccountsToPreviewNamespaces preserves previewed chain '
+        'and permissions and throws when active chain changed while dialog '
+        'was open',
+        () {
+          final String? prevSelected = kSelectedAddress;
+          final Map<String, String> prevLabels = Map<String, String>.from(
+            kAddressLabelMap,
+          );
+          final List<String?> prevList = List<String?>.from(
+            kDefaultAddressList,
+          );
+          final int prevChainId = getChainIdentifier();
+          addTearDown(() {
+            kSelectedAddress = prevSelected;
+            kAddressLabelMap = prevLabels;
+            kDefaultAddressList = prevList;
+            setChainIdentifier(chainIdentifier: prevChainId);
+          });
+
+          const String addr1 = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+          const String addr2 = 'z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz';
+          kAddressLabelMap = <String, String>{addr1: 'Main', addr2: 'Savings'};
+          kDefaultAddressList = <String?>[addr1, addr2];
+          kSelectedAddress = addr1;
+          setChainIdentifier();
+
+          final Web3WalletService service = buildService();
+          addTearDown(service.onDispose);
+
+          const ProposalData optionalMultiChainProposal = ProposalData(
+            id: 42,
+            expiry: 9999999999,
+            relays: <Relay>[],
+            proposer: ConnectionMetadata(
+              publicKey: 'pk',
+              metadata: PairingMetadata(
+                name: 'dApp',
+                description: 'desc',
+                url: 'https://example.invalid',
+              ),
+            ),
+            requiredNamespaces: <String, RequiredNamespace>{},
+            optionalNamespaces: <String, RequiredNamespace>{
+              'zenon:1': RequiredNamespace(
+                methods: <String>['znn_info'],
+                events: <String>['addressChange'],
+              ),
+              'zenon:3': RequiredNamespace(
+                methods: <String>['znn_info', 'znn_send'],
+                events: <String>['chainIdChange'],
+              ),
+            },
+            pairingTopic: 'pairing-topic',
+          );
+
+          final Map<String, Namespace> preview = service
+              .buildApprovedNamespaces(
+                optionalMultiChainProposal,
+                approvedAddresses: <String>[addr1],
+              );
+          expect(preview['zenon']!.chains, <String>['zenon:1']);
+          expect(preview['zenon']!.methods, <String>['znn_info']);
+
+          // Applying updated account selection on the same chain keeps exact
+          // previewed chain/methods/events.
+          final Map<String, Namespace> updated = service
+              .applySelectedAccountsToPreviewNamespaces(
+                preview,
+                approvedAddresses: <String>[addr1, addr2],
+                expectedChainId: 'zenon:1',
+              );
+          expect(updated['zenon']!.chains, <String>['zenon:1']);
+          expect(updated['zenon']!.methods, <String>['znn_info']);
+          expect(updated['zenon']!.events, <String>['addressChange']);
+          expect(updated['zenon']!.accounts, <String>[
+            'zenon:1:$addr1',
+            'zenon:1:$addr2',
+          ]);
+
+          // If the active chain switches while the dialog is open, applying
+          // the preview MUST fail rather than silently approving zenon:3.
+          setChainIdentifier(chainIdentifier: 3);
+          expect(
+            () => service.applySelectedAccountsToPreviewNamespaces(
+              preview,
+              approvedAddresses: <String>[addr1, addr2],
+              expectedChainId: 'zenon:1',
+            ),
+            throwsStateError,
+          );
+        },
+      );
     });
 
     test('overlapping disconnectEverything during startup reset does not leave '

@@ -14,4 +14,6 @@ export 'infinite_scroll_table/export.dart';
 export 'new_card_scaffold.dart';
 export 'redesign/redesign.dart';
 export 'select_file_widget.dart';
+export 'wallet_connect_dapp_badge.dart';
+export 'wallet_connect_fallback_banner.dart';
 export 'warning.dart';
