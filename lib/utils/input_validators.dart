@@ -46,17 +46,28 @@ class InputValidators {
       return '[invalid node URL]';
     }
     final Uri? parsed = Uri.tryParse(trimmed);
-    if (parsed != null &&
-        parsed.scheme.isNotEmpty &&
-        parsed.hasAuthority &&
-        parsed.host.isNotEmpty &&
-        !_unsafeDisplayChars.hasMatch(parsed.scheme) &&
-        !_unsafeDisplayChars.hasMatch(parsed.host)) {
-      final String host = parsed.host.contains(':')
-          ? '[${parsed.host}]'
-          : parsed.host;
-      final String portSuffix = parsed.hasPort ? ':${parsed.port}' : '';
-      return '${parsed.scheme}://$host$portSuffix';
+    if (parsed != null) {
+      final bool hasPostAuthorityAt =
+          parsed.path.contains('@') ||
+          parsed.query.contains('@') ||
+          parsed.fragment.contains('@');
+      // Fail closed when `@` appears outside parsed userinfo (e.g. an unescaped
+      // `/`, `?`, or `#` inside a password truncated the authority early).
+      if (hasPostAuthorityAt ||
+          (parsed.userInfo.isEmpty && trimmed.contains('@'))) {
+        return '[invalid node URL]';
+      }
+      if (parsed.scheme.isNotEmpty &&
+          parsed.hasAuthority &&
+          parsed.host.isNotEmpty &&
+          !_unsafeDisplayChars.hasMatch(parsed.scheme) &&
+          !_unsafeDisplayChars.hasMatch(parsed.host)) {
+        final String host = parsed.host.contains(':')
+            ? '[${parsed.host}]'
+            : parsed.host;
+        final String portSuffix = parsed.hasPort ? ':${parsed.port}' : '';
+        return '${parsed.scheme}://$host$portSuffix';
+      }
     }
     // Fallback for malformed URLs that still contain `scheme://user:pass@host`
     // (for example, an unescaped `@` in credentials or an out-of-range port).
@@ -69,12 +80,18 @@ class InputValidators {
         final String rawAuthority = authorityEnd == -1
             ? rest
             : rest.substring(0, authorityEnd);
+        final String afterAuthority = authorityEnd == -1
+            ? ''
+            : rest.substring(authorityEnd);
         final int atIndex = rawAuthority.lastIndexOf('@');
-        final String hostPort = atIndex == -1
-            ? rawAuthority
-            : rawAuthority.substring(atIndex + 1);
-        if (hostPort.isNotEmpty && _safeFallbackHostPort.hasMatch(hostPort)) {
-          return '$scheme://$hostPort';
+        if (!afterAuthority.contains('@') &&
+            (atIndex != -1 || !trimmed.contains('@'))) {
+          final String hostPort = atIndex == -1
+              ? rawAuthority
+              : rawAuthority.substring(atIndex + 1);
+          if (hostPort.isNotEmpty && _safeFallbackHostPort.hasMatch(hostPort)) {
+            return '$scheme://$hostPort';
+          }
         }
       }
     }

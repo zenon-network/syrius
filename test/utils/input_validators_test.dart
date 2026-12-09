@@ -190,10 +190,41 @@ void main() {
           ),
           'wss://node.example.com:99999',
         );
-        // Corrupted credential missing `@host`, control chars, or garbage fail
-        // closed without echoing secret material.
+        // Corrupted credential missing `@host`, unescaped `/`, `?`, `#` inside
+        // a password that truncates authority before `@`, control chars, or
+        // garbage fail closed without echoing secret material.
         expect(
           InputValidators.redactNodeUrlForDisplay('wss://alice:supersecret'),
+          '[invalid node URL]',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://alice:123/abc@node.example.com:35998',
+          ),
+          '[invalid node URL]',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://alice:123?abc@node.example.com:35998',
+          ),
+          '[invalid node URL]',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://alice:123#abc@node.example.com:35998',
+          ),
+          '[invalid node URL]',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://alice:99999/abc@node.example.com:35998',
+          ),
+          '[invalid node URL]',
+        );
+        expect(
+          InputValidators.redactNodeUrlForDisplay(
+            'wss://user:p@ss/word@node.example.com:35998',
+          ),
           '[invalid node URL]',
         );
         expect(
