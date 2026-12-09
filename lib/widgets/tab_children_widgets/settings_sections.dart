@@ -6109,6 +6109,7 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
   late final TextEditingController _nameCtrl;
   String? _errorText;
   bool _isSaving = false;
+  String? _movedFilePath;
 
   @override
   void initState() {
@@ -6154,36 +6155,45 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
       return;
     }
     final String oldPath = widget.meta.walletPath;
+    final String currentFilePath = _movedFilePath ?? oldPath;
     final String dir = p.dirname(oldPath);
     final String targetName = trimmed;
     final String targetPath = p.join(dir, targetName);
-    if (p.normalize(targetPath) == p.normalize(oldPath)) {
+    if (p.normalize(targetPath) == p.normalize(oldPath) &&
+        _movedFilePath == null) {
       Navigator.of(context).pop(false);
       return;
     }
-    // Reject if a distinct file/entry already exists at targetPath (including
-    // case-only renames like `main` -> `Main` on case-sensitive filesystems).
-    final bool targetExists =
-        FileSystemEntity.typeSync(targetPath) != FileSystemEntityType.notFound;
-    if (targetExists && !_isSameFile(oldPath, targetPath)) {
-      setState(() => _errorText = context.l10n.walletNameAlreadyExists);
-      return;
-    }
-    final Directory walletDir = Directory(dir);
-    if (walletDir.existsSync()) {
-      final String targetLower = targetName.toLowerCase();
-      try {
-        await for (final FileSystemEntity entity in walletDir.list()) {
-          if (p.basename(entity.path).toLowerCase() == targetLower &&
-              !_isSameFile(oldPath, entity.path)) {
-            if (mounted) {
-              setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+    final bool needsFileMove =
+        p.normalize(currentFilePath) != p.normalize(targetPath);
+    if (needsFileMove) {
+      // Reject if a distinct file/entry already exists at targetPath (including
+      // case-only renames like `main` -> `Main` on case-sensitive filesystems).
+      final bool targetExists =
+          FileSystemEntity.typeSync(targetPath) !=
+          FileSystemEntityType.notFound;
+      if (targetExists && !_isSameFile(currentFilePath, targetPath)) {
+        setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+        return;
+      }
+      final Directory walletDir = Directory(dir);
+      if (walletDir.existsSync()) {
+        final String targetLower = targetName.toLowerCase();
+        try {
+          await for (final FileSystemEntity entity in walletDir.list()) {
+            if (p.basename(entity.path).toLowerCase() == targetLower &&
+                !_isSameFile(currentFilePath, entity.path)) {
+              if (mounted) {
+                setState(
+                  () => _errorText = context.l10n.walletNameAlreadyExists,
+                );
+              }
+              return;
             }
-            return;
           }
+        } on FileSystemException {
+          // Proceed to rename if directory listing fails.
         }
-      } on FileSystemException {
-        // Proceed to rename if directory listing fails.
       }
     }
     if (!mounted) {
@@ -6193,16 +6203,33 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
       _isSaving = true;
       _errorText = null;
     });
+    bool movedInThisAttempt = false;
     try {
-      await File(oldPath).rename(targetPath);
+      if (needsFileMove) {
+        await File(currentFilePath).rename(targetPath);
+        _movedFilePath = targetPath;
+        movedInThisAttempt = true;
+      }
       await WalletUtils.migrateFailedUnlockAttemptsOnRename(
         oldPath,
         targetPath,
       );
+      _movedFilePath = null;
       if (mounted) {
         Navigator.of(context).pop(true);
       }
     } on Object catch (e) {
+      if (movedInThisAttempt) {
+        try {
+          await File(targetPath).rename(currentFilePath);
+          _movedFilePath = p.normalize(currentFilePath) == p.normalize(oldPath)
+              ? null
+              : currentFilePath;
+        } on Object {
+          // Leave _movedFilePath at targetPath so a retry resumes metadata
+          // migration without failing on the missing source file.
+        }
+      }
       if (mounted) {
         setState(() {
           _isSaving = false;
@@ -6221,7 +6248,9 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
       actions: <Widget>[
         SyriusPillButton(
           label: context.l10n.cancel,
-          onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
+          onPressed: _isSaving
+              ? null
+              : () => Navigator.of(context).pop(_movedFilePath != null),
         ),
         SyriusGradientButton(
           label: context.l10n.confirm,

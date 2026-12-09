@@ -188,30 +188,116 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final Directory Function()? _getWalletDirectory;
   final bool Function(String candidatePath)? _fileExists;
   final SharedPrefsService? _prefsService;
-  final Set<String> _pendingAuthenticatedResetKeys = <String>{};
+  final Map<String, int> _postAuthAuthoritativeAttemptsByKey = <String, int>{};
+  final Set<String> _postAuthClearedUnfinishedKeys = <String>{};
   bool _overrideUnfinishedAttempt = false;
 
-  bool _hasPendingAuthenticatedReset(String? walletPath) {
-    final String memoryKey = _failedAttemptsMemoryKey(walletPath);
-    return _pendingAuthenticatedResetKeys.contains(memoryKey) ||
-        (_saveNumFailedAttemptsOverride == null &&
-            _globalPendingAuthenticatedResetKeys.contains(memoryKey));
+  /// Whether the currently selected wallet has an unpersisted
+  /// post-authentication attempt count or unfinished-marker clear that should
+  /// be reconciled on lock-screen entry.
+  bool get hasPendingPostAuthState {
+    final String? currentPath = state.selectedWalletPath ?? _getWalletPath();
+    return _getPostAuthAuthoritativeAttempts(currentPath) != null ||
+        _isPostAuthUnfinishedCleared(currentPath);
   }
 
-  void _markPendingAuthenticatedReset(String? walletPath) {
+  int? _getPostAuthAuthoritativeAttempts(String? walletPath) {
     final String memoryKey = _failedAttemptsMemoryKey(walletPath);
-    _pendingAuthenticatedResetKeys.add(memoryKey);
+    final int? local = _postAuthAuthoritativeAttemptsByKey[memoryKey];
+    if (local != null) {
+      return local;
+    }
     if (_saveNumFailedAttemptsOverride == null) {
-      _globalPendingAuthenticatedResetKeys.add(memoryKey);
+      return _globalPostAuthAuthoritativeAttemptsByKey[memoryKey];
+    }
+    return null;
+  }
+
+  void _setPostAuthAuthoritativeAttempts(String? walletPath, int count) {
+    final int sanitized = count < 0 ? 0 : count;
+    final String memoryKey = _failedAttemptsMemoryKey(walletPath);
+    _postAuthAuthoritativeAttemptsByKey[memoryKey] = sanitized;
+    if (_saveNumFailedAttemptsOverride == null) {
+      _globalPostAuthAuthoritativeAttemptsByKey[memoryKey] = sanitized;
+      _unpersistedFailedAttemptsByKey.remove(memoryKey);
+      if (WalletUtils.isSameWalletPath(walletPath, kWalletPath)) {
+        kNumFailedUnlockAttempts = sanitized;
+      }
     }
   }
 
-  void _clearPendingAuthenticatedReset(String? walletPath) {
+  void _clearPostAuthAuthoritativeAttempts(String? walletPath) {
     final String memoryKey = _failedAttemptsMemoryKey(walletPath);
-    _pendingAuthenticatedResetKeys.remove(memoryKey);
+    _postAuthAuthoritativeAttemptsByKey.remove(memoryKey);
     if (_saveNumFailedAttemptsOverride == null) {
-      _globalPendingAuthenticatedResetKeys.remove(memoryKey);
+      _globalPostAuthAuthoritativeAttemptsByKey.remove(memoryKey);
     }
+  }
+
+  bool _isPostAuthUnfinishedCleared(String? walletPath) {
+    final String unfinishedKey = _unfinishedAttemptMemoryKey(walletPath);
+    if (_postAuthClearedUnfinishedKeys.contains(unfinishedKey)) {
+      return true;
+    }
+    return _saveUnfinishedAttemptOverride == null &&
+        _saveNumFailedAttemptsOverride == null &&
+        _globalPostAuthClearedUnfinishedKeys.contains(unfinishedKey);
+  }
+
+  void _markPostAuthUnfinishedCleared(String? walletPath) {
+    final String unfinishedKey = _unfinishedAttemptMemoryKey(walletPath);
+    _postAuthClearedUnfinishedKeys.add(unfinishedKey);
+    if (_saveUnfinishedAttemptOverride == null &&
+        _saveNumFailedAttemptsOverride == null) {
+      _globalPostAuthClearedUnfinishedKeys.add(unfinishedKey);
+      _unpersistedUnfinishedAttemptKeys.remove(unfinishedKey);
+    }
+  }
+
+  void _clearPostAuthUnfinishedCleared(String? walletPath) {
+    final String unfinishedKey = _unfinishedAttemptMemoryKey(walletPath);
+    _postAuthClearedUnfinishedKeys.remove(unfinishedKey);
+    if (_saveUnfinishedAttemptOverride == null &&
+        _saveNumFailedAttemptsOverride == null) {
+      _globalPostAuthClearedUnfinishedKeys.remove(unfinishedKey);
+    }
+  }
+
+  Future<void> _reconcilePendingPostAuthState(String? walletPath) async {
+    final int? authoritativeAttempts = _getPostAuthAuthoritativeAttempts(
+      walletPath,
+    );
+    if (authoritativeAttempts != null) {
+      try {
+        await _writeNumFailedAttempts(walletPath, authoritativeAttempts);
+        _clearPostAuthAuthoritativeAttempts(walletPath);
+      } on Object catch (resetError, resetStackTrace) {
+        addError(resetError, resetStackTrace);
+      }
+    }
+    if (_isPostAuthUnfinishedCleared(walletPath)) {
+      try {
+        await _writeUnfinishedAttempt(walletPath, unfinished: false);
+        _clearPostAuthUnfinishedCleared(walletPath);
+      } on Object catch (resetError, resetStackTrace) {
+        addError(resetError, resetStackTrace);
+      }
+    }
+  }
+
+  int _effectiveFailedAttempts(String? walletPath) {
+    final int? authoritative = _getPostAuthAuthoritativeAttempts(walletPath);
+    if (authoritative != null) {
+      return authoritative;
+    }
+    return _readNumFailedAttempts(walletPath);
+  }
+
+  bool _effectiveUnfinishedAttempt(String? walletPath) {
+    if (_isPostAuthUnfinishedCleared(walletPath)) {
+      return false;
+    }
+    return _readUnfinishedAttempt(walletPath);
   }
 
   String _resolveWalletPathForDecryption(String rawWalletPath) {
@@ -317,32 +403,92 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       case WalletUnlockSubmitted():
         await _onUnlockSubmitted(event, emit);
       case WalletUnlockWalletChanged():
-        _onWalletChanged(event, emit);
+        await _onWalletChanged(event, emit);
       case WalletUnlockWalletSelected():
         await _onWalletSelected(event, emit);
+      case WalletUnlockMountChecked():
+        await _onMountChecked(event, emit);
     }
   }
 
-  void _onWalletChanged(
-    WalletUnlockWalletChanged event,
+  Future<void> _onMountChecked(
+    WalletUnlockMountChecked event,
     Emitter<WalletUnlockState> emit,
-  ) {
+  ) async {
     if (state.isBusy || state.status == WalletUnlockStatus.autoEraseTriggered) {
       return;
     }
-    final String? currentPath = _getWalletPath();
+    final String? currentPath = state.selectedWalletPath ?? _getWalletPath();
+    await _reconcilePendingPostAuthState(currentPath);
     final int limit = _getAutoEraseWalletLimit();
     final bool autoEraseEnabled = limit > 0;
-    final bool hasPendingReset = _hasPendingAuthenticatedReset(currentPath);
-    final int failedAttempts = hasPendingReset
-        ? 0
-        : _readNumFailedAttempts(currentPath);
-    final bool lastAttemptUnfinished =
-        !hasPendingReset && _readUnfinishedAttempt(currentPath);
+    final int failedAttempts = _effectiveFailedAttempts(currentPath);
+    final bool lastAttemptUnfinished = _effectiveUnfinishedAttempt(currentPath);
     final int remainingAttempts = _computeRemainingAttempts(
       limit: limit,
       failedAttempts: failedAttempts,
     );
+    if (autoEraseEnabled && failedAttempts >= limit) {
+      await _safeClearBiometricCredential();
+      await _safeClearWalletBackupStatus();
+      emit(
+        WalletUnlockState(
+          status: WalletUnlockStatus.autoEraseTriggered,
+          remainingAttempts: 0,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+          selectedWalletPath: currentPath,
+        ),
+      );
+      return;
+    }
+    if (remainingAttempts != state.remainingAttempts ||
+        autoEraseEnabled != state.autoEraseEnabled ||
+        lastAttemptUnfinished != state.lastAttemptUnfinished ||
+        currentPath != state.selectedWalletPath) {
+      emit(
+        WalletUnlockState(
+          remainingAttempts: remainingAttempts,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+          lastAttemptUnfinished: lastAttemptUnfinished,
+          selectedWalletPath: currentPath,
+        ),
+      );
+    }
+  }
+
+  Future<void> _onWalletChanged(
+    WalletUnlockWalletChanged event,
+    Emitter<WalletUnlockState> emit,
+  ) async {
+    if (state.isBusy || state.status == WalletUnlockStatus.autoEraseTriggered) {
+      return;
+    }
+    final String? currentPath = _getWalletPath();
+    await _reconcilePendingPostAuthState(currentPath);
+    final int limit = _getAutoEraseWalletLimit();
+    final bool autoEraseEnabled = limit > 0;
+    final int failedAttempts = _effectiveFailedAttempts(currentPath);
+    final bool lastAttemptUnfinished = _effectiveUnfinishedAttempt(currentPath);
+    final int remainingAttempts = _computeRemainingAttempts(
+      limit: limit,
+      failedAttempts: failedAttempts,
+    );
+    if (autoEraseEnabled && failedAttempts >= limit) {
+      await _safeClearBiometricCredential();
+      await _safeClearWalletBackupStatus();
+      emit(
+        WalletUnlockState(
+          status: WalletUnlockStatus.autoEraseTriggered,
+          remainingAttempts: 0,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+          selectedWalletPath: currentPath,
+        ),
+      );
+      return;
+    }
     if (state.status != WalletUnlockStatus.initial ||
         remainingAttempts != state.remainingAttempts ||
         autoEraseEnabled != state.autoEraseEnabled ||
@@ -386,16 +532,27 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       addError(error, stackTrace);
     }
 
+    await _reconcilePendingPostAuthState(resolvedWalletPath);
     final int limit = _getAutoEraseWalletLimit();
     final bool autoEraseEnabled = limit > 0;
-    final bool hasPendingReset = _hasPendingAuthenticatedReset(
+    final int attempts = _effectiveFailedAttempts(resolvedWalletPath);
+    final bool lastAttemptUnfinished = _effectiveUnfinishedAttempt(
       resolvedWalletPath,
     );
-    final int attempts = hasPendingReset
-        ? 0
-        : _readNumFailedAttempts(resolvedWalletPath);
-    final bool lastAttemptUnfinished =
-        !hasPendingReset && _readUnfinishedAttempt(resolvedWalletPath);
+    if (autoEraseEnabled && attempts >= limit) {
+      await _safeClearBiometricCredential();
+      await _safeClearWalletBackupStatus();
+      emit(
+        WalletUnlockState(
+          status: WalletUnlockStatus.autoEraseTriggered,
+          remainingAttempts: 0,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+          selectedWalletPath: resolvedWalletPath,
+        ),
+      );
+      return;
+    }
     emit(
       WalletUnlockState(
         remainingAttempts: _computeRemainingAttempts(
@@ -434,23 +591,11 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
 
     final int limit = _getAutoEraseWalletLimit();
     final bool autoEraseEnabled = limit > 0;
-    if (_hasPendingAuthenticatedReset(targetWalletPath)) {
-      try {
-        await _writeNumFailedAttempts(targetWalletPath, 0);
-        await _writeUnfinishedAttempt(targetWalletPath, unfinished: false);
-        _clearPendingAuthenticatedReset(targetWalletPath);
-      } on Object catch (resetError, resetStackTrace) {
-        addError(resetError, resetStackTrace);
-      }
-    }
-    final bool hasPendingReset = _hasPendingAuthenticatedReset(
+    await _reconcilePendingPostAuthState(targetWalletPath);
+    final int currentAttempts = _effectiveFailedAttempts(targetWalletPath);
+    final bool currentUnfinished = _effectiveUnfinishedAttempt(
       targetWalletPath,
     );
-    final int currentAttempts = hasPendingReset
-        ? 0
-        : _readNumFailedAttempts(targetWalletPath);
-    final bool currentUnfinished =
-        !hasPendingReset && _readUnfinishedAttempt(targetWalletPath);
     final int currentRemaining = _computeRemainingAttempts(
       limit: limit,
       failedAttempts: currentAttempts,
@@ -502,6 +647,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       // falsely counting the interruption toward auto-erase.
       if (!event.fromBiometrics) {
         markedUnfinishedAttempt = true;
+        _clearPostAuthUnfinishedCleared(targetWalletPath);
         try {
           await _writeUnfinishedAttempt(targetWalletPath, unfinished: true);
         } on Object catch (persistError, persistStackTrace) {
@@ -519,21 +665,37 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       // confirmed failed-attempt counter and any unfinished-attempt marker
       // before post-decryption initialization so an unrelated initialization or
       // I/O failure never retains stale attempt state.
+      final bool distinctTargetKey =
+          targetWalletPath != walletPath &&
+          unlockFailedAttemptsStorageKey(targetWalletPath) !=
+              unlockFailedAttemptsStorageKey(walletPath);
+      bool walletZeroPersisted = false;
+      bool targetZeroPersisted = false;
       try {
         await _writeNumFailedAttempts(walletPath, 0);
+        _clearPostAuthAuthoritativeAttempts(walletPath);
+        walletZeroPersisted = true;
         await _writeUnfinishedAttempt(walletPath, unfinished: false);
-        _clearPendingAuthenticatedReset(walletPath);
-        if (targetWalletPath != walletPath &&
-            unlockFailedAttemptsStorageKey(targetWalletPath) !=
-                unlockFailedAttemptsStorageKey(walletPath)) {
+        _clearPostAuthUnfinishedCleared(walletPath);
+        if (distinctTargetKey) {
           await _writeNumFailedAttempts(targetWalletPath, 0);
+          _clearPostAuthAuthoritativeAttempts(targetWalletPath);
+          targetZeroPersisted = true;
           await _writeUnfinishedAttempt(targetWalletPath, unfinished: false);
-          _clearPendingAuthenticatedReset(targetWalletPath);
+          _clearPostAuthUnfinishedCleared(targetWalletPath);
         }
         attemptsResetPersisted = true;
       } on Object catch (resetError, resetStackTrace) {
-        _markPendingAuthenticatedReset(walletPath);
-        _markPendingAuthenticatedReset(targetWalletPath);
+        if (!walletZeroPersisted) {
+          _setPostAuthAuthoritativeAttempts(walletPath, 0);
+        }
+        _markPostAuthUnfinishedCleared(walletPath);
+        if (distinctTargetKey) {
+          if (!targetZeroPersisted) {
+            _setPostAuthAuthoritativeAttempts(targetWalletPath, 0);
+          }
+          _markPostAuthUnfinishedCleared(targetWalletPath);
+        }
         postAuthResetError = resetError;
         postAuthResetStackTrace = resetStackTrace;
       }
@@ -614,7 +776,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         return;
       }
       final int updatedAttempts = currentAttempts + 1;
-      _clearPendingAuthenticatedReset(targetWalletPath);
+      final bool hadPostAuthAuthoritative =
+          _getPostAuthAuthoritativeAttempts(targetWalletPath) != null;
       // Immediately promote the unfinished-attempt marker into a confirmed
       // failure BEFORE showing any notification or emitting UI state so killing
       // the process once the wrong-password result is visible cannot skip the
@@ -623,8 +786,12 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       try {
         await _writeNumFailedAttempts(targetWalletPath, updatedAttempts);
         confirmedPersisted = true;
+        _clearPostAuthAuthoritativeAttempts(targetWalletPath);
       } on Object catch (persistError, persistStackTrace) {
         addError(persistError, persistStackTrace);
+        if (hadPostAuthAuthoritative) {
+          _setPostAuthAuthoritativeAttempts(targetWalletPath, updatedAttempts);
+        }
       }
       if (confirmedPersisted) {
         await _safeClearUnfinishedAttempt(targetWalletPath);
@@ -765,7 +932,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   static final Map<String, int> _unpersistedFailedAttemptsByKey =
       <String, int>{};
   static final Set<String> _unpersistedUnfinishedAttemptKeys = <String>{};
-  static final Set<String> _globalPendingAuthenticatedResetKeys = <String>{};
+  static final Map<String, int> _globalPostAuthAuthoritativeAttemptsByKey =
+      <String, int>{};
+  static final Set<String> _globalPostAuthClearedUnfinishedKeys = <String>{};
 
   static String _failedAttemptsMemoryKey(String? walletPath) =>
       unlockFailedAttemptsStorageKey(walletPath) ?? kNumUnlockFailedAttemptsKey;
@@ -774,13 +943,53 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       unlockUnfinishedAttemptStorageKey(walletPath) ??
       kUnlockUnfinishedAttemptFallbackKey;
 
-  /// Clears in-memory unpersisted failed-attempt high-water marks and
+  /// Clears in-memory unpersisted failed-attempt high-water marks,
+  /// authoritative post-authentication attempt overrides, and
   /// unfinished-attempt markers for tests.
   @visibleForTesting
   static void resetUnpersistedFailedAttemptsForTesting() {
     _unpersistedFailedAttemptsByKey.clear();
     _unpersistedUnfinishedAttemptKeys.clear();
-    _globalPendingAuthenticatedResetKeys.clear();
+    _globalPostAuthAuthoritativeAttemptsByKey.clear();
+    _globalPostAuthClearedUnfinishedKeys.clear();
+  }
+
+  /// Moves any in-memory per-wallet unlock attempt fallback/override state
+  /// from [oldPath] to [newPath] after a keystore rename succeeds.
+  static void migrateInMemoryAttemptStateOnRename(
+    String oldPath,
+    String newPath,
+  ) {
+    final String? oldFailedKey = unlockFailedAttemptsStorageKey(oldPath);
+    final String? newFailedKey = unlockFailedAttemptsStorageKey(newPath);
+    if (oldFailedKey != null &&
+        newFailedKey != null &&
+        oldFailedKey != newFailedKey) {
+      final int? oldUnpersisted = _unpersistedFailedAttemptsByKey.remove(
+        oldFailedKey,
+      );
+      if (oldUnpersisted != null) {
+        _unpersistedFailedAttemptsByKey[newFailedKey] = oldUnpersisted;
+      }
+      final int? oldAuth = _globalPostAuthAuthoritativeAttemptsByKey.remove(
+        oldFailedKey,
+      );
+      if (oldAuth != null) {
+        _globalPostAuthAuthoritativeAttemptsByKey[newFailedKey] = oldAuth;
+      }
+    }
+    final String? oldUnfinishedKey = unlockUnfinishedAttemptStorageKey(oldPath);
+    final String? newUnfinishedKey = unlockUnfinishedAttemptStorageKey(newPath);
+    if (oldUnfinishedKey != null &&
+        newUnfinishedKey != null &&
+        oldUnfinishedKey != newUnfinishedKey) {
+      if (_unpersistedUnfinishedAttemptKeys.remove(oldUnfinishedKey)) {
+        _unpersistedUnfinishedAttemptKeys.add(newUnfinishedKey);
+      }
+      if (_globalPostAuthClearedUnfinishedKeys.remove(oldUnfinishedKey)) {
+        _globalPostAuthClearedUnfinishedKeys.add(newUnfinishedKey);
+      }
+    }
   }
 
   /// Reads whether the last manual unlock attempt for [walletPath] was
@@ -792,6 +1001,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     final String memoryKey = _unfinishedAttemptMemoryKey(walletPath);
     if (_unpersistedUnfinishedAttemptKeys.contains(memoryKey)) {
       return true;
+    }
+    if (_globalPostAuthClearedUnfinishedKeys.contains(memoryKey)) {
+      return false;
     }
     final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
     if (prefs == null) {
@@ -808,12 +1020,16 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     SharedPrefsService? prefsService,
   }) async {
     final String memoryKey = _unfinishedAttemptMemoryKey(walletPath);
+    if (unfinished) {
+      _globalPostAuthClearedUnfinishedKeys.remove(memoryKey);
+    }
     final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
     if (prefs == null) {
       if (unfinished) {
         _unpersistedUnfinishedAttemptKeys.add(memoryKey);
       } else {
         _unpersistedUnfinishedAttemptKeys.remove(memoryKey);
+        _globalPostAuthClearedUnfinishedKeys.remove(memoryKey);
       }
       return;
     }
@@ -824,10 +1040,12 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         _unpersistedUnfinishedAttemptKeys.add(memoryKey);
       } else {
         _unpersistedUnfinishedAttemptKeys.remove(memoryKey);
+        _globalPostAuthClearedUnfinishedKeys.add(memoryKey);
       }
       rethrow;
     }
     _unpersistedUnfinishedAttemptKeys.remove(memoryKey);
+    _globalPostAuthClearedUnfinishedKeys.remove(memoryKey);
   }
 
   /// Reads the failed unlock attempt counter scoped to [walletPath] and keeps
@@ -843,6 +1061,12 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     bool migrateLegacy = false,
   }) {
     final String memoryKey = _failedAttemptsMemoryKey(walletPath);
+    final int? authoritative =
+        _globalPostAuthAuthoritativeAttemptsByKey[memoryKey];
+    if (authoritative != null) {
+      kNumFailedUnlockAttempts = authoritative;
+      return authoritative;
+    }
     final int unpersisted = _unpersistedFailedAttemptsByKey[memoryKey] ?? 0;
     final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
     if (prefs == null) {
@@ -885,6 +1109,12 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     SharedPrefsService? prefsService,
   }) async {
     final String memoryKey = _failedAttemptsMemoryKey(walletPath);
+    final int? authoritative =
+        _globalPostAuthAuthoritativeAttemptsByKey[memoryKey];
+    if (authoritative != null) {
+      kNumFailedUnlockAttempts = authoritative;
+      return authoritative;
+    }
     final int unpersisted = _unpersistedFailedAttemptsByKey[memoryKey] ?? 0;
     final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
     if (prefs == null) {
@@ -930,8 +1160,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   /// [kNumFailedUnlockAttempts] with the active wallet.
   ///
   /// If persisting to [SharedPrefsService] fails for a positive attempt count,
-  /// retains the high-water mark in [_unpersistedFailedAttemptsByKey] so
-  /// subsequent reads can never lower the active failed-attempt count.
+  /// retains either the authoritative post-authentication count (when a prior
+  /// post-auth reset is still unpersisted) or the high-water mark in
+  /// [_unpersistedFailedAttemptsByKey] so subsequent reads can never regress.
   static Future<void> saveFailedAttemptsForWallet(
     String? walletPath,
     int numAttempts, {
@@ -941,7 +1172,10 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     final String memoryKey = _failedAttemptsMemoryKey(walletPath);
     final SharedPrefsService? prefs = prefsService ?? sharedPrefsService;
     if (prefs == null) {
-      if (sanitized > 0) {
+      if (_globalPostAuthAuthoritativeAttemptsByKey.containsKey(memoryKey)) {
+        _globalPostAuthAuthoritativeAttemptsByKey[memoryKey] = sanitized;
+        kNumFailedUnlockAttempts = sanitized;
+      } else if (sanitized > 0) {
         final int highWater = math.max(
           _unpersistedFailedAttemptsByKey[memoryKey] ?? 0,
           sanitized,
@@ -950,6 +1184,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         kNumFailedUnlockAttempts = highWater;
       } else {
         _unpersistedFailedAttemptsByKey.remove(memoryKey);
+        _globalPostAuthAuthoritativeAttemptsByKey.remove(memoryKey);
         kNumFailedUnlockAttempts = 0;
       }
       return;
@@ -959,7 +1194,10 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       try {
         await prefs.put(scopedKey, sanitized);
       } on Object {
-        if (sanitized > 0) {
+        if (_globalPostAuthAuthoritativeAttemptsByKey.containsKey(memoryKey)) {
+          _globalPostAuthAuthoritativeAttemptsByKey[memoryKey] = sanitized;
+          kNumFailedUnlockAttempts = sanitized;
+        } else if (sanitized > 0) {
           final int highWater = math.max(
             _unpersistedFailedAttemptsByKey[memoryKey] ?? 0,
             sanitized,
@@ -970,9 +1208,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         rethrow;
       }
       _unpersistedFailedAttemptsByKey.remove(memoryKey);
-      if (sanitized == 0) {
-        _globalPendingAuthenticatedResetKeys.remove(memoryKey);
-      }
+      _globalPostAuthAuthoritativeAttemptsByKey.remove(memoryKey);
       kNumFailedUnlockAttempts = sanitized;
       final Object? legacyRaw = prefs.get(kNumUnlockFailedAttemptsKey);
       if (legacyRaw is int && legacyRaw != 0) {
@@ -982,7 +1218,10 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       try {
         await prefs.put(kNumUnlockFailedAttemptsKey, sanitized);
       } on Object {
-        if (sanitized > 0) {
+        if (_globalPostAuthAuthoritativeAttemptsByKey.containsKey(memoryKey)) {
+          _globalPostAuthAuthoritativeAttemptsByKey[memoryKey] = sanitized;
+          kNumFailedUnlockAttempts = sanitized;
+        } else if (sanitized > 0) {
           final int highWater = math.max(
             _unpersistedFailedAttemptsByKey[memoryKey] ?? 0,
             sanitized,
@@ -993,15 +1232,13 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         rethrow;
       }
       _unpersistedFailedAttemptsByKey.remove(memoryKey);
-      if (sanitized == 0) {
-        _globalPendingAuthenticatedResetKeys.remove(memoryKey);
-      }
+      _globalPostAuthAuthoritativeAttemptsByKey.remove(memoryKey);
       kNumFailedUnlockAttempts = sanitized;
     }
   }
 
-  /// Clears any persisted failed unlock attempt counter and unfinished attempt
-  /// marker for [walletPath].
+  /// Clears any persisted failed unlock attempt counter, unfinished attempt
+  /// marker, and in-memory fallback/override state for [walletPath].
   static Future<void> clearFailedAttemptsForWallet(
     String? walletPath, {
     SharedPrefsService? prefsService,
@@ -1013,7 +1250,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     if (prefs == null || scopedKey == null) {
       _unpersistedFailedAttemptsByKey.remove(memoryKey);
       _unpersistedUnfinishedAttemptKeys.remove(unfinishedKey);
-      _globalPendingAuthenticatedResetKeys.remove(memoryKey);
+      _globalPostAuthAuthoritativeAttemptsByKey.remove(memoryKey);
+      _globalPostAuthClearedUnfinishedKeys.remove(unfinishedKey);
       if (WalletUtils.isSameWalletPath(walletPath, kWalletPath)) {
         kNumFailedUnlockAttempts = 0;
       }
@@ -1028,7 +1266,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     }
     _unpersistedFailedAttemptsByKey.remove(memoryKey);
     _unpersistedUnfinishedAttemptKeys.remove(unfinishedKey);
-    _globalPendingAuthenticatedResetKeys.remove(memoryKey);
+    _globalPostAuthAuthoritativeAttemptsByKey.remove(memoryKey);
+    _globalPostAuthClearedUnfinishedKeys.remove(unfinishedKey);
     if (WalletUtils.isSameWalletPath(walletPath, kWalletPath)) {
       kNumFailedUnlockAttempts = 0;
     }

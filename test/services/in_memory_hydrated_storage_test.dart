@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hydrated_bloc/hydrated_bloc.dart';
@@ -207,6 +209,72 @@ void main() {
 
         expect(bogusHive.existsSync(), isTrue);
         expect(strayLock.existsSync(), isTrue);
+      },
+    );
+
+    test(
+      'preserves foreign desktop temp box when frame scan hits the frame cap '
+      'before EOF so a tombstone beyond the limit cannot be missed',
+      () async {
+        final ZnnPaths paths = ZnnPaths(
+          main: Directory(path.join(tempRoot.path, 'znn')),
+          wallet: Directory(path.join(tempRoot.path, 'znn', 'wallet')),
+          cache: Directory(path.join(tempRoot.path, 'znn', 'syrius')),
+        );
+        final Directory fakeTemp = Directory(path.join(tempRoot.path, 'tmp'))
+          ..createSync(recursive: true);
+
+        // Helper to emit a valid Hive CE UTF-8 string-key frame:
+        // [uint32 LE frameLength][uint8 keyType=1][uint8 keyLen][key bytes]
+        // [value bytes (empty for tombstone)][4-byte CRC placeholder].
+        void writeStringFrame(
+          BytesBuilder out,
+          String key, {
+          required bool deleted,
+        }) {
+          final List<int> keyBytes = utf8.encode(key);
+          final int valueLen = deleted ? 0 : 1;
+          final int frameLength = 10 + keyBytes.length + valueLen;
+          final ByteData lenBytes = ByteData(4)
+            ..setUint32(0, frameLength, Endian.little);
+          out
+            ..add(lenBytes.buffer.asUint8List())
+            ..addByte(1)
+            ..addByte(keyBytes.length)
+            ..add(keyBytes);
+          if (!deleted) {
+            out.addByte(0);
+          }
+          out.add(const <int>[0, 0, 0, 0]);
+        }
+
+        // Write 1 Syrius key, then 65,535 distinct foreign keys (reaching the
+        // 65,536-frame cap), then delete the Syrius key on frame 65,537.
+        final BytesBuilder rawBox = BytesBuilder(copy: false);
+        writeStringFrame(rawBox, 'MultipleBalanceBloc', deleted: false);
+        for (int i = 0; i < 65535; i += 1) {
+          writeStringFrame(rawBox, 'f$i', deleted: false);
+        }
+        writeStringFrame(rawBox, 'MultipleBalanceBloc', deleted: true);
+
+        final File boxFile = File(path.join(fakeTemp.path, 'hydrated_box.hive'))
+          ..writeAsBytesSync(rawBox.takeBytes());
+        final File lockFile = File(
+          path.join(fakeTemp.path, 'hydrated_box.lock'),
+        )..writeAsStringSync('');
+
+        expect(readLegacyHiveBoxStringKeys(boxFile), isNull);
+        expect(doesLegacyHydratedBoxContainSyriusKeys(fakeTemp), isFalse);
+
+        await purgeLegacyPlaintextHydratedStorage(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          paths: paths,
+          customDirectoryName: '',
+          getTempDirectory: () async => fakeTemp,
+        );
+
+        expect(boxFile.existsSync(), isTrue);
+        expect(lockFile.existsSync(), isTrue);
       },
     );
   });

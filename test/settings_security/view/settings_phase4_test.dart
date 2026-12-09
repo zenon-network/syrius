@@ -593,6 +593,141 @@ void main() {
     );
 
     testWidgets(
+      'M3/Rename recovery: rolls back keystore and metadata on preference '
+      'write failure and succeeds cleanly on retry',
+      (WidgetTester tester) async {
+        final Directory tempDir = (await tester.runAsync<Directory>(
+          () =>
+              Directory.systemTemp.createTemp('syrius_settings_rename_retry_'),
+        ))!;
+        addTearDown(() async {
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+        znnDefaultWalletDirectory = tempDir;
+
+        final String activePath = p.join(tempDir.path, 'ActiveWallet');
+        final String inactivePath = p.join(tempDir.path, 'RetryOld');
+        final String renamedPath = p.join(tempDir.path, 'RetryNew');
+        await tester.runAsync(() async {
+          await WalletFile.write(
+            activePath,
+            'ActivePass123!',
+            <int>[1, 2, 3, 4],
+            metadata: <String, dynamic>{
+              walletTypeKey: keyStoreWalletType,
+              baseAddressKey: selfAddress,
+            },
+          );
+          await WalletFile.write(
+            inactivePath,
+            'SparePass456!',
+            <int>[5, 6, 7, 8],
+            metadata: <String, dynamic>{
+              walletTypeKey: keyStoreWalletType,
+              baseAddressKey: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+            },
+          );
+        });
+        kWalletPath = activePath;
+
+        final String oldKey = unlockFailedAttemptsStorageKey(inactivePath)!;
+        final String newKey = unlockFailedAttemptsStorageKey(renamedPath)!;
+        final String oldUnfinishedKey = unlockUnfinishedAttemptStorageKey(
+          inactivePath,
+        )!;
+        final String newUnfinishedKey = unlockUnfinishedAttemptStorageKey(
+          renamedPath,
+        )!;
+        prefsStore[oldKey] = 2;
+        prefsStore[oldUnfinishedKey] = true;
+
+        // Fail the first write to the new unfinished key, simulating a
+        // mid-migration prefs write failure after File.rename succeeded.
+        bool failUnfinishedWriteOnce = true;
+        when(() => mockPrefs.put(any(), any())).thenAnswer((
+          Invocation inv,
+        ) async {
+          final String key = inv.positionalArguments[0] as String;
+          final Object? value = inv.positionalArguments[1];
+          if (failUnfinishedWriteOnce && key == newUnfinishedKey) {
+            failUnfinishedWriteOnce = false;
+            throw StateError('transient prefs write error');
+          }
+          prefsStore[key] = value;
+        });
+
+        await pumpSettings(tester, viewportSize: const Size(1280, 900));
+
+        await tester.tap(find.text('Wallet'));
+        await tester.pump();
+        await tester.tap(find.text('Wallets on this computer'));
+        await tester.pump();
+        for (int i = 0; i < 40; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+          if (find.text('RetryOld').evaluate().isNotEmpty) {
+            break;
+          }
+        }
+        expect(find.text('RetryOld'), findsOneWidget);
+
+        await tester.tap(find.text('Rename').last);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextField), 'RetryNew');
+        await tester.pump();
+        await tester.tap(find.text('Confirm'));
+        await tester.pump();
+        for (int i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+          if (find
+              .textContaining('transient prefs write error')
+              .evaluate()
+              .isNotEmpty) {
+            break;
+          }
+        }
+
+        // Keystore file and metadata must both be rolled back to RetryOld.
+        expect(find.byType(SyriusModalShell), findsOneWidget);
+        expect(File(inactivePath).existsSync(), isTrue);
+        expect(File(renamedPath).existsSync(), isFalse);
+        expect(prefsStore[oldKey], 2);
+        expect(prefsStore[newKey], isNull);
+        expect(prefsStore[oldUnfinishedKey], isTrue);
+        expect(prefsStore[newUnfinishedKey], isNull);
+
+        // Retrying Confirm now succeeds cleanly and closes the dialog.
+        await tester.tap(find.text('Confirm'));
+        await tester.pump();
+        for (int i = 0; i < 40; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+          if (File(renamedPath).existsSync() &&
+              find.byType(SyriusModalShell).evaluate().isEmpty) {
+            break;
+          }
+        }
+        expect(File(inactivePath).existsSync(), isFalse);
+        expect(File(renamedPath).existsSync(), isTrue);
+        expect(prefsStore[oldKey], isNull);
+        expect(prefsStore[newKey], 2);
+        expect(prefsStore[oldUnfinishedKey], isNull);
+        expect(prefsStore[newUnfinishedKey], isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
       'M5: Add a wallet tears down active wallet session and replaces root '
       'route with locked MainAppContainer beneath AccessWalletScreen',
       (WidgetTester tester) async {

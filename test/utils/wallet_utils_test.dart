@@ -31,6 +31,7 @@ class _MockLedgerWalletFile extends Mock implements LedgerWalletFile {}
 
 class _FakeSharedPrefsService extends SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
+  bool Function(String key, dynamic value)? shouldFailPut;
 
   @override
   dynamic get(String key, {dynamic defaultValue}) {
@@ -39,6 +40,9 @@ class _FakeSharedPrefsService extends SharedPrefsService {
 
   @override
   Future<void> put(String key, dynamic value) async {
+    if (shouldFailPut?.call(key, value) ?? false) {
+      throw StateError('simulated prefs write failure on $key');
+    }
     store[key] = value;
   }
 }
@@ -571,6 +575,148 @@ void main() {
         WalletUtils.getFailedUnlockAttemptsForWallet('/wallets/Treasury'),
         0,
       );
+    });
+
+    test(
+      'clearFailedUnlockAttemptsForWallet clears both persisted and in-memory '
+      'attempt fallbacks exclusively for the affected wallet',
+      () async {
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final int? originalAttempts = kNumFailedUnlockAttempts;
+        final _FakeSharedPrefsService prefs = _FakeSharedPrefsService();
+        sharedPrefsService = prefs;
+        addTearDown(() {
+          WalletUnlockBloc.resetUnpersistedFailedAttemptsForTesting();
+          sharedPrefsService = originalPrefs;
+          kNumFailedUnlockAttempts = originalAttempts;
+        });
+
+        const String walletA = '/wallets/ReplacedWallet';
+        const String walletB = '/wallets/SurvivingWallet';
+
+        // Simulate failed persistence for both wallets so counts live in
+        // WalletUnlockBloc's in-memory fallback maps.
+        prefs.shouldFailPut = (_, _) => true;
+        await expectLater(
+          WalletUnlockBloc.saveFailedAttemptsForWallet(
+            walletA,
+            3,
+            prefsService: prefs,
+          ),
+          throwsStateError,
+        );
+        await expectLater(
+          WalletUnlockBloc.saveUnfinishedAttemptForWallet(
+            walletA,
+            unfinished: true,
+            prefsService: prefs,
+          ),
+          throwsStateError,
+        );
+        await expectLater(
+          WalletUnlockBloc.saveFailedAttemptsForWallet(
+            walletB,
+            2,
+            prefsService: prefs,
+          ),
+          throwsStateError,
+        );
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletA,
+            prefsService: prefs,
+          ),
+          3,
+        );
+        expect(
+          WalletUnlockBloc.readUnfinishedAttemptForWallet(
+            walletA,
+            prefsService: prefs,
+          ),
+          isTrue,
+        );
+
+        // Storage recovers during wallet removal/replacement of walletA.
+        prefs.shouldFailPut = null;
+        await WalletUtils.clearFailedUnlockAttemptsForWallet(walletA);
+
+        // Wallet A's in-memory exhausted count and unfinished marker must be
+        // cleared so a replacement keystore with the same name starts clean,
+        // while Wallet B keeps its in-memory count.
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletA,
+            prefsService: prefs,
+          ),
+          0,
+        );
+        expect(
+          WalletUnlockBloc.readUnfinishedAttemptForWallet(
+            walletA,
+            prefsService: prefs,
+          ),
+          isFalse,
+        );
+        expect(
+          WalletUnlockBloc.readFailedAttemptsForWallet(
+            walletB,
+            prefsService: prefs,
+          ),
+          2,
+        );
+      },
+    );
+
+    test('migrateFailedUnlockAttemptsOnRename rolls back partial writes when a '
+        'preference write fails and succeeds cleanly on retry', () async {
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final _FakeSharedPrefsService prefs = _FakeSharedPrefsService();
+      sharedPrefsService = prefs;
+      addTearDown(() {
+        WalletUnlockBloc.resetUnpersistedFailedAttemptsForTesting();
+        sharedPrefsService = originalPrefs;
+      });
+
+      const String oldPath = '/wallets/OldName';
+      const String newPath = '/wallets/NewName';
+      final String oldFailedKey = unlockFailedAttemptsStorageKey(oldPath)!;
+      final String newFailedKey = unlockFailedAttemptsStorageKey(newPath)!;
+      final String oldUnfinishedKey = unlockUnfinishedAttemptStorageKey(
+        oldPath,
+      )!;
+      final String newUnfinishedKey = unlockUnfinishedAttemptStorageKey(
+        newPath,
+      )!;
+
+      await prefs.put(oldFailedKey, 2);
+      await prefs.put(oldUnfinishedKey, true);
+      await prefs.put(InitUtils.legacyHtlcSwapOwnerWalletPathKey, oldPath);
+
+      // Fail specifically on clearing the old unfinished key (after 3 writes
+      // already succeeded): rollback must restore all 3 prior writes so no
+      // metadata is duplicated under both keys.
+      prefs.shouldFailPut = (String key, dynamic value) =>
+          key == oldUnfinishedKey && value == null;
+      await expectLater(
+        WalletUtils.migrateFailedUnlockAttemptsOnRename(oldPath, newPath),
+        throwsStateError,
+      );
+
+      expect(prefs.get(oldFailedKey), 2);
+      expect(prefs.get(newFailedKey), isNull);
+      expect(prefs.get(oldUnfinishedKey), isTrue);
+      expect(prefs.get(newUnfinishedKey), isNull);
+      expect(prefs.get(InitUtils.legacyHtlcSwapOwnerWalletPathKey), oldPath);
+
+      // Storage recovers -> retry succeeds cleanly with zero duplicate keys.
+      prefs.shouldFailPut = null;
+      await WalletUtils.migrateFailedUnlockAttemptsOnRename(oldPath, newPath);
+
+      expect(prefs.get(oldFailedKey), isNull);
+      expect(prefs.get(newFailedKey), 2);
+      expect(prefs.get(oldUnfinishedKey), isNull);
+      expect(prefs.get(newUnfinishedKey), isTrue);
+      expect(prefs.get(InitUtils.legacyHtlcSwapOwnerWalletPathKey), newPath);
     });
 
     test(

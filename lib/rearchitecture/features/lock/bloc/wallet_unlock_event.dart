@@ -69,3 +69,11 @@ final class WalletUnlockWalletSelected extends WalletUnlockEvent {
   @override
   List<Object?> get props => <Object?>[walletPath];
 }
+
+/// Reconciles any pending post-authentication attempt reset on lock-screen
+/// mount and emits [WalletUnlockStatus.autoEraseTriggered] if the active wallet
+/// is genuinely exhausted.
+final class WalletUnlockMountChecked extends WalletUnlockEvent {
+  /// Creates a [WalletUnlockMountChecked] event.
+  const WalletUnlockMountChecked();
+}

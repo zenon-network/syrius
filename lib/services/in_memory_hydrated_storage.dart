@@ -255,6 +255,11 @@ Set<String>? readLegacyHiveBoxStringKeys(File file) {
         offset += frameLength;
         framesRead += 1;
       }
+      if (offset < fileLength && framesRead >= _kMaxHiveInspectFrames) {
+        // Do not authorize deletion from an incomplete scan: a later tombstone
+        // beyond the frame cap could delete a key seen earlier in the log.
+        return null;
+      }
       return framesRead > 0 ? liveKeys : null;
     } finally {
       raf.closeSync();

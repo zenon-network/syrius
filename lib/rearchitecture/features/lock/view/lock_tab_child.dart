@@ -157,17 +157,23 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       if (!mounted) {
         return;
       }
-      final WalletUnlockState unlockState = context
-          .read<WalletUnlockBloc>()
-          .state;
-      if (unlockState.status == WalletUnlockStatus.autoEraseTriggered ||
-          (unlockState.autoEraseEnabled &&
-              unlockState.remainingAttempts == 0)) {
+      final WalletUnlockBloc unlockBloc = context.read<WalletUnlockBloc>();
+      final WalletUnlockState unlockState = unlockBloc.state;
+      if (unlockState.status == WalletUnlockStatus.autoEraseTriggered) {
         NavigationUtils.pushReplacement(
           context,
           const SplashScreen(resetWalletFlow: true),
         );
         return;
+      }
+      final bool isExhaustedAtMount =
+          unlockState.autoEraseEnabled && unlockState.remainingAttempts == 0;
+      if (!unlockBloc.isClosed &&
+          (unlockBloc.hasPendingPostAuthState || isExhaustedAtMount)) {
+        unlockBloc.add(const WalletUnlockMountChecked());
+        if (isExhaustedAtMount) {
+          return;
+        }
       }
       final AppUiPreferencesNotifier? uiPrefs =
           widget.uiPreferences ?? _maybeReadUiPreferences(context);

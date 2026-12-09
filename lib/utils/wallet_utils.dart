@@ -934,22 +934,13 @@ class WalletUtils {
     }
   }
 
-  /// Clears the persisted per-wallet failed unlock attempt counter and any
-  /// unfinished unlock attempt marker for [walletPath].
+  /// Clears the persisted per-wallet failed unlock attempt counter, any
+  /// unfinished unlock attempt marker, and any in-memory unlock attempt
+  /// fallbacks/overrides exclusively for [walletPath].
   static Future<void> clearFailedUnlockAttemptsForWallet(
     String? walletPath,
   ) async {
-    final String? key = unlockFailedAttemptsStorageKey(walletPath);
-    if (key != null && sharedPrefsService != null) {
-      await sharedPrefsService!.put(key, null);
-    }
-    final String? unfinishedKey = unlockUnfinishedAttemptStorageKey(walletPath);
-    if (unfinishedKey != null && sharedPrefsService != null) {
-      await sharedPrefsService!.put(unfinishedKey, null);
-    }
-    if (isSameWalletPath(walletPath, kWalletPath)) {
-      kNumFailedUnlockAttempts = 0;
-    }
+    await WalletUnlockBloc.clearFailedAttemptsForWallet(walletPath);
   }
 
   /// Removes local per-wallet state associated with a deleted wallet at
@@ -1020,47 +1011,91 @@ class WalletUtils {
     await clearFailedUnlockAttemptsForWallet(walletPath);
   }
 
-  /// Moves any persisted per-wallet failed unlock attempt counter (and legacy
-  /// HTLC swap-DB owner reference, if applicable) when a wallet file is
-  /// renamed from [oldPath] to [newPath].
+  /// Moves any persisted per-wallet failed unlock attempt counter, unfinished
+  /// attempt marker, in-memory unlock attempt fallbacks, and legacy HTLC
+  /// swap-DB owner reference when a wallet file is renamed from [oldPath] to
+  /// [newPath].
+  ///
+  /// If any preference write throws, rolls back earlier preference writes in
+  /// reverse order (best-effort) before rethrowing so no metadata is left
+  /// duplicated or half-migrated and retries remain safe and idempotent.
   static Future<void> migrateFailedUnlockAttemptsOnRename(
     String oldPath,
     String newPath,
   ) async {
     if (sharedPrefsService == null) {
+      WalletUnlockBloc.migrateInMemoryAttemptStateOnRename(oldPath, newPath);
       return;
     }
     final String? oldKey = unlockFailedAttemptsStorageKey(oldPath);
     final String? newKey = unlockFailedAttemptsStorageKey(newPath);
-    if (oldKey != null && newKey != null && oldKey != newKey) {
-      final Object? existing = sharedPrefsService!.get(oldKey);
-      if (existing is int) {
-        await sharedPrefsService!.put(newKey, existing);
-        await sharedPrefsService!.put(oldKey, null);
-      }
-    }
+    final bool migrateFailedKey =
+        oldKey != null && newKey != null && oldKey != newKey;
+    final Object? prevOldFailed = migrateFailedKey
+        ? sharedPrefsService!.get(oldKey)
+        : null;
+    final Object? prevNewFailed = migrateFailedKey
+        ? sharedPrefsService!.get(newKey)
+        : null;
+
     final String? oldUnfinishedKey = unlockUnfinishedAttemptStorageKey(oldPath);
     final String? newUnfinishedKey = unlockUnfinishedAttemptStorageKey(newPath);
-    if (oldUnfinishedKey != null &&
+    final bool migrateUnfinishedKey =
+        oldUnfinishedKey != null &&
         newUnfinishedKey != null &&
-        oldUnfinishedKey != newUnfinishedKey) {
-      final Object? existingUnfinished = sharedPrefsService!.get(
-        oldUnfinishedKey,
-      );
-      if (existingUnfinished is bool) {
-        await sharedPrefsService!.put(newUnfinishedKey, existingUnfinished);
-        await sharedPrefsService!.put(oldUnfinishedKey, null);
-      }
-    }
-    final Object? legacyOwner = sharedPrefsService!.get(
+        oldUnfinishedKey != newUnfinishedKey;
+    final Object? prevOldUnfinished = migrateUnfinishedKey
+        ? sharedPrefsService!.get(oldUnfinishedKey)
+        : null;
+    final Object? prevNewUnfinished = migrateUnfinishedKey
+        ? sharedPrefsService!.get(newUnfinishedKey)
+        : null;
+
+    final Object? prevLegacyOwner = sharedPrefsService!.get(
       InitUtils.legacyHtlcSwapOwnerWalletPathKey,
     );
-    if (legacyOwner is String &&
-        path.normalize(legacyOwner) == path.normalize(oldPath)) {
-      await sharedPrefsService!.put(
-        InitUtils.legacyHtlcSwapOwnerWalletPathKey,
-        path.normalize(newPath),
-      );
+    final bool migrateLegacyOwner =
+        prevLegacyOwner is String &&
+        path.normalize(prevLegacyOwner) == path.normalize(oldPath);
+
+    final List<(String, Object?)> undoLog = <(String, Object?)>[];
+    Future<void> writeWithUndo(String key, Object? prev, Object? next) async {
+      await sharedPrefsService!.put(key, next);
+      undoLog.add((key, prev));
     }
+
+    try {
+      if (migrateFailedKey && prevOldFailed is int) {
+        await writeWithUndo(newKey, prevNewFailed, prevOldFailed);
+        await writeWithUndo(oldKey, prevOldFailed, null);
+      }
+      if (migrateUnfinishedKey && prevOldUnfinished is bool) {
+        await writeWithUndo(
+          newUnfinishedKey,
+          prevNewUnfinished,
+          prevOldUnfinished,
+        );
+        await writeWithUndo(oldUnfinishedKey, prevOldUnfinished, null);
+      }
+      if (migrateLegacyOwner) {
+        await writeWithUndo(
+          InitUtils.legacyHtlcSwapOwnerWalletPathKey,
+          prevLegacyOwner,
+          path.normalize(newPath),
+        );
+      }
+    } on Object {
+      for (int i = undoLog.length - 1; i >= 0; i -= 1) {
+        final (String key, Object? prev) = undoLog[i];
+        try {
+          await sharedPrefsService!.put(key, prev);
+        } on Object {
+          // Best-effort rollback; rethrow the original write failure below.
+        }
+      }
+      rethrow;
+    }
+
+    WalletUnlockBloc.migrateInMemoryAttemptStateOnRename(oldPath, newPath);
   }
 }
