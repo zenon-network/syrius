@@ -77,8 +77,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _closeAndDeleteWalletFile =
            closeAndDeleteWalletFile ?? _defaultCloseAndDeleteWalletFile,
        _clearBiometricCredentialOverride = clearBiometricCredential,
-       _clearHydratedStorage =
-           clearHydratedStorage ?? clearHydratedBlocStorage,
+       _clearHydratedStorage = clearHydratedStorage ?? clearHydratedBlocStorage,
        _discoverRemainingWallets =
            discoverRemainingWallets ??
            (closeAndDeleteWalletFile == null && deleteCacheBox == null
@@ -457,6 +456,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   static bool _isPerWalletSharedPrefsKey(String key) {
     return key.startsWith(kWalletBackupStatusStorageKeyPrefix) ||
         key.startsWith(kUnlockFailedAttemptsStorageKeyPrefix) ||
+        key.startsWith(kUnlockUnfinishedAttemptStorageKeyPrefix) ||
         key.startsWith(ZenonAddressUtils.walletAddressesKeyPrefix) ||
         key.startsWith(ZenonAddressUtils.walletDefaultAddressKeyPrefix) ||
         key.startsWith(ZenonAddressUtils.walletAddressLabelsKeyPrefix);
@@ -529,6 +529,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
           // keystore file has already been deleted.
           ?deletingBackupKey,
           ?unlockFailedAttemptsStorageKey(deletingWalletPath),
+          ?unlockUnfinishedAttemptStorageKey(deletingWalletPath),
           if (normalizedDeletedBase != null &&
               normalizedDeletedBase.isNotEmpty) ...<String>[
             ZenonAddressUtils.walletAddressesStorageKey(normalizedDeletedBase),

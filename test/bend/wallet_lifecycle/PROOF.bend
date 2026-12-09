@@ -105,24 +105,27 @@ def Laws.backup_allowed_for_unlocked_software():
 
 def Laws.unlock_empty_password_noop(s, limit):
   match s:
-    case M.UnlockState{_, _, _, _, _}:
+    case M.UnlockState{_, _, _, _, _, _}:
       {==}
 
 def Laws.unlock_exhausted_refuses_and_erases(s, limit, res, ex, ne):
   match s res:
-    case M.UnlockState{st, +f, r, +ic, lni} M.AttemptEmptyPassword{}:
-      Empty.absurd({M.UnlockState{st, f, r, ic, lni} == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}} : M.UnlockState}, NatL.true_is_not_false(ne))
-    case M.UnlockState{+st, +f, _, +ic, _} M.AttemptOk{}:
-      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), True{}, ex) : {M.unlock_step_guarded(_, f, ic, limit, M.AttemptOk{}) == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}} : M.UnlockState}
+    case M.UnlockState{st, +f, r, +ic, lni, unf} M.AttemptEmptyPassword{}:
+      Empty.absurd({M.UnlockState{st, f, r, ic, lni, unf} == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}, False{}} : M.UnlockState}, NatL.true_is_not_false(ne))
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptOk{}:
+      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), True{}, ex) : {M.unlock_step_guarded(_, f, ic, limit, M.AttemptOk{}) == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}, False{}} : M.UnlockState}
       {==}
-    case M.UnlockState{+st, +f, _, +ic, _} M.AttemptIncorrectPassword{}:
-      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), True{}, ex) : {M.unlock_step_guarded(_, f, ic, limit, M.AttemptIncorrectPassword{}) == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}} : M.UnlockState}
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptIncorrectPassword{}:
+      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), True{}, ex) : {M.unlock_step_guarded(_, f, ic, limit, M.AttemptIncorrectPassword{}) == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}, False{}} : M.UnlockState}
       {==}
-    case M.UnlockState{+st, +f, _, +ic, _} M.AttemptLedgerError{}:
-      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), True{}, ex) : {M.unlock_step_guarded(_, f, ic, limit, M.AttemptLedgerError{}) == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}} : M.UnlockState}
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptLedgerError{}:
+      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), True{}, ex) : {M.unlock_step_guarded(_, f, ic, limit, M.AttemptLedgerError{}) == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}, False{}} : M.UnlockState}
       {==}
-    case M.UnlockState{+st, +f, _, +ic, _} M.AttemptIoError{}:
-      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), True{}, ex) : {M.unlock_step_guarded(_, f, ic, limit, M.AttemptIoError{}) == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}} : M.UnlockState}
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptIoError{}:
+      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), True{}, ex) : {M.unlock_step_guarded(_, f, ic, limit, M.AttemptIoError{}) == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}, False{}} : M.UnlockState}
+      {==}
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptInterrupted{}:
+      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), True{}, ex) : {M.unlock_step_guarded(_, f, ic, limit, M.AttemptInterrupted{}) == M.UnlockState{M.UnlockAutoErase{}, f, 0n, ic, False{}, False{}} : M.UnlockState}
       {==}
 
 def unlock_incorrect_failed_branch(+nf: Nat, +limit: Nat, ic: Bool, reached: Bool) -> {M.unlock_failed(M.unlock_incorrect_branch(nf, limit, ic, reached)) == nf : Nat}:
@@ -134,7 +137,7 @@ def unlock_incorrect_failed_branch(+nf: Nat, +limit: Nat, ic: Bool, reached: Boo
 
 def Laws.unlock_incorrect_increments_failed(s, limit, ex):
   match s:
-    case M.UnlockState{+st, +f, _, +ic, _}:
+    case M.UnlockState{+st, +f, _, +ic, _, _}:
       %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), False{}, ex) : {M.unlock_failed(M.unlock_step_guarded(_, f, ic, limit, M.AttemptIncorrectPassword{})) == 1n+f : Nat}
       unlock_incorrect_failed_branch(1n+f, limit, ic, Bool.and(Nat.is_gt(limit, 0n), Nat.is_ge(1n+f, limit)))
 
@@ -149,7 +152,7 @@ def unlock_auto_erase_guarded(ex: Bool, +f: Nat, +limit: Nat, +ic: Bool, pos: {N
 
 def Laws.unlock_auto_erase_at_limit(s, limit, pos, e):
   match s:
-    case M.UnlockState{+st, +f, _, +ic, _}:
+    case M.UnlockState{+st, +f, _, +ic, _, _}:
       unlock_auto_erase_guarded(M.unlock_is_exhausted(st, f, limit), f, limit, ic, pos, e)
 
 def lt_sub_pos(+a: Nat, +b: Nat, e: {Nat.is_lt(a, b) == True{} : Bool}) -> {Nat.is_gt(Nat.sub(b, a), 0n) == True{} : Bool}:
@@ -172,36 +175,92 @@ def unlock_below_limit_pair(+f: Nat, +limit: Nat, ic: Bool, es: {Nat.is_lt(1n+f,
 
 def Laws.unlock_below_limit_stays_failure(s, limit, ex, e):
   match s:
-    case M.UnlockState{+st, +f, _, +ic, _}:
+    case M.UnlockState{+st, +f, _, +ic, _, _}:
       %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), False{}, ex) : {(M.unlock_status(M.unlock_step_guarded(_, f, ic, limit, M.AttemptIncorrectPassword{})), Nat.is_gt(M.unlock_remaining(M.unlock_step_guarded(_, f, ic, limit, M.AttemptIncorrectPassword{})), 0n)) == (M.UnlockFailure{}, True{}) : M.UnlockStatus & Bool}
       unlock_below_limit_pair(f, limit, ic, dup_bool_true(Nat.is_lt(1n+f, limit), e))
 
 def Laws.unlock_ledger_error_preserves_failed(s, limit, ex):
   match s:
-    case M.UnlockState{+st, +f, _, +ic, _}:
+    case M.UnlockState{+st, +f, _, +ic, _, _}:
       %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), False{}, ex) : {(M.unlock_status(M.unlock_step_guarded(_, f, ic, limit, M.AttemptLedgerError{})), M.unlock_failed(M.unlock_step_guarded(_, f, ic, limit, M.AttemptLedgerError{}))) == (M.UnlockFailure{}, f) : M.UnlockStatus & Nat}
       {==}
 
 def Laws.unlock_io_error_preserves_failed(s, limit, ex):
   match s:
-    case M.UnlockState{+st, +f, _, +ic, _}:
+    case M.UnlockState{+st, +f, _, +ic, _, _}:
       %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), False{}, ex) : {(M.unlock_status(M.unlock_step_guarded(_, f, ic, limit, M.AttemptIoError{})), M.unlock_failed(M.unlock_step_guarded(_, f, ic, limit, M.AttemptIoError{}))) == (M.UnlockFailure{}, f) : M.UnlockStatus & Nat}
       {==}
 
 def Laws.unlock_success_resets_and_marks_init(s, limit, ex):
   match s:
-    case M.UnlockState{+st, +f, _, +ic, _}:
+    case M.UnlockState{+st, +f, _, +ic, _, _}:
       %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), False{}, ex) : {(M.unlock_status(M.unlock_step_guarded(_, f, ic, limit, M.AttemptOk{})), (M.unlock_failed(M.unlock_step_guarded(_, f, ic, limit, M.AttemptOk{})), (M.unlock_remaining(M.unlock_step_guarded(_, f, ic, limit, M.AttemptOk{})), M.unlock_init_completed(M.unlock_step_guarded(_, f, ic, limit, M.AttemptOk{}))))) == (M.UnlockSuccess{}, (0n, (limit, True{}))) : M.UnlockStatus & (Nat & (Nat & Bool))}
       {==}
 
 def Laws.unlock_first_vs_subsequent_init(s, limit, ex):
   match s:
-    case M.UnlockState{+st, +f, _, +ic, _}:
+    case M.UnlockState{+st, +f, _, +ic, _, _}:
       %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), False{}, ex) : {M.unlock_last_needed_init(M.unlock_step_guarded(_, f, ic, limit, M.AttemptOk{})) == Bool.not(ic) : Bool}
       {==}
 
 def Laws.unlock_remaining_conservation(limit, failed, e):
   NatL.sub_add(failed, limit, e)
+
+def Laws.unlock_interrupted_marks_unfinished_without_erase(s, limit, ex):
+  match s:
+    case M.UnlockState{+st, +f, _, +ic, _, _}:
+      %Equal.sym(Bool, M.unlock_is_exhausted(st, f, limit), False{}, ex) : {(M.unlock_status(M.unlock_step_guarded(_, f, ic, limit, M.AttemptInterrupted{})), (M.unlock_failed(M.unlock_step_guarded(_, f, ic, limit, M.AttemptInterrupted{})), (M.unlock_remaining(M.unlock_step_guarded(_, f, ic, limit, M.AttemptInterrupted{})), M.unlock_unfinished(M.unlock_step_guarded(_, f, ic, limit, M.AttemptInterrupted{}))))) == (M.UnlockInitial{}, (f, (M.compute_remaining(limit, f), True{}))) : M.UnlockStatus & (Nat & (Nat & Bool))}
+      {==}
+
+def unlock_incorrect_clears_unfinished(+nf: Nat, +limit: Nat, ic: Bool, reached: Bool) -> {M.unlock_unfinished(M.unlock_incorrect_branch(nf, limit, ic, reached)) == False{} : Bool}:
+  match reached:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def unlock_guarded_ok_clears_unfinished(ex: Bool, +f: Nat, +ic: Bool, +limit: Nat) -> {M.unlock_unfinished(M.unlock_step_guarded(ex, f, ic, limit, M.AttemptOk{})) == False{} : Bool}:
+  match ex:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def unlock_guarded_incorrect_clears_unfinished(ex: Bool, +f: Nat, +ic: Bool, +limit: Nat) -> {M.unlock_unfinished(M.unlock_step_guarded(ex, f, ic, limit, M.AttemptIncorrectPassword{})) == False{} : Bool}:
+  match ex:
+    case True{}:
+      {==}
+    case False{}:
+      unlock_incorrect_clears_unfinished(1n+f, limit, ic, Bool.and(Nat.is_gt(limit, 0n), Nat.is_ge(1n+f, limit)))
+
+def unlock_guarded_ledger_clears_unfinished(ex: Bool, +f: Nat, +ic: Bool, +limit: Nat) -> {M.unlock_unfinished(M.unlock_step_guarded(ex, f, ic, limit, M.AttemptLedgerError{})) == False{} : Bool}:
+  match ex:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def unlock_guarded_io_clears_unfinished(ex: Bool, +f: Nat, +ic: Bool, +limit: Nat) -> {M.unlock_unfinished(M.unlock_step_guarded(ex, f, ic, limit, M.AttemptIoError{})) == False{} : Bool}:
+  match ex:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.unlock_confirmed_outcome_clears_unfinished(s, limit, res, ne, ni):
+  match s res:
+    case M.UnlockState{_, _, _, _, _, unf} M.AttemptEmptyPassword{}:
+      Empty.absurd({unf == False{} : Bool}, NatL.true_is_not_false(ne))
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptOk{}:
+      unlock_guarded_ok_clears_unfinished(M.unlock_is_exhausted(st, f, limit), f, ic, limit)
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptIncorrectPassword{}:
+      unlock_guarded_incorrect_clears_unfinished(M.unlock_is_exhausted(st, f, limit), f, ic, limit)
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptLedgerError{}:
+      unlock_guarded_ledger_clears_unfinished(M.unlock_is_exhausted(st, f, limit), f, ic, limit)
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptIoError{}:
+      unlock_guarded_io_clears_unfinished(M.unlock_is_exhausted(st, f, limit), f, ic, limit)
+    case M.UnlockState{+st, +f, _, +ic, _, _} M.AttemptInterrupted{}:
+      Empty.absurd({M.unlock_unfinished(M.unlock_step_guarded(M.unlock_is_exhausted(st, f, limit), f, ic, limit, M.AttemptInterrupted{})) == False{} : Bool}, NatL.true_is_not_false(ni))
 
 # 4. LockBloc + auto-lock proofs
 # ------------------------------

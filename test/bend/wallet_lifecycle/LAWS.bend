@@ -89,7 +89,7 @@ law unlock_exhausted_refuses_and_erases:
   for +res: M.UnlockAttemptResult
   for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == True{} : Bool}
   for ne: {M.unlock_attempt_is_empty(res) == False{} : Bool}
-  {M.unlock_step(s, limit, res) == M.UnlockState{M.UnlockAutoErase{}, M.unlock_failed(s), 0n, M.unlock_init_completed(s), False{}} : M.UnlockState}
+  {M.unlock_step(s, limit, res) == M.UnlockState{M.UnlockAutoErase{}, M.unlock_failed(s), 0n, M.unlock_init_completed(s), False{}, False{}} : M.UnlockState}
 
 law unlock_incorrect_increments_failed:
   for +s: M.UnlockState
@@ -145,6 +145,25 @@ law unlock_remaining_conservation:
   for +failed: Nat
   for e: {Nat.is_le(failed, limit) == True{} : Bool}
   {Nat.add(M.compute_remaining(limit, failed), failed) == limit : Nat}
+
+law unlock_interrupted_marks_unfinished_without_erase:
+  for +s: M.UnlockState
+  for +limit: Nat
+  for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == False{} : Bool}
+  {(M.unlock_status(M.unlock_step(s, limit, M.AttemptInterrupted{})),
+    (M.unlock_failed(M.unlock_step(s, limit, M.AttemptInterrupted{})),
+     (M.unlock_remaining(M.unlock_step(s, limit, M.AttemptInterrupted{})),
+      M.unlock_unfinished(M.unlock_step(s, limit, M.AttemptInterrupted{})))))
+    == (M.UnlockInitial{}, (M.unlock_failed(s), (M.compute_remaining(limit, M.unlock_failed(s)), True{})))
+    : M.UnlockStatus & (Nat & (Nat & Bool))}
+
+law unlock_confirmed_outcome_clears_unfinished:
+  for +s: M.UnlockState
+  for +limit: Nat
+  for +res: M.UnlockAttemptResult
+  for ne: {M.unlock_attempt_is_empty(res) == False{} : Bool}
+  for ni: {M.unlock_attempt_is_interrupted(res) == False{} : Bool}
+  {M.unlock_unfinished(M.unlock_step(s, limit, res)) == False{} : Bool}
 
 # 4. LockBloc + auto-lock laws
 # ----------------------------

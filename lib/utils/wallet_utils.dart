@@ -934,14 +934,18 @@ class WalletUtils {
     }
   }
 
-  /// Clears the persisted per-wallet failed unlock attempt counter for
-  /// [walletPath].
+  /// Clears the persisted per-wallet failed unlock attempt counter and any
+  /// unfinished unlock attempt marker for [walletPath].
   static Future<void> clearFailedUnlockAttemptsForWallet(
     String? walletPath,
   ) async {
     final String? key = unlockFailedAttemptsStorageKey(walletPath);
     if (key != null && sharedPrefsService != null) {
       await sharedPrefsService!.put(key, null);
+    }
+    final String? unfinishedKey = unlockUnfinishedAttemptStorageKey(walletPath);
+    if (unfinishedKey != null && sharedPrefsService != null) {
+      await sharedPrefsService!.put(unfinishedKey, null);
     }
     if (isSameWalletPath(walletPath, kWalletPath)) {
       kNumFailedUnlockAttempts = 0;
@@ -1033,6 +1037,19 @@ class WalletUtils {
       if (existing is int) {
         await sharedPrefsService!.put(newKey, existing);
         await sharedPrefsService!.put(oldKey, null);
+      }
+    }
+    final String? oldUnfinishedKey = unlockUnfinishedAttemptStorageKey(oldPath);
+    final String? newUnfinishedKey = unlockUnfinishedAttemptStorageKey(newPath);
+    if (oldUnfinishedKey != null &&
+        newUnfinishedKey != null &&
+        oldUnfinishedKey != newUnfinishedKey) {
+      final Object? existingUnfinished = sharedPrefsService!.get(
+        oldUnfinishedKey,
+      );
+      if (existingUnfinished is bool) {
+        await sharedPrefsService!.put(newUnfinishedKey, existingUnfinished);
+        await sharedPrefsService!.put(oldUnfinishedKey, null);
       }
     }
     final Object? legacyOwner = sharedPrefsService!.get(

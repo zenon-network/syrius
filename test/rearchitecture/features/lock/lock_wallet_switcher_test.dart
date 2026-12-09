@@ -464,5 +464,60 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'shows unfinished-attempt notice without auto-erasing when previous '
+      'unlock did not finish',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1440, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        sl.registerSingleton<PlatformCapabilities>(
+          const RuntimePlatformCapabilities.macOS(),
+        );
+        final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+        await WalletUnlockBloc.saveUnfinishedAttemptForWallet(
+          walletA.path,
+          unfinished: true,
+          prefsService: fakePrefs,
+        );
+
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => walletA.path,
+          getAutoEraseWalletLimit: () => 3,
+          prefsService: fakePrefs,
+        );
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                listWalletFiles: () async => <WalletFileEntry>[walletA],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.byType(SplashScreen), findsNothing);
+          expect(
+            find.byKey(const Key('lock_unfinished_attempt_notice')),
+            findsOneWidget,
+          );
+          expect(
+            find.text(
+              'The previous unlock attempt did not finish. Please try again.',
+            ),
+            findsOneWidget,
+          );
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
   });
 }

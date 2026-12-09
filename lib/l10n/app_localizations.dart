@@ -5523,6 +5523,12 @@ abstract class AppLocalizations {
   /// **'Preview'**
   String get preview;
 
+  /// No description provided for @previousUnlockAttemptDidNotFinish.
+  ///
+  /// In en, this message translates to:
+  /// **'The previous unlock attempt did not finish. Please try again.'**
+  String get previousUnlockAttemptDidNotFinish;
+
   /// No description provided for @privacyScreen.
   ///
   /// In en, this message translates to:

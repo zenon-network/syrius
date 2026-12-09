@@ -639,6 +639,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                   ),
                                   if (isInitializing ||
                                       hasError ||
+                                      state.lastAttemptUnfinished ||
                                       (state.autoEraseEnabled &&
                                           state.remainingAttempts ==
                                               1)) ...<Widget>[
@@ -650,6 +651,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                       hasError: hasError,
                                       isIncorrectPassword:
                                           state.isIncorrectPassword,
+                                      lastAttemptUnfinished:
+                                          state.lastAttemptUnfinished,
                                       autoEraseEnabled: state.autoEraseEnabled,
                                       remainingAttempts:
                                           state.remainingAttempts,
@@ -1037,6 +1040,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     required bool isInitializing,
     required bool hasError,
     required bool isIncorrectPassword,
+    required bool lastAttemptUnfinished,
     required bool autoEraseEnabled,
     required int remainingAttempts,
   }) {
@@ -1044,6 +1048,32 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       return Text(
         context.l10n.initializingWalletPleaseWait,
         style: TextStyle(fontSize: 12.5, color: tokens.znnGreen),
+      );
+    }
+
+    if (!hasError && lastAttemptUnfinished) {
+      final bool isLastAttempt = autoEraseEnabled && remainingAttempts == 1;
+      final String message = isLastAttempt
+          ? '${context.l10n.previousUnlockAttemptDidNotFinish} '
+                '${context.l10n.lastAttemptWalletWillReset}'
+          : context.l10n.previousUnlockAttemptDidNotFinish;
+      final Color tone = isLastAttempt ? tokens.error : tokens.warning;
+      return Row(
+        key: const Key('lock_unfinished_attempt_notice'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(Icons.warning_amber_rounded, size: 15, color: tone),
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(fontSize: 12.5, color: tone, height: 1.35),
+            ),
+          ),
+        ],
       );
     }
 

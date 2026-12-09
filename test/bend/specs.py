@@ -428,14 +428,15 @@ def _fmt_unlock_st(+st: M.UnlockStatus) -> String:
     case M.UnlockFailure{}: "\\"failure\\""
     case M.UnlockAutoErase{}: "\\"auto_erase\\""
 
-def _fmt_unlock(+failed: Nat, +limit: Nat, +ic: Bool, +att: M.UnlockAttemptResult) -> String:
-  +u = M.unlock_step(M.UnlockState{M.UnlockInitial{}, failed, M.compute_remaining(limit, failed), ic, False{}}, limit, att)
+def _fmt_unlock(+failed: Nat, +limit: Nat, +ic: Bool, +unf: Bool, +att: M.UnlockAttemptResult) -> String:
+  +u = M.unlock_step(M.UnlockState{M.UnlockInitial{}, failed, M.compute_remaining(limit, failed), ic, False{}, unf}, limit, att)
   st = _fmt_unlock_st(M.unlock_status(u))
   fl = Nat.show(M.unlock_failed(u))
   rm = Nat.show(M.unlock_remaining(u))
   inc = _jbool(M.unlock_init_completed(u))
   lni = _jbool(M.unlock_last_needed_init(u))
-  ("{\\"status\\":" ++ st) ++ ((",\\"failed\\":" ++ fl) ++ ((",\\"remaining\\":" ++ rm) ++ ((",\\"init_completed\\":" ++ inc) ++ ((",\\"last_needed_init\\":" ++ lni) ++ "}"))))
+  un = _jbool(M.unlock_unfinished(u))
+  ("{\\"status\\":" ++ st) ++ ((",\\"failed\\":" ++ fl) ++ ((",\\"remaining\\":" ++ rm) ++ ((",\\"init_completed\\":" ++ inc) ++ ((",\\"last_needed_init\\":" ++ lni) ++ ((",\\"unfinished\\":" ++ un) ++ "}")))))
 
 def _fmt_lock(+ls: M.LockScreenState) -> String:
   il = _jbool(M.lock_is_locked(ls))
@@ -568,29 +569,41 @@ def _wallet_lifecycle_cases(depth: int, seed: int) -> list[OracleCase]:
         "incorrect_password": "M.AttemptIncorrectPassword{}",
         "ledger_error": "M.AttemptLedgerError{}",
         "io_error": "M.AttemptIoError{}",
+        "interrupted": "M.AttemptInterrupted{}",
     }
     unlock_inputs = (
-        ("empty_noop", 1, 3, False, "empty"),
-        ("ok_first_init", 2, 3, False, "ok"),
-        ("ok_subsequent_init", 1, 3, True, "ok"),
-        ("incorrect_below_limit", 1, 3, True, "incorrect_password"),
-        ("incorrect_hits_limit_erase", 2, 3, True, "incorrect_password"),
-        ("incorrect_limit_1_erase", 0, 1, False, "incorrect_password"),
-        ("ledger_err_preserves", 1, 3, True, "ledger_error"),
-        ("io_err_preserves", 2, 3, False, "io_error"),
-        ("at_limit_ok_refused_erase", 3, 3, True, "ok"),
-        ("above_limit_ok_refused_erase", 5, 3, False, "ok"),
-        ("at_limit_incorrect_refused_erase", 3, 3, True, "incorrect_password"),
-        ("at_limit_io_err_refused_erase", 3, 3, False, "io_error"),
-        ("disabled_limit_incorrect_failure", 5, 0, True, "incorrect_password"),
+        ("empty_noop", 1, 3, False, False, "empty"),
+        ("ok_first_init", 2, 3, False, False, "ok"),
+        ("ok_subsequent_init", 1, 3, True, False, "ok"),
+        ("incorrect_below_limit", 1, 3, True, False, "incorrect_password"),
+        ("incorrect_hits_limit_erase", 2, 3, True, False, "incorrect_password"),
+        ("incorrect_limit_1_erase", 0, 1, False, False, "incorrect_password"),
+        ("ledger_err_preserves", 1, 3, True, False, "ledger_error"),
+        ("io_err_preserves", 2, 3, False, False, "io_error"),
+        ("at_limit_ok_refused_erase", 3, 3, True, False, "ok"),
+        ("above_limit_ok_refused_erase", 5, 3, False, False, "ok"),
+        ("at_limit_incorrect_refused_erase", 3, 3, True, False, "incorrect_password"),
+        ("at_limit_io_err_refused_erase", 3, 3, False, False, "io_error"),
+        ("disabled_limit_incorrect_failure", 5, 0, True, False, "incorrect_password"),
+        ("interrupted_zero_failed_no_erase", 0, 3, False, False, "interrupted"),
+        ("interrupted_near_limit_no_erase", 2, 3, True, False, "interrupted"),
+        ("ok_after_unfinished_clears", 1, 3, True, True, "ok"),
+        ("incorrect_after_unfinished_hits_limit_erase", 2, 3, True, True, "incorrect_password"),
+        ("at_limit_interrupted_refused_erase", 3, 3, True, False, "interrupted"),
     )
-    for label, fl, lim, ic, att in unlock_inputs:
+    for label, fl, lim, ic, unf, att in unlock_inputs:
         cases.append(
             OracleCase(
                 id=f"unlock_{label}",
                 op="unlock_step",
-                args={"failed": fl, "limit": lim, "init_completed": ic, "attempt": att},
-                expr=f"_fmt_unlock({fl}n, {lim}n, {_b(ic)}, {att_ctor[att]})",
+                args={
+                    "failed": fl,
+                    "limit": lim,
+                    "init_completed": ic,
+                    "unfinished": unf,
+                    "attempt": att,
+                },
+                expr=f"_fmt_unlock({fl}n, {lim}n, {_b(ic)}, {_b(unf)}, {att_ctor[att]})",
                 kind="raw_json",
             )
         )
@@ -3739,7 +3752,7 @@ MODEL_FAULTS: tuple[ModelFault, ...] = (
             "def unlock_step_guarded(exhausted: Bool, +failed: Nat, +init_done: Bool, +limit: Nat, res: UnlockAttemptResult) -> UnlockState:\n"
             "  match exhausted:\n"
             "    case True{}:\n"
-            "      UnlockState{UnlockAutoErase{}, failed, 0n, init_done, False{}}"
+            "      UnlockState{UnlockAutoErase{}, failed, 0n, init_done, False{}, False{}}"
         ),
         new=(
             "def unlock_step_guarded(exhausted: Bool, +failed: Nat, +init_done: Bool, +limit: Nat, res: UnlockAttemptResult) -> UnlockState:\n"

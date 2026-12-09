@@ -1932,6 +1932,7 @@
   "preferences": "Preferences",
   "pressToReceive": "Press to receive the transaction",
   "preview": "Preview",
+  "previousUnlockAttemptDidNotFinish": "The previous unlock attempt did not finish. Please try again.",
   "privacyScreen": "Privacy screen",
   "privacyScreenDescription": "Hide wallet content in the app switcher and block screenshots",
   "proceedAnyway": "Proceed anyway",
