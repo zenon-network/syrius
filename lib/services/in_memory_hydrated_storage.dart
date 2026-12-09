@@ -162,13 +162,17 @@ bool _isSyriusHydratedStorageKey(String key) {
   return false;
 }
 
-/// Reads the live string keys of a Hive `.hive`/`.hivec` box file purely
-/// read-only (without acquiring Hive's `.lock` file or modifying the box).
-///
-/// Returns `null` when [file] is not a regular file, cannot be read, or does
-/// not begin with valid Hive binary frames.
-@visibleForTesting
-Set<String>? readLegacyHiveBoxStringKeys(File file) {
+class _HiveBoxInspection {
+  const _HiveBoxInspection({
+    required this.liveStringKeys,
+    required this.liveUintKeys,
+  });
+
+  final Set<String> liveStringKeys;
+  final Set<int> liveUintKeys;
+}
+
+_HiveBoxInspection? _inspectLegacyHiveBoxFile(File file) {
   try {
     if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
         FileSystemEntityType.file) {
@@ -180,14 +184,15 @@ Set<String>? readLegacyHiveBoxStringKeys(File file) {
       if (fileLength < 8) {
         return null;
       }
-      final Set<String> liveKeys = <String>{};
+      final Set<String> liveStringKeys = <String>{};
+      final Set<int> liveUintKeys = <int>{};
       int offset = 0;
       int framesRead = 0;
       while (offset + 8 <= fileLength && framesRead < _kMaxHiveInspectFrames) {
         raf.setPositionSync(offset);
         final Uint8List header = raf.readSync(5);
         if (header.length < 5) {
-          break;
+          return null;
         }
         final int frameLength = ByteData.sublistView(
           header,
@@ -195,72 +200,67 @@ Set<String>? readLegacyHiveBoxStringKeys(File file) {
           4,
         ).getUint32(0, Endian.little);
         if (frameLength < 8 || offset + frameLength > fileLength) {
-          if (framesRead == 0) {
-            return null;
-          }
-          break;
+          return null;
         }
         final int keyType = header[4];
         if (keyType == _kHiveKeyTypeUint) {
           // 4-byte length + 1-byte keyType + 4-byte uint32 key + 4-byte CRC.
           if (frameLength < 13) {
-            if (framesRead == 0) {
-              return null;
-            }
-            break;
+            return null;
+          }
+          final Uint8List uintKeyBytes = raf.readSync(4);
+          if (uintKeyBytes.length != 4) {
+            return null;
+          }
+          final int uintKey = ByteData.sublistView(
+            uintKeyBytes,
+          ).getUint32(0, Endian.little);
+          final bool isDeleted = frameLength == 13;
+          if (isDeleted) {
+            liveUintKeys.remove(uintKey);
+          } else {
+            liveUintKeys.add(uintKey);
           }
         } else if (keyType == _kHiveKeyTypeUtf8String) {
           // 4-byte length + 1-byte keyType + 1-byte keyLen + key + 4-byte CRC.
           if (frameLength < 10) {
-            if (framesRead == 0) {
-              return null;
-            }
-            break;
+            return null;
           }
           final int keyLen = raf.readByteSync();
           if (keyLen < 0 || 10 + keyLen > frameLength) {
-            if (framesRead == 0) {
-              return null;
-            }
-            break;
+            return null;
           }
           final Uint8List keyBytes = raf.readSync(keyLen);
           if (keyBytes.length != keyLen) {
-            if (framesRead == 0) {
-              return null;
-            }
-            break;
+            return null;
           }
           final String key;
           try {
             key = utf8.decode(keyBytes);
           } on FormatException {
-            if (framesRead == 0) {
-              return null;
-            }
-            break;
+            return null;
           }
           final bool isDeleted = 10 + keyLen == frameLength;
           if (isDeleted) {
-            liveKeys.remove(key);
+            liveStringKeys.remove(key);
           } else {
-            liveKeys.add(key);
+            liveStringKeys.add(key);
           }
         } else {
-          if (framesRead == 0) {
-            return null;
-          }
-          break;
+          return null;
         }
         offset += frameLength;
         framesRead += 1;
       }
-      if (offset < fileLength && framesRead >= _kMaxHiveInspectFrames) {
-        // Do not authorize deletion from an incomplete scan: a later tombstone
-        // beyond the frame cap could delete a key seen earlier in the log.
+      if (framesRead == 0 || offset != fileLength) {
+        // Do not authorize deletion from an incomplete, capped, or truncated
+        // scan: unread bytes could contain foreign writes or tombstones.
         return null;
       }
-      return framesRead > 0 ? liveKeys : null;
+      return _HiveBoxInspection(
+        liveStringKeys: liveStringKeys,
+        liveUintKeys: liveUintKeys,
+      );
     } finally {
       raf.closeSync();
     }
@@ -269,26 +269,34 @@ Set<String>? readLegacyHiveBoxStringKeys(File file) {
   }
 }
 
-/// Returns `true` when [directory] contains a legacy `hydrated_box.hive` or
-/// `hydrated_box.hivec` file with at least one live Syrius bloc storage key.
+/// Reads the live string keys of a Hive `.hive`/`.hivec` box file purely
+/// read-only (without acquiring Hive's `.lock` file or modifying the box).
+///
+/// Returns `null` when [file] is not a regular file, cannot be read cleanly
+/// to EOF, exceeds the frame inspection cap, or contains invalid Hive frames.
 @visibleForTesting
-bool doesLegacyHydratedBoxContainSyriusKeys(Directory directory) {
-  if (!directory.existsSync()) {
+Set<String>? readLegacyHiveBoxStringKeys(File file) =>
+    _inspectLegacyHiveBoxFile(file)?.liveStringKeys;
+
+/// Returns `true` only when [file] is a valid Hive `.hive`/`.hivec` box whose
+/// entire live key set consists exclusively of known Syrius `HydratedBloc` /
+/// `HydratedCubit` storage keys (at least one live Syrius string key and zero
+/// live non-Syrius string or integer keys).
+@visibleForTesting
+bool isLegacyHiveBoxSyriusExclusive(File file) {
+  final _HiveBoxInspection? inspection = _inspectLegacyHiveBoxFile(file);
+  if (inspection == null ||
+      inspection.liveUintKeys.isNotEmpty ||
+      inspection.liveStringKeys.isEmpty) {
     return false;
   }
-  for (final String fileName in _kLegacyHydratedBoxDataFileNames) {
-    final File boxFile = File(path.join(directory.path, fileName));
-    final Set<String>? keys = readLegacyHiveBoxStringKeys(boxFile);
-    if (keys != null && keys.any(_isSyriusHydratedStorageKey)) {
-      return true;
-    }
-  }
-  return false;
+  return inspection.liveStringKeys.every(_isSyriusHydratedStorageKey);
 }
 
 /// Best-effort cleanup of legacy plaintext `hydrated_bloc` Hive files left on
-/// disk by earlier releases (`<cache>/hydrated_bloc` and, only after verifying
-/// Syrius bloc storage keys, the shared desktop temp directory).
+/// disk by earlier releases (`<cache>/hydrated_bloc` and, only per file whose
+/// live keys are exclusively Syrius bloc storage keys, the shared desktop temp
+/// directory).
 Future<void> purgeLegacyPlaintextHydratedStorage({
   required PlatformCapabilities capabilities,
   required ZnnPaths paths,
@@ -307,14 +315,49 @@ Future<void> purgeLegacyPlaintextHydratedStorage({
     try {
       final Directory tempDir =
           await (getTempDirectory ?? getTemporaryDirectory)();
-      if (doesLegacyHydratedBoxContainSyriusKeys(tempDir)) {
-        _deleteLegacyHydratedFilesInDirectory(
-          tempDir,
-          deleteEmptyDirectory: false,
-        );
-      }
+      _purgeSyriusOwnedLegacyHydratedFilesInSharedTemp(tempDir);
     } on Object {
       // Best-effort cleanup when temp directory lookup fails.
+    }
+  }
+}
+
+void _purgeSyriusOwnedLegacyHydratedFilesInSharedTemp(Directory directory) {
+  if (!directory.existsSync()) {
+    return;
+  }
+  bool deletedAnyDataFile = false;
+  bool unverifiedDataFileRemains = false;
+  for (final String fileName in _kLegacyHydratedBoxDataFileNames) {
+    final File file = File(path.join(directory.path, fileName));
+    final FileSystemEntityType entityType = FileSystemEntity.typeSync(
+      file.path,
+      followLinks: false,
+    );
+    if (entityType == FileSystemEntityType.notFound) {
+      continue;
+    }
+    if (entityType != FileSystemEntityType.file ||
+        !isLegacyHiveBoxSyriusExclusive(file)) {
+      unverifiedDataFileRemains = true;
+      continue;
+    }
+    try {
+      file.deleteSync();
+      deletedAnyDataFile = true;
+    } on Object {
+      unverifiedDataFileRemains = true;
+    }
+  }
+  if (deletedAnyDataFile && !unverifiedDataFileRemains) {
+    final File lockFile = File(path.join(directory.path, 'hydrated_box.lock'));
+    try {
+      if (FileSystemEntity.typeSync(lockFile.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        lockFile.deleteSync();
+      }
+    } on Object {
+      // Best-effort cleanup.
     }
   }
 }

@@ -720,6 +720,73 @@ void main() {
     });
 
     test(
+      'migrateFailedUnlockAttemptsOnRename preserves destination count when '
+      'source restoration fails during rollback and recovers via snapshot',
+      () async {
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final _FakeSharedPrefsService prefs = _FakeSharedPrefsService();
+        sharedPrefsService = prefs;
+        addTearDown(() {
+          WalletUnlockBloc.resetUnpersistedFailedAttemptsForTesting();
+          sharedPrefsService = originalPrefs;
+        });
+
+        const String oldPath = '/wallets/RollbackSrc';
+        const String newPath = '/wallets/RollbackDst';
+        final String oldFailedKey = unlockFailedAttemptsStorageKey(oldPath)!;
+        final String newFailedKey = unlockFailedAttemptsStorageKey(newPath)!;
+        final String oldUnfinishedKey = unlockUnfinishedAttemptStorageKey(
+          oldPath,
+        )!;
+        final String newUnfinishedKey = unlockUnfinishedAttemptStorageKey(
+          newPath,
+        )!;
+
+        await prefs.put(oldFailedKey, 2);
+        await prefs.put(oldUnfinishedKey, true);
+        final WalletRenameMetadataSnapshot snapshot =
+            WalletUtils.snapshotRenameMetadata(oldPath);
+
+        // Fail Phase 2 deletion of oldUnfinishedKey AND fail restoring
+        // oldFailedKey during rollback -> rollback must NOT delete newFailedKey
+        // (preserving the only durable copy) and must report incomplete undo.
+        prefs.shouldFailPut = (String key, dynamic value) =>
+            (key == oldUnfinishedKey && value == null) ||
+            (key == oldFailedKey && value == 2);
+        bool? reportedRollbackComplete;
+        await expectLater(
+          WalletUtils.migrateFailedUnlockAttemptsOnRename(
+            oldPath,
+            newPath,
+            snapshot: snapshot,
+            onRollbackCompleted: ({required bool rollbackComplete}) {
+              reportedRollbackComplete = rollbackComplete;
+            },
+          ),
+          throwsStateError,
+        );
+
+        expect(reportedRollbackComplete, isFalse);
+        expect(prefs.get(oldFailedKey), isNull);
+        expect(prefs.get(newFailedKey), 2);
+
+        // Storage recovers -> retrying with the original snapshot completes
+        // cleanly without losing the attempt count or unfinished marker.
+        prefs.shouldFailPut = null;
+        await WalletUtils.migrateFailedUnlockAttemptsOnRename(
+          oldPath,
+          newPath,
+          snapshot: snapshot,
+        );
+
+        expect(prefs.get(oldFailedKey), isNull);
+        expect(prefs.get(newFailedKey), 2);
+        expect(prefs.get(oldUnfinishedKey), isNull);
+        expect(prefs.get(newUnfinishedKey), isTrue);
+      },
+    );
+
+    test(
       'selectWalletPath preserves addresses and ZenonAddressUtils snapshots '
       'and restores per-wallet addresses, default address, and labels (M1)',
       () async {

@@ -21,6 +21,32 @@ import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+/// Metadata snapshot captured before renaming a keystore so retries can reuse
+/// the original pre-rename unlock/ownership metadata even if an earlier
+/// preference rollback was only partially persisted.
+final class WalletRenameMetadataSnapshot {
+  /// Creates a [WalletRenameMetadataSnapshot].
+  const WalletRenameMetadataSnapshot({
+    required this.oldPath,
+    this.oldFailedAttempts,
+    this.oldUnfinishedAttempt,
+    this.legacyHtlcOwnerMatched = false,
+  });
+
+  /// Original keystore path prior to rename.
+  final String oldPath;
+
+  /// Original persisted failed unlock attempt count under [oldPath], if any.
+  final int? oldFailedAttempts;
+
+  /// Original persisted unfinished unlock attempt marker under [oldPath], if
+  /// any.
+  final bool? oldUnfinishedAttempt;
+
+  /// Whether `InitUtils.legacyHtlcSwapOwnerWalletPathKey` pointed to [oldPath].
+  final bool legacyHtlcOwnerMatched;
+}
+
 /// Metadata describing an encrypted wallet file discovered on disk without
 /// decrypting its secret material.
 final class WalletFileEntry extends Equatable {
@@ -1011,88 +1037,183 @@ class WalletUtils {
     await clearFailedUnlockAttemptsForWallet(walletPath);
   }
 
+  /// Captures the persisted unlock/ownership metadata for [oldPath] prior to
+  /// renaming the keystore file so retries can recover cleanly if a preference
+  /// write or rollback fails partway through.
+  static WalletRenameMetadataSnapshot snapshotRenameMetadata(String oldPath) {
+    if (sharedPrefsService == null) {
+      return WalletRenameMetadataSnapshot(oldPath: oldPath);
+    }
+    final String? oldKey = unlockFailedAttemptsStorageKey(oldPath);
+    final Object? rawFailed = oldKey != null
+        ? sharedPrefsService!.get(oldKey)
+        : null;
+    final String? oldUnfinishedKey = unlockUnfinishedAttemptStorageKey(oldPath);
+    final Object? rawUnfinished = oldUnfinishedKey != null
+        ? sharedPrefsService!.get(oldUnfinishedKey)
+        : null;
+    final Object? rawLegacyOwner = sharedPrefsService!.get(
+      InitUtils.legacyHtlcSwapOwnerWalletPathKey,
+    );
+    final bool legacyOwnerMatched =
+        rawLegacyOwner is String &&
+        path.normalize(rawLegacyOwner) == path.normalize(oldPath);
+    return WalletRenameMetadataSnapshot(
+      oldPath: oldPath,
+      oldFailedAttempts: rawFailed is int ? rawFailed : null,
+      oldUnfinishedAttempt: rawUnfinished is bool ? rawUnfinished : null,
+      legacyHtlcOwnerMatched: legacyOwnerMatched,
+    );
+  }
+
   /// Moves any persisted per-wallet failed unlock attempt counter, unfinished
   /// attempt marker, in-memory unlock attempt fallbacks, and legacy HTLC
   /// swap-DB owner reference when a wallet file is renamed from [oldPath] to
   /// [newPath].
   ///
-  /// If any preference write throws, rolls back earlier preference writes in
-  /// reverse order (best-effort) before rethrowing so no metadata is left
-  /// duplicated or half-migrated and retries remain safe and idempotent.
+  /// Uses a two-phase write order: all destination keys are written first
+  /// before any source key is deleted. If any write fails, rollback restores
+  /// source keys before reverting destination keys and never deletes a
+  /// destination copy when restoring its source key fails (preserving the only
+  /// durable copy). [onRollbackCompleted] receives `true` only when every
+  /// modified key was cleanly restored.
   static Future<void> migrateFailedUnlockAttemptsOnRename(
     String oldPath,
-    String newPath,
-  ) async {
+    String newPath, {
+    WalletRenameMetadataSnapshot? snapshot,
+    void Function({required bool rollbackComplete})? onRollbackCompleted,
+  }) async {
     if (sharedPrefsService == null) {
       WalletUnlockBloc.migrateInMemoryAttemptStateOnRename(oldPath, newPath);
       return;
     }
+    final WalletRenameMetadataSnapshot source =
+        snapshot ?? snapshotRenameMetadata(oldPath);
     final String? oldKey = unlockFailedAttemptsStorageKey(oldPath);
     final String? newKey = unlockFailedAttemptsStorageKey(newPath);
-    final bool migrateFailedKey =
+    final bool hasFailedValue = source.oldFailedAttempts != null;
+    final bool distinctFailedKey =
         oldKey != null && newKey != null && oldKey != newKey;
-    final Object? prevOldFailed = migrateFailedKey
-        ? sharedPrefsService!.get(oldKey)
-        : null;
-    final Object? prevNewFailed = migrateFailedKey
+    final bool writeFailedKey =
+        newKey != null &&
+        hasFailedValue &&
+        (distinctFailedKey || snapshot != null);
+    final Object? prevNewFailed = writeFailedKey
         ? sharedPrefsService!.get(newKey)
         : null;
 
     final String? oldUnfinishedKey = unlockUnfinishedAttemptStorageKey(oldPath);
     final String? newUnfinishedKey = unlockUnfinishedAttemptStorageKey(newPath);
-    final bool migrateUnfinishedKey =
+    final bool hasUnfinishedValue = source.oldUnfinishedAttempt != null;
+    final bool distinctUnfinishedKey =
         oldUnfinishedKey != null &&
         newUnfinishedKey != null &&
         oldUnfinishedKey != newUnfinishedKey;
-    final Object? prevOldUnfinished = migrateUnfinishedKey
-        ? sharedPrefsService!.get(oldUnfinishedKey)
-        : null;
-    final Object? prevNewUnfinished = migrateUnfinishedKey
+    final bool writeUnfinishedKey =
+        newUnfinishedKey != null &&
+        hasUnfinishedValue &&
+        (distinctUnfinishedKey || snapshot != null);
+    final Object? prevNewUnfinished = writeUnfinishedKey
         ? sharedPrefsService!.get(newUnfinishedKey)
         : null;
 
-    final Object? prevLegacyOwner = sharedPrefsService!.get(
-      InitUtils.legacyHtlcSwapOwnerWalletPathKey,
-    );
-    final bool migrateLegacyOwner =
-        prevLegacyOwner is String &&
-        path.normalize(prevLegacyOwner) == path.normalize(oldPath);
-
-    final List<(String, Object?)> undoLog = <(String, Object?)>[];
-    Future<void> writeWithUndo(String key, Object? prev, Object? next) async {
-      await sharedPrefsService!.put(key, next);
-      undoLog.add((key, prev));
-    }
+    bool copiedFailed = false;
+    bool copiedUnfinished = false;
+    bool updatedLegacyOwner = false;
+    bool deletedOldFailed = false;
+    bool deletedOldUnfinished = false;
 
     try {
-      if (migrateFailedKey && prevOldFailed is int) {
-        await writeWithUndo(newKey, prevNewFailed, prevOldFailed);
-        await writeWithUndo(oldKey, prevOldFailed, null);
+      // Phase 1: durably write all destination keys before deleting any source
+      // keys so a failure here leaves every source copy intact.
+      if (writeFailedKey) {
+        await sharedPrefsService!.put(newKey, source.oldFailedAttempts);
+        copiedFailed = true;
       }
-      if (migrateUnfinishedKey && prevOldUnfinished is bool) {
-        await writeWithUndo(
+      if (writeUnfinishedKey) {
+        await sharedPrefsService!.put(
           newUnfinishedKey,
-          prevNewUnfinished,
-          prevOldUnfinished,
+          source.oldUnfinishedAttempt,
         );
-        await writeWithUndo(oldUnfinishedKey, prevOldUnfinished, null);
+        copiedUnfinished = true;
       }
-      if (migrateLegacyOwner) {
-        await writeWithUndo(
+      if (source.legacyHtlcOwnerMatched) {
+        await sharedPrefsService!.put(
           InitUtils.legacyHtlcSwapOwnerWalletPathKey,
-          prevLegacyOwner,
           path.normalize(newPath),
         );
+        updatedLegacyOwner = true;
+      }
+
+      // Phase 2: remove source keys only after all destination copies
+      // succeeded.
+      if (distinctFailedKey && hasFailedValue) {
+        await sharedPrefsService!.put(oldKey, null);
+        deletedOldFailed = true;
+      }
+      if (distinctUnfinishedKey && hasUnfinishedValue) {
+        await sharedPrefsService!.put(oldUnfinishedKey, null);
+        deletedOldUnfinished = true;
       }
     } on Object {
-      for (int i = undoLog.length - 1; i >= 0; i -= 1) {
-        final (String key, Object? prev) = undoLog[i];
+      bool rollbackComplete = true;
+
+      Future<bool> safePut(String key, Object? value) async {
         try {
-          await sharedPrefsService!.put(key, prev);
+          await sharedPrefsService!.put(key, value);
+          return true;
         } on Object {
-          // Best-effort rollback; rethrow the original write failure below.
+          return false;
         }
       }
+
+      if (updatedLegacyOwner) {
+        if (!await safePut(
+          InitUtils.legacyHtlcSwapOwnerWalletPathKey,
+          path.normalize(oldPath),
+        )) {
+          rollbackComplete = false;
+        }
+      }
+
+      if (writeUnfinishedKey) {
+        bool oldUnfinishedIntact = !deletedOldUnfinished;
+        if (deletedOldUnfinished && oldUnfinishedKey != null) {
+          oldUnfinishedIntact = await safePut(
+            oldUnfinishedKey,
+            source.oldUnfinishedAttempt,
+          );
+          if (!oldUnfinishedIntact) {
+            rollbackComplete = false;
+          }
+        }
+        // Only remove/revert the destination copy if the source copy is
+        // durably intact; never delete the only remaining copy.
+        if (copiedUnfinished && distinctUnfinishedKey && oldUnfinishedIntact) {
+          if (!await safePut(newUnfinishedKey, prevNewUnfinished)) {
+            rollbackComplete = false;
+          }
+        }
+      }
+
+      if (writeFailedKey) {
+        bool oldFailedIntact = !deletedOldFailed;
+        if (deletedOldFailed && oldKey != null) {
+          oldFailedIntact = await safePut(oldKey, source.oldFailedAttempts);
+          if (!oldFailedIntact) {
+            rollbackComplete = false;
+          }
+        }
+        // Only remove/revert the destination copy if the source copy is
+        // durably intact; never delete the only remaining copy.
+        if (copiedFailed && distinctFailedKey && oldFailedIntact) {
+          if (!await safePut(newKey, prevNewFailed)) {
+            rollbackComplete = false;
+          }
+        }
+      }
+
+      onRollbackCompleted?.call(rollbackComplete: rollbackComplete);
       rethrow;
     }
 

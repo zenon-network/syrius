@@ -6110,6 +6110,7 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
   String? _errorText;
   bool _isSaving = false;
   String? _movedFilePath;
+  WalletRenameMetadataSnapshot? _pendingMetadataSnapshot;
 
   @override
   void initState() {
@@ -6160,7 +6161,8 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
     final String targetName = trimmed;
     final String targetPath = p.join(dir, targetName);
     if (p.normalize(targetPath) == p.normalize(oldPath) &&
-        _movedFilePath == null) {
+        _movedFilePath == null &&
+        _pendingMetadataSnapshot == null) {
       Navigator.of(context).pop(false);
       return;
     }
@@ -6203,7 +6205,13 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
       _isSaving = true;
       _errorText = null;
     });
+    // Capture the original metadata snapshot before moving the keystore or
+    // mutating preferences, and retain it across retries until either
+    // migration completes or full metadata + file rollback succeeds.
+    _pendingMetadataSnapshot ??= WalletUtils.snapshotRenameMetadata(oldPath);
+    final String? previousMovedPath = _movedFilePath;
     bool movedInThisAttempt = false;
+    bool metadataRollbackComplete = true;
     try {
       if (needsFileMove) {
         await File(currentFilePath).rename(targetPath);
@@ -6213,27 +6221,68 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
       await WalletUtils.migrateFailedUnlockAttemptsOnRename(
         oldPath,
         targetPath,
+        snapshot: _pendingMetadataSnapshot,
+        onRollbackCompleted: ({required bool rollbackComplete}) {
+          metadataRollbackComplete = rollbackComplete;
+        },
       );
+      if (previousMovedPath != null &&
+          p.normalize(previousMovedPath) != p.normalize(targetPath) &&
+          p.normalize(previousMovedPath) != p.normalize(oldPath)) {
+        try {
+          await WalletUtils.clearFailedUnlockAttemptsForWallet(
+            previousMovedPath,
+          );
+        } on Object {
+          // Best-effort cleanup of intermediate target metadata.
+        }
+      }
       _movedFilePath = null;
+      _pendingMetadataSnapshot = null;
       if (mounted) {
         Navigator.of(context).pop(true);
       }
     } on Object catch (e) {
-      if (movedInThisAttempt) {
-        try {
-          await File(targetPath).rename(currentFilePath);
-          _movedFilePath = p.normalize(currentFilePath) == p.normalize(oldPath)
-              ? null
-              : currentFilePath;
-        } on Object {
-          // Leave _movedFilePath at targetPath so a retry resumes metadata
-          // migration without failing on the missing source file.
+      String errorMessage = e.toString();
+      bool fileRollbackComplete = !movedInThisAttempt;
+      if (movedInThisAttempt && metadataRollbackComplete) {
+        // Use no-replace semantics for rollback: never overwrite a keystore
+        // that appeared at currentFilePath while preference writes were
+        // pending.
+        final bool rollbackPathOccupied =
+            FileSystemEntity.typeSync(currentFilePath, followLinks: false) !=
+                FileSystemEntityType.notFound &&
+            !_isSameFile(targetPath, currentFilePath);
+        if (rollbackPathOccupied) {
+          fileRollbackComplete = false;
+          if (mounted) {
+            errorMessage =
+                '${context.l10n.walletNameAlreadyExists} ($errorMessage)';
+          }
+        } else {
+          try {
+            await File(targetPath).rename(currentFilePath);
+            fileRollbackComplete = true;
+            _movedFilePath =
+                p.normalize(currentFilePath) == p.normalize(oldPath)
+                ? null
+                : currentFilePath;
+          } on Object {
+            fileRollbackComplete = false;
+            // Leave _movedFilePath at targetPath so a retry resumes metadata
+            // migration without failing on the missing source file.
+          }
         }
+      }
+      if (metadataRollbackComplete &&
+          fileRollbackComplete &&
+          _movedFilePath == null) {
+        _pendingMetadataSnapshot = null;
       }
       if (mounted) {
         setState(() {
           _isSaving = false;
-          _errorText = e.toString();
+          _errorText = errorMessage;
         });
       }
     }

@@ -407,15 +407,20 @@ void main() {
     );
 
     blocTest<WalletUnlockBloc, WalletUnlockState>(
-      'emits failure and reports error when attempt persistence fails below '
-      'limit',
+      'surfaces storage failure without reporting durable decrement when '
+      'attempt persistence fails below limit, and blocks further decryptions '
+      'until reconciled',
       build: () => buildBloc(
         decryptWallet: (_, _) =>
             Future<WalletFile>.error(IncorrectPasswordException()),
         saveNumFailedAttempts: (_) =>
             Future<void>.error(StateError('disk full')),
       ),
-      act: (WalletUnlockBloc bloc) => bloc.add(buildEvent('bad')),
+      act: (WalletUnlockBloc bloc) async {
+        bloc.add(buildEvent('bad-1'));
+        await Future<void>.delayed(Duration.zero);
+        bloc.add(buildEvent('bad-2'));
+      },
       expect: () => const <WalletUnlockState>[
         WalletUnlockState(
           status: WalletUnlockStatus.decrypting,
@@ -425,14 +430,21 @@ void main() {
         ),
         WalletUnlockState(
           status: WalletUnlockStatus.failure,
-          remainingAttempts: 2,
+          remainingAttempts: 3,
           nonce: 2,
-          isIncorrectPassword: true,
+          selectedWalletPath: '/tmp/wallet',
+        ),
+        WalletUnlockState(
+          status: WalletUnlockStatus.failure,
+          remainingAttempts: 2,
+          nonce: 3,
+          lastAttemptUnfinished: true,
           selectedWalletPath: '/tmp/wallet',
         ),
       ],
       errors: () => <Matcher>[
         isA<IncorrectPasswordException>(),
+        isA<StateError>(),
         isA<StateError>(),
       ],
     );
@@ -1246,170 +1258,194 @@ void main() {
       expect(kNumFailedUnlockAttempts, 0);
     });
 
-    test(
-      'retains failed-attempt high-water mark in memory when prefs.put fails '
-      'and clears it once persistence or clear succeeds',
-      () async {
-        const String walletA = '/wallets/storage_fail_a';
-        const String walletB = '/wallets/storage_fail_b';
-        fakePrefs.failPut = true;
+    test('retains pending confirmed failure in memory when prefs.put fails, '
+        'blocks further decryptions until reconciled, and clears it once '
+        'persistence or clear succeeds', () async {
+      const String walletA = '/wallets/storage_fail_a';
+      const String walletB = '/wallets/storage_fail_b';
+      fakePrefs.failPut = true;
+      int decryptCalls = 0;
+      final List<(Object, String)> notifications = <(Object, String)>[];
 
-        final WalletUnlockBloc bloc = WalletUnlockBloc(
-          afterUnlockCallback: (_) async {},
-          afterInitCallback: () {},
-          decryptWallet: (_, _) async => throw IncorrectPasswordException(),
-          getWalletPath: () => walletA,
-          setWalletFile: (_) {},
-          isWalletInitCompleted: () => true,
-          getAutoEraseWalletLimit: () => 3,
-          onFetchBalances: () {},
-          sendErrorNotification: (_, _) async {},
-          clearBiometricCredential: () async {},
-          clearWalletBackupStatus: () async {},
-          prefsService: fakePrefs,
-        );
-        addTearDown(bloc.close);
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        decryptWallet: (_, _) async {
+          decryptCalls += 1;
+          throw IncorrectPasswordException();
+        },
+        getWalletPath: () => walletA,
+        setWalletFile: (_) {},
+        isWalletInitCompleted: () => true,
+        getAutoEraseWalletLimit: () => 3,
+        onFetchBalances: () {},
+        sendErrorNotification: (Object error, String title) async {
+          notifications.add((error, title));
+        },
+        clearBiometricCredential: () async {},
+        clearWalletBackupStatus: () async {},
+        prefsService: fakePrefs,
+      );
+      addTearDown(bloc.close);
 
-        // First wrong password: prefs.put throws, but in-memory high-water mark
-        // holds 1 so readFailedAttemptsForWallet never drops back to 0.
-        bloc.add(submitPassword('bad-1'));
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            const WalletUnlockState(
-              status: WalletUnlockStatus.failure,
-              remainingAttempts: 2,
-              nonce: 2,
-              isIncorrectPassword: true,
-              selectedWalletPath: walletA,
-            ),
+      // First wrong password: prefs.put throws -> in-memory high-water mark
+      // holds 1, but UI receives storage failure (isIncorrectPassword: false)
+      // rather than claiming a durably recorded wrong-password decrement.
+      bloc.add(submitPassword('bad-1'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          const WalletUnlockState(
+            status: WalletUnlockStatus.failure,
+            remainingAttempts: 3,
+            nonce: 2,
+            selectedWalletPath: walletA,
           ),
-        );
-        expect(fakePrefs.get('unlock_failed_attempts_v1_storage_fail_a'), null);
-        expect(
-          WalletUnlockBloc.readFailedAttemptsForWallet(
-            walletA,
-            prefsService: fakePrefs,
-          ),
-          1,
-        );
-        // Distinct wallet remains unaffected.
-        expect(
-          WalletUnlockBloc.readFailedAttemptsForWallet(
-            walletB,
-            prefsService: fakePrefs,
-          ),
-          0,
-        );
-
-        // Second wrong password (still failing prefs.put) advances from 1 -> 2.
-        bloc.add(submitPassword('bad-2'));
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            const WalletUnlockState(
-              status: WalletUnlockStatus.failure,
-              remainingAttempts: 1,
-              nonce: 4,
-              isIncorrectPassword: true,
-              selectedWalletPath: walletA,
-            ),
-          ),
-        );
-        expect(
-          WalletUnlockBloc.readFailedAttemptsForWallet(
-            walletA,
-            prefsService: fakePrefs,
-          ),
-          2,
-        );
-
-        // Third wrong password still reaches autoEraseTriggered at limit = 3!
-        bloc.add(submitPassword('bad-3'));
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            const WalletUnlockState(
-              status: WalletUnlockStatus.autoEraseTriggered,
-              remainingAttempts: 0,
-              nonce: 6,
-              selectedWalletPath: walletA,
-            ),
-          ),
-        );
-        expect(
-          WalletUnlockBloc.readFailedAttemptsForWallet(
-            walletA,
-            prefsService: fakePrefs,
-          ),
-          3,
-        );
-
-        // Failing clearFailedAttemptsForWallet does NOT clear the high-water
-        // mark.
-        await expectLater(
-          WalletUnlockBloc.clearFailedAttemptsForWallet(
-            walletA,
-            prefsService: fakePrefs,
-          ),
-          throwsStateError,
-        );
-        expect(
-          WalletUnlockBloc.readFailedAttemptsForWallet(
-            walletA,
-            prefsService: fakePrefs,
-          ),
-          3,
-        );
-
-        // Once prefs.put recovers, clearFailedAttemptsForWallet clears it.
-        fakePrefs.failPut = false;
-        await WalletUnlockBloc.clearFailedAttemptsForWallet(
+        ),
+      );
+      expect(decryptCalls, 1);
+      expect(notifications.single.$1, isA<StateError>());
+      expect(notifications.single.$2, 'Unlock failed');
+      expect(fakePrefs.get('unlock_failed_attempts_v1_storage_fail_a'), null);
+      expect(
+        WalletUnlockBloc.readFailedAttemptsForWallet(
           walletA,
           prefsService: fakePrefs,
-        );
-        expect(
-          WalletUnlockBloc.readFailedAttemptsForWallet(
-            walletA,
-            prefsService: fakePrefs,
-          ),
-          0,
-        );
-
-        // Successful saveFailedAttemptsForWallet also clears an earlier
-        // unpersisted entry (e.g. reset to 0 after successful unlock).
-        fakePrefs.failPut = true;
-        await expectLater(
-          WalletUnlockBloc.saveFailedAttemptsForWallet(
-            walletA,
-            2,
-            prefsService: fakePrefs,
-          ),
-          throwsStateError,
-        );
-        expect(
-          WalletUnlockBloc.readFailedAttemptsForWallet(
-            walletA,
-            prefsService: fakePrefs,
-          ),
-          2,
-        );
-
-        fakePrefs.failPut = false;
-        await WalletUnlockBloc.saveFailedAttemptsForWallet(
-          walletA,
-          0,
+        ),
+        1,
+      );
+      // Distinct wallet remains unaffected.
+      expect(
+        WalletUnlockBloc.readFailedAttemptsForWallet(
+          walletB,
           prefsService: fakePrefs,
-        );
-        expect(
-          WalletUnlockBloc.readFailedAttemptsForWallet(
-            walletA,
-            prefsService: fakePrefs,
+        ),
+        0,
+      );
+
+      // Second submission while storage is still failing must refuse to run
+      // decryption until the pending confirmed failure is persisted.
+      bloc.add(submitPassword('bad-2'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          const WalletUnlockState(
+            status: WalletUnlockStatus.failure,
+            remainingAttempts: 2,
+            nonce: 3,
+            lastAttemptUnfinished: true,
+            selectedWalletPath: walletA,
           ),
-          0,
-        );
-      },
-    );
+        ),
+      );
+      expect(decryptCalls, 1);
+
+      // Storage recovers: next submission reconciles 1 to disk, then runs
+      // decryption and records 2 durably.
+      fakePrefs.failPut = false;
+      bloc.add(submitPassword('bad-2'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          const WalletUnlockState(
+            status: WalletUnlockStatus.failure,
+            remainingAttempts: 1,
+            nonce: 5,
+            isIncorrectPassword: true,
+            selectedWalletPath: walletA,
+          ),
+        ),
+      );
+      expect(decryptCalls, 2);
+      expect(fakePrefs.get('unlock_failed_attempts_v1_storage_fail_a'), 2);
+
+      // Third wrong password reaches autoEraseTriggered even if prefs.put
+      // fails at the erase limit (fail-closed).
+      fakePrefs.failPut = true;
+      bloc.add(submitPassword('bad-3'));
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          const WalletUnlockState(
+            status: WalletUnlockStatus.autoEraseTriggered,
+            remainingAttempts: 0,
+            nonce: 7,
+            selectedWalletPath: walletA,
+          ),
+        ),
+      );
+      expect(
+        WalletUnlockBloc.readFailedAttemptsForWallet(
+          walletA,
+          prefsService: fakePrefs,
+        ),
+        3,
+      );
+
+      // Failing clearFailedAttemptsForWallet does NOT clear the high-water
+      // mark.
+      await expectLater(
+        WalletUnlockBloc.clearFailedAttemptsForWallet(
+          walletA,
+          prefsService: fakePrefs,
+        ),
+        throwsStateError,
+      );
+      expect(
+        WalletUnlockBloc.readFailedAttemptsForWallet(
+          walletA,
+          prefsService: fakePrefs,
+        ),
+        3,
+      );
+
+      // Once prefs.put recovers, clearFailedAttemptsForWallet clears it.
+      fakePrefs.failPut = false;
+      await WalletUnlockBloc.clearFailedAttemptsForWallet(
+        walletA,
+        prefsService: fakePrefs,
+      );
+      expect(
+        WalletUnlockBloc.readFailedAttemptsForWallet(
+          walletA,
+          prefsService: fakePrefs,
+        ),
+        0,
+      );
+
+      // Successful saveFailedAttemptsForWallet also clears an earlier
+      // unpersisted entry (e.g. reset to 0 after successful unlock).
+      fakePrefs.failPut = true;
+      await expectLater(
+        WalletUnlockBloc.saveFailedAttemptsForWallet(
+          walletA,
+          2,
+          prefsService: fakePrefs,
+        ),
+        throwsStateError,
+      );
+      expect(
+        WalletUnlockBloc.readFailedAttemptsForWallet(
+          walletA,
+          prefsService: fakePrefs,
+        ),
+        2,
+      );
+
+      fakePrefs.failPut = false;
+      await WalletUnlockBloc.saveFailedAttemptsForWallet(
+        walletA,
+        0,
+        prefsService: fakePrefs,
+      );
+      expect(
+        WalletUnlockBloc.readFailedAttemptsForWallet(
+          walletA,
+          prefsService: fakePrefs,
+        ),
+        0,
+      );
+    });
 
     test('clears persisted failed attempts immediately after authentication '
         'succeeds so repeated post-decryption init failures never trigger '
@@ -1820,8 +1856,8 @@ void main() {
 
     test(
       'preserves authoritative post-authentication count when zero-write and '
-      'subsequent wrong-password writes fail without merging stale pre-auth '
-      'count or discarding new failures',
+      'subsequent wrong-password writes fail without opening dashboard, '
+      'merging stale pre-auth count, or discarding new failures',
       () async {
         final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
         const String walletA = '/tmp/wallets/post_auth_authoritative_a';
@@ -1831,11 +1867,15 @@ void main() {
           prefsService: fakePrefs,
         );
         final _MockWalletFile mockWalletFile = _MockWalletFile();
+        when(mockWalletFile.close).thenAnswer((_) async {});
+        int afterInitCalls = 0;
+        int decryptCalls = 0;
 
         final WalletUnlockBloc bloc = WalletUnlockBloc(
           afterUnlockCallback: (_) async {},
-          afterInitCallback: () {},
+          afterInitCallback: () => afterInitCalls += 1,
           decryptWallet: (_, String password) async {
+            decryptCalls += 1;
             if (password == 'CorrectPassword1!') {
               fakePrefs.failPut = true;
               return mockWalletFile;
@@ -1856,7 +1896,9 @@ void main() {
         addTearDown(bloc.close);
 
         // 1. Correct password succeeds (stored=2, limit=3), zero-write fails ->
-        // authoritative post-auth count is 0 while stored stays 2.
+        // authoritative post-auth count is 0 while stored stays 2, and
+        // afterInitCallback is NOT called so the dashboard cannot open with a
+        // stale count on disk.
         bloc.add(submitPassword('CorrectPassword1!'));
         await expectLater(
           bloc.stream,
@@ -1868,6 +1910,8 @@ void main() {
             ),
           ),
         );
+        expect(afterInitCalls, 0);
+        verify(mockWalletFile.close).called(1);
         expect(
           fakePrefs.get('unlock_failed_attempts_v1_post_auth_authoritative_a'),
           2,
@@ -1882,7 +1926,8 @@ void main() {
 
         // 2. Wrong password #1 while storage is still failing: reset retry
         // fails and writing count=1 also fails -> authoritative count advances
-        // to 1 (does NOT merge stale stored=2).
+        // to 1 (does NOT merge stale stored=2), and storage failure is surfaced
+        // instead of claiming a durable wrong-password decrement.
         bloc.add(submitPassword('wrong-1'));
         await expectLater(
           bloc.stream,
@@ -1894,12 +1939,13 @@ void main() {
                   WalletUnlockStatus.failure,
                 )
                 .having(
-                  (WalletUnlockState s) => s.remainingAttempts,
-                  'remainingAttempts',
-                  2,
+                  (WalletUnlockState s) => s.isIncorrectPassword,
+                  'isIncorrectPassword',
+                  isFalse,
                 ),
           ),
         );
+        expect(decryptCalls, 2);
         expect(
           WalletUnlockBloc.readFailedAttemptsForWallet(
             walletA,
@@ -1908,8 +1954,31 @@ void main() {
           1,
         );
 
-        // 3. Wrong password #2 while storage is still failing: count advances
-        // 1 -> 2 (remaining=1), MUST NOT auto-erase after only 2 failures.
+        // 3. Another manual submission while storage is still failing refuses
+        // to decrypt until pending confirmed failure (1) is persisted.
+        bloc.add(submitPassword('wrong-blocked'));
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            isA<WalletUnlockState>()
+                .having(
+                  (WalletUnlockState s) => s.status,
+                  'status',
+                  WalletUnlockStatus.failure,
+                )
+                .having(
+                  (WalletUnlockState s) => s.isIncorrectPassword,
+                  'isIncorrectPassword',
+                  isFalse,
+                ),
+          ),
+        );
+        expect(decryptCalls, 2);
+
+        // 4. Storage recovers before wrong password #2: retry persists the
+        // authoritative post-auth count (1, NOT 0 and NOT stale 2!), then
+        // wrong password #2 records 2 (remaining=1, MUST NOT auto-erase!).
+        fakePrefs.failPut = false;
         bloc.add(submitPassword('wrong-2'));
         await expectLater(
           bloc.stream,
@@ -1924,21 +1993,21 @@ void main() {
                   (WalletUnlockState s) => s.remainingAttempts,
                   'remainingAttempts',
                   1,
+                )
+                .having(
+                  (WalletUnlockState s) => s.isIncorrectPassword,
+                  'isIncorrectPassword',
+                  isTrue,
                 ),
           ),
         );
+        expect(decryptCalls, 3);
         expect(
-          WalletUnlockBloc.readFailedAttemptsForWallet(
-            walletA,
-            prefsService: fakePrefs,
-          ),
+          fakePrefs.get('unlock_failed_attempts_v1_post_auth_authoritative_a'),
           2,
         );
 
-        // 4. Storage recovers before wrong password #3: retry persists the
-        // authoritative count (2, NOT 0!) and wrong password #3 reaches limit=3
-        // -> triggers auto-erase.
-        fakePrefs.failPut = false;
+        // 5. Wrong password #3 reaches limit=3 -> triggers auto-erase.
         bloc.add(submitPassword('wrong-3'));
         await expectLater(
           bloc.stream,

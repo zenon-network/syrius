@@ -156,7 +156,7 @@ void main() {
         )..writeAsStringSync('');
         expect(tempHive.existsSync(), isTrue);
         expect(tempLock.existsSync(), isTrue);
-        expect(doesLegacyHydratedBoxContainSyriusKeys(fakeTemp), isFalse);
+        expect(isLegacyHiveBoxSyriusExclusive(tempHive), isFalse);
 
         await purgeLegacyPlaintextHydratedStorage(
           capabilities: const RuntimePlatformCapabilities.linux(),
@@ -198,7 +198,7 @@ void main() {
           path.join(fakeTemp.path, 'hydrated_box.lock'),
         )..writeAsStringSync('');
 
-        expect(doesLegacyHydratedBoxContainSyriusKeys(fakeTemp), isFalse);
+        expect(isLegacyHiveBoxSyriusExclusive(bogusHive), isFalse);
 
         await purgeLegacyPlaintextHydratedStorage(
           capabilities: const RuntimePlatformCapabilities.windows(),
@@ -264,7 +264,7 @@ void main() {
         )..writeAsStringSync('');
 
         expect(readLegacyHiveBoxStringKeys(boxFile), isNull);
-        expect(doesLegacyHydratedBoxContainSyriusKeys(fakeTemp), isFalse);
+        expect(isLegacyHiveBoxSyriusExclusive(boxFile), isFalse);
 
         await purgeLegacyPlaintextHydratedStorage(
           capabilities: const RuntimePlatformCapabilities.macOS(),
@@ -275,6 +275,134 @@ void main() {
 
         expect(boxFile.existsSync(), isTrue);
         expect(lockFile.existsSync(), isTrue);
+      },
+    );
+
+    test('preserves shared desktop temp box when it holds both Syrius keys and '
+        'another app live string or integer keys', () async {
+      final ZnnPaths paths = ZnnPaths(
+        main: Directory(path.join(tempRoot.path, 'znn')),
+        wallet: Directory(path.join(tempRoot.path, 'znn', 'wallet')),
+        cache: Directory(path.join(tempRoot.path, 'znn', 'syrius')),
+      );
+      final Directory fakeTemp = Directory(path.join(tempRoot.path, 'tmp'))
+        ..createSync(recursive: true);
+
+      // 1. Mixed string keys: Syrius + another Flutter app share the same
+      // hydrated_box.hive in system temp.
+      final HydratedStorage mixedStorage = await HydratedStorage.build(
+        storageDirectory: HydratedStorageDirectory(fakeTemp.path),
+      );
+      await mixedStorage.write('MultipleBalanceBloc', <String, Object>{
+        'znn': 10,
+      });
+      await mixedStorage.write('OtherAppCounterCubit', <String, Object>{
+        'count': 7,
+      });
+      await mixedStorage.close();
+
+      final File tempHive = File(path.join(fakeTemp.path, 'hydrated_box.hive'));
+      final File tempLock = File(path.join(fakeTemp.path, 'hydrated_box.lock'))
+        ..writeAsStringSync('');
+
+      expect(isLegacyHiveBoxSyriusExclusive(tempHive), isFalse);
+
+      await purgeLegacyPlaintextHydratedStorage(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        paths: paths,
+        customDirectoryName: '',
+        getTempDirectory: () async => fakeTemp,
+      );
+
+      expect(tempHive.existsSync(), isTrue);
+      expect(tempLock.existsSync(), isTrue);
+
+      // 2. Live uint32 key alongside a Syrius string key must also be
+      // preserved.
+      final Directory uintTemp = Directory(path.join(tempRoot.path, 'tmp_uint'))
+        ..createSync(recursive: true);
+      final BytesBuilder rawBox = BytesBuilder(copy: false);
+      final List<int> syriusKey = utf8.encode('MultipleBalanceBloc');
+      final ByteData strLen = ByteData(4)
+        ..setUint32(0, 10 + syriusKey.length + 1, Endian.little);
+      rawBox
+        ..add(strLen.buffer.asUint8List())
+        ..addByte(1)
+        ..addByte(syriusKey.length)
+        ..add(syriusKey)
+        ..addByte(0)
+        ..add(const <int>[0, 0, 0, 0]);
+      // Live uint32 key (frameLength = 14 > 13).
+      final ByteData uintLen = ByteData(4)..setUint32(0, 14, Endian.little);
+      final ByteData uintKey = ByteData(4)..setUint32(0, 42, Endian.little);
+      rawBox
+        ..add(uintLen.buffer.asUint8List())
+        ..addByte(0)
+        ..add(uintKey.buffer.asUint8List())
+        ..addByte(1)
+        ..add(const <int>[0, 0, 0, 0]);
+      final File uintHive = File(path.join(uintTemp.path, 'hydrated_box.hive'))
+        ..writeAsBytesSync(rawBox.takeBytes());
+      final File uintLock = File(path.join(uintTemp.path, 'hydrated_box.lock'))
+        ..writeAsStringSync('');
+
+      expect(isLegacyHiveBoxSyriusExclusive(uintHive), isFalse);
+
+      await purgeLegacyPlaintextHydratedStorage(
+        capabilities: const RuntimePlatformCapabilities.linux(),
+        paths: paths,
+        customDirectoryName: '',
+        getTempDirectory: () async => uintTemp,
+      );
+
+      expect(uintHive.existsSync(), isTrue);
+      expect(uintLock.existsSync(), isTrue);
+    });
+
+    test(
+      'verifies each shared-temp file independently and preserves unverified '
+      'hydrated_box.hivec and lock file even when hydrated_box.hive is '
+      'Syrius-exclusive',
+      () async {
+        final ZnnPaths paths = ZnnPaths(
+          main: Directory(path.join(tempRoot.path, 'znn')),
+          wallet: Directory(path.join(tempRoot.path, 'znn', 'wallet')),
+          cache: Directory(path.join(tempRoot.path, 'znn', 'syrius')),
+        );
+        final Directory fakeTemp = Directory(path.join(tempRoot.path, 'tmp'))
+          ..createSync(recursive: true);
+
+        final HydratedStorage syriusStorage = await HydratedStorage.build(
+          storageDirectory: HydratedStorageDirectory(fakeTemp.path),
+        );
+        await syriusStorage.write('MultipleBalanceBloc', <String, Object>{
+          'znn': 5,
+        });
+        await syriusStorage.close();
+
+        final File tempHive = File(
+          path.join(fakeTemp.path, 'hydrated_box.hive'),
+        );
+        final File foreignCompacted = File(
+          path.join(fakeTemp.path, 'hydrated_box.hivec'),
+        )..writeAsStringSync('foreign compacted data');
+        final File tempLock = File(
+          path.join(fakeTemp.path, 'hydrated_box.lock'),
+        )..writeAsStringSync('');
+
+        expect(isLegacyHiveBoxSyriusExclusive(tempHive), isTrue);
+        expect(isLegacyHiveBoxSyriusExclusive(foreignCompacted), isFalse);
+
+        await purgeLegacyPlaintextHydratedStorage(
+          capabilities: const RuntimePlatformCapabilities.windows(),
+          paths: paths,
+          customDirectoryName: '',
+          getTempDirectory: () async => fakeTemp,
+        );
+
+        expect(tempHive.existsSync(), isFalse);
+        expect(foreignCompacted.existsSync(), isTrue);
+        expect(tempLock.existsSync(), isTrue);
       },
     );
   });

@@ -546,9 +546,10 @@ void main() {
           prefsService: fakePrefs,
         );
 
+        int afterInitCalls = 0;
         final WalletUnlockBloc initialBloc = WalletUnlockBloc(
           afterUnlockCallback: (_) async {},
-          afterInitCallback: () {},
+          afterInitCallback: () => afterInitCalls += 1,
           decryptWallet: (_, _) async {
             fakePrefs.failPut = true;
             return walletFile;
@@ -583,6 +584,8 @@ void main() {
           await initialBloc.close();
         }
 
+        // Dashboard was NOT opened while stale count=3 remained on disk.
+        expect(afterInitCalls, 0);
         // Stored count on disk is still 3, but pending post-auth count is 0.
         expect(fakePrefs.get('unlock_failed_attempts_v1_Main'), 3);
 
