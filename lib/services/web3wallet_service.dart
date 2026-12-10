@@ -1272,101 +1272,127 @@ class Web3WalletService extends IWeb3WalletService {
   Future<bool> _retryPendingAbortedApprovalSessionCleanups({
     Duration? joinTimeout,
   }) async {
-    final Future<bool>? existing = _abortedApprovalCleanupInFlight;
-    if (existing != null) {
-      if (joinTimeout != null) {
-        try {
-          await existing.timeout(joinTimeout);
-        } on TimeoutException {
+    Timer? budgetTimer;
+    bool budgetExpired = false;
+    final Completer<void>? budgetDeadline = joinTimeout == null
+        ? null
+        : Completer<void>();
+    if (joinTimeout != null) {
+      if (joinTimeout <= Duration.zero) {
+        budgetExpired = true;
+        budgetDeadline!.complete();
+      } else {
+        budgetTimer = Timer(joinTimeout, () {
+          budgetExpired = true;
+          if (budgetDeadline != null && !budgetDeadline.isCompleted) {
+            budgetDeadline.complete();
+          }
+        });
+      }
+    }
+
+    Future<bool> awaitWithinBudget(Future<bool> target) async {
+      if (budgetDeadline == null) {
+        return await target;
+      }
+      if (budgetExpired) {
+        return false;
+      }
+      final bool? outcome = await Future.any<bool?>(<Future<bool?>>[
+        target,
+        budgetDeadline.future.then<bool?>((_) => null),
+      ]);
+      return outcome ?? false;
+    }
+
+    try {
+      final Future<bool>? existing = _abortedApprovalCleanupInFlight;
+      if (existing != null) {
+        await awaitWithinBudget(existing);
+        if (budgetExpired) {
           return false;
         }
-      } else {
-        await existing;
+        if (_abortedApprovalSessionCleanupTopics.isEmpty) {
+          return true;
+        }
+        final Future<bool>? followUp = _abortedApprovalCleanupInFlight;
+        if (followUp != null) {
+          await awaitWithinBudget(followUp);
+          if (budgetExpired) {
+            return false;
+          }
+          return _abortedApprovalSessionCleanupTopics.isEmpty;
+        }
       }
       if (_abortedApprovalSessionCleanupTopics.isEmpty) {
         return true;
       }
-      final Future<bool>? followUp = _abortedApprovalCleanupInFlight;
-      if (followUp != null) {
-        if (joinTimeout != null) {
-          try {
-            await followUp.timeout(joinTimeout);
-          } on TimeoutException {
-            return false;
-          }
-        } else {
-          await followUp;
-        }
-        return _abortedApprovalSessionCleanupTopics.isEmpty;
+      if (budgetExpired ||
+          _isDisposed ||
+          _wcClient == null ||
+          _inFlightDisconnectCalls.isNotEmpty ||
+          _hasActiveOrPendingReset ||
+          _resetInFlight != null) {
+        return false;
       }
-    }
-    if (_abortedApprovalSessionCleanupTopics.isEmpty) {
-      return true;
-    }
-    if (_isDisposed ||
-        _wcClient == null ||
-        _inFlightDisconnectCalls.isNotEmpty ||
-        _hasActiveOrPendingReset ||
-        _resetInFlight != null) {
-      return false;
-    }
-    final Completer<bool> completer = Completer<bool>();
-    final Future<bool> run = completer.future;
-    _abortedApprovalCleanupInFlight = run;
-    unawaited(() async {
-      bool result = false;
-      try {
-        bool allCleaned = true;
-        for (final String topic in List<String>.from(
-          _abortedApprovalSessionCleanupTopics,
-        )) {
-          if (_isDisposed ||
-              _wcClient == null ||
-              _inFlightDisconnectCalls.isNotEmpty ||
-              _hasActiveOrPendingReset ||
-              _resetInFlight != null) {
-            allCleaned = false;
-            break;
-          }
-          if (!_pendingSessionCleanups.containsKey(topic) &&
-              !_sessionMayStillExist(topic)) {
-            _abortedApprovalSessionCleanupTopics.remove(topic);
-            continue;
-          }
-          try {
-            await disconnectSession(topic: topic);
+      final Completer<bool> completer = Completer<bool>();
+      final Future<bool> run = completer.future;
+      _abortedApprovalCleanupInFlight = run;
+      unawaited(() async {
+        bool result = false;
+        try {
+          bool allCleaned = true;
+          for (final String topic in List<String>.from(
+            _abortedApprovalSessionCleanupTopics,
+          )) {
+            if (_isDisposed ||
+                _wcClient == null ||
+                _inFlightDisconnectCalls.isNotEmpty ||
+                _hasActiveOrPendingReset ||
+                _resetInFlight != null) {
+              allCleaned = false;
+              break;
+            }
             if (!_pendingSessionCleanups.containsKey(topic) &&
                 !_sessionMayStillExist(topic)) {
               _abortedApprovalSessionCleanupTopics.remove(topic);
-            } else {
-              allCleaned = false;
+              continue;
             }
-          } on Object catch (e, s) {
-            allCleaned = false;
-            _logger.warning(
-              'Retry disconnecting aborted-approval session $topic failed',
-              e,
-              s,
-            );
+            try {
+              await disconnectSession(topic: topic);
+              if (!_pendingSessionCleanups.containsKey(topic) &&
+                  !_sessionMayStillExist(topic)) {
+                _abortedApprovalSessionCleanupTopics.remove(topic);
+              } else {
+                allCleaned = false;
+              }
+            } on Object catch (e, s) {
+              allCleaned = false;
+              _logger.warning(
+                'Retry disconnecting aborted-approval session $topic failed',
+                e,
+                s,
+              );
+            }
           }
-        }
-        result = allCleaned && _abortedApprovalSessionCleanupTopics.isEmpty;
-      } finally {
-        if (identical(_abortedApprovalCleanupInFlight, run)) {
-          _abortedApprovalCleanupInFlight = null;
-        }
-        try {
-          _syncFallbackWarningState();
+          result = allCleaned && _abortedApprovalSessionCleanupTopics.isEmpty;
         } finally {
-          if (!completer.isCompleted) {
-            completer.complete(result);
+          if (identical(_abortedApprovalCleanupInFlight, run)) {
+            _abortedApprovalCleanupInFlight = null;
+          }
+          try {
+            _syncFallbackWarningState();
+          } finally {
+            if (!completer.isCompleted) {
+              completer.complete(result);
+            }
           }
         }
-      }
-    }());
-    return joinTimeout == null
-        ? await run
-        : await run.timeout(joinTimeout, onTimeout: () => false);
+      }());
+      return await awaitWithinBudget(run);
+    } finally {
+      budgetTimer?.cancel();
+    }
   }
 
   @override

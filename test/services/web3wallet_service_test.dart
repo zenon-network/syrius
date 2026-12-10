@@ -16817,12 +16817,11 @@ void main() {
       },
     );
 
-    test(
+    testWidgets(
       'unrelated pair() does not wait on stalled aborted-session cleanup, '
       'authoritative OS mode exposes visible retryable cleanup status for '
       'hidden aborted sessions, and saved marker survives cold restart',
-      () async {
-        TestWidgetsFlutterBinding.ensureInitialized();
+      (WidgetTester tester) async {
         const MethodChannel windowManagerChannel = MethodChannel(
           'window_manager',
         );
@@ -17084,90 +17083,113 @@ void main() {
         // entry or prematurely clear hasPendingKeychainKeyDeletion!
         onSessionDelete.broadcast(SessionDelete('s-os'));
         onSessionExpire.broadcast(SessionExpire('s-os'));
-        await Future<void>.delayed(Duration.zero);
+        await tester.pump();
         expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
 
         // First verify a manual Retry that starts its OWN cleanup pass while
-        // sessionStore.persist() is stalled ALSO returns false promptly within
-        // its joinTimeout (leaving that pass in flight with zero duplicate
-        // disconnects).
+        // sessionStore.persist() is stalled stays pending until the configured
+        // 50 ms deadline and returns false at 50 ms (leaving the pass in flight
+        // with zero duplicate disconnects).
         final int persistCallsBeforeDirectRetry = sessionPersistCalls;
         final Completer<void> directEntered = Completer<void>();
         final Completer<void> directRelease = Completer<void>();
         cleanupPersistEntered = directEntered;
         releaseCleanupPersist = directRelease;
-        expect(
-          await service.retrySecureStorage().timeout(
-            const Duration(seconds: 1),
-          ),
-          isFalse,
+        bool? directRetryResult;
+        final Future<bool> directRetryFuture = service.retrySecureStorage();
+        unawaited(
+          directRetryFuture.then((bool value) {
+            directRetryResult = value;
+          }),
         );
-        await directEntered.future.timeout(const Duration(seconds: 1));
+        await tester.pump();
+        expect(directEntered.isCompleted, isTrue);
+        await tester.pump(const Duration(milliseconds: 49));
+        expect(directRetryResult, isNull);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(directRetryResult, isFalse);
+        expect(await directRetryFuture, isFalse);
+        expect(directRelease.isCompleted, isFalse);
         expect(sessionPersistCalls - persistCallsBeforeDirectRetry, equals(1));
         expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
         // Release that first stalled pass while failSessionPersist is still
         // true so it fails cleanly and lets the pair() test below start a
         // fresh background pass.
         directRelease.complete();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await tester.pump();
         expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
 
         // Unrelated pair() MUST NOT wait on a stalled aborted-session cleanup
-        // even while the persisted aborted-session marker stays in coreData,
-        // manual Retry MUST return false promptly when the background cleanup
-        // stays stalled past its join deadline (without starting a duplicate
-        // disconnect), and overlapping Retry once released joins cleanly!
+        // even while the persisted aborted-session marker stays in coreData.
         final int persistCallsBeforePair = sessionPersistCalls;
-        final Completer<void> enteredGate = Completer<void>();
-        final Completer<void> releaseGate = Completer<void>();
-        cleanupPersistEntered = enteredGate;
-        releaseCleanupPersist = releaseGate;
-        final PairingInfo paired = await service
-            .pair(
-              Uri.parse(
-                'wc:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@2?relay-protocol=irn&symKey='
-                '22222222222222222222222222222222'
-                '22222222222222222222222222222222',
-              ),
-            )
-            .timeout(const Duration(seconds: 1));
-        expect(paired.topic, equals('p-unrelated'));
-        // Prove the background cleanup actually started and is still stalled.
-        await enteredGate.future.timeout(const Duration(seconds: 1));
-        expect(releaseGate.isCompleted, isFalse);
-
-        // Manual Retry while the background cleanup remains stalled MUST
-        // return false promptly (bounded by secureStorageIoTimeout) without
-        // launching a second concurrent cleanup or hiding the retry banner!
-        expect(
-          await service.retrySecureStorage().timeout(
-            const Duration(seconds: 1),
+        final Completer<void> enteredGate1 = Completer<void>();
+        final Completer<void> releaseGate1 = Completer<void>();
+        cleanupPersistEntered = enteredGate1;
+        releaseCleanupPersist = releaseGate1;
+        final PairingInfo paired = await service.pair(
+          Uri.parse(
+            'wc:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+            'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@2?relay-protocol=irn&symKey='
+            '22222222222222222222222222222222'
+            '22222222222222222222222222222222',
           ),
-          isFalse,
         );
-        expect(sessionPersistCalls - persistCallsBeforePair, equals(1));
+        expect(paired.topic, equals('p-unrelated'));
+        await tester.pump();
+        expect(enteredGate1.isCompleted, isTrue);
+        expect(releaseGate1.isCompleted, isFalse);
+
+        // Verify a SINGLE 50 ms budget spans both joining the existing
+        // background pass and waiting on a follow-up pass: release pass 1 with
+        // failure at 40 ms so Retry launches pass 2, then verify Retry stays
+        // pending at 49 ms total and completes false at exactly 50 ms total
+        // while pass 2 stays held!
+        bool? joinedRetryResult;
+        final Future<bool> joinedRetryFuture = service.retrySecureStorage();
+        unawaited(
+          joinedRetryFuture.then((bool value) {
+            joinedRetryResult = value;
+          }),
+        );
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(joinedRetryResult, isNull);
+        final Completer<void> enteredGate2 = Completer<void>();
+        final Completer<void> releaseGate2 = Completer<void>();
+        cleanupPersistEntered = enteredGate2;
+        releaseCleanupPersist = releaseGate2;
+        releaseGate1.complete();
+        await tester.pump();
+        expect(enteredGate2.isCompleted, isTrue);
+        expect(joinedRetryResult, isNull);
+        await tester.pump(const Duration(milliseconds: 9));
+        expect(joinedRetryResult, isNull);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(joinedRetryResult, isFalse);
+        expect(await joinedRetryFuture, isFalse);
+        expect(releaseGate2.isCompleted, isFalse);
+        expect(sessionPersistCalls - persistCallsBeforePair, equals(2));
         expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
 
-        // Overlap Retry OS Keychain and release the stalled background pass
-        // with recovered sessionStore.persist: Retry joins the single
-        // in-flight cleanup pass, clears the marker, and returns true with
-        // zero duplicate calls!
+        // Overlap Retry OS Keychain and release the stalled pass 2 BEFORE the
+        // 50 ms deadline with recovered sessionStore.persist: Retry joins the
+        // single in-flight cleanup pass, clears the marker, and returns true
+        // with zero duplicate calls!
         failSessionPersist = false;
         final Future<bool> overlappedRetry = service.retrySecureStorage();
-        await Future<void>.delayed(Duration.zero);
-        releaseGate.complete();
+        await tester.pump(const Duration(milliseconds: 10));
+        releaseGate2.complete();
+        await tester.pump();
         expect(await overlappedRetry, isTrue);
-        expect(sessionPersistCalls - persistCallsBeforePair, equals(1));
+        expect(sessionPersistCalls - persistCallsBeforePair, equals(2));
         expect(
           coreData.containsKey(Web3WalletService.pendingResetStorageKey),
           isFalse,
         );
         expect(service.hasPendingKeychainKeyDeletion.value, isFalse);
 
-        // Cold restart using a separate fixture seeded with BOTH the saved
-        // marker AND the unpersisted s-os session record MUST remove s-os from
-        // session storage and pass both saved identifiers to crypto cleanup!
+        // Cold restart Fixture 1 (restored-record restart): seeded with BOTH
+        // the saved marker AND the unpersisted s-os session record -> removes
+        // s-os from session storage and passes both identifiers to crypto!
         cleanupPersistEntered = null;
         releaseCleanupPersist = null;
         activeSessions['s-os'] = racedSession;
@@ -17184,6 +17206,24 @@ void main() {
           isFalse,
         );
         verify(() => sessionStore.delete('s-os')).called(1);
+        verify(() => crypto.deleteSymKey('s-os')).called(1);
+        verify(() => crypto.deleteKeyPair('s-os-pub')).called(1);
+
+        // Cold restart Fixture 2 (marker-only restart): seeded ONLY with the
+        // saved marker (no s-os record in activeSessions) -> still passes both
+        // identifiers saved in the marker to crypto cleanup!
+        activeSessions.clear();
+        coreData[Web3WalletService.pendingResetStorageKey] = savedMarker;
+        clearInteractions(crypto);
+        clearInteractions(sessionStore);
+        final Web3WalletService markerOnlyService = buildService();
+        addTearDown(markerOnlyService.onDispose);
+        markerOnlyService.create();
+        await markerOnlyService.init();
+        expect(
+          coreData.containsKey(Web3WalletService.pendingResetStorageKey),
+          isFalse,
+        );
         verify(() => crypto.deleteSymKey('s-os')).called(1);
         verify(() => crypto.deleteKeyPair('s-os-pub')).called(1);
       },
@@ -17399,19 +17439,24 @@ void main() {
 
         // First retry: unlock OS Keychain and recover sessionStore.persist so
         // the tombstone flag write failure is the ONLY reason Retry can fail ->
+        // runs the local purge (calling sessionStore.delete('s-stale')) and
         // drops _pendingSessionCleanups['s-stale'] while keeping 's-stale' in
         // _abortedApprovalSessionCleanupTopics (all-stale set!).
+        clearInteractions(sessionStore);
         darwinFake.failLegacyLogin = false;
         failSessionPersist = false;
         fallbackStorage.failFlagWrites = true;
         expect(await service.retrySecureStorage(), isFalse);
+        verify(() => sessionStore.delete('s-stale')).called(1);
 
-        // Second retry with recovered flag: MUST prune the all-stale topic
-        // synchronously without LateInitializationError, cut over to OS
-        // Keychain, remove both s-stale keys from OS storage, and clear the
-        // banner!
+        // Second retry with recovered flag: MUST take the all-stale branch
+        // synchronously without LateInitializationError (NOT repeating
+        // sessionStore.delete('s-stale')), cut over to OS Keychain, remove both
+        // s-stale keys from OS storage, and clear the banner!
+        clearInteractions(sessionStore);
         fallbackStorage.failFlagWrites = false;
         expect(await service.retrySecureStorage(), isTrue);
+        verifyNever(() => sessionStore.delete('s-stale'));
         expect(stickyStore.isUsingFallback, isFalse);
         expect(service.hasPendingKeychainKeyDeletion.value, isFalse);
         final Map<String, dynamic> staleFinalOsBucket =
@@ -17891,6 +17936,7 @@ void main() {
             const ReownCoreError(code: 1, message: 'deactivation failed'),
           );
         });
+        bool disconnect2PersistCompleted = false;
         when(
           () => walletKit.disconnectSession(
             topic: 's-flag-2',
@@ -17899,6 +17945,7 @@ void main() {
         ).thenAnswer((_) async {
           activeSessions.remove('s-flag-2');
           await liveKeyChain2.persist();
+          disconnect2PersistCompleted = true;
         });
 
         final Future<ApproveResponse> approveFuture2 = service2.approveSession(
@@ -17945,13 +17992,33 @@ void main() {
         darwinFake2.failLegacyLogin = true;
         releaseFlagDelete2.complete();
         expect(await retryFuture2, isFalse);
+        // Confirm follow-up cleanup itself completed cleanly and cleared the
+        // session + marker before checking that store.isUsingFallback drove
+        // the false return!
+        expect(disconnect2PersistCompleted, isTrue);
+        expect(activeSessions.containsKey('s-flag-2'), isFalse);
+        expect(
+          coreData.containsKey(Web3WalletService.pendingResetStorageKey),
+          isFalse,
+        );
         expect(stickyStore2.isUsingFallback, isTrue);
         expect(service2.isUsingInsecureFallbackStorage.value, isTrue);
         expect(service2.hasPendingKeychainKeyDeletion.value, isFalse);
 
-        // Once OS Keychain recovers again, a follow-up Retry restores cleanly.
+        // Once OS Keychain recovers again, a follow-up Retry restores OS
+        // storage cleanly without touching s-flag-2 again (proving the aborted
+        // cleanup no longer owned s-flag-2 after retryFuture2).
+        clearInteractions(walletKit);
+        clearInteractions(sessionStore);
         darwinFake2.failLegacyLogin = false;
         expect(await service2.retrySecureStorage(), isTrue);
+        verifyNever(
+          () => walletKit.disconnectSession(
+            topic: 's-flag-2',
+            reason: any(named: 'reason'),
+          ),
+        );
+        verifyNever(() => sessionStore.delete('s-flag-2'));
         expect(stickyStore2.isUsingFallback, isFalse);
         expect(service2.isUsingInsecureFallbackStorage.value, isFalse);
         expect(service2.hasPendingKeychainKeyDeletion.value, isFalse);

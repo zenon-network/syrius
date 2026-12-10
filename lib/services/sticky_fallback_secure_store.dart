@@ -2489,9 +2489,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         _unverifiedOsSurvivorSnapshots[bucketKey];
     if (unverifiedBucket != null) {
       normalizedSubKeys.forEach(unverifiedBucket.remove);
-      if (unverifiedBucket.isEmpty) {
-        _unverifiedOsSurvivorSnapshots.remove(bucketKey);
-      }
+      // Keep the empty map entry so Retry still knows this bucket had a
+      // failed startup overwrite and can repair a truncated/corrupt OS copy
+      // into an empty map if all remaining survivors were later deleted.
     }
     final Map<String, dynamic>? inMemoryBucket = _map[prefixedKey];
     if (inMemoryBucket != null) {
@@ -2998,18 +2998,27 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
                   entry.value,
                   _transientDeletedSubKeys[bucketKey],
                 );
-            if (expectedSurvivors.isEmpty) {
-              continue;
-            }
             final Map<String, dynamic>? currentOsBucket =
                 reconciledMap[prefixedKey];
-            if (undecodableOsKeys.contains(prefixedKey) ||
-                currentOsBucket == null) {
+            if (undecodableOsKeys.contains(prefixedKey)) {
               // Earlier startup erasure failed with an unreadable verification
-              // read and OS is now missing or corrupt: heal OS directly from
-              // the in-memory survivor snapshot without exposing secrets to
-              // plaintext fallback.
+              // read or timeout and OS is now corrupt/truncated: heal OS
+              // directly from the in-memory survivor snapshot (including an
+              // empty map if every remaining survivor was later tombstoned)
+              // without exposing secrets to plaintext fallback.
               undecodableOsKeys.remove(prefixedKey);
+              final Map<String, dynamic> healed = Map<String, dynamic>.from(
+                expectedSurvivors,
+              );
+              reconciledMap[prefixedKey] = healed;
+              osEntriesToWrite[prefixedKey] = healed;
+              osKeysToDelete.remove(prefixedKey);
+            } else if (expectedSurvivors.isEmpty) {
+              continue;
+            } else if (currentOsBucket == null) {
+              // Earlier startup erasure removed the OS bucket and its
+              // verification read also failed: heal OS directly from the
+              // surviving in-memory snapshot without plaintext exposure.
               final Map<String, dynamic> healed = Map<String, dynamic>.from(
                 expectedSurvivors,
               );
@@ -4149,9 +4158,6 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             _unverifiedOsSurvivorSnapshots[key];
         if (unverifiedBucket != null && modifiedOsSubKeys.isNotEmpty) {
           modifiedOsSubKeys.forEach(unverifiedBucket.remove);
-          if (unverifiedBucket.isEmpty) {
-            _unverifiedOsSurvivorSnapshots.remove(key);
-          }
         }
       }
       _pendingFallbackCleanupKeys.remove(key);

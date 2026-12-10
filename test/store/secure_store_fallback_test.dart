@@ -6511,6 +6511,7 @@ void main() {
         for (final String mode in <String>[
           'remove-and-read-error',
           'truncate-and-read-error',
+          'truncate-delete-all-survivors',
           'remove-and-timeout',
         ]) {
           final _FakeSecureStorage osDestructiveUnreadable = _FakeSecureStorage(
@@ -6547,7 +6548,8 @@ void main() {
           osDestructiveUnreadable
             ..onBeforeWrite = ((String key) async {
               if (key == '${prefix}0.3//keychain') {
-                if (mode == 'truncate-and-read-error') {
+                if (mode == 'truncate-and-read-error' ||
+                    mode == 'truncate-delete-all-survivors') {
                   osDestructiveUnreadable.data[key] = '{truncated';
                 } else {
                   osDestructiveUnreadable.data.remove(key);
@@ -6594,16 +6596,20 @@ void main() {
             }),
           );
 
-          // Explicitly tombstoning 'deleted-later' while in fallback MUST NOT
-          // be resurrected when Retry heals OS from the in-memory snapshot!
+          // Explicitly tombstoning sub-keys while in fallback MUST NOT be
+          // resurrected when Retry heals OS, and deleting ALL remaining
+          // survivors on a truncated bucket MUST still let Retry repair the
+          // malformed OS bucket into an empty map!
+          final List<String> laterDeletedSubKeys =
+              mode == 'truncate-delete-all-survivors'
+              ? <String>['deleted-later', 'surviving']
+              : <String>['deleted-later'];
           await storeDestructiveUnreadable.recordTransientSubKeyDeletions(
             '0.3//keychain',
-            <String>['deleted-later'],
+            laterDeletedSubKeys,
           );
 
-          // Once OS I/O recovers, Retry MUST heal OS storage with the
-          // remaining surviving key rather than writing an empty replacement
-          // bucket or resurrecting 'deleted-later'!
+          // Once OS I/O recovers, Retry MUST heal OS storage cleanly!
           osDestructiveUnreadable
             ..onBeforeWrite = null
             ..onBeforeRead = null;
@@ -6613,7 +6619,11 @@ void main() {
             jsonDecode(
               osDestructiveUnreadable.data['${prefix}0.3//keychain']!,
             ),
-            equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+            equals(
+              mode == 'truncate-delete-all-survivors'
+                  ? <String, dynamic>{}
+                  : <String, dynamic>{'surviving': 'os-only-secret'},
+            ),
           );
         }
       },
