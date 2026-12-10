@@ -4845,9 +4845,8 @@ void main() {
     );
 
     test(
-      'in-queue retry timeout skips rollback writes when a prior key already '
-      'wrote and keeps _activeOsMutations live until the timed-out write '
-      'settles',
+      'in-queue retry timeout skips rollback writes and waits for unsettled '
+      'OS mutation before allowing newer OS cutover',
       () async {
         const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
         final _FakeSecureStorage os = _FakeSecureStorage(
@@ -4900,9 +4899,15 @@ void main() {
           equals(<String, dynamic>{'newA': '2'}),
         );
 
-        // While bucketB's timed-out write is STILL unsettled,
-        // _activeOsMutations remains > 0, so a preflight retry MUST NOT reuse a
-        // stale preflight snapshot (it runs the in-queue probe instead).
+        // Live fallback writes MUST stay unblocked while the timed-out OS write
+        // is still pending, updating bucketB to a newer value ('3').
+        await store
+            .set('bucketB', <String, dynamic>{'newB': '3'})
+            .timeout(const Duration(seconds: 1));
+
+        // While bucketB's timed-out write is STILL unsettled, both preflight
+        // and in-queue retries MUST defer OS cutover (returning false) so the
+        // older in-flight write cannot overwrite the newer value after cutover.
         int probeWrites = 0;
         os.onBeforeWrite = (String key) async {
           if (key == '${prefix}secure_store_probe') {
@@ -4910,14 +4915,194 @@ void main() {
           }
         };
         expect(
-          await store.retrySecureStorage(preflightOutsideQueue: true),
+          await store
+              .retrySecureStorage(preflightOutsideQueue: true)
+              .timeout(const Duration(seconds: 1)),
+          isFalse,
+        );
+        expect(
+          await store.retrySecureStorage().timeout(const Duration(seconds: 1)),
+          isFalse,
+        );
+        expect(probeWrites, equals(0));
+        expect(store.isUsingFallback, isTrue);
+
+        // Release the timed-out write (which writes its stale captured value
+        // {'newB': '2'} into OS storage), then retry: the store takes a fresh
+        // snapshot after settlement, cuts over cleanly, and preserves the newer
+        // fallback value {'newB': '3'}!
+        bucketBWriteGate.complete();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(
+          await store
+              .retrySecureStorage(preflightOutsideQueue: true)
+              .timeout(const Duration(seconds: 1)),
           isTrue,
         );
-        // 1 probe from preflight + 1 in-queue re-probe because
-        // _activeOsMutations was > 0 at preflight start!
-        expect(probeWrites, equals(2));
+        expect(store.isUsingFallback, isFalse);
+        expect(probeWrites, equals(1));
+        expect(
+          jsonDecode(os.data['${prefix}bucketB']!),
+          equals(<String, dynamic>{'newB': '3'}),
+        );
+      },
+    );
 
-        bucketBWriteGate.complete();
+    test(
+      'preflightTimeout bounds overlapping retries to one coalesced probe and '
+      'merges OS and fallback buckets once unblocked',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _FakeSecureStorage os = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'os-keep': 'os-sym',
+            }),
+          },
+          failReads: true,
+        );
+        final _MemoryStore fallback = _MemoryStore();
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: os,
+          secureStorageIoTimeout: const Duration(milliseconds: 50),
+        );
+        await store.init();
+        await store.set('0.3//keychain', <String, dynamic>{
+          'fb-keep': 'fb-sym',
+        });
+
+        os.failReads = false;
+        final Completer<void> probeGate = Completer<void>();
+        final Completer<void> probeEntered = Completer<void>();
+        int probeWrites = 0;
+        os.onBeforeWrite = (String key) async {
+          if (key == '${prefix}secure_store_probe') {
+            probeWrites++;
+            if (!probeEntered.isCompleted) {
+              probeEntered.complete();
+            }
+            if (!probeGate.isCompleted) {
+              await probeGate.future;
+            }
+          }
+        };
+
+        final Future<bool> retry1 = store.retrySecureStorage(
+          preflightOutsideQueue: true,
+          preflightTimeout: const Duration(milliseconds: 40),
+        );
+        await probeEntered.future.timeout(const Duration(seconds: 1));
+        final Future<bool> retry2 = store.retrySecureStorage(
+          preflightOutsideQueue: true,
+          preflightTimeout: const Duration(milliseconds: 40),
+        );
+
+        expect(await retry1.timeout(const Duration(seconds: 1)), isFalse);
+        expect(await retry2.timeout(const Duration(seconds: 1)), isFalse);
+        // Both overlapping callers coalesced onto a single outstanding probe.
+        expect(probeWrites, equals(1));
+        expect(store.isUsingFallback, isTrue);
+
+        probeGate.complete();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(
+          await store
+              .retrySecureStorage(
+                preflightOutsideQueue: true,
+                preflightTimeout: const Duration(milliseconds: 200),
+              )
+              .timeout(const Duration(seconds: 1)),
+          isTrue,
+        );
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'os-keep': 'os-sym', 'fb-keep': 'fb-sym'}),
+        );
+      },
+    );
+
+    test(
+      'timed-out post-cutover OS sub-key delete blocks OS set, delete, and '
+      'deleteAll without silently downgrading to plaintext fallback',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _FakeSecureStorage os = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'doomed': 'sym-doomed',
+              'keep': 'sym-keep',
+            }),
+            '${prefix}other_bucket': jsonEncode(<String, dynamic>{'k': 'v'}),
+          },
+        );
+        final _MemoryStore fallback = _MemoryStore();
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: os,
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+        );
+        await store.init();
+        expect(store.isUsingFallback, isFalse);
+
+        final Completer<void> subKeyWriteGate = Completer<void>();
+        os.onBeforeWrite = (String key) async {
+          if (key == '${prefix}0.3//keychain' && !subKeyWriteGate.isCompleted) {
+            await subKeyWriteGate.future;
+          }
+        };
+
+        await expectLater(
+          store.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+            'doomed',
+          ]),
+          throwsA(isA<TimeoutException>()),
+        );
+
+        // While the timed-out OS mutation is unsettled, OS-mode set(),
+        // delete(), and deleteAll() MUST throw TimeoutException instead of
+        // silently migrating OS-held secrets to plaintext fallback!
+        await expectLater(
+          store.set('0.3//keychain', <String, dynamic>{
+            'keep': 'sym-keep',
+            'newer': 'sym-newer',
+          }),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          fallback.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isFalse,
+        );
+
+        await expectLater(
+          store.delete('other_bucket'),
+          throwsA(isA<TimeoutException>()),
+        );
+        await expectLater(
+          store.deleteAll(),
+          throwsA(isA<TimeoutException>()),
+        );
+
+        // Release the timed-out write; subsequent OS set() and delete() now
+        // succeed cleanly after settlement and preserve the newer value.
+        subKeyWriteGate.complete();
+        await Future<void>.delayed(Duration.zero);
+
+        await store.set('0.3//keychain', <String, dynamic>{
+          'keep': 'sym-keep',
+          'newer': 'sym-newer',
+        });
+        await store.delete('other_bucket');
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'keep': 'sym-keep', 'newer': 'sym-newer'}),
+        );
+        expect(os.data.containsKey('${prefix}other_bucket'), isFalse);
       },
     );
   });

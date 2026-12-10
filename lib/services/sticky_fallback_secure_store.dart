@@ -1760,6 +1760,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   final Logger _logger = Logger('StickyFallbackSecureStore');
   final FlutterSecureStorage _secureStorage;
   final Duration _secureStorageIoTimeout;
+  final Set<Future<void>> _inFlightOsMutations = <Future<void>>{};
   final IStore<Map<String, dynamic>> _fallbackStorage;
   final Map<String, Map<String, dynamic>> _map;
   final Set<String> _ownedFallbackKeys = <String>{};
@@ -1960,6 +1961,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   /// Whether [init] has completed for this store instance.
   bool get isInitialized => _initialized;
 
+  /// Configured timeout bound for OS keychain I/O awaited during recovery and
+  /// guarded operations.
+  Duration get secureStorageIoTimeout => _secureStorageIoTimeout;
+
   /// Underlying [FlutterSecureStorage] instance used for OS keychain I/O.
   @visibleForTesting
   FlutterSecureStorage get secureStorage => _secureStorage;
@@ -2079,11 +2084,46 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   Future<T> _runBoundedOsMutation<T>(Future<T> Function() operation) {
     _activeOsMutations++;
     _osMutationEpoch++;
-    final Future<T> tracked = Future<T>.sync(operation).whenComplete(() {
-      _osMutationEpoch++;
-      _activeOsMutations--;
-    });
+    final Future<T> tracked = Future<T>.sync(operation);
+    late final Future<void> settlement;
+    settlement = tracked
+        .then<void>((_) {}, onError: (Object _) {})
+        .whenComplete(() {
+          _inFlightOsMutations.remove(settlement);
+          _osMutationEpoch++;
+          _activeOsMutations--;
+        });
+    _inFlightOsMutations.add(settlement);
     return tracked.timeout(_secureStorageIoTimeout);
+  }
+
+  /// Waits for any previously timed-out OS keychain mutations to settle before
+  /// taking a fresh OS snapshot or issuing a newer conflicting OS mutation or
+  /// cutover. Returns `false` if unsettled mutations remain after [timeout].
+  Future<bool> _awaitInFlightOsMutations({Duration? timeout}) async {
+    final Stopwatch? stopwatch = timeout != null
+        ? (Stopwatch()..start())
+        : null;
+    while (_inFlightOsMutations.isNotEmpty) {
+      final List<Future<void>> pending = List<Future<void>>.from(
+        _inFlightOsMutations,
+      );
+      try {
+        final Future<void> waitAll = Future.wait<void>(pending);
+        if (timeout != null) {
+          final Duration remaining = timeout - stopwatch!.elapsed;
+          if (remaining <= Duration.zero) {
+            return false;
+          }
+          await waitAll.timeout(remaining);
+        } else {
+          await waitAll;
+        }
+      } on TimeoutException {
+        return false;
+      }
+    }
+    return true;
   }
 
   Future<void> _recordTransientSubKeyDeletionsLocked(
@@ -2131,6 +2171,16 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           }
         }
         if (removedAny) {
+          if (_inFlightOsMutations.isNotEmpty) {
+            if (!await _awaitInFlightOsMutations(
+              timeout: _secureStorageIoTimeout,
+            )) {
+              throw TimeoutException(
+                'Timed out waiting for prior OS keychain mutation to settle',
+                _secureStorageIoTimeout,
+              );
+            }
+          }
           final String encoded = jsonEncode(updated);
           await _runBoundedOsMutation<void>(
             () => _secureStorage.write(key: prefixedKey, value: encoded),
@@ -2347,6 +2397,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   /// retry or one-shot post-init background recovery by `Web3WalletService`.
   Future<bool> retrySecureStorage({
     bool preflightOutsideQueue = false,
+    Duration? preflightTimeout,
     bool Function()? shouldAbort,
   }) async {
     if (shouldAbort?.call() ?? false) {
@@ -2373,12 +2424,63 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           );
           return false;
         }
+        final Stopwatch? preflightStopwatch = preflightTimeout != null
+            ? (Stopwatch()..start())
+            : null;
+        if (_inFlightOsMutations.isNotEmpty) {
+          final Duration settlementTimeout =
+              preflightTimeout ?? _secureStorageIoTimeout;
+          if (!await _awaitInFlightOsMutations(timeout: settlementTimeout)) {
+            _logger.warning(
+              'Prior timed-out OS keychain mutation is still unsettled; '
+              'deferring OS keychain preflight',
+            );
+            return false;
+          }
+          if (shouldAbort?.call() ?? false) {
+            return false;
+          }
+        }
+        final Duration? remainingPreflightTimeout;
+        if (preflightTimeout != null) {
+          final Duration remaining =
+              preflightTimeout - preflightStopwatch!.elapsed;
+          if (remaining <= Duration.zero) {
+            _logger.warning(
+              'OS keychain retry preflight budget exhausted waiting for prior '
+              'OS mutation settlement; remaining on fallback store',
+            );
+            return false;
+          }
+          remainingPreflightTimeout = remaining;
+        } else {
+          remainingPreflightTimeout = null;
+        }
+        final Future<
+          ({
+            Map<String, String>? entries,
+            int osMutationEpoch,
+            bool osMutationActiveAtStart,
+          })
+        >
+        preflightFuture = _runCoalescedPreflight();
         final ({
           Map<String, String>? entries,
           int osMutationEpoch,
           bool osMutationActiveAtStart,
         })
-        preflight = await _runCoalescedPreflight();
+        preflight;
+        try {
+          preflight = remainingPreflightTimeout != null
+              ? await preflightFuture.timeout(remainingPreflightTimeout)
+              : await preflightFuture;
+        } on TimeoutException catch (e) {
+          _logger.warning(
+            'OS keychain retry preflight timed out (${e.runtimeType}); '
+            'remaining on fallback store',
+          );
+          return false;
+        }
         prefetchedRawOsEntries = preflight.entries;
         preflightOsMutationEpoch = preflight.osMutationEpoch;
         preflightOsMutationActiveAtStart = preflight.osMutationActiveAtStart;
@@ -2461,6 +2563,19 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         'remaining on fallback store',
       );
       return false;
+    }
+
+    if (_inFlightOsMutations.isNotEmpty) {
+      if (!await _awaitInFlightOsMutations(timeout: _secureStorageIoTimeout)) {
+        _logger.warning(
+          'Prior timed-out OS keychain mutation is still unsettled; '
+          'deferring OS keychain cutover',
+        );
+        return false;
+      }
+      if (shouldAbort?.call() ?? false) {
+        return false;
+      }
     }
 
     // 1. Resolve every owned fallback entry AND any existing pending cleanup
@@ -3675,6 +3790,15 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       return;
     }
 
+    if (_inFlightOsMutations.isNotEmpty) {
+      if (!await _awaitInFlightOsMutations(timeout: _secureStorageIoTimeout)) {
+        throw TimeoutException(
+          'Timed out waiting for prior OS keychain mutation to settle',
+          _secureStorageIoTimeout,
+        );
+      }
+    }
+
     try {
       await _secureStorage.write(key: keyWithPrefix, value: jsonEncode(value));
       _map[keyWithPrefix] = value;
@@ -3767,6 +3891,16 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
 
     try {
+      if (_inFlightOsMutations.isNotEmpty) {
+        if (!await _awaitInFlightOsMutations(
+          timeout: _secureStorageIoTimeout,
+        )) {
+          throw TimeoutException(
+            'Timed out waiting for prior OS keychain mutation to settle',
+            _secureStorageIoTimeout,
+          );
+        }
+      }
       await _secureStorage.delete(key: keyWithPrefix);
       _map.remove(keyWithPrefix);
     } on Object catch (e, s) {
@@ -3821,6 +3955,16 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
 
     try {
+      if (_inFlightOsMutations.isNotEmpty) {
+        if (!await _awaitInFlightOsMutations(
+          timeout: _secureStorageIoTimeout,
+        )) {
+          throw TimeoutException(
+            'Timed out waiting for prior OS keychain mutation to settle',
+            _secureStorageIoTimeout,
+          );
+        }
+      }
       final Map<String, String> allKeys = await _secureStorage.readAll();
       for (final String key in allKeys.keys) {
         if (key.startsWith(storagePrefix)) {
