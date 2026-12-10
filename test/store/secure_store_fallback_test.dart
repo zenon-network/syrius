@@ -4253,7 +4253,684 @@ void main() {
         );
       },
     );
+
+    test(
+      'steady-state init times out unanswered legacy Keychain prompt without '
+      'hanging, ignores late readAll completion, and merges on retry',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final Completer<void> readGate = Completer<void>();
+        final Completer<void> readBlocked = Completer<void>();
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'os-topic': 'os-secret',
+          }),
+        };
+        darwinFake.onLegacyReadAsync = (String key) async {
+          if (key == '${prefix}0.3//keychain' && !readGate.isCompleted) {
+            if (!readBlocked.isCompleted) {
+              readBlocked.complete();
+            }
+            await readGate.future;
+          }
+        };
+
+        final _MemoryStore fallback = _MemoryStore();
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+        );
+
+        await store.init().timeout(const Duration(seconds: 1));
+        expect(readBlocked.isCompleted, isTrue);
+        expect(store.isInitialized, isTrue);
+        expect(store.isUsingFallback, isTrue);
+        expect(store.isUsingNonAuthoritativeFallback, isTrue);
+
+        // Live fallback write while original native prompt is still open.
+        await store.set('0.3//keychain', <String, dynamic>{
+          'new-topic': 'new-secret',
+        });
+
+        // User finally answers the old native prompt: the timed-out readAll
+        // must NOT overwrite _map with stale OS-only data.
+        readGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{'new-topic': 'new-secret'}),
+        );
+
+        // Background/manual retry merges OS-only + new fallback keys cleanly.
+        expect(
+          await store.retrySecureStorage(preflightOutsideQueue: true),
+          isTrue,
+        );
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{
+            'os-topic': 'os-secret',
+            'new-topic': 'new-secret',
+          }),
+        );
+      },
+    );
+
+    test(
+      'init-time transient reconcile bounds hung OS write and keeps '
+      'non-authoritative reconciled read view without copying OS keys to '
+      'plaintext fallback',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final Completer<void> writeGate = Completer<void>();
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'os-topic': 'os-secret',
+          }),
+        };
+        darwinFake.onLegacyWriteAsync =
+            (String key, String value, AppleOptions? mOptions) async {
+              if (key == '${prefix}0.3//keychain' && !writeGate.isCompleted) {
+                await writeGate.future;
+              }
+            };
+
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'transient-topic': 'transient-secret',
+        });
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+        );
+
+        await store.init().timeout(const Duration(seconds: 1));
+        expect(store.isInitialized, isTrue);
+        expect(store.isUsingFallback, isTrue);
+        expect(store.isUsingNonAuthoritativeFallback, isTrue);
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{
+            'os-topic': 'os-secret',
+            'transient-topic': 'transient-secret',
+          }),
+        );
+        // Plaintext fallback store must NOT have received OS-only keys.
+        expect(
+          fallback.get('0.3//keychain')?.containsKey('os-topic'),
+          isFalse,
+        );
+
+        // Once the hung prompt resolves, retry migrates everything cleanly.
+        writeGate.complete();
+        expect(
+          await store.retrySecureStorage(preflightOutsideQueue: true),
+          isTrue,
+        );
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(
+            darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]!['${prefix}0.3//keychain']!,
+          ),
+          equals(<String, dynamic>{
+            'os-topic': 'os-secret',
+            'transient-topic': 'transient-secret',
+          }),
+        );
+      },
+    );
+
+    test(
+      'in-queue Keychain prompt during retrySecureStorage times out without '
+      'blocking fallback writes and recovers once unblocked',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'os-topic': 'os-secret',
+          }),
+        };
+
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'fb-topic': 'fb-secret',
+        });
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+          secureStorageIoTimeout: const Duration(milliseconds: 50),
+        );
+        // Boot with legacy read blocked briefly so store starts in non-auth
+        // fallback.
+        final Completer<void> initGate = Completer<void>();
+        darwinFake.onLegacyReadAsync = (String key) async {
+          if (key == '${prefix}0.3//keychain' && !initGate.isCompleted) {
+            await initGate.future;
+          }
+        };
+        await store.init();
+        initGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(store.isUsingNonAuthoritativeFallback, isTrue);
+
+        // Simulate one-time "Allow" during preflight: 1st read of bucket
+        // succeeds, 2nd read (adapter's pre-overwrite read inside
+        // _mutationQueue) hangs on a second macOS prompt!
+        int bucketReads = 0;
+        final Completer<void> secondPromptGate = Completer<void>();
+        final Completer<void> secondPromptBlocked = Completer<void>();
+        darwinFake.onLegacyReadAsync = (String key) async {
+          if (key == '${prefix}0.3//keychain') {
+            bucketReads++;
+            if (bucketReads == 2 && !secondPromptGate.isCompleted) {
+              if (!secondPromptBlocked.isCompleted) {
+                secondPromptBlocked.complete();
+              }
+              await secondPromptGate.future;
+            }
+          }
+        };
+
+        int bucketWriteCount = 0;
+        darwinFake.onLegacyWrite =
+            (String key, String value, AppleOptions? mOptions) {
+              if (key == '${prefix}0.3//keychain') {
+                bucketWriteCount++;
+              }
+            };
+
+        final Future<bool> retryFuture = store.retrySecureStorage(
+          preflightOutsideQueue: true,
+        );
+        await secondPromptBlocked.future.timeout(const Duration(seconds: 1));
+
+        // Concurrent fallback write MUST complete promptly once the in-queue
+        // Keychain call times out instead of hanging indefinitely.
+        final Future<void> liveWriteFuture = store.set(
+          '0.3//keychain',
+          <String, dynamic>{
+            'fb-topic': 'fb-secret',
+            'live-topic': 'live-secret',
+          },
+        );
+
+        expect(
+          await retryFuture.timeout(const Duration(seconds: 1)),
+          isFalse,
+        );
+        await liveWriteFuture.timeout(const Duration(seconds: 1));
+        expect(store.isUsingFallback, isTrue);
+        // No rollback write should have been attempted on timeout.
+        expect(bucketWriteCount, equals(0));
+
+        // Once user answers the prompt, a later retry succeeds and keeps all
+        // three keys.
+        secondPromptGate.complete();
+        darwinFake
+          ..onLegacyReadAsync = null
+          ..onLegacyWrite = null;
+        expect(
+          await store.retrySecureStorage(preflightOutsideQueue: true),
+          isTrue,
+        );
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(
+            darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]!['${prefix}0.3//keychain']!,
+          ),
+          equals(<String, dynamic>{
+            'os-topic': 'os-secret',
+            'fb-topic': 'fb-secret',
+            'live-topic': 'live-secret',
+          }),
+        );
+      },
+    );
+
+    test(
+      'recordTransientSubKeyDeletions verifies direct OS Keychain write after '
+      'cutover before mutating _map or pruning attachedKeyChain',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain', '${prefix}keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'doomed-topic': 'doomed-secret',
+            'keep-topic': 'keep-secret',
+          }),
+          '${prefix}keychain': jsonEncode(<String, dynamic>{
+            'version': StoreVersions.VERSION_KEYCHAIN,
+          }),
+        };
+
+        final _MemoryStore fallback = _MemoryStore();
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+        );
+        final GenericStore<String> keyChain = GenericStore<String>(
+          storage: store,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic v) => v as String,
+        );
+        store.attachedKeyChain = keyChain;
+        await store.init();
+        await keyChain.init();
+        expect(store.isUsingFallback, isFalse);
+
+        // Silent write drop: write() returns normally without updating bucket.
+        darwinFake.dropLegacyWrite = (String key) =>
+            key == '${prefix}0.3//keychain';
+        await expectLater(
+          store.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+            'doomed-topic',
+          ]),
+          throwsA(isA<StateError>()),
+        );
+        // Neither _map nor attachedKeyChain may be pruned on failed verify!
+        expect(store.get('0.3//keychain')?['doomed-topic'], 'doomed-secret');
+        expect(keyChain.get('doomed-topic'), 'doomed-secret');
+
+        // Once OS writes stick, direct deletion verifies and prunes cleanly.
+        darwinFake.dropLegacyWrite = null;
+        await store.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+          'doomed-topic',
+        ]);
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{'keep-topic': 'keep-secret'}),
+        );
+        expect(keyChain.has('doomed-topic'), isFalse);
+        expect(keyChain.get('keep-topic'), equals('keep-secret'));
+        expect(
+          jsonDecode(
+            darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]!['${prefix}0.3//keychain']!,
+          ),
+          equals(<String, dynamic>{'keep-topic': 'keep-secret'}),
+        );
+
+        // Direct OS deletion also bounds a hung OS write with
+        // secureStorageIoTimeout and skips sub-keys recreated via
+        // onCreate/onUpdate while awaiting the mutation queue.
+        final Completer<void> directWriteGate = Completer<void>();
+        final StickyFallbackSecureStore timedStore = StickyFallbackSecureStore(
+          fallbackStorage: _MemoryStore(),
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+        );
+        final GenericStore<String> timedKeyChain = GenericStore<String>(
+          storage: timedStore,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic v) => v as String,
+        );
+        timedStore.attachedKeyChain = timedKeyChain;
+        await timedStore.init();
+        await timedKeyChain.init();
+
+        darwinFake.onLegacyWriteAsync =
+            (String key, String value, AppleOptions? mOptions) async {
+              if (key == '${prefix}0.3//keychain' &&
+                  !directWriteGate.isCompleted) {
+                await directWriteGate.future;
+              }
+            };
+        await expectLater(
+          timedStore.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+            'keep-topic',
+          ]),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(timedKeyChain.get('keep-topic'), equals('keep-secret'));
+        directWriteGate.complete();
+        darwinFake.onLegacyWriteAsync = null;
+      },
+    );
+
+    test(
+      'retrySecureStorage rolls back OS writes and pending cleanup manifest '
+      'when shouldAbort flips after OS verification and before retiring flag',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'original-os': 'orig-val',
+          }),
+        };
+
+        final _HookedMemoryStore fallback = _HookedMemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': true,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'migrated-topic': 'migrated-val',
+        });
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+        );
+        await store.init();
+
+        // Flip shouldAbort RIGHT when pendingFallbackCleanupKey is persisted
+        // (after OS verification has already succeeded, before fallbackFlagKey
+        // is deleted).
+        bool abortNow = false;
+        fallback.onAfterSet = (String key) {
+          if (key == StickyFallbackSecureStore.pendingFallbackCleanupKey) {
+            abortNow = true;
+          }
+        };
+
+        expect(
+          await store.retrySecureStorage(shouldAbort: () => abortNow),
+          isFalse,
+        );
+        expect(store.isUsingFallback, isTrue);
+        expect(
+          fallback.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isTrue,
+        );
+        expect(
+          fallback.has(StickyFallbackSecureStore.pendingFallbackCleanupKey),
+          isFalse,
+        );
+        expect(
+          jsonDecode(
+            darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]!['${prefix}0.3//keychain']!,
+          ),
+          equals(<String, dynamic>{'original-os': 'orig-val'}),
+        );
+
+        // Also test flipping shouldAbort right after OS write verification
+        // completes (before pendingFallbackCleanupKey is even written).
+        fallback.onAfterSet = null;
+        bool abortAfterVerify = false;
+        int verifyReads = 0;
+        darwinFake.onLegacyReadAsync = (String key) async {
+          if (key == '${prefix}0.3//keychain') {
+            verifyReads++;
+            // Read 1: readAll in preflight/probe; Read 2: pre-overwrite backup
+            // read; Read 3: post-write verification read.
+            if (verifyReads == 3) {
+              abortAfterVerify = true;
+            }
+          }
+        };
+        int cleanupMarkerWrites = 0;
+        fallback.onAfterSet = (String key) {
+          if (key == StickyFallbackSecureStore.pendingFallbackCleanupKey) {
+            cleanupMarkerWrites++;
+          }
+        };
+        expect(
+          await store.retrySecureStorage(shouldAbort: () => abortAfterVerify),
+          isFalse,
+        );
+        expect(cleanupMarkerWrites, equals(0));
+        expect(store.isUsingFallback, isTrue);
+        expect(
+          fallback.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isTrue,
+        );
+        expect(
+          jsonDecode(
+            darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]!['${prefix}0.3//keychain']!,
+          ),
+          equals(<String, dynamic>{'original-os': 'orig-val'}),
+        );
+      },
+    );
+
+    test(
+      'cold restart restores fallback bucket with deletedSubKeys filtered '
+      'even if process crashed between flag write and bucket prune',
+      () async {
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+            'deletedSubKeys': <String, List<String>>{
+              '0.3//keychain': <String>['crashed-deleted-topic'],
+            },
+          },
+        );
+        // Simulate crash before recordTransientSubKeyDeletions pruned the
+        // fallback bucket copy itself.
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'crashed-deleted-topic': 'stale-secret',
+          'surviving-topic': 'keep-secret',
+        });
+
+        final _FakeSecureStorage unavailableOs = _FakeSecureStorage(
+          failReads: true,
+        );
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: unavailableOs,
+        );
+        await store.init();
+
+        expect(store.isUsingNonAuthoritativeFallback, isTrue);
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{'surviving-topic': 'keep-secret'}),
+        );
+      },
+    );
+
+    test(
+      'legacy backup recovery retains backup when restoring primary key '
+      'silently drops the write',
+      () async {
+        const String key = 'wc@2:core:0.3//keychain';
+        const String backupKey =
+            '${MacOsKeychainFallbackSecureStorage.legacyBackupKeyPrefix}$key';
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>[key],
+          ),
+          backupKey: '{"recovered":"value"}',
+        };
+        // Primary restore write returns normally without actually storing key.
+        darwinFake.dropLegacyWrite = (String k) => k == key;
+
+        final MacOsKeychainFallbackSecureStorage macStorage =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+        expect(
+          await macStorage.read(key: key),
+          equals('{"recovered":"value"}'),
+        );
+        // Because read-back verification saw primary != backup, backup MUST
+        // NOT be deleted!
+        final Map<String, String> bucket =
+            darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]!;
+        expect(bucket[backupKey], equals('{"recovered":"value"}'));
+      },
+    );
+
+    test(
+      'in-queue retry timeout skips rollback writes when a prior key already '
+      'wrote and keeps _activeOsMutations live until the timed-out write '
+      'settles',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _FakeSecureStorage os = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}bucketA': jsonEncode(<String, dynamic>{'oldA': '1'}),
+            '${prefix}bucketB': jsonEncode(<String, dynamic>{'oldB': '1'}),
+          },
+        );
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': true,
+            'keys': <String>['bucketA', 'bucketB'],
+          },
+        );
+        await fallback.set('bucketA', <String, dynamic>{'newA': '2'});
+        await fallback.set('bucketB', <String, dynamic>{'newB': '2'});
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: os,
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+        );
+        await store.init();
+
+        final Completer<void> bucketBWriteGate = Completer<void>();
+        final List<String> writtenKeys = <String>[];
+        os.onBeforeWrite = (String key) async {
+          writtenKeys.add(key);
+          if (key == '${prefix}bucketB' && !bucketBWriteGate.isCompleted) {
+            await bucketBWriteGate.future;
+          }
+        };
+
+        // bucketA writes & verifies, bucketB hangs and times out -> MUST return
+        // false immediately WITHOUT rolling back bucketA (which would double
+        // write bucketA).
+        expect(
+          await store.retrySecureStorage().timeout(const Duration(seconds: 1)),
+          isFalse,
+        );
+        expect(
+          writtenKeys.where((String k) => k == '${prefix}bucketA').length,
+          equals(1),
+        );
+        expect(
+          jsonDecode(os.data['${prefix}bucketA']!),
+          equals(<String, dynamic>{'newA': '2'}),
+        );
+
+        // While bucketB's timed-out write is STILL unsettled,
+        // _activeOsMutations remains > 0, so a preflight retry MUST NOT reuse a
+        // stale preflight snapshot (it runs the in-queue probe instead).
+        int probeWrites = 0;
+        os.onBeforeWrite = (String key) async {
+          if (key == '${prefix}secure_store_probe') {
+            probeWrites++;
+          }
+        };
+        expect(
+          await store.retrySecureStorage(preflightOutsideQueue: true),
+          isTrue,
+        );
+        // 1 probe from preflight + 1 in-queue re-probe because
+        // _activeOsMutations was > 0 at preflight start!
+        expect(probeWrites, equals(2));
+
+        bucketBWriteGate.complete();
+      },
+    );
   });
+}
+
+class _HookedMemoryStore extends _MemoryStore {
+  void Function(String key)? onAfterSet;
+
+  @override
+  Future<void> set(String key, Map<String, dynamic> value) async {
+    await super.set(key, value);
+    onAfterSet?.call(key);
+  }
 }
 
 /// Simulates macOS `flutter_secure_storage_darwin 0.3.2` behavior across the
@@ -4278,6 +4955,10 @@ class _MacOsTierFakeStorage extends FlutterSecureStorage {
   bool failLegacyDeleteEvenWhenPresentWithMinus34018 = false;
   void Function(String key, String value, AppleOptions? mOptions)?
   onLegacyWrite;
+  Future<void> Function(String key, String value, AppleOptions? mOptions)?
+  onLegacyWriteAsync;
+  Future<void> Function(String key)? onLegacyReadAsync;
+  bool Function(String key)? dropLegacyWrite;
   int dpkWriteAttempts = 0;
 
   final Map<String, Map<String, String>> dataProtectionEntries =
@@ -4348,6 +5029,12 @@ class _MacOsTierFakeStorage extends FlutterSecureStorage {
       throw _minus25299();
     } else {
       onLegacyWrite?.call(key, value, mOptions);
+      if (onLegacyWriteAsync != null) {
+        await onLegacyWriteAsync!(key, value, mOptions);
+      }
+      if (dropLegacyWrite?.call(key) ?? false) {
+        return;
+      }
     }
     _bucket(mOptions)[key] = value;
   }
@@ -4371,6 +5058,8 @@ class _MacOsTierFakeStorage extends FlutterSecureStorage {
       if (!dpkEntitled) {
         return null;
       }
+    } else if (onLegacyReadAsync != null) {
+      await onLegacyReadAsync!(key);
     }
     return _bucket(mOptions)[key];
   }

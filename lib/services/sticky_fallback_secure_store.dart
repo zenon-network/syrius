@@ -542,8 +542,8 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   @visibleForTesting
   static const String dataProtectionProbeKey = 'syrius_macos_dpk_probe';
 
-  /// Encrypted key-name index stored in the scoped macOS file-based login
-  /// Keychain outside `ReownConstants.CORE_STORAGE_PREFIX`.
+  /// Key-name index (JSON list) stored as a regular item in the scoped macOS
+  /// file-based login Keychain outside `ReownConstants.CORE_STORAGE_PREFIX`.
   ///
   /// Required because macOS rejects `SecItemCopyMatching` queries that combine
   /// `kSecMatchLimitAll` with `kSecReturnData = true` on file-based keychains
@@ -1724,8 +1724,18 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     required this._fallbackStorage,
     Map<String, Map<String, dynamic>>? defaultValue,
     FlutterSecureStorage? secureStorage,
+    Duration? secureStorageIoTimeout,
   }) : _map = defaultValue ?? <String, Map<String, dynamic>>{},
-       _secureStorage = secureStorage ?? MacOsKeychainFallbackSecureStorage();
+       _secureStorage = secureStorage ?? MacOsKeychainFallbackSecureStorage(),
+       _secureStorageIoTimeout =
+           secureStorageIoTimeout ?? defaultSecureStorageIoTimeout;
+
+  /// Upper bound for OS keychain I/O awaited while holding [_mutationQueue]
+  /// during startup restore, init-time transient reconciliation, in-queue
+  /// retry writes/verifications/rollback, and post-cutover direct sub-key
+  /// deletion, so an unanswered macOS Keychain ACL prompt cannot hang
+  /// WalletConnect init, fallback writes, or fallback-mode resets.
+  static const Duration defaultSecureStorageIoTimeout = Duration(seconds: 5);
 
   /// Marker persisted in [_fallbackStorage] once fallback storage becomes
   /// authoritative, including the manifest of unprefixed keys owned by this
@@ -1749,6 +1759,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
   final Logger _logger = Logger('StickyFallbackSecureStore');
   final FlutterSecureStorage _secureStorage;
+  final Duration _secureStorageIoTimeout;
   final IStore<Map<String, dynamic>> _fallbackStorage;
   final Map<String, Map<String, dynamic>> _map;
   final Set<String> _ownedFallbackKeys = <String>{};
@@ -2065,6 +2076,16 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
   }
 
+  Future<T> _runBoundedOsMutation<T>(Future<T> Function() operation) {
+    _activeOsMutations++;
+    _osMutationEpoch++;
+    final Future<T> tracked = Future<T>.sync(operation).whenComplete(() {
+      _osMutationEpoch++;
+      _activeOsMutations--;
+    });
+    return tracked.timeout(_secureStorageIoTimeout);
+  }
+
   Future<void> _recordTransientSubKeyDeletionsLocked(
     String bucketKey,
     Iterable<String> subKeys, {
@@ -2087,24 +2108,42 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     if (!_useFallbackStorage) {
       // OS secure storage became authoritative concurrently (e.g., via an
       // in-flight retrySecureStorage cutover). Remove any matching sub-keys
-      // directly from the authoritative bucket and attachedKeyChain unless
-      // explicitly recreated while this deletion was awaiting.
+      // directly from the authoritative bucket and verify the OS write before
+      // updating _map or pruning attachedKeyChain.
       final String prefixedKey = _addPrefix(bucketKey);
       final Map<String, dynamic>? currentBucket = _map[prefixedKey];
       final Map<String, Object?> removedOsValues = <String, Object?>{};
+      final bool sameTracked =
+          trackedKeyChain != null &&
+          identical(attachedKeyChain, trackedKeyChain);
       if (currentBucket != null) {
         final Map<String, dynamic> updated = Map<String, dynamic>.from(
           currentBucket,
         );
         bool removedAny = false;
         for (final String subKey in normalizedSubKeys) {
+          if (sameTracked && mutatedKeyChainSubKeys.contains(subKey)) {
+            continue;
+          }
           if (updated.containsKey(subKey)) {
             removedOsValues[subKey] = updated.remove(subKey);
             removedAny = true;
           }
         }
         if (removedAny) {
-          await _persistEntryLocked(bucketKey, updated);
+          final String encoded = jsonEncode(updated);
+          await _runBoundedOsMutation<void>(
+            () => _secureStorage.write(key: prefixedKey, value: encoded),
+          );
+          final String? verified = await _secureStorage
+              .read(key: prefixedKey)
+              .timeout(_secureStorageIoTimeout);
+          if (verified != encoded) {
+            throw StateError(
+              'OS secure storage write verification failed for $prefixedKey',
+            );
+          }
+          _map[prefixedKey] = updated;
         }
       }
       _pruneAttachedKeyChainAfterDelete(
@@ -2502,16 +2541,32 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       rawOsEntries = prefetchedRawOsEntries;
     } else {
       try {
-        await _secureStorage.write(key: probeKey, value: probeValue);
-        final String? readBack = await _secureStorage.read(key: probeKey);
-        await _secureStorage.delete(key: probeKey);
+        await _runBoundedOsMutation<void>(
+          () => _secureStorage.write(key: probeKey, value: probeValue),
+        );
+        final String? readBack = await _secureStorage
+            .read(key: probeKey)
+            .timeout(_secureStorageIoTimeout);
+        await _runBoundedOsMutation<void>(
+          () => _secureStorage.delete(key: probeKey),
+        );
         if (readBack != probeValue) {
           return false;
         }
-        rawOsEntries = await _secureStorage.readAll();
+        rawOsEntries = await _secureStorage.readAll().timeout(
+          _secureStorageIoTimeout,
+        );
+      } on TimeoutException catch (e) {
+        _logger.warning(
+          'OS keychain retry probe timed out (${e.runtimeType}); '
+          'remaining on fallback store',
+        );
+        return false;
       } on Object catch (e, s) {
         try {
-          await _secureStorage.delete(key: probeKey);
+          await _runBoundedOsMutation<void>(
+            () => _secureStorage.delete(key: probeKey),
+          );
         } on Object {
           // Best-effort cleanup of probe key.
         }
@@ -2764,29 +2819,44 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     final List<String> deletedOsKeys = <String>[];
 
     Future<void> rollbackOsChanges() async {
-      for (final String key in deletedOsKeys.reversed) {
-        final String? original = rawOsEntries[key];
-        if (original != null) {
+      try {
+        for (final String key in deletedOsKeys.reversed) {
+          final String? original = rawOsEntries[key];
+          if (original != null) {
+            try {
+              await _runBoundedOsMutation<void>(
+                () => _secureStorage.write(key: key, value: original),
+              );
+            } on TimeoutException {
+              // Keychain is blocked on an unanswered prompt; stop rolling back
+              // so _mutationQueue is released promptly.
+              return;
+            } on Object {
+              // Best-effort OS rollback.
+            }
+          }
+        }
+        for (final String key in writtenOsKeys.reversed) {
+          final String? original = rawOsEntries[key];
           try {
-            await _secureStorage.write(key: key, value: original);
+            if (original != null) {
+              await _runBoundedOsMutation<void>(
+                () => _secureStorage.write(key: key, value: original),
+              );
+            } else {
+              await _runBoundedOsMutation<void>(
+                () => _secureStorage.delete(key: key),
+              );
+            }
+          } on TimeoutException {
+            return;
           } on Object {
             // Best-effort OS rollback.
           }
         }
+      } finally {
+        _osMutationEpoch++;
       }
-      for (final String key in writtenOsKeys.reversed) {
-        final String? original = rawOsEntries[key];
-        try {
-          if (original != null) {
-            await _secureStorage.write(key: key, value: original);
-          } else {
-            await _secureStorage.delete(key: key);
-          }
-        } on Object {
-          // Best-effort OS rollback.
-        }
-      }
-      _osMutationEpoch++;
     }
 
     final Set<String> keysToClean =
@@ -2810,13 +2880,17 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             return false;
           }
           final String encoded = jsonEncode(entry.value);
-          await _secureStorage.write(key: entry.key, value: encoded);
+          await _runBoundedOsMutation<void>(
+            () => _secureStorage.write(key: entry.key, value: encoded),
+          );
           writtenOsKeys.add(entry.key);
           if (shouldAbort?.call() ?? false) {
             await rollbackOsChanges();
             return false;
           }
-          final String? verified = await _secureStorage.read(key: entry.key);
+          final String? verified = await _secureStorage
+              .read(key: entry.key)
+              .timeout(_secureStorageIoTimeout);
           if (verified != encoded || (shouldAbort?.call() ?? false)) {
             await rollbackOsChanges();
             return false;
@@ -2827,18 +2901,34 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             await rollbackOsChanges();
             return false;
           }
-          await _secureStorage.delete(key: prefixedKey);
+          await _runBoundedOsMutation<void>(
+            () => _secureStorage.delete(key: prefixedKey),
+          );
           deletedOsKeys.add(prefixedKey);
           if (shouldAbort?.call() ?? false) {
             await rollbackOsChanges();
             return false;
           }
-          if (await _secureStorage.read(key: prefixedKey) != null ||
+          if (await _secureStorage
+                      .read(key: prefixedKey)
+                      .timeout(_secureStorageIoTimeout) !=
+                  null ||
               (shouldAbort?.call() ?? false)) {
             await rollbackOsChanges();
             return false;
           }
         }
+      } on TimeoutException catch (e) {
+        // Do not wait on rollback after an OS keychain timeout: the keychain
+        // is likely blocked on an unanswered ACL prompt, and write-ahead
+        // replacedKeys/retrySubKeys/deletedSubKeys metadata already makes
+        // partial OS mutations crash-equivalent for subsequent retries.
+        _osMutationEpoch++;
+        _logger.warning(
+          'OS keychain retry timed out (${e.runtimeType}); '
+          'remaining on fallback store',
+        );
+        return false;
       } on Object catch (e, s) {
         await rollbackOsChanges();
         _logger.warning(
@@ -3760,7 +3850,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   Future<void> _restoreFromSecureStorage() async {
     if (_useFallbackStorage) return;
 
-    final Map<String, String> allKeys = await _secureStorage.readAll();
+    final Map<String, String> allKeys = await _secureStorage.readAll().timeout(
+      _secureStorageIoTimeout,
+    );
+    if (_useFallbackStorage) return;
     final Map<String, Map<String, dynamic>> restored =
         <String, Map<String, dynamic>>{};
     for (final MapEntry<String, String> entry in allKeys.entries) {
@@ -3863,13 +3956,23 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     final String probeKey = '${storagePrefix}secure_store_probe';
     const String probeValue = 'ok';
     try {
-      await _secureStorage.write(key: probeKey, value: probeValue);
-      final String? readBack = await _secureStorage.read(key: probeKey);
-      await _secureStorage.delete(key: probeKey);
+      await _runBoundedOsMutation<void>(
+        () => _secureStorage.write(key: probeKey, value: probeValue),
+      );
+      final String? readBack = await _secureStorage
+          .read(key: probeKey)
+          .timeout(_secureStorageIoTimeout);
+      await _runBoundedOsMutation<void>(
+        () => _secureStorage.delete(key: probeKey),
+      );
       return readBack == probeValue;
+    } on TimeoutException {
+      return false;
     } on Object {
       try {
-        await _secureStorage.delete(key: probeKey);
+        await _runBoundedOsMutation<void>(
+          () => _secureStorage.delete(key: probeKey),
+        );
       } on Object {
         // Best-effort probe cleanup.
       }
@@ -4160,8 +4263,12 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       for (final MapEntry<String, Map<String, dynamic>> entry
           in osEntriesToWrite.entries) {
         final String encoded = jsonEncode(entry.value);
-        await _secureStorage.write(key: entry.key, value: encoded);
-        final String? verified = await _secureStorage.read(key: entry.key);
+        await _runBoundedOsMutation<void>(
+          () => _secureStorage.write(key: entry.key, value: encoded),
+        );
+        final String? verified = await _secureStorage
+            .read(key: entry.key)
+            .timeout(_secureStorageIoTimeout);
         if (verified != encoded) {
           throw StateError(
             'OS secure storage write verification failed for ${entry.key}',
@@ -4169,13 +4276,47 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         }
       }
       for (final String prefixedKey in osKeysToDelete) {
-        await _secureStorage.delete(key: prefixedKey);
-        if (await _secureStorage.read(key: prefixedKey) != null) {
+        await _runBoundedOsMutation<void>(
+          () => _secureStorage.delete(key: prefixedKey),
+        );
+        if (await _secureStorage
+                .read(key: prefixedKey)
+                .timeout(_secureStorageIoTimeout) !=
+            null) {
           throw StateError(
             'OS secure storage delete verification failed for $prefixedKey',
           );
         }
       }
+    } on TimeoutException catch (e) {
+      // Do not copy OS-held keys into plaintext authoritative fallback merely
+      // because an interactive Keychain prompt wasn't answered within the init
+      // timeout: keep the reconciled read view in memory in non-authoritative
+      // fallback so background/manual retry completes once the prompt resolves.
+      _logger.warning(
+        'Startup OS keychain reconciliation timed out (${e.runtimeType}); '
+        'keeping non-authoritative reconciled read view',
+      );
+      Map<String, dynamic> activeFlag = existingFlag;
+      try {
+        if (_fallbackStorage.has(fallbackFlagKey)) {
+          final Map<String, dynamic>? latest = _fallbackStorage.get(
+            fallbackFlagKey,
+          );
+          if (latest != null) {
+            activeFlag = latest;
+          }
+        }
+      } on Object {
+        // Fall back to the pre-reconcile flag snapshot if re-reading fails.
+      }
+      _enterReconciledFallbackReadView(
+        existingFlag: activeFlag,
+        reconciledMap: reconciledMap,
+        hasPendingCleanup:
+            existingCleanupKeys.isNotEmpty || _hasPendingCleanupMarker,
+      );
+      return;
     } on Object catch (writeError) {
       // OS keychain reads worked, but writes/deletes or read-back verification
       // failed: commit the complete reconciled state into authoritative

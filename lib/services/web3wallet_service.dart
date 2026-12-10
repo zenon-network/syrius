@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reown_core/relay_client/i_relay_client.dart';
+import 'package:reown_core/store/i_store.dart';
+import 'package:reown_core/store/shared_prefs_store.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -103,6 +106,7 @@ class Web3WalletService extends IWeb3WalletService {
   bool _hasUnresolvedFullReset = false;
   bool _hasUnconfirmedResetMarkerWrite = false;
   bool _hasUnconfirmedResetMarkerClear = false;
+  bool _hasUnconfirmedTombstoneOnlyMarkerClear = false;
   bool _hasLoadedPersistedRelayUnsubscriptions = false;
   bool _hasUnconfirmedRelayUnsubPersist = false;
   bool _needsRelayReconnectAfterRecovery = false;
@@ -127,9 +131,10 @@ class Web3WalletService extends IWeb3WalletService {
   bool get _hasActiveOrPendingReset =>
       _isResetting ||
       _hasUnresolvedReset ||
-      _hasUnconfirmedResetMarkerClear ||
+      (_hasUnconfirmedResetMarkerClear &&
+          !_hasUnconfirmedTombstoneOnlyMarkerClear) ||
       _pendingDisconnectEverything ||
-      _hasPendingResetMarker();
+      _hasBlockingPendingResetMarker;
 
   final Set<Future<void>> _inFlightPairCalls = <Future<void>>{};
   final Set<Future<void>> _timedOutInFlightPairCalls = <Future<void>>{};
@@ -158,6 +163,10 @@ class Web3WalletService extends IWeb3WalletService {
   final Map<String, String> _pendingTransientSessionKeyDeletions =
       <String, String>{};
   final Set<String> _pendingPairingCleanups = <String>{};
+  final Set<String> _pendingTransientPairingKeyDeletions = <String>{};
+  final Map<String, String> _knownSessionPublicKeys = <String, String>{};
+  final Map<String, String> _knownSessionPairingTopics = <String, String>{};
+  static const int _maxKnownSessionMetadataEntries = 512;
   final Set<String> _topicsNeedingSessionStorePersist = <String>{};
   final Set<String> _topicsNeedingPairingStorePersist = <String>{};
 
@@ -199,53 +208,130 @@ class Web3WalletService extends IWeb3WalletService {
   ValueListenable<bool> get isUsingInsecureFallbackStorage =>
       _isUsingInsecureFallbackStorage;
 
+  /// Returns `true` when [marker] is a non-`fullReset` partial cleanup marker
+  /// created in this process whose every entry is still tracked in memory (in
+  /// either `_pending*Cleanups` or `_pendingTransient*KeyDeletions`). Such
+  /// markers must not wedge normal disconnect/pairing admission or cause a
+  /// disconnect call to self-interrupt, while still protecting crash recovery
+  /// across cold restarts (where in-memory sets are empty).
+  bool _isInProcessOwnedPartialResetMarker(_PendingResetState marker) {
+    if (marker.fullReset) {
+      return false;
+    }
+    if (marker.pendingSessions.isEmpty && marker.pendingPairings.isEmpty) {
+      return _hasUnconfirmedTombstoneOnlyMarkerClear;
+    }
+    final bool hasUnownedSession = marker.pendingSessions.entries.any(
+      (MapEntry<String, String> entry) =>
+          _pendingSessionCleanups[entry.key] != entry.value &&
+          _pendingTransientSessionKeyDeletions[entry.key] != entry.value,
+    );
+    if (hasUnownedSession) {
+      return false;
+    }
+    final bool hasUnownedPairing = marker.pendingPairings.any(
+      (String topic) =>
+          !_pendingPairingCleanups.contains(topic) &&
+          !_pendingTransientPairingKeyDeletions.contains(topic),
+    );
+    return !hasUnownedPairing;
+  }
+
+  /// Returns `true` only when [marker] contains exclusively tombstone-only
+  /// transient key deletions (no `fullReset` and no unfinished full local
+  /// purges in `_pendingSessionCleanups` / `_pendingPairingCleanups`), so
+  /// `_flushPendingTransientKeyDeletions` can safely flush and clear it before
+  /// OS Keychain recovery cutover.
+  bool _isTombstoneOnlyPendingResetMarker(_PendingResetState marker) {
+    if (marker.fullReset) {
+      return false;
+    }
+    if (marker.pendingSessions.isEmpty && marker.pendingPairings.isEmpty) {
+      return _hasUnconfirmedTombstoneOnlyMarkerClear;
+    }
+    final bool hasNonTombstoneSession = marker.pendingSessions.entries.any(
+      (MapEntry<String, String> entry) =>
+          _pendingSessionCleanups.containsKey(entry.key) ||
+          _pendingTransientSessionKeyDeletions[entry.key] != entry.value,
+    );
+    if (hasNonTombstoneSession) {
+      return false;
+    }
+    final bool hasNonTombstonePairing = marker.pendingPairings.any(
+      (String topic) =>
+          _pendingPairingCleanups.contains(topic) ||
+          !_pendingTransientPairingKeyDeletions.contains(topic),
+    );
+    return !hasNonTombstonePairing;
+  }
+
+  bool get _hasBlockingPendingResetMarker {
+    if (!_hasPendingResetMarker()) {
+      return false;
+    }
+    return !_isInProcessOwnedPartialResetMarker(_readPendingResetMarker());
+  }
+
   bool get _hasBlockingResetForSecureStorageRecovery {
-    if (_isResetting ||
-        _hasUnresolvedReset ||
-        _hasUnconfirmedResetMarkerClear ||
-        _pendingDisconnectEverything ||
-        _resetInFlight != null) {
+    if (_hasActiveOrPendingReset || _resetInFlight != null) {
       return true;
     }
     if (!_hasPendingResetMarker()) {
       return false;
     }
-    // A partial pending reset marker created solely to retain unrecorded
-    // transient key deletions from unsupported-session cleanup can be retried
-    // and cleared before recovery cutover; any full reset or unrelated pending
-    // cleanup still blocks recovery.
-    final _PendingResetState marker = _readPendingResetMarker();
-    if (marker.fullReset ||
-        marker.pendingPairings.isNotEmpty ||
-        marker.pendingSessions.isEmpty) {
-      return true;
-    }
-    return marker.pendingSessions.entries.any(
-      (MapEntry<String, String> entry) =>
-          _pendingTransientSessionKeyDeletions[entry.key] != entry.value,
-    );
+    return !_isTombstoneOnlyPendingResetMarker(_readPendingResetMarker());
   }
 
-  Future<void> _persistPartialPendingSessionCleanups(
-    Map<String, String> failedSessions,
-  ) async {
-    if (_isDisposed || _wcClient == null || failedSessions.isEmpty) {
-      return;
+  bool get _hasPendingTransientKeyDeletions =>
+      _pendingTransientSessionKeyDeletions.isNotEmpty ||
+      _pendingTransientPairingKeyDeletions.isNotEmpty ||
+      _hasUnconfirmedTombstoneOnlyMarkerClear;
+
+  Future<({Map<String, String?> priorSessions, Set<String> addedPairings})>
+  _stagePartialPendingCleanups({
+    Map<String, String> sessions = const <String, String>{},
+    Set<String> pairings = const <String>{},
+  }) async {
+    final Map<String, String?> priorSessions = <String, String?>{};
+    for (final MapEntry<String, String> entry in sessions.entries) {
+      if (entry.key.isEmpty) {
+        continue;
+      }
+      if (!_pendingTransientSessionKeyDeletions.containsKey(entry.key)) {
+        priorSessions[entry.key] = null;
+      } else if (_pendingTransientSessionKeyDeletions[entry.key] !=
+          entry.value) {
+        priorSessions[entry.key] =
+            _pendingTransientSessionKeyDeletions[entry.key];
+      }
+      _pendingTransientSessionKeyDeletions[entry.key] = entry.value;
+    }
+    final Set<String> addedPairings = <String>{};
+    for (final String topic in pairings) {
+      if (topic.isEmpty) {
+        continue;
+      }
+      if (_pendingTransientPairingKeyDeletions.add(topic)) {
+        addedPairings.add(topic);
+      }
     }
     try {
       await _synchronizedMarkerOp<void>(() async {
         if (_isDisposed || _wcClient == null) {
-          return;
+          throw StateError('WalletConnect client not initialized');
         }
         final _PendingResetState existingMarker = _readPendingResetMarker();
         final Map<String, String> mergedSessions = <String, String>{
           ...existingMarker.pendingSessions,
           ..._pendingSessionCleanups,
-          ...failedSessions,
+          ..._pendingTransientSessionKeyDeletions,
+          ...sessions,
         };
         final Set<String> mergedPairings = <String>{
           ...existingMarker.pendingPairings,
           ..._pendingPairingCleanups,
+          ..._pendingTransientPairingKeyDeletions,
+          ...pairings,
         };
         await _persistPendingResetMarkerLocked(
           fullReset: existingMarker.fullReset,
@@ -253,33 +339,149 @@ class Web3WalletService extends IWeb3WalletService {
           pendingPairings: mergedPairings,
         );
       });
+      return (priorSessions: priorSessions, addedPairings: addedPairings);
+    } on Object {
+      for (final MapEntry<String, String?> entry in priorSessions.entries) {
+        if (entry.value == null) {
+          _pendingTransientSessionKeyDeletions.remove(entry.key);
+        } else {
+          _pendingTransientSessionKeyDeletions[entry.key] = entry.value!;
+        }
+      }
+      _pendingTransientPairingKeyDeletions.removeAll(addedPairings);
+      rethrow;
+    }
+  }
+
+  Future<bool> _reconcilePartialPendingCleanups({
+    Map<String, String> confirmedSessions = const <String, String>{},
+    Set<String> confirmedPairings = const <String>{},
+    bool allowClearMarker = true,
+  }) async {
+    if (_isDisposed || _wcClient == null) {
+      return false;
+    }
+    bool synced = true;
+    try {
+      await _synchronizedMarkerOp<void>(() async {
+        if (_isDisposed || _wcClient == null) {
+          synced = false;
+          return;
+        }
+        if (_isResetting ||
+            _hasUnresolvedReset ||
+            _pendingDisconnectEverything ||
+            _resetInFlight != null) {
+          synced = false;
+          return;
+        }
+        final bool hasMarker =
+            _hasPendingResetMarker() || _hasUnconfirmedTombstoneOnlyMarkerClear;
+        final _PendingResetState existingMarker = _readPendingResetMarker();
+        final Map<String, String> nextPendingTransientSessions =
+            Map<String, String>.from(_pendingTransientSessionKeyDeletions);
+        for (final MapEntry<String, String> entry
+            in confirmedSessions.entries) {
+          if (nextPendingTransientSessions[entry.key] == entry.value) {
+            nextPendingTransientSessions.remove(entry.key);
+          }
+        }
+        final Set<String> nextPendingTransientPairings = Set<String>.from(
+          _pendingTransientPairingKeyDeletions,
+        )..removeAll(confirmedPairings);
+
+        final Map<String, String> remainingSessions = <String, String>{
+          for (final MapEntry<String, String> entry
+              in existingMarker.pendingSessions.entries)
+            if (!confirmedSessions.containsKey(entry.key) ||
+                confirmedSessions[entry.key] != entry.value ||
+                _pendingSessionCleanups.containsKey(entry.key) ||
+                nextPendingTransientSessions.containsKey(entry.key))
+              entry.key: entry.value,
+          ..._pendingSessionCleanups,
+          ...nextPendingTransientSessions,
+        };
+        final Set<String> remainingPairings = <String>{
+          for (final String topic in existingMarker.pendingPairings)
+            if (!confirmedPairings.contains(topic) ||
+                _pendingPairingCleanups.contains(topic) ||
+                nextPendingTransientPairings.contains(topic))
+              topic,
+          ..._pendingPairingCleanups,
+          ...nextPendingTransientPairings,
+        };
+
+        if (hasMarker) {
+          if (allowClearMarker &&
+              !existingMarker.fullReset &&
+              !_hasUnresolvedFullReset &&
+              remainingSessions.isEmpty &&
+              remainingPairings.isEmpty) {
+            synced = await _clearPendingResetMarkerLocked(tombstoneOnly: true);
+            if (!synced) {
+              return;
+            }
+          } else if (remainingSessions.isNotEmpty ||
+              remainingPairings.isNotEmpty ||
+              existingMarker.fullReset) {
+            await _persistPendingResetMarkerLocked(
+              fullReset: existingMarker.fullReset,
+              pendingSessions: remainingSessions,
+              pendingPairings: remainingPairings,
+            );
+          }
+        } else if (remainingSessions.isNotEmpty ||
+            remainingPairings.isNotEmpty) {
+          await _persistPendingResetMarkerLocked(
+            fullReset: existingMarker.fullReset,
+            pendingSessions: remainingSessions,
+            pendingPairings: remainingPairings,
+          );
+        }
+
+        _pendingTransientSessionKeyDeletions
+          ..clear()
+          ..addAll(nextPendingTransientSessions);
+        _pendingTransientPairingKeyDeletions
+          ..clear()
+          ..addAll(nextPendingTransientPairings);
+      });
     } on Object catch (e, s) {
+      synced = false;
       _logger.warning(
-        'Failed persisting pending unsupported-session cleanup targets',
+        'Failed reconciling pending cleanup marker after transient key '
+        'deletion',
         e,
         s,
       );
     }
+    return synced;
   }
 
-  Future<bool> _flushPendingTransientSessionKeyDeletions() async {
-    if (_pendingTransientSessionKeyDeletions.isEmpty) {
+  Future<bool> _flushPendingTransientKeyDeletions() async {
+    if (!_hasPendingTransientKeyDeletions) {
       return true;
     }
     if (_isDisposed ||
         _wcClient == null ||
+        _inFlightDisconnectCalls.isNotEmpty ||
         _hasBlockingResetForSecureStorageRecovery) {
       return false;
     }
 
-    final Map<String, String> snapshot = Map<String, String>.from(
+    final Map<String, String> sessionSnapshot = Map<String, String>.from(
       _pendingTransientSessionKeyDeletions,
     );
-    final Set<String> flushedTopics = <String>{};
+    final Set<String> pairingSnapshot = Set<String>.from(
+      _pendingTransientPairingKeyDeletions,
+    );
+    final Map<String, String> flushedSessions = <String, String>{};
+    final Set<String> flushedPairings = <String>{};
     bool allFlushed = true;
-    for (final MapEntry<String, String> entry in snapshot.entries) {
+    for (final MapEntry<String, String> entry in sessionSnapshot.entries) {
       if (_isDisposed ||
           _wcClient == null ||
+          _inFlightDisconnectCalls.isNotEmpty ||
           _hasBlockingResetForSecureStorageRecovery) {
         return false;
       }
@@ -288,13 +490,7 @@ class Web3WalletService extends IWeb3WalletService {
           entry.key,
           if (entry.value.isNotEmpty) entry.value,
         ], forceIfCutOver: true);
-        flushedTopics.add(entry.key);
-        if (_pendingTransientSessionKeyDeletions[entry.key] == entry.value) {
-          _pendingTransientSessionKeyDeletions.remove(entry.key);
-        }
-        if (_pendingSessionCleanups[entry.key] == entry.value) {
-          _pendingSessionCleanups.remove(entry.key);
-        }
+        flushedSessions[entry.key] = entry.value;
       } on Object catch (e, s) {
         allFlushed = false;
         _logger.warning(
@@ -306,65 +502,194 @@ class Web3WalletService extends IWeb3WalletService {
       }
     }
 
-    bool markerSyncSucceeded = true;
-    try {
-      await _synchronizedMarkerOp<void>(() async {
-        if (_isDisposed || _wcClient == null) {
-          markerSyncSucceeded = false;
-          return;
-        }
-        final bool hasMarker = _hasPendingResetMarker();
-        final _PendingResetState existingMarker = _readPendingResetMarker();
-        final Map<String, String> remainingSessions = <String, String>{
-          for (final MapEntry<String, String> entry
-              in existingMarker.pendingSessions.entries)
-            if (!flushedTopics.contains(entry.key) ||
-                _pendingTransientSessionKeyDeletions.containsKey(entry.key))
-              entry.key: entry.value,
-          ..._pendingTransientSessionKeyDeletions,
-        };
-        final Set<String> remainingPairings = <String>{
-          ...existingMarker.pendingPairings,
-          ..._pendingPairingCleanups,
-        };
-
-        if (allFlushed && _pendingTransientSessionKeyDeletions.isEmpty) {
-          if (hasMarker) {
-            if (!existingMarker.fullReset &&
-                !_hasUnresolvedFullReset &&
-                remainingSessions.isEmpty &&
-                remainingPairings.isEmpty) {
-              markerSyncSucceeded = await _clearPendingResetMarkerLocked();
-            } else if (flushedTopics.isNotEmpty) {
-              await _persistPendingResetMarkerLocked(
-                fullReset: existingMarker.fullReset,
-                pendingSessions: remainingSessions,
-                pendingPairings: remainingPairings,
-              );
-            }
-          }
-        } else if (remainingSessions.isNotEmpty ||
-            remainingPairings.isNotEmpty) {
-          await _persistPendingResetMarkerLocked(
-            fullReset: existingMarker.fullReset,
-            pendingSessions: remainingSessions,
-            pendingPairings: remainingPairings,
-          );
-        }
-      });
-    } on Object catch (e, s) {
-      markerSyncSucceeded = false;
-      _logger.warning(
-        'Failed updating pending cleanup marker after transient key '
-        'deletion retry',
-        e,
-        s,
-      );
+    for (final String topic in pairingSnapshot) {
+      if (_isDisposed ||
+          _wcClient == null ||
+          _inFlightDisconnectCalls.isNotEmpty ||
+          _hasBlockingResetForSecureStorageRecovery) {
+        return false;
+      }
+      try {
+        await _recordTransientKeyChainSubKeyDeletions(<String>[
+          topic,
+        ], forceIfCutOver: true);
+        flushedPairings.add(topic);
+      } on Object catch (e, s) {
+        allFlushed = false;
+        _logger.warning(
+          'Retry recording transient key deletion for pairing $topic failed',
+          e,
+          s,
+        );
+      }
     }
+
+    if (_isDisposed ||
+        _wcClient == null ||
+        _inFlightDisconnectCalls.isNotEmpty ||
+        _hasBlockingResetForSecureStorageRecovery) {
+      return false;
+    }
+
+    final bool markerSyncSucceeded = await _reconcilePartialPendingCleanups(
+      confirmedSessions: flushedSessions,
+      confirmedPairings: flushedPairings,
+      allowClearMarker: allFlushed,
+    );
 
     return allFlushed &&
         markerSyncSucceeded &&
-        _pendingTransientSessionKeyDeletions.isEmpty;
+        !_hasPendingTransientKeyDeletions &&
+        _inFlightDisconnectCalls.isEmpty &&
+        !_hasBlockingResetForSecureStorageRecovery;
+  }
+
+  void _enqueueUnownedTransientKeyDeletion({
+    Map<String, String> sessions = const <String, String>{},
+    Set<String> pairings = const <String>{},
+  }) {
+    if (_isDisposed ||
+        _wcClient == null ||
+        _isResetting ||
+        !_isUsingNonAuthoritativeFallbackSecureStore()) {
+      return;
+    }
+    final Map<String, String> unownedSessions = <String, String>{};
+    for (final MapEntry<String, String> entry in sessions.entries) {
+      if (entry.key.isEmpty) {
+        continue;
+      }
+      final String? existing = _pendingTransientSessionKeyDeletions[entry.key];
+      if (existing == null) {
+        _pendingTransientSessionKeyDeletions[entry.key] = entry.value;
+        unownedSessions[entry.key] = entry.value;
+      } else if (existing.isEmpty && entry.value.isNotEmpty) {
+        final _PendingResetState currentMarker = _readPendingResetMarker();
+        if (!currentMarker.pendingSessions.containsKey(entry.key)) {
+          _pendingTransientSessionKeyDeletions[entry.key] = entry.value;
+          unownedSessions[entry.key] = entry.value;
+        }
+      }
+    }
+    final Set<String> unownedPairings = <String>{};
+    for (final String topic in pairings) {
+      if (topic.isEmpty) {
+        continue;
+      }
+      if (_pendingTransientPairingKeyDeletions.add(topic)) {
+        unownedPairings.add(topic);
+      }
+    }
+    if (unownedSessions.isEmpty && unownedPairings.isEmpty) {
+      return;
+    }
+    unawaited(
+      _finishUnownedTransientKeyDeletion(
+        sessions: unownedSessions,
+        pairings: unownedPairings,
+      ),
+    );
+  }
+
+  Future<void> _finishUnownedTransientKeyDeletion({
+    required Map<String, String> sessions,
+    required Set<String> pairings,
+  }) async {
+    final Map<String, String> succeededSessions = <String, String>{};
+    final Map<String, String> failedSessions = <String, String>{};
+    for (final MapEntry<String, String> entry in sessions.entries) {
+      if (_isDisposed || _wcClient == null) {
+        return;
+      }
+      try {
+        await _recordTransientKeyChainSubKeyDeletions(<String>[
+          entry.key,
+          if (entry.value.isNotEmpty) entry.value,
+        ], forceIfCutOver: true);
+        succeededSessions[entry.key] = entry.value;
+      } on Object catch (e, s) {
+        failedSessions[entry.key] = entry.value;
+        _logger.warning(
+          'Failed recording transient key deletion for external session '
+          'delete ${entry.key}',
+          e,
+          s,
+        );
+      }
+    }
+    final Set<String> succeededPairings = <String>{};
+    final Set<String> failedPairings = <String>{};
+    for (final String topic in pairings) {
+      if (_isDisposed || _wcClient == null) {
+        return;
+      }
+      try {
+        await _recordTransientKeyChainSubKeyDeletions(<String>[
+          topic,
+        ], forceIfCutOver: true);
+        succeededPairings.add(topic);
+      } on Object catch (e, s) {
+        failedPairings.add(topic);
+        _logger.warning(
+          'Failed recording transient key deletion for external pairing '
+          'delete $topic',
+          e,
+          s,
+        );
+      }
+    }
+    if (_isDisposed || _wcClient == null) {
+      return;
+    }
+    if (failedSessions.isNotEmpty || failedPairings.isNotEmpty) {
+      try {
+        await _synchronizedMarkerOp<void>(() async {
+          if (_isDisposed || _wcClient == null) {
+            return;
+          }
+          final _PendingResetState existingMarker = _readPendingResetMarker();
+          await _persistPendingResetMarkerLocked(
+            fullReset: existingMarker.fullReset,
+            pendingSessions: <String, String>{
+              ...existingMarker.pendingSessions,
+              ..._pendingSessionCleanups,
+              ...failedSessions,
+            },
+            pendingPairings: <String>{
+              ...existingMarker.pendingPairings,
+              ..._pendingPairingCleanups,
+              ...failedPairings,
+            },
+          );
+        });
+      } on Object catch (e, s) {
+        _logger.warning(
+          'Failed persisting partial cleanup marker for external key deletion',
+          e,
+          s,
+        );
+      }
+    }
+    if (succeededSessions.isNotEmpty || succeededPairings.isNotEmpty) {
+      await _synchronizedMarkerOp<void>(() async {
+        if (_isDisposed || _wcClient == null) {
+          return;
+        }
+        final _PendingResetState currentMarker = _readPendingResetMarker();
+        for (final MapEntry<String, String> entry
+            in succeededSessions.entries) {
+          if (!currentMarker.pendingSessions.containsKey(entry.key) &&
+              _pendingTransientSessionKeyDeletions[entry.key] == entry.value) {
+            _pendingTransientSessionKeyDeletions.remove(entry.key);
+          }
+        }
+        for (final String topic in succeededPairings) {
+          if (!currentMarker.pendingPairings.contains(topic)) {
+            _pendingTransientPairingKeyDeletions.remove(topic);
+          }
+        }
+      });
+    }
   }
 
   @override
@@ -376,11 +701,12 @@ class Web3WalletService extends IWeb3WalletService {
     }
     if (_isDisposed ||
         _wcClient == null ||
+        _inFlightDisconnectCalls.isNotEmpty ||
         _hasBlockingResetForSecureStorageRecovery) {
       return false;
     }
     final int capturedResetGeneration = _resetGeneration;
-    if (!await _flushPendingTransientSessionKeyDeletions()) {
+    if (!await _flushPendingTransientKeyDeletions()) {
       _startupRecoveryGraceTimer?.cancel();
       _startupRecoveryGraceTimer = null;
       _suppressFallbackWarningNotification = false;
@@ -392,9 +718,9 @@ class Web3WalletService extends IWeb3WalletService {
       shouldAbort: () =>
           _isDisposed ||
           _wcClient == null ||
-          _hasActiveOrPendingReset ||
-          _resetInFlight != null ||
-          _pendingTransientSessionKeyDeletions.isNotEmpty ||
+          _inFlightDisconnectCalls.isNotEmpty ||
+          _hasBlockingResetForSecureStorageRecovery ||
+          _hasPendingTransientKeyDeletions ||
           _resetGeneration != capturedResetGeneration,
     );
     _startupRecoveryGraceTimer?.cancel();
@@ -456,18 +782,19 @@ class Web3WalletService extends IWeb3WalletService {
     bool shouldAbort() =>
         _isDisposed ||
         _wcClient == null ||
-        _hasActiveOrPendingReset ||
-        _resetInFlight != null ||
-        _pendingTransientSessionKeyDeletions.isNotEmpty ||
+        _inFlightDisconnectCalls.isNotEmpty ||
+        _hasBlockingResetForSecureStorageRecovery ||
+        _hasPendingTransientKeyDeletions ||
         _resetGeneration != capturedResetGeneration;
 
     if (_isDisposed ||
         _wcClient == null ||
+        _inFlightDisconnectCalls.isNotEmpty ||
         _hasBlockingResetForSecureStorageRecovery ||
         _resetGeneration != capturedResetGeneration) {
       return;
     }
-    if (!await _flushPendingTransientSessionKeyDeletions()) {
+    if (!await _flushPendingTransientKeyDeletions()) {
       return;
     }
     if (shouldAbort()) {
@@ -783,6 +1110,9 @@ class Web3WalletService extends IWeb3WalletService {
     _pendingSessionCleanups.clear();
     _pendingTransientSessionKeyDeletions.clear();
     _pendingPairingCleanups.clear();
+    _pendingTransientPairingKeyDeletions.clear();
+    _knownSessionPublicKeys.clear();
+    _knownSessionPairingTopics.clear();
     _topicsNeedingSessionStorePersist.clear();
     _topicsNeedingPairingStorePersist.clear();
     _pendingDisconnectEverything = false;
@@ -793,6 +1123,7 @@ class Web3WalletService extends IWeb3WalletService {
     _hasUnresolvedFullReset = false;
     _hasUnconfirmedResetMarkerWrite = false;
     _hasUnconfirmedResetMarkerClear = false;
+    _hasUnconfirmedTombstoneOnlyMarkerClear = false;
     _hasLoadedPersistedRelayUnsubscriptions = false;
     _hasUnconfirmedRelayUnsubPersist = false;
     _needsRelayReconnectAfterRecovery = false;
@@ -1098,12 +1429,17 @@ class Web3WalletService extends IWeb3WalletService {
     _activePairingSweepTopics[topic] =
         (_activePairingSweepTopics[topic] ?? 0) + 1;
     try {
-      final bool purged = await _purgePairingLocally(
+      final _LocalPurgeResult purgeResult = await _purgePairingLocally(
         topic: topic,
         deferRelayUnsubscribe: true,
       );
-      if (purged && !_isDisposed) {
+      if (purgeResult.succeeded && !_isDisposed) {
         _reloadStores();
+      } else if (!purgeResult.tombstoneSucceeded && !_isDisposed) {
+        _pendingTransientPairingKeyDeletions.add(topic);
+        if (_isUsingNonAuthoritativeFallbackSecureStore()) {
+          await _reconcilePartialPendingCleanups();
+        }
       }
       if (!_isDisposed &&
           _wcClient != null &&
@@ -1846,6 +2182,26 @@ class Web3WalletService extends IWeb3WalletService {
     try {
       final bool trackTransientKeyDeletions =
           _isUsingNonAuthoritativeFallbackSecureStore();
+      final Map<String, String> unsupportedTargets = <String, String>{
+        for (final SessionData session in unsupportedSessions)
+          session.topic: session.self.publicKey,
+      };
+      bool prePersistedPartialTargets = false;
+      if (trackTransientKeyDeletions) {
+        try {
+          await _stagePartialPendingCleanups(sessions: unsupportedTargets);
+          prePersistedPartialTargets = true;
+        } on Object catch (e, s) {
+          _logger.warning(
+            'Failed persisting pending unsupported-session cleanup targets '
+            'before disconnecting; deferring unsupported-session cleanup',
+            e,
+            s,
+          );
+          return;
+        }
+      }
+
       final _RelayTimeoutBudget budget = _RelayTimeoutBudget(
         _inFlightPairWaitTimeout,
       );
@@ -1860,20 +2216,21 @@ class Web3WalletService extends IWeb3WalletService {
       final Set<String> failedSessionTopics = sessionsNeedingLocalPurge
           .map((SessionData s) => s.topic)
           .toSet();
+      final Map<String, String> confirmedTransientSessions = <String, String>{};
       final Map<String, String> failedTransientKeySessions = <String, String>{};
-      if (trackTransientKeyDeletions ||
-          _isUsingNonAuthoritativeFallbackSecureStore()) {
-        for (final SessionData session in unsupportedSessions) {
-          if (failedSessionTopics.contains(session.topic)) {
-            continue;
-          }
+      for (final SessionData session in unsupportedSessions) {
+        if (failedSessionTopics.contains(session.topic)) {
+          continue;
+        }
+        if (trackTransientKeyDeletions ||
+            _isUsingNonAuthoritativeFallbackSecureStore()) {
           try {
             await _recordTransientKeyChainSubKeyDeletions(<String>[
               session.topic,
               if (session.self.publicKey.isNotEmpty) session.self.publicKey,
             ], forceIfCutOver: trackTransientKeyDeletions);
+            confirmedTransientSessions[session.topic] = session.self.publicKey;
           } on Object catch (e, s) {
-            _pendingSessionCleanups[session.topic] = session.self.publicKey;
             _pendingTransientSessionKeyDeletions[session.topic] =
                 session.self.publicKey;
             failedTransientKeySessions[session.topic] = session.self.publicKey;
@@ -1884,6 +2241,8 @@ class Web3WalletService extends IWeb3WalletService {
               s,
             );
           }
+        } else {
+          confirmedTransientSessions[session.topic] = session.self.publicKey;
         }
       }
 
@@ -1897,18 +2256,31 @@ class Web3WalletService extends IWeb3WalletService {
           }
           break;
         }
-        final bool purged = await _purgeSessionLocally(
+        final _LocalPurgeResult purgeResult = await _purgeSessionLocally(
           topic: session.topic,
           publicKey: session.self.publicKey,
           deferRelayUnsubscribe: true,
         );
-        if (!purged) {
+        if (purgeResult.succeeded) {
+          _pendingSessionCleanups.remove(session.topic);
+          confirmedTransientSessions[session.topic] = session.self.publicKey;
+        } else if (purgeResult.nonTombstoneSucceeded) {
+          // Session record, crypto store, and expirer were purged cleanly;
+          // only the OS-keychain tombstone remains pending.
+          _pendingSessionCleanups.remove(session.topic);
+          _pendingTransientSessionKeyDeletions[session.topic] =
+              session.self.publicKey;
+          failedTransientKeySessions[session.topic] = session.self.publicKey;
+        } else {
           _pendingSessionCleanups[session.topic] = session.self.publicKey;
-          if (trackTransientKeyDeletions ||
-              _isUsingNonAuthoritativeFallbackSecureStore()) {
+          if (!purgeResult.tombstoneSucceeded &&
+              (trackTransientKeyDeletions ||
+                  _isUsingNonAuthoritativeFallbackSecureStore())) {
             _pendingTransientSessionKeyDeletions[session.topic] =
                 session.self.publicKey;
             failedTransientKeySessions[session.topic] = session.self.publicKey;
+          } else if (purgeResult.tombstoneSucceeded) {
+            confirmedTransientSessions[session.topic] = session.self.publicKey;
           }
         }
         topicsToUnsubscribe.add(session.topic);
@@ -1923,9 +2295,12 @@ class Web3WalletService extends IWeb3WalletService {
       }
       if (!isInterruptedByReset()) {
         _reloadStores();
-      }
-      if (failedTransientKeySessions.isNotEmpty) {
-        await _persistPartialPendingSessionCleanups(failedTransientKeySessions);
+        if (prePersistedPartialTargets ||
+            failedTransientKeySessions.isNotEmpty) {
+          await _reconcilePartialPendingCleanups(
+            confirmedSessions: confirmedTransientSessions,
+          );
+        }
       }
     } finally {
       _unregisterResetWaiter(resetWaiter);
@@ -1977,9 +2352,22 @@ class Web3WalletService extends IWeb3WalletService {
     Future<void>? disconnectFuture;
     bool disconnectSettled = false;
     bool interruptedDuringRemote = false;
+    final bool trackTransientKeyDeletions =
+        _isUsingNonAuthoritativeFallbackSecureStore();
+    final Map<String, String> cascadedSessions = _collectLiveSessionsForPairing(
+      topic,
+    );
+    bool prePersistedPartialTargets = false;
 
     try {
       final ReownWalletKit client = _wcClient!;
+      if (trackTransientKeyDeletions && topic.isNotEmpty) {
+        await _stagePartialPendingCleanups(
+          pairings: <String>{topic},
+          sessions: cascadedSessions,
+        );
+        prePersistedPartialTargets = true;
+      }
       disconnectFuture = client.core.pairing.disconnect(topic: topic);
       final Future<bool> remoteOutcome = disconnectFuture.then<bool>(
         (_) {
@@ -2021,6 +2409,60 @@ class Web3WalletService extends IWeb3WalletService {
           'reset will complete cleanup',
         );
       }
+      if (trackTransientKeyDeletions ||
+          _isUsingNonAuthoritativeFallbackSecureStore()) {
+        final Set<String> confirmedPairings = <String>{};
+        final Map<String, String> confirmedSessions = <String, String>{};
+        bool anyTombstoneFailed = false;
+        if (topic.isNotEmpty) {
+          try {
+            await _recordTransientKeyChainSubKeyDeletions(<String>[
+              topic,
+            ], forceIfCutOver: trackTransientKeyDeletions);
+            confirmedPairings.add(topic);
+          } on Object catch (e, s) {
+            anyTombstoneFailed = true;
+            _pendingTransientPairingKeyDeletions.add(topic);
+            _logger.warning(
+              'Failed recording transient key deletion for deactivated '
+              'pairing $topic',
+              e,
+              s,
+            );
+          }
+        }
+        for (final MapEntry<String, String> entry in cascadedSessions.entries) {
+          try {
+            await _recordTransientKeyChainSubKeyDeletions(<String>[
+              entry.key,
+              if (entry.value.isNotEmpty) entry.value,
+            ], forceIfCutOver: trackTransientKeyDeletions);
+            confirmedSessions[entry.key] = entry.value;
+          } on Object catch (e, s) {
+            anyTombstoneFailed = true;
+            _pendingTransientSessionKeyDeletions[entry.key] = entry.value;
+            _logger.warning(
+              'Failed recording transient key deletion for cascaded session '
+              '${entry.key} on pairing $topic',
+              e,
+              s,
+            );
+          }
+        }
+        if (isInterruptedByReset()) {
+          _pendingPairingCleanups.add(topic);
+          throw StateError(
+            'WalletConnect reset ran while deactivating pairing; '
+            'reset will complete cleanup',
+          );
+        }
+        if (prePersistedPartialTargets || anyTombstoneFailed) {
+          await _reconcilePartialPendingCleanups(
+            confirmedPairings: confirmedPairings,
+            confirmedSessions: confirmedSessions,
+          );
+        }
+      }
       _approvedProposalIds.clear();
       _reloadStores();
     } on ReownCoreError catch (e) {
@@ -2030,6 +2472,12 @@ class Web3WalletService extends IWeb3WalletService {
         throw StateError(
           'WalletConnect reset ran while deactivating pairing; '
           'reset will complete cleanup',
+        );
+      }
+      if (prePersistedPartialTargets) {
+        await _reconcileFailedDeactivatePairingTargets(
+          topic: topic,
+          cascadedSessions: cascadedSessions,
         );
       }
       _logger.warning('Failed to deactivate pairing: ${e.code} ${e.message}');
@@ -2049,6 +2497,12 @@ class Web3WalletService extends IWeb3WalletService {
           'reset will complete cleanup',
         );
       }
+      if (prePersistedPartialTargets) {
+        await _reconcileFailedDeactivatePairingTargets(
+          topic: topic,
+          cascadedSessions: cascadedSessions,
+        );
+      }
       _logger.severe('Unexpected error while deactivating pairing', e, s);
       rethrow;
     } finally {
@@ -2064,6 +2518,111 @@ class Web3WalletService extends IWeb3WalletService {
       _inFlightDisconnectCalls.remove(callDone.future);
       callDone.complete();
     }
+  }
+
+  Map<String, String> _collectLiveSessionsForPairing(
+    String pairingTopic, {
+    bool includeCached = false,
+  }) {
+    final Map<String, String> matched = <String, String>{};
+    if (pairingTopic.isEmpty || _wcClient == null) {
+      return matched;
+    }
+    if (includeCached) {
+      for (final MapEntry<String, String> entry
+          in _knownSessionPairingTopics.entries) {
+        if (entry.value == pairingTopic) {
+          matched[entry.key] = _knownSessionPublicKeys[entry.key] ?? '';
+        }
+      }
+    }
+    for (final SessionData session in sessions.value) {
+      if (session.pairingTopic == pairingTopic) {
+        matched[session.topic] = session.self.publicKey;
+      }
+    }
+    try {
+      for (final SessionData session in _wcClient!.sessions.getAll()) {
+        if (session.pairingTopic == pairingTopic) {
+          matched[session.topic] = session.self.publicKey;
+        }
+      }
+    } on Object {
+      // Best-effort lookup when store is uninitialized or mocked.
+    }
+    try {
+      for (final SessionData session
+          in _wcClient!
+              .getSessionsForPairing(pairingTopic: pairingTopic)
+              .values) {
+        matched[session.topic] = session.self.publicKey;
+      }
+    } on Object {
+      // Best-effort lookup when store is uninitialized or mocked.
+    }
+    return matched;
+  }
+
+  Future<void> _reconcileFailedDeactivatePairingTargets({
+    required String topic,
+    required Map<String, String> cascadedSessions,
+  }) async {
+    if (_isDisposed || _wcClient == null) {
+      return;
+    }
+    final Set<String> confirmedPairings = <String>{};
+    if (topic.isNotEmpty) {
+      bool pairingStillExists = false;
+      try {
+        pairingStillExists = _wcClient!.pairings.has(topic);
+      } on Object {
+        pairingStillExists = false;
+      }
+      if (pairingStillExists) {
+        confirmedPairings.add(topic);
+      } else {
+        try {
+          await _recordTransientKeyChainSubKeyDeletions(<String>[
+            topic,
+          ], forceIfCutOver: true);
+          confirmedPairings.add(topic);
+        } on Object catch (e, s) {
+          _pendingTransientPairingKeyDeletions.add(topic);
+          _logger.warning(
+            'Failed recording transient key deletion after deactivatePairing '
+            'error for $topic',
+            e,
+            s,
+          );
+        }
+      }
+    }
+    final Map<String, String> confirmedSessions = <String, String>{};
+    for (final MapEntry<String, String> entry in cascadedSessions.entries) {
+      if (_findStoredSession(entry.key) != null) {
+        confirmedSessions[entry.key] = entry.value;
+      } else {
+        try {
+          await _recordTransientKeyChainSubKeyDeletions(<String>[
+            entry.key,
+            if (entry.value.isNotEmpty) entry.value,
+          ], forceIfCutOver: true);
+          confirmedSessions[entry.key] = entry.value;
+        } on Object catch (e, s) {
+          _pendingTransientSessionKeyDeletions[entry.key] = entry.value;
+          _logger.warning(
+            'Failed recording transient key deletion for cascaded session '
+            '${entry.key} after deactivatePairing error',
+            e,
+            s,
+          );
+        }
+      }
+    }
+    await _reconcilePartialPendingCleanups(
+      confirmedPairings: confirmedPairings,
+      confirmedSessions: confirmedSessions,
+    );
   }
 
   @override
@@ -2116,25 +2675,74 @@ class Web3WalletService extends IWeb3WalletService {
         _resetGeneration != capturedResetGeneration;
 
     try {
+      final bool trackTransientKeyDeletions =
+          _isUsingNonAuthoritativeFallbackSecureStore();
+      final Map<String, String> targetSessions = <String, String>{
+        for (final SessionData session in sessions.value)
+          session.topic: session.self.publicKey,
+        if (_isInitialized)
+          for (final SessionData session in _wcClient!.sessions.getAll())
+            session.topic: session.self.publicKey,
+        ..._pendingSessionCleanups,
+      };
+      bool prePersistedPartialTargets = false;
+      if (trackTransientKeyDeletions && targetSessions.isNotEmpty) {
+        await _stagePartialPendingCleanups(sessions: targetSessions);
+        prePersistedPartialTargets = true;
+      }
+
       final Set<String> purgedTopics = <String>{};
+      final Map<String, String> unfinishedNonTombstone = <String, String>{};
+      final Map<String, String> failedTransientKeys = <String, String>{};
       final Map<String, String> unfinished = await _disconnectSessionsInternal(
         includeLiveSessions: true,
         residualSessions: Map<String, String>.from(_pendingSessionCleanups),
         interruptSignal: resetWaiter,
         purgedTopicsOut: purgedTopics,
+        unfinishedNonTombstoneOut: unfinishedNonTombstone,
+        failedTransientSessionsOut: failedTransientKeys,
       );
+      final Map<String, String> confirmedTransientSessions = <String, String>{};
       for (final String topic in purgedTopics) {
         if (!unfinished.containsKey(topic)) {
           _pendingSessionCleanups.remove(topic);
-          _pendingTransientSessionKeyDeletions.remove(topic);
+          final String? targetPubKey =
+              targetSessions[topic] ??
+              _pendingTransientSessionKeyDeletions[topic];
+          if (targetPubKey != null) {
+            confirmedTransientSessions[topic] = targetPubKey;
+          }
         }
       }
-      _pendingSessionCleanups.addAll(unfinished);
+      for (final MapEntry<String, String> entry in unfinished.entries) {
+        if (unfinishedNonTombstone.containsKey(entry.key)) {
+          _pendingSessionCleanups[entry.key] = entry.value;
+          if (!failedTransientKeys.containsKey(entry.key) &&
+              targetSessions.containsKey(entry.key)) {
+            confirmedTransientSessions[entry.key] = entry.value;
+          }
+        } else {
+          _pendingSessionCleanups.remove(entry.key);
+        }
+      }
+      _pendingTransientSessionKeyDeletions.addAll(failedTransientKeys);
 
       if (isInterruptedByReset()) {
+        _pendingSessionCleanups.addAll(unfinished);
         throw StateError(
           'WalletConnect reset ran while disconnecting sessions; '
           'reset will complete cleanup',
+        );
+      }
+      if (prePersistedPartialTargets ||
+          failedTransientKeys.isNotEmpty ||
+          (_hasPendingResetMarker() && confirmedTransientSessions.isNotEmpty)) {
+        await _reconcilePartialPendingCleanups(
+          confirmedSessions: confirmedTransientSessions,
+        );
+      } else {
+        confirmedTransientSessions.keys.forEach(
+          _pendingTransientSessionKeyDeletions.remove,
         );
       }
     } finally {
@@ -2259,8 +2867,11 @@ class Web3WalletService extends IWeb3WalletService {
     _RelayTimeoutBudget? relayBudget,
     Completer<void>? interruptSignal,
     Set<String>? purgedTopicsOut,
+    Map<String, String>? unfinishedNonTombstoneOut,
+    Map<String, String>? failedTransientSessionsOut,
   }) async {
     if (_wcClient == null) {
+      unfinishedNonTombstoneOut?.addAll(residualSessions);
       return Map<String, String>.from(residualSessions);
     }
 
@@ -2309,6 +2920,7 @@ class Web3WalletService extends IWeb3WalletService {
           ], forceIfCutOver: trackTransientKeyDeletions);
         } on Object catch (e, s) {
           unfinishedSessions[entry.key] = entry.value.self.publicKey;
+          failedTransientSessionsOut?[entry.key] = entry.value.self.publicKey;
           _logger.warning(
             'Failed recording transient key deletion for disconnected '
             'session ${entry.key}',
@@ -2324,17 +2936,26 @@ class Web3WalletService extends IWeb3WalletService {
     for (final SessionData session in sessionsNeedingLocalPurge) {
       if (interruptSignal?.isCompleted ?? false) {
         unfinishedSessions[session.topic] = session.self.publicKey;
+        unfinishedNonTombstoneOut?[session.topic] = session.self.publicKey;
         continue;
       }
-      final bool purged = await _purgeSessionLocally(
+      final _LocalPurgeResult purgeResult = await _purgeSessionLocally(
         topic: session.topic,
         publicKey: session.self.publicKey,
         deferRelayUnsubscribe: true,
       );
-      if (purged) {
+      if (purgeResult.succeeded) {
         purgedTopicsOut?.add(session.topic);
       } else {
         unfinishedSessions[session.topic] = session.self.publicKey;
+        if (!purgeResult.nonTombstoneSucceeded) {
+          unfinishedNonTombstoneOut?[session.topic] = session.self.publicKey;
+        }
+        if (!purgeResult.tombstoneSucceeded &&
+            (trackTransientKeyDeletions ||
+                _isUsingNonAuthoritativeFallbackSecureStore())) {
+          failedTransientSessionsOut?[session.topic] = session.self.publicKey;
+        }
       }
       topicsToUnsubscribe.add(session.topic);
     }
@@ -2345,17 +2966,26 @@ class Web3WalletService extends IWeb3WalletService {
       }
       if (interruptSignal?.isCompleted ?? false) {
         unfinishedSessions[residual.key] = residual.value;
+        unfinishedNonTombstoneOut?[residual.key] = residual.value;
         continue;
       }
-      final bool purged = await _purgeSessionLocally(
+      final _LocalPurgeResult purgeResult = await _purgeSessionLocally(
         topic: residual.key,
         publicKey: residual.value,
         deferRelayUnsubscribe: true,
       );
-      if (purged) {
+      if (purgeResult.succeeded) {
         purgedTopicsOut?.add(residual.key);
       } else {
         unfinishedSessions[residual.key] = residual.value;
+        if (!purgeResult.nonTombstoneSucceeded) {
+          unfinishedNonTombstoneOut?[residual.key] = residual.value;
+        }
+        if (!purgeResult.tombstoneSucceeded &&
+            (trackTransientKeyDeletions ||
+                _isUsingNonAuthoritativeFallbackSecureStore())) {
+          failedTransientSessionsOut?[residual.key] = residual.value;
+        }
       }
       topicsToUnsubscribe.add(residual.key);
     }
@@ -2374,18 +3004,26 @@ class Web3WalletService extends IWeb3WalletService {
     return unfinishedSessions;
   }
 
-  Future<bool> _purgeSessionLocally({
+  Future<_LocalPurgeResult> _purgeSessionLocally({
     required String topic,
     required String publicKey,
     bool deferRelayUnsubscribe = false,
   }) async {
-    if (_wcClient == null) return false;
+    if (_wcClient == null) {
+      return const _LocalPurgeResult(
+        nonTombstoneSucceeded: false,
+        tombstoneSucceeded: false,
+      );
+    }
 
     final bool trackTransientKeyDeletions =
         _isUsingNonAuthoritativeFallbackSecureStore();
-    bool allLocalDeletesSucceeded = true;
-    bool keyChainDeletesSucceeded = true;
+    bool sessionStoreSucceeded = true;
+    bool cryptoDeletesSucceeded = true;
+    bool keyChainPersistSucceeded = true;
+    bool transientTombstoneSucceeded = true;
     bool expirerDeleteSucceeded = true;
+    bool expirerPersistSucceeded = true;
 
     try {
       await _wcClient!.sessions.delete(topic);
@@ -2394,7 +3032,7 @@ class Web3WalletService extends IWeb3WalletService {
         _topicsNeedingSessionStorePersist.remove(topic);
       }
     } on Object catch (e, s) {
-      allLocalDeletesSucceeded = false;
+      sessionStoreSucceeded = false;
       _topicsNeedingSessionStorePersist.add(topic);
       _logger.warning('Failed deleting local session $topic', e, s);
     }
@@ -2402,8 +3040,7 @@ class Web3WalletService extends IWeb3WalletService {
       try {
         await _wcClient!.core.crypto.deleteKeyPair(publicKey);
       } on Object catch (e, s) {
-        allLocalDeletesSucceeded = false;
-        keyChainDeletesSucceeded = false;
+        cryptoDeletesSucceeded = false;
         _needsKeyChainPersist = true;
         _logger.warning('Failed deleting session key pair for $topic', e, s);
       }
@@ -2411,35 +3048,16 @@ class Web3WalletService extends IWeb3WalletService {
     try {
       await _wcClient!.core.crypto.deleteSymKey(topic);
     } on Object catch (e, s) {
-      allLocalDeletesSucceeded = false;
-      keyChainDeletesSucceeded = false;
+      cryptoDeletesSucceeded = false;
       _needsKeyChainPersist = true;
       _logger.warning('Failed deleting session symKey for $topic', e, s);
     }
-    if (keyChainDeletesSucceeded &&
-        (trackTransientKeyDeletions ||
-            _isUsingNonAuthoritativeFallbackSecureStore())) {
-      try {
-        await _recordTransientKeyChainSubKeyDeletions(<String>[
-          topic,
-          if (publicKey.isNotEmpty) publicKey,
-        ], forceIfCutOver: trackTransientKeyDeletions);
-      } on Object catch (e, s) {
-        allLocalDeletesSucceeded = false;
-        keyChainDeletesSucceeded = false;
-        _logger.warning(
-          'Failed recording transient key deletion for session $topic',
-          e,
-          s,
-        );
-      }
-    }
-    if (keyChainDeletesSucceeded && _needsKeyChainPersist) {
+    if (cryptoDeletesSucceeded && _needsKeyChainPersist) {
       try {
         await _wcClient!.core.crypto.keyChain.persist();
         _needsKeyChainPersist = false;
       } on Object catch (e, s) {
-        allLocalDeletesSucceeded = false;
+        keyChainPersistSucceeded = false;
         _logger.warning(
           'Failed persisting keychain after deleting keys for session $topic',
           e,
@@ -2447,10 +3065,29 @@ class Web3WalletService extends IWeb3WalletService {
         );
       }
     }
+    final bool shouldTrackTombstone =
+        trackTransientKeyDeletions ||
+        _isUsingNonAuthoritativeFallbackSecureStore();
+    if (cryptoDeletesSucceeded && shouldTrackTombstone) {
+      try {
+        await _recordTransientKeyChainSubKeyDeletions(<String>[
+          topic,
+          if (publicKey.isNotEmpty) publicKey,
+        ], forceIfCutOver: trackTransientKeyDeletions);
+      } on Object catch (e, s) {
+        transientTombstoneSucceeded = false;
+        _logger.warning(
+          'Failed recording transient key deletion for session $topic',
+          e,
+          s,
+        );
+      }
+    } else if (!cryptoDeletesSucceeded && shouldTrackTombstone) {
+      transientTombstoneSucceeded = false;
+    }
     try {
       await _wcClient!.core.expirer.delete(topic);
     } on Object catch (e, s) {
-      allLocalDeletesSucceeded = false;
       expirerDeleteSucceeded = false;
       _needsExpirerPersist = true;
       _logger.warning('Failed deleting session expirer entry for $topic', e, s);
@@ -2460,7 +3097,7 @@ class Web3WalletService extends IWeb3WalletService {
         await _wcClient!.core.expirer.persist();
         _needsExpirerPersist = false;
       } on Object catch (e, s) {
-        allLocalDeletesSucceeded = false;
+        expirerPersistSucceeded = false;
         _logger.warning(
           'Failed persisting expirer after deleting session $topic',
           e,
@@ -2472,20 +3109,36 @@ class Web3WalletService extends IWeb3WalletService {
       await _unsubscribeTopicBounded(topic);
     }
 
-    return allLocalDeletesSucceeded;
+    return _LocalPurgeResult(
+      nonTombstoneSucceeded:
+          sessionStoreSucceeded &&
+          cryptoDeletesSucceeded &&
+          keyChainPersistSucceeded &&
+          expirerDeleteSucceeded &&
+          expirerPersistSucceeded,
+      tombstoneSucceeded: transientTombstoneSucceeded,
+    );
   }
 
-  Future<bool> _purgePairingLocally({
+  Future<_LocalPurgeResult> _purgePairingLocally({
     required String topic,
     bool deferRelayUnsubscribe = false,
   }) async {
-    if (_wcClient == null) return false;
+    if (_wcClient == null) {
+      return const _LocalPurgeResult(
+        nonTombstoneSucceeded: false,
+        tombstoneSucceeded: false,
+      );
+    }
 
     final bool trackTransientKeyDeletions =
         _isUsingNonAuthoritativeFallbackSecureStore();
-    bool allLocalDeletesSucceeded = true;
-    bool keyChainDeleteSucceeded = true;
+    bool pairingStoreSucceeded = true;
+    bool cryptoDeleteSucceeded = true;
+    bool keyChainPersistSucceeded = true;
+    bool transientTombstoneSucceeded = true;
     bool expirerDeleteSucceeded = true;
+    bool expirerPersistSucceeded = true;
 
     try {
       await _wcClient!.pairings.delete(topic);
@@ -2495,41 +3148,23 @@ class Web3WalletService extends IWeb3WalletService {
         _topicsNeedingPairingStorePersist.remove(topic);
       }
     } on Object catch (e, s) {
-      allLocalDeletesSucceeded = false;
+      pairingStoreSucceeded = false;
       _topicsNeedingPairingStorePersist.add(topic);
       _logger.warning('Failed deleting local pairing $topic', e, s);
     }
     try {
       await _wcClient!.core.crypto.deleteSymKey(topic);
     } on Object catch (e, s) {
-      allLocalDeletesSucceeded = false;
-      keyChainDeleteSucceeded = false;
+      cryptoDeleteSucceeded = false;
       _needsKeyChainPersist = true;
       _logger.warning('Failed deleting pairing symKey for $topic', e, s);
     }
-    if (keyChainDeleteSucceeded &&
-        (trackTransientKeyDeletions ||
-            _isUsingNonAuthoritativeFallbackSecureStore())) {
-      try {
-        await _recordTransientKeyChainSubKeyDeletions(<String>[
-          topic,
-        ], forceIfCutOver: trackTransientKeyDeletions);
-      } on Object catch (e, s) {
-        allLocalDeletesSucceeded = false;
-        keyChainDeleteSucceeded = false;
-        _logger.warning(
-          'Failed recording transient key deletion for pairing $topic',
-          e,
-          s,
-        );
-      }
-    }
-    if (keyChainDeleteSucceeded && _needsKeyChainPersist) {
+    if (cryptoDeleteSucceeded && _needsKeyChainPersist) {
       try {
         await _wcClient!.core.crypto.keyChain.persist();
         _needsKeyChainPersist = false;
       } on Object catch (e, s) {
-        allLocalDeletesSucceeded = false;
+        keyChainPersistSucceeded = false;
         _logger.warning(
           'Failed persisting keychain after deleting symKey for pairing $topic',
           e,
@@ -2537,10 +3172,28 @@ class Web3WalletService extends IWeb3WalletService {
         );
       }
     }
+    final bool shouldTrackTombstone =
+        trackTransientKeyDeletions ||
+        _isUsingNonAuthoritativeFallbackSecureStore();
+    if (cryptoDeleteSucceeded && shouldTrackTombstone) {
+      try {
+        await _recordTransientKeyChainSubKeyDeletions(<String>[
+          topic,
+        ], forceIfCutOver: trackTransientKeyDeletions);
+      } on Object catch (e, s) {
+        transientTombstoneSucceeded = false;
+        _logger.warning(
+          'Failed recording transient key deletion for pairing $topic',
+          e,
+          s,
+        );
+      }
+    } else if (!cryptoDeleteSucceeded && shouldTrackTombstone) {
+      transientTombstoneSucceeded = false;
+    }
     try {
       await _wcClient!.core.expirer.delete(topic);
     } on Object catch (e, s) {
-      allLocalDeletesSucceeded = false;
       expirerDeleteSucceeded = false;
       _needsExpirerPersist = true;
       _logger.warning('Failed deleting pairing expirer entry for $topic', e, s);
@@ -2550,7 +3203,7 @@ class Web3WalletService extends IWeb3WalletService {
         await _wcClient!.core.expirer.persist();
         _needsExpirerPersist = false;
       } on Object catch (e, s) {
-        allLocalDeletesSucceeded = false;
+        expirerPersistSucceeded = false;
         _logger.warning(
           'Failed persisting expirer after deleting pairing $topic',
           e,
@@ -2562,7 +3215,15 @@ class Web3WalletService extends IWeb3WalletService {
       await _unsubscribeTopicBounded(topic);
     }
 
-    return allLocalDeletesSucceeded;
+    return _LocalPurgeResult(
+      nonTombstoneSucceeded:
+          pairingStoreSucceeded &&
+          cryptoDeleteSucceeded &&
+          keyChainPersistSucceeded &&
+          expirerDeleteSucceeded &&
+          expirerPersistSucceeded,
+      tombstoneSucceeded: transientTombstoneSucceeded,
+    );
   }
 
   String? _extractPairingTopicFromUri(Uri uri) {
@@ -2987,24 +3648,90 @@ class Web3WalletService extends IWeb3WalletService {
         _resetGeneration != capturedResetGeneration;
 
     try {
+      final bool trackTransientKeyDeletions =
+          _isUsingNonAuthoritativeFallbackSecureStore();
+      final Set<String> targetPairings = <String>{
+        for (final PairingInfo pairing in pairings.value) pairing.topic,
+        if (_isInitialized)
+          for (final PairingInfo pairing in _wcClient!.pairings.getAll())
+            pairing.topic,
+        ..._pendingPairingCleanups,
+      };
+      final Map<String, String> targetCascadedSessions = <String, String>{};
+      for (final String pairingTopic in targetPairings) {
+        targetCascadedSessions.addAll(
+          _collectLiveSessionsForPairing(pairingTopic),
+        );
+      }
+      bool prePersistedPartialTargets = false;
+      if (trackTransientKeyDeletions &&
+          (targetPairings.isNotEmpty || targetCascadedSessions.isNotEmpty)) {
+        await _stagePartialPendingCleanups(
+          pairings: targetPairings,
+          sessions: targetCascadedSessions,
+        );
+        prePersistedPartialTargets = true;
+      }
+
       final Set<String> purgedTopics = <String>{};
+      final Set<String> unfinishedNonTombstone = <String>{};
+      final Set<String> failedTransientPairings = <String>{};
+      final Map<String, String> confirmedCascadedSessions = <String, String>{};
+      final Map<String, String> failedCascadedSessions = <String, String>{};
       final Set<String> unfinished = await _disconnectPairingsInternal(
         includeLivePairings: true,
         residualPairings: Set<String>.from(_pendingPairingCleanups),
         interruptSignal: resetWaiter,
         purgedTopicsOut: purgedTopics,
+        unfinishedNonTombstoneOut: unfinishedNonTombstone,
+        failedTransientPairingsOut: failedTransientPairings,
+        confirmedCascadedSessionsOut: confirmedCascadedSessions,
+        failedCascadedSessionsOut: failedCascadedSessions,
       );
+      final Set<String> confirmedTransientPairings = <String>{};
       for (final String topic in purgedTopics) {
         if (!unfinished.contains(topic)) {
           _pendingPairingCleanups.remove(topic);
+          confirmedTransientPairings.add(topic);
         }
       }
-      _pendingPairingCleanups.addAll(unfinished);
+      for (final String topic in unfinished) {
+        if (unfinishedNonTombstone.contains(topic)) {
+          _pendingPairingCleanups.add(topic);
+          if (!failedTransientPairings.contains(topic) &&
+              targetPairings.contains(topic)) {
+            confirmedTransientPairings.add(topic);
+          }
+        } else {
+          _pendingPairingCleanups.remove(topic);
+        }
+      }
+      _pendingTransientPairingKeyDeletions.addAll(failedTransientPairings);
+      _pendingTransientSessionKeyDeletions.addAll(failedCascadedSessions);
 
       if (isInterruptedByReset()) {
+        _pendingPairingCleanups.addAll(unfinished);
         throw StateError(
           'WalletConnect reset ran while disconnecting pairings; '
           'reset will complete cleanup',
+        );
+      }
+      if (prePersistedPartialTargets ||
+          failedTransientPairings.isNotEmpty ||
+          failedCascadedSessions.isNotEmpty ||
+          (_hasPendingResetMarker() &&
+              (confirmedTransientPairings.isNotEmpty ||
+                  confirmedCascadedSessions.isNotEmpty))) {
+        await _reconcilePartialPendingCleanups(
+          confirmedPairings: confirmedTransientPairings,
+          confirmedSessions: confirmedCascadedSessions,
+        );
+      } else {
+        _pendingTransientPairingKeyDeletions.removeAll(
+          confirmedTransientPairings,
+        );
+        confirmedCascadedSessions.keys.forEach(
+          _pendingTransientSessionKeyDeletions.remove,
         );
       }
     } finally {
@@ -3022,8 +3749,13 @@ class Web3WalletService extends IWeb3WalletService {
     _RelayTimeoutBudget? relayBudget,
     Completer<void>? interruptSignal,
     Set<String>? purgedTopicsOut,
+    Set<String>? unfinishedNonTombstoneOut,
+    Set<String>? failedTransientPairingsOut,
+    Map<String, String>? confirmedCascadedSessionsOut,
+    Map<String, String>? failedCascadedSessionsOut,
   }) async {
     if (_wcClient == null) {
+      unfinishedNonTombstoneOut?.addAll(residualPairings);
       return Set<String>.from(residualPairings);
     }
 
@@ -3048,6 +3780,8 @@ class Web3WalletService extends IWeb3WalletService {
       ...pairingsByTopic.keys,
       ...residualPairings,
     };
+    final bool trackTransientKeyDeletions =
+        _isUsingNonAuthoritativeFallbackSecureStore();
     for (final String topic in ownedSweepTopics) {
       _activePairingSweepTopics[topic] =
           (_activePairingSweepTopics[topic] ?? 0) + 1;
@@ -3055,6 +3789,8 @@ class Web3WalletService extends IWeb3WalletService {
 
     try {
       for (final PairingInfo pairing in pairingsByTopic.values) {
+        final Map<String, String> cascadedSessions =
+            _collectLiveSessionsForPairing(pairing.topic);
         for (final Set<String> swept in _inFlightPairSweptTopics) {
           swept.add(pairing.topic);
         }
@@ -3063,6 +3799,7 @@ class Web3WalletService extends IWeb3WalletService {
             _isDisposed ||
             (interruptSignal?.isCompleted ?? false)) {
           unfinishedPairings.add(pairing.topic);
+          unfinishedNonTombstoneOut?.add(pairing.topic);
           continue;
         }
 
@@ -3106,6 +3843,7 @@ class Web3WalletService extends IWeb3WalletService {
                 }
                 _topicsNeedingPairingStorePersist.add(pairing.topic);
                 unfinishedPairings.add(pairing.topic);
+                unfinishedNonTombstoneOut?.add(pairing.topic);
                 continue;
               }
               _topicsNeedingPairingStorePersist.remove(pairing.topic);
@@ -3134,6 +3872,7 @@ class Web3WalletService extends IWeb3WalletService {
 
         if (interruptSignal?.isCompleted ?? false) {
           unfinishedPairings.add(pairing.topic);
+          unfinishedNonTombstoneOut?.add(pairing.topic);
           continue;
         }
 
@@ -3141,15 +3880,45 @@ class Web3WalletService extends IWeb3WalletService {
         // onPairingDelete, but does not delete the topic's symmetric key or
         // expirer entry. Always complete local key/expirer cleanup before
         // treating the pairing as finished.
-        final bool purged = await _purgePairingLocally(
+        final _LocalPurgeResult purgeResult = await _purgePairingLocally(
           topic: pairing.topic,
           deferRelayUnsubscribe: true,
         );
-        if (purged) {
+        if (purgeResult.succeeded) {
           _topicsNeedingPairingStorePersist.remove(pairing.topic);
           purgedTopicsOut?.add(pairing.topic);
         } else {
           unfinishedPairings.add(pairing.topic);
+          if (!purgeResult.nonTombstoneSucceeded) {
+            unfinishedNonTombstoneOut?.add(pairing.topic);
+          }
+          if (!purgeResult.tombstoneSucceeded &&
+              (trackTransientKeyDeletions ||
+                  _isUsingNonAuthoritativeFallbackSecureStore())) {
+            failedTransientPairingsOut?.add(pairing.topic);
+          }
+        }
+        if (cascadedSessions.isNotEmpty &&
+            (trackTransientKeyDeletions ||
+                _isUsingNonAuthoritativeFallbackSecureStore())) {
+          for (final MapEntry<String, String> entry
+              in cascadedSessions.entries) {
+            try {
+              await _recordTransientKeyChainSubKeyDeletions(<String>[
+                entry.key,
+                if (entry.value.isNotEmpty) entry.value,
+              ], forceIfCutOver: trackTransientKeyDeletions);
+              confirmedCascadedSessionsOut?[entry.key] = entry.value;
+            } on Object catch (e, s) {
+              failedCascadedSessionsOut?[entry.key] = entry.value;
+              _logger.warning(
+                'Failed recording transient key deletion for cascaded session '
+                '${entry.key} on pairing ${pairing.topic}',
+                e,
+                s,
+              );
+            }
+          }
         }
         topicsToUnsubscribe.add(pairing.topic);
       }
@@ -3163,16 +3932,25 @@ class Web3WalletService extends IWeb3WalletService {
         }
         if (interruptSignal?.isCompleted ?? false) {
           unfinishedPairings.add(topic);
+          unfinishedNonTombstoneOut?.add(topic);
           continue;
         }
-        final bool purged = await _purgePairingLocally(
+        final _LocalPurgeResult purgeResult = await _purgePairingLocally(
           topic: topic,
           deferRelayUnsubscribe: true,
         );
-        if (purged) {
+        if (purgeResult.succeeded) {
           purgedTopicsOut?.add(topic);
         } else {
           unfinishedPairings.add(topic);
+          if (!purgeResult.nonTombstoneSucceeded) {
+            unfinishedNonTombstoneOut?.add(topic);
+          }
+          if (!purgeResult.tombstoneSucceeded &&
+              (trackTransientKeyDeletions ||
+                  _isUsingNonAuthoritativeFallbackSecureStore())) {
+            failedTransientPairingsOut?.add(topic);
+          }
         }
         topicsToUnsubscribe.add(topic);
       }
@@ -3393,6 +4171,7 @@ class Web3WalletService extends IWeb3WalletService {
             ? <String, String>{
                 ...markerState.pendingSessions,
                 ..._pendingSessionCleanups,
+                ..._pendingTransientSessionKeyDeletions,
               }
             : <String, String>{
                 ...unfinishedSessions,
@@ -3400,15 +4179,22 @@ class Web3WalletService extends IWeb3WalletService {
                     in _pendingSessionCleanups.entries)
                   if (!attemptedSessionTopics.contains(entry.key))
                     entry.key: entry.value,
+                for (final MapEntry<String, String> entry
+                    in _pendingTransientSessionKeyDeletions.entries)
+                  if (!attemptedSessionTopics.contains(entry.key))
+                    entry.key: entry.value,
               };
         final Set<String> residualPairings = !hasSweptOnce
             ? <String>{
                 ...markerState.pendingPairings,
                 ..._pendingPairingCleanups,
+                ..._pendingTransientPairingKeyDeletions,
               }
             : <String>{
                 ...unfinishedPairings,
                 for (final String topic in _pendingPairingCleanups)
+                  if (!attemptedPairingTopics.contains(topic)) topic,
+                for (final String topic in _pendingTransientPairingKeyDeletions)
                   if (!attemptedPairingTopics.contains(topic)) topic,
               };
 
@@ -3600,6 +4386,7 @@ class Web3WalletService extends IWeb3WalletService {
       for (final String topic in snapshot.targetPairings) {
         if (!unfinishedPairings.contains(topic)) {
           _pendingPairingCleanups.remove(topic);
+          _pendingTransientPairingKeyDeletions.remove(topic);
         }
       }
       _pendingPairingCleanups.addAll(unfinishedPairings);
@@ -3608,12 +4395,20 @@ class Web3WalletService extends IWeb3WalletService {
         break;
       }
 
-      final bool hasNewPendingSessions = _pendingSessionCleanups.keys.any(
-        (String topic) => !attemptedSessionTopics.contains(topic),
-      );
-      final bool hasNewPendingPairings = _pendingPairingCleanups.any(
-        (String topic) => !attemptedPairingTopics.contains(topic),
-      );
+      final bool hasNewPendingSessions =
+          _pendingSessionCleanups.keys.any(
+            (String topic) => !attemptedSessionTopics.contains(topic),
+          ) ||
+          _pendingTransientSessionKeyDeletions.keys.any(
+            (String topic) => !attemptedSessionTopics.contains(topic),
+          );
+      final bool hasNewPendingPairings =
+          _pendingPairingCleanups.any(
+            (String topic) => !attemptedPairingTopics.contains(topic),
+          ) ||
+          _pendingTransientPairingKeyDeletions.any(
+            (String topic) => !attemptedPairingTopics.contains(topic),
+          );
       final bool hasNewLiveSessions =
           snapshot.runFullSweep &&
           _collectLiveSessionTopics(
@@ -3637,10 +4432,12 @@ class Web3WalletService extends IWeb3WalletService {
           _resetRequestEpoch != capturedEpoch || _pendingDisconnectEverything;
       final Map<String, String> remainingPendingSessions = <String, String>{
         ..._pendingSessionCleanups,
+        ..._pendingTransientSessionKeyDeletions,
         ...unfinishedSessions,
       };
       final Set<String> remainingPendingPairings = <String>{
         ..._pendingPairingCleanups,
+        ..._pendingTransientPairingKeyDeletions,
         ...unfinishedPairings,
       };
 
@@ -3829,16 +4626,71 @@ class Web3WalletService extends IWeb3WalletService {
     final Map<String, String> mergedSessions = <String, String>{
       ...existingMarker.pendingSessions,
       ..._pendingSessionCleanups,
+      ..._pendingTransientSessionKeyDeletions,
     };
     final Set<String> mergedPairings = <String>{
       ...existingMarker.pendingPairings,
       ..._pendingPairingCleanups,
+      ..._pendingTransientPairingKeyDeletions,
     };
     await _persistPendingResetMarkerLocked(
       fullReset: true,
       pendingSessions: mergedSessions,
       pendingPairings: mergedPairings,
     );
+  }
+
+  /// Persists a value into `_wcClient!.core.storage`, checking the boolean
+  /// return value of `SharedPreferences.setString` on non-memory
+  /// [SharedPrefsStores] so failed disk writes fail closed instead of silently
+  /// succeeding in memory only.
+  Future<void> _setCoreStorageEntryPersistently(
+    String key,
+    Map<String, dynamic> value,
+  ) async {
+    final IStore<Map<String, dynamic>> storage = _wcClient!.core.storage;
+    await storage.init();
+    if (storage is SharedPrefsStores && !storage.memoryStore) {
+      final String prefixedKey = '${storage.storagePrefix}$key';
+      final bool saved = await storage.prefs.setString(
+        prefixedKey,
+        jsonEncode(value),
+      );
+      if (!saved) {
+        try {
+          await storage.prefs.reload();
+        } on Object {
+          // Best-effort cache refresh after failed disk write.
+        }
+        throw StateError('SharedPreferences.setString returned false for $key');
+      }
+      storage.map[prefixedKey] = value;
+      return;
+    }
+    await storage.set(key, value);
+  }
+
+  /// Removes a key from `_wcClient!.core.storage` persistently, checking the
+  /// boolean return value of `SharedPreferences.remove` on non-memory
+  /// [SharedPrefsStores].
+  Future<void> _deleteCoreStorageEntryPersistently(String key) async {
+    final IStore<Map<String, dynamic>> storage = _wcClient!.core.storage;
+    if (storage is SharedPrefsStores && !storage.memoryStore) {
+      await storage.init();
+      final String prefixedKey = '${storage.storagePrefix}$key';
+      final bool removed = await storage.prefs.remove(prefixedKey);
+      if (!removed) {
+        try {
+          await storage.prefs.reload();
+        } on Object {
+          // Best-effort cache refresh after failed disk write.
+        }
+        throw StateError('SharedPreferences.remove returned false for $key');
+      }
+      storage.map.remove(prefixedKey);
+      return;
+    }
+    await storage.delete(key);
   }
 
   Future<void> _persistPendingResetMarkerLocked({
@@ -3869,10 +4721,10 @@ class Web3WalletService extends IWeb3WalletService {
     };
 
     try {
-      await _wcClient!.core.storage.init();
-      await _wcClient!.core.storage.set(pendingResetStorageKey, payload);
+      await _setCoreStorageEntryPersistently(pendingResetStorageKey, payload);
       _hasUnconfirmedResetMarkerWrite = false;
       _hasUnconfirmedResetMarkerClear = false;
+      _hasUnconfirmedTombstoneOnlyMarkerClear = false;
     } on Object catch (e, s) {
       _hasUnconfirmedResetMarkerWrite = true;
       _logger.warning('Failed persisting WalletConnect reset marker', e, s);
@@ -3965,18 +4817,26 @@ class Web3WalletService extends IWeb3WalletService {
     }
   }
 
-  Future<bool> _clearPendingResetMarkerLocked() async {
+  Future<bool> _clearPendingResetMarkerLocked({
+    bool tombstoneOnly = false,
+  }) async {
     try {
       if (_wcClient != null &&
           (_hasUnconfirmedResetMarkerClear ||
               _wcClient!.core.storage.has(pendingResetStorageKey))) {
-        await _wcClient!.core.storage.delete(pendingResetStorageKey);
+        await _deleteCoreStorageEntryPersistently(pendingResetStorageKey);
       }
       _hasUnconfirmedResetMarkerWrite = false;
       _hasUnconfirmedResetMarkerClear = false;
+      _hasUnconfirmedTombstoneOnlyMarkerClear = false;
       return true;
     } on Object catch (e, s) {
+      final bool canKeepTombstoneScoped =
+          tombstoneOnly &&
+          (!_hasUnconfirmedResetMarkerClear ||
+              _hasUnconfirmedTombstoneOnlyMarkerClear);
       _hasUnconfirmedResetMarkerClear = true;
+      _hasUnconfirmedTombstoneOnlyMarkerClear = canKeepTombstoneScoped;
       _logger.warning('Failed clearing WalletConnect reset marker', e, s);
       return false;
     }
@@ -4115,16 +4975,27 @@ class Web3WalletService extends IWeb3WalletService {
           );
 
       if (pendingPublicKey != null && storedSession == null) {
-        final bool purged = await _purgeSessionLocally(
+        final bool trackTransientOnResidual =
+            _isUsingNonAuthoritativeFallbackSecureStore();
+        final _LocalPurgeResult purgeResult = await _purgeSessionLocally(
           topic: topic,
           publicKey: pendingPublicKey,
           deferRelayUnsubscribe: true,
         );
-        if (purged) {
+        final bool purged = purgeResult.succeeded;
+        if (!purged && purgeResult.nonTombstoneSucceeded) {
           _pendingSessionCleanups.remove(topic);
+          _pendingTransientSessionKeyDeletions[topic] = pendingPublicKey;
+        } else if (!purged &&
+            !purgeResult.tombstoneSucceeded &&
+            (trackTransientOnResidual ||
+                _isUsingNonAuthoritativeFallbackSecureStore())) {
+          _pendingTransientSessionKeyDeletions[topic] = pendingPublicKey;
         }
         if (isInterruptedByReset()) {
           if (purged) {
+            _pendingSessionCleanups.remove(topic);
+            _pendingTransientSessionKeyDeletions.remove(topic);
             _recordPendingRelayUnsubscription(topic);
           }
           throw StateError(
@@ -4134,10 +5005,34 @@ class Web3WalletService extends IWeb3WalletService {
         }
         await _unsubscribeTopicInterruptible(topic);
         if (isInterruptedByReset()) {
+          if (purged) {
+            _pendingSessionCleanups.remove(topic);
+            _pendingTransientSessionKeyDeletions.remove(topic);
+          }
           throw StateError(
             'WalletConnect reset ran while disconnecting session; '
             'reset will complete cleanup',
           );
+        }
+        if (purged) {
+          if (_hasPendingResetMarker()) {
+            _pendingTransientSessionKeyDeletions.putIfAbsent(
+              topic,
+              () => pendingPublicKey,
+            );
+          }
+          _pendingSessionCleanups.remove(topic);
+        }
+        if (trackTransientOnResidual ||
+            _isUsingNonAuthoritativeFallbackSecureStore() ||
+            (_hasPendingResetMarker() && purged)) {
+          await _reconcilePartialPendingCleanups(
+            confirmedSessions: purgeResult.tombstoneSucceeded
+                ? <String, String>{topic: pendingPublicKey}
+                : const <String, String>{},
+          );
+        } else if (purged) {
+          _pendingTransientSessionKeyDeletions.remove(topic);
         }
         _reloadStores();
         if (!purged) {
@@ -4155,6 +5050,13 @@ class Web3WalletService extends IWeb3WalletService {
 
       final bool trackTransientKeyDeletions =
           _isUsingNonAuthoritativeFallbackSecureStore();
+      bool prePersistedPartialTarget = false;
+      if (trackTransientKeyDeletions && topic.isNotEmpty) {
+        await _stagePartialPendingCleanups(
+          sessions: <String, String>{topic: publicKey},
+        );
+        prePersistedPartialTarget = true;
+      }
       Future<void>? disconnectFuture;
       bool disconnectSettled = false;
       bool interruptedDuringRemote = false;
@@ -4254,8 +5156,19 @@ class Web3WalletService extends IWeb3WalletService {
             'reset will complete cleanup',
           );
         }
-        _pendingSessionCleanups.remove(topic);
-        _pendingTransientSessionKeyDeletions.remove(topic);
+        if (prePersistedPartialTarget || _hasPendingResetMarker()) {
+          _pendingTransientSessionKeyDeletions.putIfAbsent(
+            topic,
+            () => publicKey,
+          );
+          _pendingSessionCleanups.remove(topic);
+          await _reconcilePartialPendingCleanups(
+            confirmedSessions: <String, String>{topic: publicKey},
+          );
+        } else {
+          _pendingSessionCleanups.remove(topic);
+          _pendingTransientSessionKeyDeletions.remove(topic);
+        }
       } on Object catch (e, s) {
         if (interruptedDuringRemote) {
           rethrow;
@@ -4285,11 +5198,12 @@ class Web3WalletService extends IWeb3WalletService {
         _topicsNeedingSessionStorePersist.add(topic);
         _needsKeyChainPersist = true;
         _needsExpirerPersist = true;
-        final bool purged = await _purgeSessionLocally(
+        final _LocalPurgeResult purgeResult = await _purgeSessionLocally(
           topic: topic,
           publicKey: publicKey,
           deferRelayUnsubscribe: true,
         );
+        final bool purged = purgeResult.succeeded;
         if (isInterruptedByReset()) {
           if (!purged) {
             _pendingSessionCleanups[topic] = publicKey;
@@ -4319,16 +5233,45 @@ class Web3WalletService extends IWeb3WalletService {
         if (!purged) {
           // Record for retry on the next reset without escalating a single
           // session disconnect into a full-wallet reset marker.
-          _pendingSessionCleanups[topic] = publicKey;
-          if (trackTransientKeyDeletions ||
-              _isUsingNonAuthoritativeFallbackSecureStore()) {
+          final bool inTransientFallback =
+              prePersistedPartialTarget ||
+              trackTransientKeyDeletions ||
+              _isUsingNonAuthoritativeFallbackSecureStore();
+          if (purgeResult.nonTombstoneSucceeded) {
+            _pendingSessionCleanups.remove(topic);
             _pendingTransientSessionKeyDeletions[topic] = publicKey;
+            if (inTransientFallback) {
+              await _reconcilePartialPendingCleanups();
+            }
+          } else {
+            _pendingSessionCleanups[topic] = publicKey;
+            if (!purgeResult.tombstoneSucceeded && inTransientFallback) {
+              _pendingTransientSessionKeyDeletions[topic] = publicKey;
+            }
+            if (inTransientFallback) {
+              await _reconcilePartialPendingCleanups(
+                confirmedSessions: purgeResult.tombstoneSucceeded
+                    ? <String, String>{topic: publicKey}
+                    : const <String, String>{},
+              );
+            }
           }
           _reloadStores();
           rethrow;
         }
-        _pendingSessionCleanups.remove(topic);
-        _pendingTransientSessionKeyDeletions.remove(topic);
+        if (prePersistedPartialTarget || _hasPendingResetMarker()) {
+          _pendingTransientSessionKeyDeletions.putIfAbsent(
+            topic,
+            () => publicKey,
+          );
+          _pendingSessionCleanups.remove(topic);
+          await _reconcilePartialPendingCleanups(
+            confirmedSessions: <String, String>{topic: publicKey},
+          );
+        } else {
+          _pendingSessionCleanups.remove(topic);
+          _pendingTransientSessionKeyDeletions.remove(topic);
+        }
       }
 
       if (isInterruptedByReset()) {
@@ -4488,6 +5431,11 @@ class Web3WalletService extends IWeb3WalletService {
     _wcClient!.core.pairing.onPairingPing.subscribe(_onPairingPing);
     _wcClient!.core.pairing.onPairingInvalid.subscribe(_onPairingInvalid);
     _wcClient!.core.pairing.onPairingDelete.subscribe(_onPairingDelete);
+    try {
+      _wcClient!.core.pairing.onPairingExpire.subscribe(_onPairingExpire);
+    } on Object {
+      // Optional event stream when pairing is mocked without expire stubs.
+    }
 
     _wcClient!.pairings.onSync.subscribe(_onPairingsSync);
     _wcClient!.sessions.onSync.subscribe(_onSessionsSync);
@@ -4497,6 +5445,11 @@ class Web3WalletService extends IWeb3WalletService {
     _wcClient!.onSessionRequest.subscribe(_onSessionRequest);
     _wcClient!.onSessionProposalError.subscribe(_onSessionProposalError);
     _wcClient!.onSessionDelete.subscribe(_onSessionDelete);
+    try {
+      _wcClient!.onSessionExpire.subscribe(_onSessionExpire);
+    } on Object {
+      // Optional event stream when walletKit is mocked without expire stubs.
+    }
     _listenersSubscribed = true;
   }
 
@@ -4516,6 +5469,11 @@ class Web3WalletService extends IWeb3WalletService {
     _wcClient!.core.pairing.onPairingPing.unsubscribe(_onPairingPing);
     _wcClient!.core.pairing.onPairingInvalid.unsubscribe(_onPairingInvalid);
     _wcClient!.core.pairing.onPairingDelete.unsubscribe(_onPairingDelete);
+    try {
+      _wcClient!.core.pairing.onPairingExpire.unsubscribe(_onPairingExpire);
+    } on Object {
+      // Optional event stream when pairing is mocked without expire stubs.
+    }
 
     _wcClient!.pairings.onSync.unsubscribe(_onPairingsSync);
     _wcClient!.sessions.onSync.unsubscribe(_onSessionsSync);
@@ -4525,6 +5483,11 @@ class Web3WalletService extends IWeb3WalletService {
     _wcClient!.onSessionRequest.unsubscribe(_onSessionRequest);
     _wcClient!.onSessionProposalError.unsubscribe(_onSessionProposalError);
     _wcClient!.onSessionDelete.unsubscribe(_onSessionDelete);
+    try {
+      _wcClient!.onSessionExpire.unsubscribe(_onSessionExpire);
+    } on Object {
+      // Optional event stream when walletKit is mocked without expire stubs.
+    }
     _listenersSubscribed = false;
   }
 
@@ -5051,6 +6014,31 @@ class Web3WalletService extends IWeb3WalletService {
         _isExpiredOrMissingPendingRequestError(error);
   }
 
+  void _rememberSessionMetadata(Iterable<SessionData> liveSessions) {
+    for (final SessionData session in liveSessions) {
+      if (session.topic.isEmpty) {
+        continue;
+      }
+      if (session.self.publicKey.isNotEmpty) {
+        _knownSessionPublicKeys.remove(session.topic);
+        _knownSessionPublicKeys[session.topic] = session.self.publicKey;
+        if (_knownSessionPublicKeys.length > _maxKnownSessionMetadataEntries) {
+          _knownSessionPublicKeys.remove(_knownSessionPublicKeys.keys.first);
+        }
+      }
+      if (session.pairingTopic.isNotEmpty) {
+        _knownSessionPairingTopics.remove(session.topic);
+        _knownSessionPairingTopics[session.topic] = session.pairingTopic;
+        if (_knownSessionPairingTopics.length >
+            _maxKnownSessionMetadataEntries) {
+          _knownSessionPairingTopics.remove(
+            _knownSessionPairingTopics.keys.first,
+          );
+        }
+      }
+    }
+  }
+
   void _reloadStores() {
     if (_wcClient == null || _isDisposed) return;
 
@@ -5060,6 +6048,7 @@ class Web3WalletService extends IWeb3WalletService {
     final List<SessionData> updatedSessions = List<SessionData>.from(
       _wcClient!.sessions.getAll(),
     );
+    _rememberSessionMetadata(updatedSessions);
 
     pairings.value = updatedPairings;
     sessions.value = updatedSessions;
@@ -5929,13 +6918,48 @@ class Web3WalletService extends IWeb3WalletService {
     _reloadStores();
   }
 
+  String _lookupSessionPublicKey(String topic) {
+    final SessionData? stored = _findStoredSession(topic);
+    if (stored != null && stored.self.publicKey.isNotEmpty) {
+      return stored.self.publicKey;
+    }
+    for (final SessionData session in sessions.value) {
+      if (session.topic == topic && session.self.publicKey.isNotEmpty) {
+        return session.self.publicKey;
+      }
+    }
+    return _knownSessionPublicKeys[topic] ?? '';
+  }
+
   void _onSessionDelete(SessionDelete? args) {
     final String? topic = args?.topic;
     if (topic != null &&
         topic.isNotEmpty &&
         _wcClient != null &&
         !_isDisposed) {
+      final String publicKey = _lookupSessionPublicKey(topic);
+      _knownSessionPublicKeys.remove(topic);
+      _knownSessionPairingTopics.remove(topic);
       _recordUnconfirmedRelayUnsubscribeIfNeeded(_wcClient!, topic);
+      _enqueueUnownedTransientKeyDeletion(
+        sessions: <String, String>{topic: publicKey},
+      );
+    }
+    _reloadStores();
+  }
+
+  void _onSessionExpire(SessionExpire? args) {
+    final String? topic = args?.topic;
+    if (topic != null &&
+        topic.isNotEmpty &&
+        _wcClient != null &&
+        !_isDisposed) {
+      final String publicKey = _lookupSessionPublicKey(topic);
+      _knownSessionPublicKeys.remove(topic);
+      _knownSessionPairingTopics.remove(topic);
+      _enqueueUnownedTransientKeyDeletion(
+        sessions: <String, String>{topic: publicKey},
+      );
     }
     _reloadStores();
   }
@@ -5975,8 +6999,38 @@ class Web3WalletService extends IWeb3WalletService {
     if (topic != null && topic.isNotEmpty) {
       _provisionalPairingTopics.remove(topic);
       if (_wcClient != null && !_isDisposed) {
+        final Map<String, String> cascadedSessions =
+            _collectLiveSessionsForPairing(topic, includeCached: true);
+        for (final String sessionTopic in cascadedSessions.keys) {
+          _knownSessionPublicKeys.remove(sessionTopic);
+          _knownSessionPairingTopics.remove(sessionTopic);
+        }
         _recordUnconfirmedRelayUnsubscribeIfNeeded(_wcClient!, topic);
+        _enqueueUnownedTransientKeyDeletion(
+          pairings: <String>{topic},
+          sessions: cascadedSessions,
+        );
       }
+    }
+    _reloadStores();
+  }
+
+  void _onPairingExpire(PairingEvent? args) {
+    final String? topic = args?.topic;
+    if (topic != null &&
+        topic.isNotEmpty &&
+        _wcClient != null &&
+        !_isDisposed) {
+      final Map<String, String> cascadedSessions =
+          _collectLiveSessionsForPairing(topic, includeCached: true);
+      for (final String sessionTopic in cascadedSessions.keys) {
+        _knownSessionPublicKeys.remove(sessionTopic);
+        _knownSessionPairingTopics.remove(sessionTopic);
+      }
+      _enqueueUnownedTransientKeyDeletion(
+        pairings: <String>{topic},
+        sessions: cascadedSessions,
+      );
     }
     _reloadStores();
   }
@@ -6037,4 +7091,16 @@ class _PendingResetState {
   final bool fullReset;
   final Map<String, String> pendingSessions;
   final Set<String> pendingPairings;
+}
+
+class _LocalPurgeResult {
+  const _LocalPurgeResult({
+    required this.nonTombstoneSucceeded,
+    required this.tombstoneSucceeded,
+  });
+
+  final bool nonTombstoneSucceeded;
+  final bool tombstoneSucceeded;
+
+  bool get succeeded => nonTombstoneSucceeded && tombstoneSucceeded;
 }
