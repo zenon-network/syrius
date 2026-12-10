@@ -191,6 +191,7 @@ class _FakeSecureStorage extends FlutterSecureStorage {
   bool Function(String key)? shouldSilentlyIgnoreDelete;
   bool Function(String key)? shouldSilentlyIgnoreWrite;
   Future<void> Function(String key)? onBeforeWrite;
+  Future<void> Function(String key)? onBeforeRead;
   Future<void> Function(String key)? onAfterDelete;
 
   @override
@@ -230,6 +231,9 @@ class _FakeSecureStorage extends FlutterSecureStorage {
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
+    if (onBeforeRead != null) {
+      await onBeforeRead!(key);
+    }
     if (failReads) {
       throw Exception('keychain read denied');
     }
@@ -4916,7 +4920,10 @@ void main() {
         };
         expect(
           await store
-              .retrySecureStorage(preflightOutsideQueue: true)
+              .retrySecureStorage(
+                preflightOutsideQueue: true,
+                preflightTimeout: store.secureStorageIoTimeout,
+              )
               .timeout(const Duration(seconds: 1)),
           isFalse,
         );
@@ -5082,9 +5089,26 @@ void main() {
           store.delete('other_bucket'),
           throwsA(isA<TimeoutException>()),
         );
+        expect(
+          jsonDecode(os.data['${prefix}other_bucket']!),
+          equals(<String, dynamic>{'k': 'v'}),
+        );
+        expect(
+          jsonDecode(os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'doomed': 'sym-doomed', 'keep': 'sym-keep'}),
+        );
+
         await expectLater(
           store.deleteAll(),
           throwsA(isA<TimeoutException>()),
+        );
+        expect(
+          jsonDecode(os.data['${prefix}other_bucket']!),
+          equals(<String, dynamic>{'k': 'v'}),
+        );
+        expect(
+          jsonDecode(os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'doomed': 'sym-doomed', 'keep': 'sym-keep'}),
         );
 
         // Release the timed-out write; subsequent OS set() and delete() now
@@ -5103,6 +5127,244 @@ void main() {
           equals(<String, dynamic>{'keep': 'sym-keep', 'newer': 'sym-newer'}),
         );
         expect(os.data.containsKey('${prefix}other_bucket'), isFalse);
+      },
+    );
+
+    test(
+      'post-cutover sub-key deletion reconciles settled OS bucket after prior '
+      'timed-out sub-key delete so neither settled nor failed writes corrupt '
+      'subsequent deletions',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+
+        // Subcase (a): prior timed-out write removing A is still in flight
+        // when Call 2 removing B starts (exercising waitedForSettlement); once
+        // A's write settles, Call 2 reconciles settled OS bucket (without A)
+        // instead of writing A back from stale _map!
+        final _FakeSecureStorage osLanded = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'keyA': 'valA',
+              'keyB': 'valB',
+              'keep': 'valKeep',
+            }),
+          },
+        );
+        final StickyFallbackSecureStore storeLanded =
+            StickyFallbackSecureStore(
+          fallbackStorage: _MemoryStore(),
+          secureStorage: osLanded,
+          secureStorageIoTimeout: const Duration(milliseconds: 80),
+        );
+        await storeLanded.init();
+
+        final Completer<void> writeAGate = Completer<void>();
+        osLanded.onBeforeWrite = (String key) async {
+          if (key == '${prefix}0.3//keychain' && !writeAGate.isCompleted) {
+            await writeAGate.future;
+          }
+        };
+        await expectLater(
+          storeLanded.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+            'keyA',
+          ]),
+          throwsA(isA<TimeoutException>()),
+        );
+        // Start Call 2 removing B WHILE A's write is still in flight, then
+        // release A's write so Call 2 waits for settlement and reconciles!
+        final Future<void> deleteBFuture = storeLanded
+            .recordTransientSubKeyDeletions('0.3//keychain', <String>['keyB']);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        writeAGate.complete();
+        await deleteBFuture.timeout(const Duration(seconds: 1));
+        expect(
+          jsonDecode(osLanded.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'keep': 'valKeep'}),
+        );
+        expect(
+          storeLanded.get('0.3//keychain'),
+          equals(<String, dynamic>{'keep': 'valKeep'}),
+        );
+
+        // Subcase (b): prior timed-out write removing A FAILS when settled ->
+        // next call removing B keeps A in OS bucket and _map so retrying A
+        // deletes A cleanly!
+        final _FakeSecureStorage osFailed = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'keyA': 'valA',
+              'keyB': 'valB',
+              'keep': 'valKeep',
+            }),
+          },
+        );
+        final StickyFallbackSecureStore storeFailed = StickyFallbackSecureStore(
+          fallbackStorage: _MemoryStore(),
+          secureStorage: osFailed,
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+        );
+        await storeFailed.init();
+
+        final Completer<void> failWriteAGate = Completer<void>();
+        osFailed.onBeforeWrite = (String key) async {
+          if (key == '${prefix}0.3//keychain' && !failWriteAGate.isCompleted) {
+            await failWriteAGate.future;
+            throw StateError('delayed OS write error for A');
+          }
+        };
+        await expectLater(
+          storeFailed.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+            'keyA',
+          ]),
+          throwsA(isA<TimeoutException>()),
+        );
+        failWriteAGate.complete();
+        await Future<void>.delayed(Duration.zero);
+
+        await storeFailed.recordTransientSubKeyDeletions(
+          '0.3//keychain',
+          <String>['keyB'],
+        );
+        expect(
+          jsonDecode(osFailed.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'keyA': 'valA', 'keep': 'valKeep'}),
+        );
+        expect(
+          storeFailed.get('0.3//keychain'),
+          equals(<String, dynamic>{'keyA': 'valA', 'keep': 'valKeep'}),
+        );
+
+        // Retrying A now removes A cleanly.
+        await storeFailed.recordTransientSubKeyDeletions(
+          '0.3//keychain',
+          <String>['keyA'],
+        );
+        expect(
+          jsonDecode(osFailed.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'keep': 'valKeep'}),
+        );
+        expect(
+          storeFailed.get('0.3//keychain'),
+          equals(<String, dynamic>{'keep': 'valKeep'}),
+        );
+
+        // Subcase (c): write succeeds in OS storage, but read-back verification
+        // throws -> marks bucket uncertain so the next sub-key deletion reads
+        // the settled OS bucket (without A) instead of resurrecting A from
+        // stale _map!
+        final _FakeSecureStorage osVerifyFail = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'keyA': 'valA',
+              'keyB': 'valB',
+              'keep': 'valKeep',
+            }),
+          },
+        );
+        final StickyFallbackSecureStore storeVerifyFail =
+            StickyFallbackSecureStore(
+              fallbackStorage: _MemoryStore(),
+              secureStorage: osVerifyFail,
+              secureStorageIoTimeout: const Duration(milliseconds: 40),
+            );
+        await storeVerifyFail.init();
+
+        bool failNextRead = true;
+        osVerifyFail.onBeforeRead = (String key) async {
+          if (key == '${prefix}0.3//keychain' && failNextRead) {
+            failNextRead = false;
+            throw StateError('transient read-back verification failure');
+          }
+        };
+        await expectLater(
+          storeVerifyFail.recordTransientSubKeyDeletions(
+            '0.3//keychain',
+            <String>['keyA'],
+          ),
+          throwsA(isA<StateError>()),
+        );
+        await storeVerifyFail.recordTransientSubKeyDeletions(
+          '0.3//keychain',
+          <String>['keyB'],
+        );
+        expect(
+          jsonDecode(osVerifyFail.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'keep': 'valKeep'}),
+        );
+        expect(
+          storeVerifyFail.get('0.3//keychain'),
+          equals(<String, dynamic>{'keep': 'valKeep'}),
+        );
+      },
+    );
+
+    test(
+      'uncapped background preflight waits outside queue for timed-out '
+      'init-time reconcile OS write and cuts over on late approval',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _FakeSecureStorage os = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'os-keep': 'os-sym',
+            }),
+          },
+        );
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'fb-init': 'fb-init-sym',
+        });
+
+        final Completer<void> initWriteGate = Completer<void>();
+        os.onBeforeWrite = (String key) async {
+          if (key == '${prefix}0.3//keychain' && !initWriteGate.isCompleted) {
+            await initWriteGate.future;
+          }
+        };
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: os,
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+        );
+        await store.init();
+        expect(store.isUsingFallback, isTrue);
+
+        // Start uncapped background recovery (matching startup recovery with
+        // preflightTimeout: null) while init's OS write is still pending.
+        final Future<bool> bgRecovery = store.retrySecureStorage(
+          preflightOutsideQueue: true,
+        );
+
+        // Wait longer than secureStorageIoTimeout: background recovery MUST
+        // stay pending (not fail early) while live fallback writes succeed
+        // immediately without blocking on _mutationQueue.
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await store
+            .set('0.3//keychain', <String, dynamic>{'fb-late': 'fb-late-sym'})
+            .timeout(const Duration(seconds: 1));
+        expect(store.isUsingFallback, isTrue);
+
+        // Approve the late Keychain prompt: background recovery automatically
+        // completes cutover and preserves both os-keep and fb-late!
+        initWriteGate.complete();
+        expect(await bgRecovery.timeout(const Duration(seconds: 1)), isTrue);
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'os-keep': 'os-sym',
+            'fb-late': 'fb-late-sym',
+          }),
+        );
       },
     );
   });

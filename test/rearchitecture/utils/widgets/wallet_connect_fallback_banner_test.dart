@@ -1,0 +1,107 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/wallet_connect_fallback_banner.dart';
+import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
+
+class _MockWeb3WalletService extends Mock implements IWeb3WalletService {}
+
+void main() {
+  testWidgets(
+    'WalletConnectFallbackBanner distinguishes plaintext fallback from '
+    'post-cutover pending OS keychain cleanup including fallback-to-pending '
+    'transition on Retry',
+    (WidgetTester tester) async {
+      final _MockWeb3WalletService service = _MockWeb3WalletService();
+      final ValueNotifier<bool> usingFallback = ValueNotifier<bool>(false);
+      final ValueNotifier<bool> pendingKeyDeletion = ValueNotifier<bool>(false);
+      addTearDown(usingFallback.dispose);
+      addTearDown(pendingKeyDeletion.dispose);
+
+      when(
+        () => service.isUsingInsecureFallbackStorage,
+      ).thenReturn(usingFallback);
+      when(
+        () => service.hasPendingKeychainKeyDeletion,
+      ).thenReturn(pendingKeyDeletion);
+      when(service.retrySecureStorage).thenAnswer((_) async => false);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: WalletConnectFallbackBanner(service: service),
+          ),
+        ),
+      );
+
+      // Hidden when neither fallback nor pending cleanup is active.
+      expect(
+        find.byKey(const Key('wc_insecure_fallback_banner')),
+        findsNothing,
+      );
+
+      // Actual plaintext fallback shows the unencrypted storage warning.
+      usingFallback.value = true;
+      await tester.pump();
+      expect(find.text('OS keychain unavailable'), findsOneWidget);
+      expect(
+        find.text(
+          'WalletConnect session keys are stored unencrypted because OS secure '
+          'storage is unavailable.',
+        ),
+        findsOneWidget,
+      );
+
+      // Transition from plaintext fallback to post-cutover pending cleanup
+      // during Retry: banner MUST show cleanup-specific title, description, AND
+      // post-retry status message (NOT "OS keychain is still unavailable.").
+      when(service.retrySecureStorage).thenAnswer((_) async {
+        usingFallback.value = false;
+        pendingKeyDeletion.value = true;
+        return false;
+      });
+      await tester.tap(find.byKey(const Key('wc_retry_os_keychain_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('wc_insecure_fallback_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('OS keychain cleanup pending'), findsOneWidget);
+      expect(
+        find.text(
+          'Pending WalletConnect cleanup is still waiting to finish in the OS '
+          'keychain.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Pending OS keychain cleanup is still incomplete.'),
+        findsOneWidget,
+      );
+      expect(find.text('OS keychain is still unavailable.'), findsNothing);
+      expect(
+        find.text(
+          'WalletConnect session keys are stored unencrypted because OS secure '
+          'storage is unavailable.',
+        ),
+        findsNothing,
+      );
+
+      // Follow-up Retry succeeds and hides the banner cleanly.
+      when(service.retrySecureStorage).thenAnswer((_) async {
+        pendingKeyDeletion.value = false;
+        return true;
+      });
+      await tester.tap(find.byKey(const Key('wc_retry_os_keychain_button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('wc_insecure_fallback_banner')),
+        findsNothing,
+      );
+    },
+  );
+}

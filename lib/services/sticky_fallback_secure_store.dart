@@ -1761,6 +1761,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   final FlutterSecureStorage _secureStorage;
   final Duration _secureStorageIoTimeout;
   final Set<Future<void>> _inFlightOsMutations = <Future<void>>{};
+  final Set<String> _uncertainOsKeys = <String>{};
   final IStore<Map<String, dynamic>> _fallbackStorage;
   final Map<String, Map<String, dynamic>> _map;
   final Set<String> _ownedFallbackKeys = <String>{};
@@ -2147,10 +2148,41 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
     if (!_useFallbackStorage) {
       // OS secure storage became authoritative concurrently (e.g., via an
-      // in-flight retrySecureStorage cutover). Remove any matching sub-keys
-      // directly from the authoritative bucket and verify the OS write before
-      // updating _map or pruning attachedKeyChain.
+      // in-flight retrySecureStorage cutover). Wait for any timed-out OS
+      // mutations to settle and reconcile against the verified OS bucket before
+      // computing the replacement so a prior settled deletion is never
+      // resurrected by a stale in-memory _map snapshot.
       final String prefixedKey = _addPrefix(bucketKey);
+      bool waitedForSettlement = false;
+      if (_inFlightOsMutations.isNotEmpty) {
+        waitedForSettlement = true;
+        if (!await _awaitInFlightOsMutations(
+          timeout: _secureStorageIoTimeout,
+        )) {
+          throw TimeoutException(
+            'Timed out waiting for prior OS keychain mutation to settle',
+            _secureStorageIoTimeout,
+          );
+        }
+      }
+      if (waitedForSettlement || _uncertainOsKeys.contains(prefixedKey)) {
+        final String? rawOsValue = await _secureStorage
+            .read(key: prefixedKey)
+            .timeout(_secureStorageIoTimeout);
+        if (rawOsValue == null) {
+          _map.remove(prefixedKey);
+        } else {
+          final dynamic decoded = jsonDecode(rawOsValue);
+          if (decoded is! Map<String, dynamic>) {
+            throw StateError(
+              'OS secure storage entry for $prefixedKey is not a JSON map',
+            );
+          }
+          _map[prefixedKey] = Map<String, dynamic>.from(decoded);
+        }
+        _uncertainOsKeys.remove(prefixedKey);
+      }
+
       final Map<String, dynamic>? currentBucket = _map[prefixedKey];
       final Map<String, Object?> removedOsValues = <String, Object?>{};
       final bool sameTracked =
@@ -2171,29 +2203,25 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           }
         }
         if (removedAny) {
-          if (_inFlightOsMutations.isNotEmpty) {
-            if (!await _awaitInFlightOsMutations(
-              timeout: _secureStorageIoTimeout,
-            )) {
-              throw TimeoutException(
-                'Timed out waiting for prior OS keychain mutation to settle',
-                _secureStorageIoTimeout,
+          final String encoded = jsonEncode(updated);
+          try {
+            await _runBoundedOsMutation<void>(
+              () => _secureStorage.write(key: prefixedKey, value: encoded),
+            );
+            final String? verified = await _secureStorage
+                .read(key: prefixedKey)
+                .timeout(_secureStorageIoTimeout);
+            if (verified != encoded) {
+              throw StateError(
+                'OS secure storage write verification failed for $prefixedKey',
               );
             }
+            _uncertainOsKeys.remove(prefixedKey);
+            _map[prefixedKey] = updated;
+          } on Object {
+            _uncertainOsKeys.add(prefixedKey);
+            rethrow;
           }
-          final String encoded = jsonEncode(updated);
-          await _runBoundedOsMutation<void>(
-            () => _secureStorage.write(key: prefixedKey, value: encoded),
-          );
-          final String? verified = await _secureStorage
-              .read(key: prefixedKey)
-              .timeout(_secureStorageIoTimeout);
-          if (verified != encoded) {
-            throw StateError(
-              'OS secure storage write verification failed for $prefixedKey',
-            );
-          }
-          _map[prefixedKey] = updated;
         }
       }
       _pruneAttachedKeyChainAfterDelete(
@@ -2207,7 +2235,52 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       return;
     }
 
-    if (_fallbackAuthoritative || _isLegacyFallbackMarker) {
+    if (_fallbackAuthoritative) {
+      // Authoritative fallback is already the source of truth (e.g., if OS
+      // storage fell back after cutover). Still prune any remaining target
+      // sub-keys from the authoritative fallback bucket so a pending
+      // post-cutover deletion never silently no-ops.
+      final String prefixedKey = _addPrefix(bucketKey);
+      final Map<String, dynamic>? currentBucket = _map[prefixedKey];
+      final Map<String, Object?> removedFallbackValues = <String, Object?>{};
+      final bool sameTracked =
+          trackedKeyChain != null &&
+          identical(attachedKeyChain, trackedKeyChain);
+      if (currentBucket != null) {
+        final Map<String, dynamic> updated = Map<String, dynamic>.from(
+          currentBucket,
+        );
+        bool removedAny = false;
+        for (final String subKey in normalizedSubKeys) {
+          if (sameTracked && mutatedKeyChainSubKeys.contains(subKey)) {
+            continue;
+          }
+          if (updated.containsKey(subKey)) {
+            removedFallbackValues[subKey] = updated.remove(subKey);
+            removedAny = true;
+          }
+        }
+        if (removedAny) {
+          await _ensureFallbackAuthorityBeforeMutation();
+          await _setFallbackEntryPersistently(bucketKey, updated);
+          if (_ownedFallbackKeys.add(bucketKey)) {
+            await _persistFallbackFlag(_ownedFallbackKeys, authoritative: true);
+            _fallbackPersisted = true;
+          }
+          _map[prefixedKey] = updated;
+        }
+      }
+      _pruneAttachedKeyChainAfterDelete(
+        bucketKey: bucketKey,
+        normalizedSubKeys: normalizedSubKeys,
+        trackedKeyChain: trackedKeyChain,
+        preDeleteKeyChainData: preDeleteKeyChainData,
+        mutatedKeyChainSubKeys: mutatedKeyChainSubKeys,
+        removedOsValues: removedFallbackValues,
+      );
+      return;
+    }
+    if (_isLegacyFallbackMarker) {
       return;
     }
 
@@ -2428,9 +2501,12 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             ? (Stopwatch()..start())
             : null;
         if (_inFlightOsMutations.isNotEmpty) {
-          final Duration settlementTimeout =
-              preflightTimeout ?? _secureStorageIoTimeout;
-          if (!await _awaitInFlightOsMutations(timeout: settlementTimeout)) {
+          // When preflightTimeout is null (background startup recovery), wait
+          // outside _mutationQueue until the unsettled OS mutation finishes so
+          // a late Keychain ACL approval automatically completes recovery
+          // without blocking init, fallback writes, or resets. User-initiated
+          // retries pass an explicit preflightTimeout and remain bounded.
+          if (!await _awaitInFlightOsMutations(timeout: preflightTimeout)) {
             _logger.warning(
               'Prior timed-out OS keychain mutation is still unsettled; '
               'deferring OS keychain preflight',
@@ -3177,6 +3253,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     _map
       ..clear()
       ..addAll(reconciledMap);
+    _uncertainOsKeys.clear();
     _useFallbackStorage = false;
     _fallbackPersisted = false;
     _fallbackAuthorityUncertain = false;
@@ -3801,6 +3878,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
     try {
       await _secureStorage.write(key: keyWithPrefix, value: jsonEncode(value));
+      _uncertainOsKeys.remove(keyWithPrefix);
       _map[keyWithPrefix] = value;
     } on Object catch (e) {
       await _migrateAndCommitFallbackLocked(
@@ -3902,6 +3980,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         }
       }
       await _secureStorage.delete(key: keyWithPrefix);
+      _uncertainOsKeys.remove(keyWithPrefix);
       _map.remove(keyWithPrefix);
     } on Object catch (e, s) {
       _logger.warning('Failed to delete key $key from secure storage', e, s);
@@ -3972,6 +4051,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           _map.remove(key);
         }
       }
+      _uncertainOsKeys.clear();
       _map.clear();
     } on Object catch (e, s) {
       _logger.warning('Failed to delete all entries from secure storage', e, s);

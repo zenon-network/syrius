@@ -166,6 +166,10 @@ class Web3WalletService extends IWeb3WalletService {
   final Set<String> _pendingPairingCleanups = <String>{};
   final Set<String> _pendingTransientPairingKeyDeletions = <String>{};
   final Set<String> _pendingRollbackMarkerPairings = <String>{};
+  final Map<String, Map<String, String>> _activeUnconfirmedDeactivations =
+      <String, Map<String, String>>{};
+  final Map<String, int> _activeSessionStagingCounts = <String, int>{};
+  final Map<String, int> _activePairingStagingCounts = <String, int>{};
   final Map<String, String> _knownSessionPublicKeys = <String, String>{};
   final Map<String, String> _knownSessionPairingTopics = <String, String>{};
   static const int _maxKnownSessionMetadataEntries = 512;
@@ -194,6 +198,8 @@ class Web3WalletService extends IWeb3WalletService {
 
   final ValueNotifier<bool> _isUsingInsecureFallbackStorage =
       ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _hasPendingKeychainKeyDeletion =
+      ValueNotifier<bool>(false);
   StickyFallbackSecureStore? _attachedSecureStore;
   Future<void>? _startupSecureStorageRecoveryInFlight;
   Timer? _startupRecoveryGraceTimer;
@@ -210,6 +216,10 @@ class Web3WalletService extends IWeb3WalletService {
   ValueListenable<bool> get isUsingInsecureFallbackStorage =>
       _isUsingInsecureFallbackStorage;
 
+  @override
+  ValueListenable<bool> get hasPendingKeychainKeyDeletion =>
+      _hasPendingKeychainKeyDeletion;
+
   /// Returns `true` when [marker] is a non-`fullReset` partial cleanup marker
   /// created in this process whose every entry is still tracked in memory (in
   /// either `_pending*Cleanups` or `_pendingTransient*KeyDeletions`). Such
@@ -220,7 +230,9 @@ class Web3WalletService extends IWeb3WalletService {
     if (marker.fullReset) {
       return false;
     }
-    if (marker.pendingSessions.isEmpty && marker.pendingPairings.isEmpty) {
+    if (marker.pendingSessions.isEmpty &&
+        marker.pendingPairings.isEmpty &&
+        marker.unconfirmedDeactivations.isEmpty) {
       return _hasUnconfirmedTombstoneOnlyMarkerClear;
     }
     final bool hasUnownedSession = marker.pendingSessions.entries.any(
@@ -238,7 +250,30 @@ class Web3WalletService extends IWeb3WalletService {
           !_pendingTransientPairingKeyDeletions.contains(topic) &&
           !_pendingRollbackMarkerPairings.contains(topic),
     );
-    return !hasUnownedPairing;
+    if (hasUnownedPairing) {
+      return false;
+    }
+    for (final MapEntry<String, Map<String, String>> entry
+        in marker.unconfirmedDeactivations.entries) {
+      final String pairingTopic = entry.key;
+      final bool ownsPairing =
+          _pendingPairingCleanups.contains(pairingTopic) ||
+          _pendingTransientPairingKeyDeletions.contains(pairingTopic) ||
+          _pendingRollbackMarkerPairings.contains(pairingTopic);
+      if (!ownsPairing) {
+        return false;
+      }
+      final bool hasUnownedCascadedSession = entry.value.entries.any(
+        (MapEntry<String, String> s) =>
+            _pendingSessionCleanups[s.key] != s.value &&
+            _pendingTransientSessionKeyDeletions[s.key] != s.value &&
+            _pendingRollbackMarkerSessions[s.key] != s.value,
+      );
+      if (hasUnownedCascadedSession) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Returns `true` only when [marker] contains exclusively tombstone-only
@@ -250,7 +285,9 @@ class Web3WalletService extends IWeb3WalletService {
     if (marker.fullReset) {
       return false;
     }
-    if (marker.pendingSessions.isEmpty && marker.pendingPairings.isEmpty) {
+    if (marker.pendingSessions.isEmpty &&
+        marker.pendingPairings.isEmpty &&
+        marker.unconfirmedDeactivations.isEmpty) {
       return _hasUnconfirmedTombstoneOnlyMarkerClear;
     }
     final bool hasNonTombstoneSession = marker.pendingSessions.entries.any(
@@ -268,7 +305,28 @@ class Web3WalletService extends IWeb3WalletService {
           (!_pendingTransientPairingKeyDeletions.contains(topic) &&
               !_pendingRollbackMarkerPairings.contains(topic)),
     );
-    return !hasNonTombstonePairing;
+    if (hasNonTombstonePairing) {
+      return false;
+    }
+    for (final MapEntry<String, Map<String, String>> entry
+        in marker.unconfirmedDeactivations.entries) {
+      final String pairingTopic = entry.key;
+      if (_pendingPairingCleanups.contains(pairingTopic) ||
+          (!_pendingTransientPairingKeyDeletions.contains(pairingTopic) &&
+              !_pendingRollbackMarkerPairings.contains(pairingTopic))) {
+        return false;
+      }
+      final bool hasNonTombstoneCascadedSession = entry.value.entries.any(
+        (MapEntry<String, String> s) =>
+            _pendingSessionCleanups.containsKey(s.key) ||
+            (_pendingTransientSessionKeyDeletions[s.key] != s.value &&
+                _pendingRollbackMarkerSessions[s.key] != s.value),
+      );
+      if (hasNonTombstoneCascadedSession) {
+        return false;
+      }
+    }
+    return true;
   }
 
   bool get _hasBlockingPendingResetMarker {
@@ -298,17 +356,52 @@ class Web3WalletService extends IWeb3WalletService {
       _pendingRollbackMarkerPairings.isNotEmpty ||
       _hasUnconfirmedTombstoneOnlyMarkerClear;
 
+  bool _isTrackedOnlyByUnconfirmedDeactivations({
+    required Map<String, Map<String, String>> unconfirmedDeactivations,
+    String? sessionTopic,
+    String? pairingTopic,
+  }) {
+    if (unconfirmedDeactivations.isEmpty) {
+      return false;
+    }
+    if (pairingTopic != null) {
+      return unconfirmedDeactivations.containsKey(pairingTopic);
+    }
+    if (sessionTopic != null) {
+      return unconfirmedDeactivations.values.any(
+        (Map<String, String> sessions) => sessions.containsKey(sessionTopic),
+      );
+    }
+    return false;
+  }
+
   Future<({Map<String, String?> priorSessions, Set<String> addedPairings})>
   _stagePartialPendingCleanups({
     Map<String, String> sessions = const <String, String>{},
     Set<String> pairings = const <String>{},
+    Map<String, Map<String, String>> unconfirmedDeactivations =
+        const <String, Map<String, String>>{},
   }) async {
+    final Map<String, String> allStagedSessions = <String, String>{
+      for (final MapEntry<String, String> entry in sessions.entries)
+        if (entry.key.isNotEmpty) entry.key: entry.value,
+      for (final Map<String, String> cascaded
+          in unconfirmedDeactivations.values)
+        for (final MapEntry<String, String> entry in cascaded.entries)
+          if (entry.key.isNotEmpty) entry.key: entry.value,
+    };
+    final Set<String> allStagedPairings = <String>{
+      for (final String topic in pairings)
+        if (topic.isNotEmpty) topic,
+      for (final String topic in unconfirmedDeactivations.keys)
+        if (topic.isNotEmpty) topic,
+    };
+
     final Map<String, String?> priorSessions = <String, String?>{};
     final Map<String, String> priorRollbackSessions = <String, String>{};
-    for (final MapEntry<String, String> entry in sessions.entries) {
-      if (entry.key.isEmpty) {
-        continue;
-      }
+    for (final MapEntry<String, String> entry in allStagedSessions.entries) {
+      _activeSessionStagingCounts[entry.key] =
+          (_activeSessionStagingCounts[entry.key] ?? 0) + 1;
       final String? existingTransient =
           _pendingTransientSessionKeyDeletions[entry.key];
       final String? existingRollback = _pendingRollbackMarkerSessions.remove(
@@ -329,12 +422,12 @@ class Web3WalletService extends IWeb3WalletService {
       }
       _pendingTransientSessionKeyDeletions[entry.key] = resolvedValue;
     }
+
     final Set<String> addedPairings = <String>{};
     final Set<String> priorRollbackPairings = <String>{};
-    for (final String topic in pairings) {
-      if (topic.isEmpty) {
-        continue;
-      }
+    for (final String topic in allStagedPairings) {
+      _activePairingStagingCounts[topic] =
+          (_activePairingStagingCounts[topic] ?? 0) + 1;
       if (_pendingTransientPairingKeyDeletions.add(topic)) {
         addedPairings.add(topic);
       }
@@ -342,19 +435,90 @@ class Web3WalletService extends IWeb3WalletService {
         priorRollbackPairings.add(topic);
       }
     }
+
+    bool decrementedCounts = false;
+    void decrementStagingCounts() {
+      if (decrementedCounts) {
+        return;
+      }
+      decrementedCounts = true;
+      for (final String topic in allStagedSessions.keys) {
+        final int remaining = (_activeSessionStagingCounts[topic] ?? 1) - 1;
+        if (remaining <= 0) {
+          _activeSessionStagingCounts.remove(topic);
+        } else {
+          _activeSessionStagingCounts[topic] = remaining;
+        }
+      }
+      for (final String topic in allStagedPairings) {
+        final int remaining = (_activePairingStagingCounts[topic] ?? 1) - 1;
+        if (remaining <= 0) {
+          _activePairingStagingCounts.remove(topic);
+        } else {
+          _activePairingStagingCounts[topic] = remaining;
+        }
+      }
+    }
+
     try {
       await _synchronizedMarkerOp<void>(() async {
         if (_isDisposed || _wcClient == null) {
           throw StateError('WalletConnect client not initialized');
         }
         final _PendingResetState existingMarker = _readPendingResetMarker();
+        final Map<String, Map<String, String>> mergedUnconfirmed =
+            <String, Map<String, String>>{
+              for (final MapEntry<String, Map<String, String>> entry
+                  in existingMarker.unconfirmedDeactivations.entries)
+                entry.key: Map<String, String>.from(entry.value),
+              for (final MapEntry<String, Map<String, String>> entry
+                  in _activeUnconfirmedDeactivations.entries)
+                entry.key: Map<String, String>.from(entry.value),
+              for (final MapEntry<String, Map<String, String>> entry
+                  in unconfirmedDeactivations.entries)
+                if (entry.key.isNotEmpty)
+                  entry.key: Map<String, String>.from(entry.value),
+            };
+        // Ensure this call's own targets are present in the in-memory transient
+        // maps even if an overlapping concurrent staging call failed and rolled
+        // back before this queued marker write ran.
+        for (final MapEntry<String, String> entry
+            in allStagedSessions.entries) {
+          final String current =
+              _pendingTransientSessionKeyDeletions[entry.key] ?? '';
+          final String resolved = entry.value.isNotEmpty
+              ? entry.value
+              : current;
+          _pendingTransientSessionKeyDeletions[entry.key] = resolved;
+        }
+        _pendingTransientPairingKeyDeletions.addAll(allStagedPairings);
+
         final Map<String, String> mergedSessions = <String, String>{
           ...existingMarker.pendingSessions,
-          ..._pendingRollbackMarkerSessions,
+          for (final MapEntry<String, String> entry
+              in _pendingRollbackMarkerSessions.entries)
+            if (existingMarker.pendingSessions.containsKey(entry.key) ||
+                !_isTrackedOnlyByUnconfirmedDeactivations(
+                  sessionTopic: entry.key,
+                  unconfirmedDeactivations: mergedUnconfirmed,
+                ))
+              entry.key: entry.value,
           ..._pendingSessionCleanups,
         };
         for (final MapEntry<String, String> entry
             in _pendingTransientSessionKeyDeletions.entries.toList()) {
+          final bool explicitConfirmedSession = sessions.containsKey(entry.key);
+          final bool alreadyConfirmedOnDisk = existingMarker.pendingSessions
+              .containsKey(entry.key);
+          if (!explicitConfirmedSession &&
+              !alreadyConfirmedOnDisk &&
+              !_pendingSessionCleanups.containsKey(entry.key) &&
+              _isTrackedOnlyByUnconfirmedDeactivations(
+                sessionTopic: entry.key,
+                unconfirmedDeactivations: mergedUnconfirmed,
+              )) {
+            continue;
+          }
           final String existingVal = mergedSessions[entry.key] ?? '';
           final String finalVal = entry.value.isNotEmpty
               ? entry.value
@@ -364,32 +528,105 @@ class Web3WalletService extends IWeb3WalletService {
             _pendingTransientSessionKeyDeletions[entry.key] = finalVal;
           }
         }
+        for (final MapEntry<String, String> entry in sessions.entries) {
+          if (entry.key.isEmpty) {
+            continue;
+          }
+          final String existingVal = mergedSessions[entry.key] ?? '';
+          final String finalVal = entry.value.isNotEmpty
+              ? entry.value
+              : existingVal;
+          mergedSessions[entry.key] = finalVal;
+          if (finalVal.isNotEmpty &&
+              (_pendingTransientSessionKeyDeletions[entry.key] ?? '').isEmpty) {
+            _pendingTransientSessionKeyDeletions[entry.key] = finalVal;
+          }
+        }
+
         final Set<String> mergedPairings = <String>{
           ...existingMarker.pendingPairings,
-          ..._pendingRollbackMarkerPairings,
+          for (final String topic in _pendingRollbackMarkerPairings)
+            if (existingMarker.pendingPairings.contains(topic) ||
+                !_isTrackedOnlyByUnconfirmedDeactivations(
+                  pairingTopic: topic,
+                  unconfirmedDeactivations: mergedUnconfirmed,
+                ))
+              topic,
           ..._pendingPairingCleanups,
-          ..._pendingTransientPairingKeyDeletions,
-          ...pairings,
+          for (final String topic in _pendingTransientPairingKeyDeletions)
+            if (pairings.contains(topic) ||
+                existingMarker.pendingPairings.contains(topic) ||
+                _pendingPairingCleanups.contains(topic) ||
+                !_isTrackedOnlyByUnconfirmedDeactivations(
+                  pairingTopic: topic,
+                  unconfirmedDeactivations: mergedUnconfirmed,
+                ))
+              topic,
+          for (final String topic in pairings)
+            if (topic.isNotEmpty) topic,
         };
         await _persistPendingResetMarkerLocked(
           fullReset: existingMarker.fullReset,
           pendingSessions: mergedSessions,
           pendingPairings: mergedPairings,
+          unconfirmedDeactivations: mergedUnconfirmed,
         );
+        // Only record _activeUnconfirmedDeactivations after the marker write
+        // commits so an overlapping marker op cannot persist a failing call's
+        // unconfirmed entry before this write settles.
+        for (final MapEntry<String, Map<String, String>> entry
+            in unconfirmedDeactivations.entries) {
+          if (entry.key.isNotEmpty) {
+            _activeUnconfirmedDeactivations[entry.key] =
+                Map<String, String>.from(entry.value);
+          }
+        }
       });
       return (priorSessions: priorSessions, addedPairings: addedPairings);
     } on Object {
+      decrementStagingCounts();
+      final _PendingResetState persistedMarker = _readPendingResetMarker();
       for (final MapEntry<String, String?> entry in priorSessions.entries) {
+        if ((_activeSessionStagingCounts[entry.key] ?? 0) > 0) {
+          continue;
+        }
+        final bool wasRollback = priorRollbackSessions.containsKey(entry.key);
+        if (!wasRollback &&
+            persistedMarker.pendingSessions.containsKey(entry.key)) {
+          continue;
+        }
         if (entry.value == null) {
           _pendingTransientSessionKeyDeletions.remove(entry.key);
         } else {
           _pendingTransientSessionKeyDeletions[entry.key] = entry.value!;
         }
       }
-      _pendingRollbackMarkerSessions.addAll(priorRollbackSessions);
-      _pendingTransientPairingKeyDeletions.removeAll(addedPairings);
-      _pendingRollbackMarkerPairings.addAll(priorRollbackPairings);
+      for (final MapEntry<String, String> entry
+          in priorRollbackSessions.entries) {
+        if ((_activeSessionStagingCounts[entry.key] ?? 0) == 0 &&
+            !_pendingTransientSessionKeyDeletions.containsKey(entry.key)) {
+          _pendingRollbackMarkerSessions[entry.key] = entry.value;
+        }
+      }
+      for (final String topic in addedPairings) {
+        if ((_activePairingStagingCounts[topic] ?? 0) > 0) {
+          continue;
+        }
+        final bool wasRollback = priorRollbackPairings.contains(topic);
+        if (!wasRollback && persistedMarker.pendingPairings.contains(topic)) {
+          continue;
+        }
+        _pendingTransientPairingKeyDeletions.remove(topic);
+      }
+      for (final String topic in priorRollbackPairings) {
+        if ((_activePairingStagingCounts[topic] ?? 0) == 0 &&
+            !_pendingTransientPairingKeyDeletions.contains(topic)) {
+          _pendingRollbackMarkerPairings.add(topic);
+        }
+      }
       rethrow;
+    } finally {
+      decrementStagingCounts();
     }
   }
 
@@ -398,6 +635,7 @@ class Web3WalletService extends IWeb3WalletService {
     Set<String> confirmedPairings = const <String>{},
     Map<String, String> rolledBackSessions = const <String, String>{},
     Set<String> rolledBackPairings = const <String>{},
+    Set<String> retiredUnconfirmedDeactivations = const <String>{},
     bool allowClearMarker = true,
   }) async {
     if (_isDisposed || _wcClient == null) {
@@ -455,6 +693,31 @@ class Web3WalletService extends IWeb3WalletService {
             confirmedPairings.contains(topic) ||
             rolledBackPairings.contains(topic);
 
+        Map<String, String> pruneRetiredUnconfirmedSessions(
+          Map<String, String> cascaded,
+        ) => <String, String>{
+          for (final MapEntry<String, String> s in cascaded.entries)
+            if (!isRetiredSession(s.key, s.value) ||
+                _pendingSessionCleanups.containsKey(s.key) ||
+                projectedTransientSessions.containsKey(s.key) ||
+                projectedRollbackSessions.containsKey(s.key))
+              s.key: s.value,
+        };
+
+        final Map<String, Map<String, String>> remainingUnconfirmed =
+            <String, Map<String, String>>{
+              for (final MapEntry<String, Map<String, String>> entry
+                  in existingMarker.unconfirmedDeactivations.entries)
+                if (!retiredUnconfirmedDeactivations.contains(entry.key) &&
+                    !isRetiredPairing(entry.key))
+                  entry.key: pruneRetiredUnconfirmedSessions(entry.value),
+              for (final MapEntry<String, Map<String, String>> entry
+                  in _activeUnconfirmedDeactivations.entries)
+                if (!retiredUnconfirmedDeactivations.contains(entry.key) &&
+                    !isRetiredPairing(entry.key))
+                  entry.key: pruneRetiredUnconfirmedSessions(entry.value),
+            };
+
         final Map<String, String> remainingSessions = <String, String>{
           for (final MapEntry<String, String> entry
               in existingMarker.pendingSessions.entries)
@@ -464,8 +727,22 @@ class Web3WalletService extends IWeb3WalletService {
                 projectedRollbackSessions.containsKey(entry.key))
               entry.key: entry.value,
           ..._pendingSessionCleanups,
-          ...projectedTransientSessions,
-          ...projectedRollbackSessions,
+          for (final MapEntry<String, String> entry
+              in projectedTransientSessions.entries)
+            if (existingMarker.pendingSessions.containsKey(entry.key) ||
+                !_isTrackedOnlyByUnconfirmedDeactivations(
+                  sessionTopic: entry.key,
+                  unconfirmedDeactivations: remainingUnconfirmed,
+                ))
+              entry.key: entry.value,
+          for (final MapEntry<String, String> entry
+              in projectedRollbackSessions.entries)
+            if (existingMarker.pendingSessions.containsKey(entry.key) ||
+                !_isTrackedOnlyByUnconfirmedDeactivations(
+                  sessionTopic: entry.key,
+                  unconfirmedDeactivations: remainingUnconfirmed,
+                ))
+              entry.key: entry.value,
         };
         final Set<String> remainingPairings = <String>{
           for (final String topic in existingMarker.pendingPairings)
@@ -475,27 +752,42 @@ class Web3WalletService extends IWeb3WalletService {
                 projectedRollbackPairings.contains(topic))
               topic,
           ..._pendingPairingCleanups,
-          ...projectedTransientPairings,
-          ...projectedRollbackPairings,
+          for (final String topic in projectedTransientPairings)
+            if (existingMarker.pendingPairings.contains(topic) ||
+                !_isTrackedOnlyByUnconfirmedDeactivations(
+                  pairingTopic: topic,
+                  unconfirmedDeactivations: remainingUnconfirmed,
+                ))
+              topic,
+          for (final String topic in projectedRollbackPairings)
+            if (existingMarker.pendingPairings.contains(topic) ||
+                !_isTrackedOnlyByUnconfirmedDeactivations(
+                  pairingTopic: topic,
+                  unconfirmedDeactivations: remainingUnconfirmed,
+                ))
+              topic,
         };
+
+        final bool hasAnyRemaining =
+            remainingSessions.isNotEmpty ||
+            remainingPairings.isNotEmpty ||
+            remainingUnconfirmed.isNotEmpty;
 
         if (hasMarker) {
           if (allowClearMarker &&
               !existingMarker.fullReset &&
               !_hasUnresolvedFullReset &&
-              remainingSessions.isEmpty &&
-              remainingPairings.isEmpty) {
+              !hasAnyRemaining) {
             synced = await _clearPendingResetMarkerLocked(tombstoneOnly: true);
             if (!synced) {
               return;
             }
-          } else if (remainingSessions.isNotEmpty ||
-              remainingPairings.isNotEmpty ||
-              existingMarker.fullReset) {
+          } else if (hasAnyRemaining || existingMarker.fullReset) {
             await _persistPendingResetMarkerLocked(
               fullReset: existingMarker.fullReset,
               pendingSessions: remainingSessions,
               pendingPairings: remainingPairings,
+              unconfirmedDeactivations: remainingUnconfirmed,
             );
           } else if (!allowClearMarker &&
               !existingMarker.fullReset &&
@@ -505,12 +797,12 @@ class Web3WalletService extends IWeb3WalletService {
             synced = false;
             return;
           }
-        } else if (remainingSessions.isNotEmpty ||
-            remainingPairings.isNotEmpty) {
+        } else if (hasAnyRemaining) {
           await _persistPendingResetMarkerLocked(
             fullReset: existingMarker.fullReset,
             pendingSessions: remainingSessions,
             pendingPairings: remainingPairings,
+            unconfirmedDeactivations: remainingUnconfirmed,
           );
         }
 
@@ -531,6 +823,32 @@ class Web3WalletService extends IWeb3WalletService {
           }
         }
         _pendingRollbackMarkerPairings.removeAll(rolledBackPairings);
+        retiredUnconfirmedDeactivations.forEach(
+          _activeUnconfirmedDeactivations.remove,
+        );
+        confirmedPairings.forEach(_activeUnconfirmedDeactivations.remove);
+        rolledBackPairings.forEach(_activeUnconfirmedDeactivations.remove);
+        for (final Map<String, String> cascaded
+            in _activeUnconfirmedDeactivations.values) {
+          for (final MapEntry<String, String> entry
+              in confirmedSessions.entries) {
+            if (cascaded[entry.key] == entry.value &&
+                !_pendingSessionCleanups.containsKey(entry.key) &&
+                !_pendingTransientSessionKeyDeletions.containsKey(entry.key) &&
+                !_pendingRollbackMarkerSessions.containsKey(entry.key)) {
+              cascaded.remove(entry.key);
+            }
+          }
+          for (final MapEntry<String, String> entry
+              in rolledBackSessions.entries) {
+            if (cascaded[entry.key] == entry.value &&
+                !_pendingSessionCleanups.containsKey(entry.key) &&
+                !_pendingTransientSessionKeyDeletions.containsKey(entry.key) &&
+                !_pendingRollbackMarkerSessions.containsKey(entry.key)) {
+              cascaded.remove(entry.key);
+            }
+          }
+        }
       });
     } on Object catch (e, s) {
       synced = false;
@@ -622,11 +940,32 @@ class Web3WalletService extends IWeb3WalletService {
       return false;
     }
 
+    final Set<String> retiredUnconfirmed = <String>{};
+    for (final MapEntry<String, Map<String, String>> entry
+        in _activeUnconfirmedDeactivations.entries) {
+      final String pairingTopic = entry.key;
+      final bool pairingDone =
+          flushedPairings.contains(pairingTopic) ||
+          rollbackPairingsSnapshot.contains(pairingTopic);
+      if (!pairingDone) {
+        continue;
+      }
+      final bool sessionsDone = entry.value.entries.every(
+        (MapEntry<String, String> s) =>
+            flushedSessions[s.key] == s.value ||
+            rollbackSessionsSnapshot[s.key] == s.value,
+      );
+      if (sessionsDone) {
+        retiredUnconfirmed.add(pairingTopic);
+      }
+    }
+
     final bool markerSyncSucceeded = await _reconcilePartialPendingCleanups(
       confirmedSessions: flushedSessions,
       confirmedPairings: flushedPairings,
       rolledBackSessions: rollbackSessionsSnapshot,
       rolledBackPairings: rollbackPairingsSnapshot,
+      retiredUnconfirmedDeactivations: retiredUnconfirmed,
       allowClearMarker: allFlushed,
     );
 
@@ -787,6 +1126,7 @@ class Web3WalletService extends IWeb3WalletService {
               ..._pendingPairingCleanups,
               ...stillFailedPairings,
             },
+            unconfirmedDeactivations: existingMarker.unconfirmedDeactivations,
           );
         });
       } on Object catch (e, s) {
@@ -809,18 +1149,32 @@ class Web3WalletService extends IWeb3WalletService {
           needsMarkerReconcile = true;
         }
       }
-      if (!needsMarkerReconcile && _hasPendingResetMarker()) {
+      final Set<String> retiredUnconfirmed = <String>{};
+      if (_hasPendingResetMarker()) {
         final _PendingResetState currentMarker = _readPendingResetMarker();
-        needsMarkerReconcile =
-            succeededSessions.keys.any(
-              currentMarker.pendingSessions.containsKey,
-            ) ||
-            succeededPairings.any(currentMarker.pendingPairings.contains);
+        for (final String topic in succeededPairings) {
+          if (currentMarker.unconfirmedDeactivations.containsKey(topic)) {
+            retiredUnconfirmed.add(topic);
+            needsMarkerReconcile = true;
+          }
+        }
+        if (!needsMarkerReconcile) {
+          needsMarkerReconcile =
+              succeededSessions.keys.any(
+                (String topic) =>
+                    currentMarker.pendingSessions.containsKey(topic) ||
+                    currentMarker.unconfirmedDeactivations.values.any(
+                      (Map<String, String> c) => c.containsKey(topic),
+                    ),
+              ) ||
+              succeededPairings.any(currentMarker.pendingPairings.contains);
+        }
       }
       if (needsMarkerReconcile && _hasPendingResetMarker()) {
         await _reconcilePartialPendingCleanups(
           confirmedSessions: succeededSessions,
           confirmedPairings: succeededPairings,
+          retiredUnconfirmedDeactivations: retiredUnconfirmed,
           allowClearMarker: failedSessions.isEmpty && failedPairings.isEmpty,
         );
       } else {
@@ -831,14 +1185,20 @@ class Web3WalletService extends IWeb3WalletService {
           final _PendingResetState currentMarker = _readPendingResetMarker();
           for (final MapEntry<String, String> entry
               in succeededSessions.entries) {
+            final bool referencedInUnconfirmed = currentMarker
+                .unconfirmedDeactivations
+                .values
+                .any((Map<String, String> s) => s.containsKey(entry.key));
             if (!currentMarker.pendingSessions.containsKey(entry.key) &&
+                !referencedInUnconfirmed &&
                 _pendingTransientSessionKeyDeletions[entry.key] ==
                     entry.value) {
               _pendingTransientSessionKeyDeletions.remove(entry.key);
             }
           }
           for (final String topic in succeededPairings) {
-            if (!currentMarker.pendingPairings.contains(topic)) {
+            if (!currentMarker.pendingPairings.contains(topic) &&
+                !currentMarker.unconfirmedDeactivations.containsKey(topic)) {
               _pendingTransientPairingKeyDeletions.remove(topic);
             }
           }
@@ -1060,17 +1420,19 @@ class Web3WalletService extends IWeb3WalletService {
         _attachedSecureStore != null &&
         !storeUsingFallback &&
         _hasPendingTransientKeyDeletions;
-    final bool usingFallback =
-        storeUsingFallback || hasUnsettledPostCutoverDeletions;
-    if (_isUsingInsecureFallbackStorage.value != usingFallback) {
-      _isUsingInsecureFallbackStorage.value = usingFallback;
+    if (_isUsingInsecureFallbackStorage.value != storeUsingFallback) {
+      _isUsingInsecureFallbackStorage.value = storeUsingFallback;
     }
-    if (usingFallback &&
+    if (_hasPendingKeychainKeyDeletion.value !=
+        hasUnsettledPostCutoverDeletions) {
+      _hasPendingKeychainKeyDeletion.value = hasUnsettledPostCutoverDeletions;
+    }
+    if (storeUsingFallback &&
         !_suppressFallbackWarningNotification &&
         !_hasNotifiedFallbackWarning) {
       _hasNotifiedFallbackWarning = true;
       _notifyInsecureFallbackActive();
-    } else if (!usingFallback) {
+    } else if (!storeUsingFallback) {
       _hasNotifiedFallbackWarning = false;
     }
   }
@@ -1290,6 +1652,9 @@ class Web3WalletService extends IWeb3WalletService {
     _pendingPairingCleanups.clear();
     _pendingTransientPairingKeyDeletions.clear();
     _pendingRollbackMarkerPairings.clear();
+    _activeUnconfirmedDeactivations.clear();
+    _activeSessionStagingCounts.clear();
+    _activePairingStagingCounts.clear();
     _knownSessionPublicKeys.clear();
     _knownSessionPairingTopics.clear();
     _topicsNeedingSessionStorePersist.clear();
@@ -2542,8 +2907,9 @@ class Web3WalletService extends IWeb3WalletService {
       final ReownWalletKit client = _wcClient!;
       if (trackTransientKeyDeletions && topic.isNotEmpty) {
         await _stagePartialPendingCleanups(
-          pairings: <String>{topic},
-          sessions: cascadedSessions,
+          unconfirmedDeactivations: <String, Map<String, String>>{
+            topic: cascadedSessions,
+          },
         );
         prePersistedPartialTargets = true;
       }
@@ -2661,6 +3027,9 @@ class Web3WalletService extends IWeb3WalletService {
           await _reconcilePartialPendingCleanups(
             confirmedPairings: confirmedPairings,
             confirmedSessions: confirmedSessions,
+            retiredUnconfirmedDeactivations: topic.isNotEmpty
+                ? <String>{topic}
+                : const <String>{},
           );
         }
       }
@@ -2782,7 +3151,10 @@ class Web3WalletService extends IWeb3WalletService {
     }
   }
 
-  bool _pairingStillExists(String topic) {
+  /// Returns `true` if [topic] is confirmed present in the SDK pairings store,
+  /// `false` if confirmed absent, or `null` if neither `pairings.has` nor
+  /// `pairings.getAll` succeeded.
+  bool? _tryCheckPairingExists(String topic) {
     if (_wcClient == null || topic.isEmpty) {
       return false;
     }
@@ -2803,10 +3175,12 @@ class Web3WalletService extends IWeb3WalletService {
       }
       return false;
     } on Object {
-      // Fail closed when neither has() nor getAll() succeeded.
-      return !hasSucceeded;
+      return hasSucceeded ? false : null;
     }
   }
+
+  bool _pairingStillExists(String topic) =>
+      _tryCheckPairingExists(topic) ?? true;
 
   Future<void> _reconcileFailedDeactivatePairingTargets({
     required String topic,
@@ -2817,8 +3191,25 @@ class Web3WalletService extends IWeb3WalletService {
     }
     final Set<String> confirmedPairings = <String>{};
     final Set<String> rolledBackPairings = <String>{};
-    final bool pairingStillExists =
-        topic.isNotEmpty && _pairingStillExists(topic);
+    final bool? pairingExists = topic.isNotEmpty
+        ? _tryCheckPairingExists(topic)
+        : false;
+    if (pairingExists == null) {
+      // Fail closed when the pairings store cannot be queried: drop transient
+      // tombstone ownership so same-process Retry cannot tombstone possibly
+      // live keys, while keeping the unconfirmed deactivation intact on disk
+      // so recovery stays blocked until the store can be queried again.
+      if (topic.isNotEmpty) {
+        _pendingTransientPairingKeyDeletions.remove(topic);
+      }
+      for (final MapEntry<String, String> entry in cascadedSessions.entries) {
+        if (_pendingTransientSessionKeyDeletions[entry.key] == entry.value) {
+          _pendingTransientSessionKeyDeletions.remove(entry.key);
+        }
+      }
+      return;
+    }
+    final bool pairingStillExists = pairingExists;
     if (topic.isNotEmpty) {
       if (pairingStillExists) {
         // The pairing was never deleted; track rollback-only marker cleanup
@@ -2886,6 +3277,9 @@ class Web3WalletService extends IWeb3WalletService {
       confirmedSessions: confirmedSessions,
       rolledBackPairings: rolledBackPairings,
       rolledBackSessions: rolledBackSessions,
+      retiredUnconfirmedDeactivations: topic.isNotEmpty
+          ? <String>{topic}
+          : const <String>{},
     );
   }
 
@@ -4500,6 +4894,8 @@ class Web3WalletService extends IWeb3WalletService {
     final Set<String> attemptedPairingTopics = <String>{};
     Map<String, String> unfinishedSessions = <String, String>{};
     Set<String> unfinishedPairings = <String>{};
+    Map<String, Map<String, String>> unresolvedUnconfirmedDeactivations =
+        <String, Map<String, String>>{};
     bool runFullSweep = forceFullReset;
     bool hasSweptOnce = false;
     bool bumpedResetGeneration = generationAlreadyBumped;
@@ -4526,6 +4922,46 @@ class Web3WalletService extends IWeb3WalletService {
             _resetGeneration++;
           }
         }
+        final Map<String, String> resolvedUnconfirmedSessions =
+            <String, String>{};
+        final Set<String> resolvedUnconfirmedPairings = <String>{};
+        final Map<String, Map<String, String>> passUnresolvedUnconfirmed =
+            <String, Map<String, String>>{};
+        if (!hasSweptOnce && markerState.unconfirmedDeactivations.isNotEmpty) {
+          for (final MapEntry<String, Map<String, String>> entry
+              in markerState.unconfirmedDeactivations.entries) {
+            final String pairingTopic = entry.key;
+            if (passRunFullSweep) {
+              resolvedUnconfirmedPairings.add(pairingTopic);
+              resolvedUnconfirmedSessions.addAll(entry.value);
+              continue;
+            }
+            final bool? pairingExists = _tryCheckPairingExists(pairingTopic);
+            if (pairingExists == null) {
+              // Store unreadable: fail closed and preserve the unconfirmed
+              // deactivation entry on disk.
+              passUnresolvedUnconfirmed[pairingTopic] =
+                  Map<String, String>.from(entry.value);
+              continue;
+            }
+            if (!pairingExists) {
+              // The pairing was already deleted before the crash/restart;
+              // finish sweeping the pairing and all of its cascaded sessions.
+              resolvedUnconfirmedPairings.add(pairingTopic);
+              resolvedUnconfirmedSessions.addAll(entry.value);
+            } else {
+              // The pairing is still live after restart (deactivation failed or
+              // crashed before deleting it); preserve the live pairing and any
+              // still-live sessions, cleaning up only sessions already gone.
+              for (final MapEntry<String, String> s in entry.value.entries) {
+                if (!_sessionMayStillExist(s.key)) {
+                  resolvedUnconfirmedSessions[s.key] = s.value;
+                }
+              }
+            }
+          }
+          unresolvedUnconfirmedDeactivations = passUnresolvedUnconfirmed;
+        }
         final Map<String, String> residualSessions = !hasSweptOnce
             ? <String, String>{
                 for (final MapEntry<String, String> entry
@@ -4538,6 +4974,7 @@ class Web3WalletService extends IWeb3WalletService {
                         entry.key,
                       ))
                     entry.key: entry.value,
+                ...resolvedUnconfirmedSessions,
                 ..._pendingSessionCleanups,
                 ..._pendingTransientSessionKeyDeletions,
               }
@@ -4560,6 +4997,7 @@ class Web3WalletService extends IWeb3WalletService {
                       _pendingPairingCleanups.contains(topic) ||
                       _pendingTransientPairingKeyDeletions.contains(topic))
                     topic,
+                ...resolvedUnconfirmedPairings,
                 ..._pendingPairingCleanups,
                 ..._pendingTransientPairingKeyDeletions,
               }
@@ -4618,6 +5056,7 @@ class Web3WalletService extends IWeb3WalletService {
               fullReset: passRunFullSweep,
               pendingSessions: targetSessions,
               pendingPairings: targetPairings,
+              unconfirmedDeactivations: unresolvedUnconfirmedDeactivations,
             );
             if (passRunFullSweep) {
               persistedInitialFullResetMarker = true;
@@ -4817,7 +5256,8 @@ class Web3WalletService extends IWeb3WalletService {
       };
 
       if (remainingPendingSessions.isNotEmpty ||
-          remainingPendingPairings.isNotEmpty) {
+          remainingPendingPairings.isNotEmpty ||
+          unresolvedUnconfirmedDeactivations.isNotEmpty) {
         _hasUnresolvedReset = true;
         if (newerResetRequested) {
           _hasUnresolvedFullReset = true;
@@ -4827,9 +5267,13 @@ class Web3WalletService extends IWeb3WalletService {
             fullReset: newerResetRequested,
             pendingSessions: remainingPendingSessions,
             pendingPairings: remainingPendingPairings,
+            unconfirmedDeactivations: unresolvedUnconfirmedDeactivations,
           );
           _pendingRollbackMarkerSessions.clear();
           _pendingRollbackMarkerPairings.clear();
+          _activeUnconfirmedDeactivations
+            ..clear()
+            ..addAll(unresolvedUnconfirmedDeactivations);
           final bool newerResetRequestedAfterPersist =
               _resetRequestEpoch != capturedEpoch ||
               _pendingDisconnectEverything;
@@ -4864,6 +5308,7 @@ class Web3WalletService extends IWeb3WalletService {
         _hasUnresolvedFullReset = false;
         _pendingRollbackMarkerSessions.clear();
         _pendingRollbackMarkerPairings.clear();
+        _activeUnconfirmedDeactivations.clear();
       }
     });
 
@@ -5004,11 +5449,15 @@ class Web3WalletService extends IWeb3WalletService {
     final _PendingResetState existingMarker = _readPendingResetMarker();
     final Map<String, String> mergedSessions = <String, String>{
       ...existingMarker.pendingSessions,
+      for (final Map<String, String> cascaded
+          in existingMarker.unconfirmedDeactivations.values)
+        ...cascaded,
       ..._pendingSessionCleanups,
       ..._pendingTransientSessionKeyDeletions,
     };
     final Set<String> mergedPairings = <String>{
       ...existingMarker.pendingPairings,
+      ...existingMarker.unconfirmedDeactivations.keys,
       ..._pendingPairingCleanups,
       ..._pendingTransientPairingKeyDeletions,
     };
@@ -5076,6 +5525,8 @@ class Web3WalletService extends IWeb3WalletService {
     required bool fullReset,
     Map<String, String> pendingSessions = const <String, String>{},
     Set<String> pendingPairings = const <String>{},
+    Map<String, Map<String, String>> unconfirmedDeactivations =
+        const <String, Map<String, String>>{},
   }) async {
     final List<Map<String, String>> serializedSessions =
         pendingSessions.entries
@@ -5091,12 +5542,40 @@ class Web3WalletService extends IWeb3WalletService {
                 a['topic']!.compareTo(b['topic']!),
           );
     final List<String> serializedPairings = pendingPairings.toList()..sort();
+    final List<Map<String, dynamic>> serializedUnconfirmed =
+        unconfirmedDeactivations.entries.map((
+            MapEntry<String, Map<String, String>> entry,
+          ) {
+            final List<Map<String, String>> sessionsList =
+                entry.value.entries
+                    .map(
+                      (MapEntry<String, String> s) => <String, String>{
+                        'topic': s.key,
+                        'publicKey': s.value,
+                      },
+                    )
+                    .toList()
+                  ..sort(
+                    (Map<String, String> a, Map<String, String> b) =>
+                        a['topic']!.compareTo(b['topic']!),
+                  );
+            return <String, dynamic>{
+              'pairing': entry.key,
+              if (sessionsList.isNotEmpty) 'sessions': sessionsList,
+            };
+          }).toList()
+          ..sort(
+            (Map<String, dynamic> a, Map<String, dynamic> b) =>
+                (a['pairing']! as String).compareTo(b['pairing']! as String),
+          );
 
     final Map<String, dynamic> payload = <String, dynamic>{
       'pending': true,
       'fullReset': fullReset,
       if (serializedSessions.isNotEmpty) 'pendingSessions': serializedSessions,
       if (serializedPairings.isNotEmpty) 'pendingPairings': serializedPairings,
+      if (serializedUnconfirmed.isNotEmpty)
+        'unconfirmedDeactivations': serializedUnconfirmed,
     };
 
     try {
@@ -5181,10 +5660,37 @@ class Web3WalletService extends IWeb3WalletService {
           }
         }
       }
+      final Map<String, Map<String, String>> unconfirmedDeactivations =
+          <String, Map<String, String>>{};
+      final Object? rawUnconfirmed = raw['unconfirmedDeactivations'];
+      if (rawUnconfirmed is List) {
+        for (final Object? item in rawUnconfirmed) {
+          if (item is Map) {
+            final Object? pairing = item['pairing'];
+            if (pairing is String && pairing.isNotEmpty) {
+              final Map<String, String> cascaded = <String, String>{};
+              final Object? rawCascaded = item['sessions'];
+              if (rawCascaded is List) {
+                for (final Object? sessionItem in rawCascaded) {
+                  if (sessionItem is Map) {
+                    final Object? topic = sessionItem['topic'];
+                    final Object? publicKey = sessionItem['publicKey'];
+                    if (topic is String && topic.isNotEmpty) {
+                      cascaded[topic] = publicKey is String ? publicKey : '';
+                    }
+                  }
+                }
+              }
+              unconfirmedDeactivations[pairing] = cascaded;
+            }
+          }
+        }
+      }
       return _PendingResetState(
         fullReset: fullReset,
         pendingSessions: pendingSessions,
         pendingPairings: pendingPairings,
+        unconfirmedDeactivations: unconfirmedDeactivations,
       );
     } on Object catch (e, s) {
       _logger.warning(
@@ -5424,8 +5930,19 @@ class Web3WalletService extends IWeb3WalletService {
 
       final String savedTransientPublicKey =
           _pendingTransientSessionKeyDeletions[topic] ?? '';
-      final String persistedMarkerPublicKey =
-          _readPendingResetMarker().pendingSessions[topic] ?? '';
+      final _PendingResetState persistedMarker = _readPendingResetMarker();
+      String persistedMarkerPublicKey =
+          persistedMarker.pendingSessions[topic] ?? '';
+      if (persistedMarkerPublicKey.isEmpty) {
+        for (final Map<String, String> cascaded
+            in persistedMarker.unconfirmedDeactivations.values) {
+          final String? candidate = cascaded[topic];
+          if (candidate != null && candidate.isNotEmpty) {
+            persistedMarkerPublicKey = candidate;
+            break;
+          }
+        }
+      }
       final String publicKey =
           (storedSession?.self.publicKey.isNotEmpty ?? false)
           ? storedSession!.self.publicKey
@@ -7475,21 +7992,25 @@ class _PendingResetState {
     required this.fullReset,
     required this.pendingSessions,
     required this.pendingPairings,
+    this.unconfirmedDeactivations = const <String, Map<String, String>>{},
   });
 
   const _PendingResetState.none()
     : fullReset = false,
       pendingSessions = const <String, String>{},
-      pendingPairings = const <String>{};
+      pendingPairings = const <String>{},
+      unconfirmedDeactivations = const <String, Map<String, String>>{};
 
   const _PendingResetState.full()
     : fullReset = true,
       pendingSessions = const <String, String>{},
-      pendingPairings = const <String>{};
+      pendingPairings = const <String>{},
+      unconfirmedDeactivations = const <String, Map<String, String>>{};
 
   final bool fullReset;
   final Map<String, String> pendingSessions;
   final Set<String> pendingPairings;
+  final Map<String, Map<String, String>> unconfirmedDeactivations;
 }
 
 class _LocalPurgeResult {
