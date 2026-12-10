@@ -55,9 +55,9 @@ For parameterized or pluralized strings, include `@<key>` metadata with `descrip
 
 ```json
 {
-  "addAddressesCount": "{count, plural, =1{Add 1 address} other{Add {count} addresses}}",
-  "@addAddressesCount": {
-    "description": "Action label for adding one or more wallet addresses.",
+  "cancelFusesCount": "{count, plural, =1{Cancel 1 fuse} other{Cancel {count} fuses}}",
+  "@cancelFusesCount": {
+    "description": "Action label for cancelling one or more Plasma fusions.",
     "placeholders": {
       "count": {
         "type": "int",

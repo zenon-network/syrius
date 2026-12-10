@@ -256,6 +256,58 @@ void main() {
         '0',
       );
     });
+
+    test('resolveMaxAmountTextFromInput parses display text safely', () {
+      final BigInt maxBal = BigInt.from(150000000);
+      expect(
+        resolveMaxAmountTextFromInput(
+          maxBalance: maxBal,
+          decimals: 8,
+          currentText: '',
+        ),
+        '1.5',
+      );
+      expect(
+        resolveMaxAmountTextFromInput(
+          maxBalance: maxBal,
+          decimals: 8,
+          currentText: ' 1.5 ',
+        ),
+        isNull,
+      );
+      expect(
+        resolveMaxAmountTextFromInput(
+          maxBalance: maxBal,
+          decimals: 8,
+          currentText: '1.25',
+        ),
+        '1.5',
+      );
+      expect(
+        resolveMaxAmountTextFromInput(
+          maxBalance: maxBal,
+          decimals: 8,
+          currentText: '1.123456789',
+        ),
+        '1.5',
+      );
+      expect(
+        resolveMaxAmountTextFromInput(
+          maxBalance: maxBal,
+          decimals: 8,
+          currentText: '1.2.3',
+        ),
+        '1.5',
+      );
+      expect(
+        resolveMaxAmountTextFromInput(
+          maxBalance: maxBal,
+          decimals: 8,
+          currentText: 'abc',
+        ),
+        '1.5',
+      );
+    });
   });
 
   group('evaluateTokenCapabilities', () {

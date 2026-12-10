@@ -99,11 +99,13 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     }
     _unlockRefreshTimer?.cancel();
     _scheduledUnlockHeight = earliestExpiration;
-    final int blocksUntilRevocable = math.max(
-      earliestExpiration - lastHeight + 1,
-      1,
+    final int countdownSec = computeFusionCountdownSeconds(
+      lastMomentumHeight: lastHeight,
+      expirationHeight: earliestExpiration,
     );
-    final Duration delay = kIntervalBetweenMomentums * blocksUntilRevocable;
+    final Duration delay = Duration(
+      seconds: countdownSec + kIntervalBetweenMomentums.inSeconds,
+    );
     final FusedPlasmaBloc fusedBloc = context.read<FusedPlasmaBloc>();
     _unlockRefreshTimer = Timer(delay, () {
       _scheduledUnlockHeight = null;
@@ -635,7 +637,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
               ? context.l10n.enterWholeNumberAmount
               : InputValidators.correctValue(
                   amountText,
-                  availableQsr,
+                  wholeMaxQsr,
                   kQsrCoin.decimals,
                   fuseMinQsrAmount,
                   canBeEqualToMin: true,
@@ -705,17 +707,14 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                                 borderRadius: BorderRadius.circular(4),
                                 onTap: wholeMaxQsr > BigInt.zero
                                     ? () {
-                                        final BigInt? currentAmount =
-                                            isIntegerQsrAmount(amountText)
-                                            ? amountText.extractDecimals(
-                                                kQsrCoin.decimals,
-                                              )
-                                            : null;
                                         final String? nextText =
-                                            resolveMaxAmountText(
+                                            resolveMaxAmountTextFromInput(
                                               maxBalance: wholeMaxQsr,
                                               decimals: kQsrCoin.decimals,
-                                              currentAmount: currentAmount,
+                                              currentText:
+                                                  isIntegerQsrAmount(amountText)
+                                                  ? amountText
+                                                  : '',
                                             );
                                         if (nextText != null) {
                                           setState(() {
@@ -1135,12 +1134,12 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                   (isOwnWallet
                       ? ZenonAddressUtils.getLabel(beneStr)
                       : _shorten(beneStr));
-              final int remainingBlocks = math.max(
-                entry.expirationHeight - lastHeight,
-                0,
+              final Duration remainingDur = Duration(
+                seconds: computeFusionCountdownSeconds(
+                  lastMomentumHeight: lastHeight,
+                  expirationHeight: entry.expirationHeight,
+                ),
               );
-              final Duration remainingDur =
-                  kIntervalBetweenMomentums * remainingBlocks;
 
               return AnimatedSize(
                 duration: const Duration(milliseconds: 200),

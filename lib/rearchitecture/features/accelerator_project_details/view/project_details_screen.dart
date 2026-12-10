@@ -256,11 +256,10 @@ class _ViewState extends State<_View> {
             FeatureDisplayMode.off;
 
     final bool isProjectOwner = project.owner.toString() == kSelectedAddress;
-    final bool canCreatePhase =
-        isProjectOwner &&
-        project.status == AcceleratorProjectStatus.active &&
-        (project.phases.isEmpty ||
-            project.phases.last.status == AcceleratorProjectStatus.paid);
+    final bool canCreatePhase = canCreateAcceleratorPhase(
+      project,
+      kSelectedAddress,
+    );
     final int totalPillars = widget._activePillarCount ?? kNumOfPillars ?? 0;
 
     Phase? activePhase;
@@ -732,8 +731,11 @@ class _ViewState extends State<_View> {
                         ),
                         const SizedBox(width: 12),
                         _buildStatusBadge(context, phase.status),
-                        if (isProjectOwner &&
-                            phase.status == AcceleratorProjectStatus.voting)
+                        if (canUpdateAcceleratorPhase(
+                          project: project,
+                          phase: phase,
+                          selectedAddress: kSelectedAddress,
+                        ))
                           IconButton(
                             tooltip: context.l10n.updatePhase,
                             iconSize: 15,

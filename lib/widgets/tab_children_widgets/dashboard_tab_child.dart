@@ -3337,19 +3337,21 @@ class _ToCollectCard extends StatefulWidget {
 class _ToCollectCardState extends State<_ToCollectCard> {
   bool _collectingAll = false;
 
-  static (BigInt, BigInt) _rewardAmountsFor(
+  static (BigInt, BigInt, bool) _rewardAmountsFor(
     FetchState<UncollectedReward> state,
     Address? loadedAddress,
     String activeAddress,
+    bool Function(UncollectedReward) canCollectPredicate,
   ) {
     if (activeAddress.isEmpty ||
         state is! FetchPopulated<UncollectedReward> ||
         loadedAddress == null ||
         _DashboardTabChildState._addressToString(loadedAddress) !=
             activeAddress) {
-      return (BigInt.zero, BigInt.zero);
+      return (BigInt.zero, BigInt.zero, false);
     }
-    return (state.data.znnAmount, state.data.qsrAmount);
+    final UncollectedReward data = state.data;
+    return (data.znnAmount, data.qsrAmount, canCollectPredicate(data));
   }
 
   Future<void> _collectAllRewards(
@@ -3463,56 +3465,66 @@ class _ToCollectCardState extends State<_ToCollectCard> {
         return BlocSelector<
           UncollectedPillarRewardsBloc,
           FetchState<UncollectedReward>,
-          (BigInt, BigInt)
+          (BigInt, BigInt, bool)
         >(
           bloc: pillarBloc,
-          selector: (FetchState<UncollectedReward> state) =>
-              _rewardAmountsFor(state, pillarBloc.loadedAddress, activeAddress),
-          builder: (BuildContext context, (BigInt, BigInt) pillarAmounts) {
-            return BlocSelector<
-              UncollectedSentinelRewardsBloc,
-              FetchState<UncollectedReward>,
-              (BigInt, BigInt)
-            >(
-              bloc: sentinelBloc,
-              selector: (FetchState<UncollectedReward> state) =>
-                  _rewardAmountsFor(
-                    state,
-                    sentinelBloc.loadedAddress,
-                    activeAddress,
-                  ),
-              builder:
-                  (BuildContext context, (BigInt, BigInt) sentinelAmounts) {
-                    return BlocSelector<
-                      UncollectedStakingRewardsBloc,
-                      FetchState<UncollectedReward>,
-                      (BigInt, BigInt)
-                    >(
-                      bloc: stakeBloc,
-                      selector: (FetchState<UncollectedReward> state) =>
-                          _rewardAmountsFor(
-                            state,
-                            stakeBloc.loadedAddress,
-                            activeAddress,
-                          ),
-                      builder:
-                          (
-                            BuildContext context,
-                            (BigInt, BigInt) stakeAmounts,
-                          ) {
-                            return _buildToCollectBody(
-                              context,
-                              tokens: tokens,
-                              activeAddress: activeAddress,
-                              pillarAmounts: pillarAmounts,
-                              sentinelAmounts: sentinelAmounts,
-                              stakeAmounts: stakeAmounts,
-                            );
-                          },
-                    );
-                  },
-            );
-          },
+          selector: (FetchState<UncollectedReward> state) => _rewardAmountsFor(
+            state,
+            pillarBloc.loadedAddress,
+            activeAddress,
+            canCollectPillarRewards,
+          ),
+          builder:
+              (BuildContext context, (BigInt, BigInt, bool) pillarAmounts) {
+                return BlocSelector<
+                  UncollectedSentinelRewardsBloc,
+                  FetchState<UncollectedReward>,
+                  (BigInt, BigInt, bool)
+                >(
+                  bloc: sentinelBloc,
+                  selector: (FetchState<UncollectedReward> state) =>
+                      _rewardAmountsFor(
+                        state,
+                        sentinelBloc.loadedAddress,
+                        activeAddress,
+                        canCollectSentinelRewards,
+                      ),
+                  builder:
+                      (
+                        BuildContext context,
+                        (BigInt, BigInt, bool) sentinelAmounts,
+                      ) {
+                        return BlocSelector<
+                          UncollectedStakingRewardsBloc,
+                          FetchState<UncollectedReward>,
+                          (BigInt, BigInt, bool)
+                        >(
+                          bloc: stakeBloc,
+                          selector: (FetchState<UncollectedReward> state) =>
+                              _rewardAmountsFor(
+                                state,
+                                stakeBloc.loadedAddress,
+                                activeAddress,
+                                canCollectStakeRewards,
+                              ),
+                          builder:
+                              (
+                                BuildContext context,
+                                (BigInt, BigInt, bool) stakeAmounts,
+                              ) {
+                                return _buildToCollectBody(
+                                  context,
+                                  tokens: tokens,
+                                  activeAddress: activeAddress,
+                                  pillarAmounts: pillarAmounts,
+                                  sentinelAmounts: sentinelAmounts,
+                                  stakeAmounts: stakeAmounts,
+                                );
+                              },
+                        );
+                      },
+                );
+              },
         );
       },
     );
@@ -3522,20 +3534,17 @@ class _ToCollectCardState extends State<_ToCollectCard> {
     BuildContext context, {
     required SyriusThemeTokens tokens,
     required String activeAddress,
-    required (BigInt, BigInt) pillarAmounts,
-    required (BigInt, BigInt) sentinelAmounts,
-    required (BigInt, BigInt) stakeAmounts,
+    required (BigInt, BigInt, bool) pillarAmounts,
+    required (BigInt, BigInt, bool) sentinelAmounts,
+    required (BigInt, BigInt, bool) stakeAmounts,
   }) {
     final BigInt totalZnn =
         pillarAmounts.$1 + sentinelAmounts.$1 + stakeAmounts.$1;
     final BigInt totalQsr =
         pillarAmounts.$2 + sentinelAmounts.$2 + stakeAmounts.$2;
-    final bool hasPillar =
-        pillarAmounts.$1 > BigInt.zero || pillarAmounts.$2 > BigInt.zero;
-    final bool hasSentinel =
-        sentinelAmounts.$1 > BigInt.zero || sentinelAmounts.$2 > BigInt.zero;
-    final bool hasStaking =
-        stakeAmounts.$1 > BigInt.zero || stakeAmounts.$2 > BigInt.zero;
+    final bool hasPillar = pillarAmounts.$3;
+    final bool hasSentinel = sentinelAmounts.$3;
+    final bool hasStaking = stakeAmounts.$3;
     final bool hasAny = hasPillar || hasSentinel || hasStaking;
 
     return Selector<AppUiPreferencesNotifier, (bool, bool)>(

@@ -2420,19 +2420,11 @@ class _InlineBurnFormState extends State<_InlineBurnForm> {
                             onTap: isBurning || maxBurn <= BigInt.zero
                                 ? null
                                 : () {
-                                    final BigInt? currentAmount =
-                                        err == null &&
-                                            _amountController.text.isNotEmpty
-                                        ? _amountController.text
-                                              .extractDecimals(
-                                                widget.token.decimals,
-                                              )
-                                        : null;
                                     final String? nextText =
-                                        resolveMaxAmountText(
+                                        resolveMaxAmountTextFromInput(
                                           maxBalance: maxBurn,
                                           decimals: widget.token.decimals,
-                                          currentAmount: currentAmount,
+                                          currentText: _amountController.text,
                                         );
                                     if (nextText != null) {
                                       setState(() {

@@ -345,7 +345,9 @@ pure helpers are wired live into Syrius production code:
   `classifyPasswordStrength`
 - `lib/rearchitecture/utils/functions/tokens.dart`: `compareAssets`, `sortAssets`
 - `lib/rearchitecture/utils/functions/amount_max_utils.dart`:
-  `resolveMaxAmountText`
+  `resolveMaxAmountText`, `resolveMaxAmountTextFromInput` (wired live into
+  `TransferTabChild`, `PlasmaTabChild`, `StakingTabChild`, and
+  `TokensTabChild`)
 - `lib/rearchitecture/utils/functions/pillar_qsr_deposit_utils.dart`:
   `PillarQsrDepositSummary`, `computePillarQsrDepositSummary` (shared by
   `PillarQsrManagementStep` and `SentinelQsrManagementStep`)
@@ -355,37 +357,44 @@ pure helpers are wired live into Syrius production code:
   deadline reschedule and bounded HTLC-check timeout guard sit outside the pure
   decision predicate)
 - `lib/rearchitecture/features/pillars/utils/pillar_momentum_utils.dart`:
-  `computeMomentumUptimePercentage`
+  `computeMomentumUptimePercentage` (wired live into `PillarsTabChild` /
+  `NodesWorkspaceView`)
 - `lib/rearchitecture/features/pillars/utils/pillar_rules_utils.dart`:
   `canDelegateWithZnnBalance`, `isValidPillarRewardPercentage`,
   `computeOwnerRewardPercentage`, `canCollectPillarRewards`,
   `canCollectSentinelRewards`, `hasPillarRewardHistory`,
   `hasSentinelRewardHistory`, `hasSufficientSpawnPlasma`,
-  `hasSufficientSpawnZnn`
+  `hasSufficientSpawnZnn` (reward-collection predicates wired live into
+  `PillarsTabChild` / `NodesWorkspaceView` and `DashboardTabChild`)
 - `lib/rearchitecture/features/fused_plasma/utils/fusion_expiration_utils.dart`:
-  `isFusionRevocable`, `computeFusionCountdownSeconds`
+  `isFusionRevocable`, `computeFusionCountdownSeconds` (wired live into
+  `FusedPlasmaBloc` and `PlasmaTabChild`)
 - `lib/rearchitecture/features/fuse_plasma/utils/fuse_plasma_validation_utils.dart`:
-  `isIntegerQsrAmount`, `canFusePlasma`
+  `isIntegerQsrAmount`, `truncateToWholeQsr`, `canFusePlasma` (wired live into
+  `PlasmaTabChild`)
 - `lib/rearchitecture/features/create_stake/utils/stake_duration_utils.dart`:
   `stakeDurationForMonths`, `isValidStakeMonths`, `buildValidStakeDurations`,
   `canCreateStake`
 - `lib/rearchitecture/features/stake_collect/utils/stake_reward_utils.dart`:
   `canCollectStakeRewards`, `hasStakingRewardHistory` (wired live into
-  `StakeCollectCard` (`stake_collect_card.dart`) and
-  `StakingRewardsHistoryBloc` (`staking_rewards_history_bloc.dart`))
+  `StakingTabChild` (`staking_tab_child.dart`), `DashboardTabChild`
+  (`dashboard_tab_child.dart`), and `StakingRewardsHistoryBloc`
+  (`staking_rewards_history_bloc.dart`))
 - `lib/rearchitecture/features/tokens/utils/token_capabilities.dart`:
   `TokenCapabilities`, `evaluateTokenCapabilities`, `canMintTokenAmount`,
-  `canBurnTokenAmount`
+  `canBurnTokenAmount` (wired live into `TokensTabChild`)
 - `lib/rearchitecture/features/create_token_stepper/utils/token_validation_utils.dart`:
   `kTokenDomainMaxLength`, `isValidTokenDecimals`, `isValidTokenDomainLength`,
   `validateTokenNameError`, `validateTokenSymbolError`,
   `validateTokenDomainError`, `resolveEffectiveTokenMaxSupply`,
   `validateTokenSupplyMetrics`
 - `lib/rearchitecture/features/accelerator_projects/utils/accelerator_vote_summary.dart`:
-  `AcceleratorVoteSummary`, `computeAcceleratorVoteSummary`
+  `AcceleratorVoteSummary`, `computeAcceleratorVoteSummary` (wired live into
+  `AcceleratorTabChild` and `ProjectDetailsScreen`)
 - `lib/rearchitecture/features/accelerator_projects/utils/accelerator_lifecycle_utils.dart`:
   `hasSufficientProjectCreationFee`, `isValidAcceleratorProjectBudget`,
-  `canCreateAcceleratorPhase`, `canUpdateAcceleratorPhase`
+  `canCreateAcceleratorPhase`, `canUpdateAcceleratorPhase` (phase creation and
+  edit gates wired live into `ProjectDetailsScreen`)
 - `lib/rearchitecture/features/accelerator_donation_stepper/bloc/submit_donation_bloc.dart`:
   `isValidDonationAmounts`
 - `lib/rearchitecture/features/initial_htlc_validation/utils/htlc_window_utils.dart`:

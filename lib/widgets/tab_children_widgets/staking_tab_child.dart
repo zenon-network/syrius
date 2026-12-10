@@ -326,6 +326,9 @@ class _StakingTabChildState extends State<StakingTabChild> {
     final FetchState<UncollectedReward> uncollectedState = context
         .watch<UncollectedStakingRewardsBloc>()
         .state;
+    final bool canCollect =
+        uncollectedState is FetchPopulated<UncollectedReward> &&
+        canCollectStakeRewards(uncollectedState.data);
     final BigInt uncollectedQsr =
         uncollectedState is FetchPopulated<UncollectedReward>
         ? uncollectedState.data.qsrAmount
@@ -339,7 +342,7 @@ class _StakingTabChildState extends State<StakingTabChild> {
     }
 
     final bool stakedZero = totalStaked == BigInt.zero;
-    final bool collectZero = uncollectedQsr == BigInt.zero;
+    final bool collectZero = !canCollect;
 
     final String stakedStr = uiPrefs.hideBalances
         ? '••••'
@@ -403,7 +406,7 @@ class _StakingTabChildState extends State<StakingTabChild> {
               dimmed: true,
             ),
           ],
-          if (uncollectedQsr > BigInt.zero) ...<Widget>[
+          if (canCollect) ...<Widget>[
             const SizedBox(width: 18),
             SyriusPillButton(
               label: context.l10n.collect,
@@ -563,30 +566,12 @@ class _StakingTabChildState extends State<StakingTabChild> {
                   InkWell(
                     onTap: availableZnn > BigInt.zero
                         ? () {
-                            final String currentText =
-                                _amountController.text.trim();
-                            BigInt? currentAmount;
-                            if (currentText.isNotEmpty) {
-                              final List<String> parts = currentText.split('.');
-                              final bool validFormat =
-                                  parts.length <= 2 &&
-                                  (parts.length == 1 ||
-                                      parts[1].length <= kZnnCoin.decimals);
-                              if (validFormat) {
-                                try {
-                                  currentAmount = currentText.extractDecimals(
-                                    kZnnCoin.decimals,
-                                  );
-                                } on Object {
-                                  currentAmount = null;
-                                }
-                              }
-                            }
-                            final String? nextText = resolveMaxAmountText(
-                              maxBalance: availableZnn,
-                              decimals: kZnnCoin.decimals,
-                              currentAmount: currentAmount,
-                            );
+                            final String? nextText =
+                                resolveMaxAmountTextFromInput(
+                                  maxBalance: availableZnn,
+                                  decimals: kZnnCoin.decimals,
+                                  currentText: _amountController.text,
+                                );
                             if (nextText != null) {
                               setState(() {
                                 _amountController.text = nextText;

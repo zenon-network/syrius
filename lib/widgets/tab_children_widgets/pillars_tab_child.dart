@@ -2834,7 +2834,9 @@ class _UncollectedRewardsControls extends StatelessWidget {
                 : BigInt.zero;
             final bool canCollect =
                 isPopulated &&
-                (znnAmt > BigInt.zero || (includeQsr && qsrAmt > BigInt.zero));
+                (includeQsr
+                    ? canCollectSentinelRewards(rewardState.data)
+                    : canCollectPillarRewards(rewardState.data));
 
             return Row(
               mainAxisSize: MainAxisSize.min,
@@ -2861,11 +2863,8 @@ class _UncollectedRewardsControls extends StatelessWidget {
                           ({bool hideBalances, bool showFiatValues}) prefs,
                           _,
                         ) {
-                          final bool hasNonZero =
-                              znnAmt > BigInt.zero ||
-                              (includeQsr && qsrAmt > BigInt.zero);
                           return _OptionalFiatBuilder(
-                            enabled: prefs.showFiatValues && hasNonZero,
+                            enabled: prefs.showFiatValues && canCollect,
                             builder:
                                 (
                                   BuildContext context,

@@ -123,7 +123,7 @@ A feature widget that depends on a BLoC separates **dependency injection** from 
 2. **Private `_View` widget** — Consumes the BLoC via `BlocBuilder` / `BlocListener`, wraps content in `NewCardScaffold` (wired to `isLoadingListenable` and refresh callbacks), and switches over loading, error, and populated states.
 3. **Private `_Populated` widget** — Renders the loaded state cleanly without cluttering `_View`.
 
-See `PillarsCard` (`lib/rearchitecture/features/pillars/view/pillars_card.dart`) and `PillarRewardsCard` (`lib/rearchitecture/features/pillar_rewards_history/view/pillar_rewards_card.dart`) as canonical reference implementations:
+See `PillarsCard` (`lib/rearchitecture/features/pillars/view/pillars_card.dart`) as a canonical reference implementation:
 
 ```dart
 class PillarsCard extends StatelessWidget {
