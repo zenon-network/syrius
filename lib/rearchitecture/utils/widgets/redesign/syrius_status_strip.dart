@@ -362,6 +362,9 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
           _syncPowTimer(state.isGenerating),
       builder: (BuildContext context, PowGeneratingStatusState powState) {
         if (powState.isGenerating) {
+          final String typicalText = context.l10n.usuallyAboutSeconds(
+            _kTypicalPowSeconds,
+          );
           return Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -392,8 +395,7 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
                         style: tokens.monoStyle(color: tokens.textSecondary),
                       ),
                       TextSpan(
-                        text:
-                            ' · ${context.l10n.usuallyAboutSeconds(_kTypicalPowSeconds)}',
+                        text: ' · $typicalText',
                         style: TextStyle(color: tokens.textMuted),
                       ),
                     ],
