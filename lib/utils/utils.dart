@@ -16,7 +16,6 @@ export 'in_flight_tx_tracker.dart';
 export 'init_utils.dart';
 export 'input_validators.dart';
 export 'navigation_utils.dart';
-export 'network_utils.dart';
 export 'node_utils.dart';
 export 'notification_utils.dart';
 export 'notifiers/notifiers.dart';

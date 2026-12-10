@@ -3181,7 +3181,7 @@ class _PillarsListSection extends StatelessWidget {
                         balState.data?[selectedAddress ?? kSelectedAddress]
                             ?.znn() ??
                         BigInt.zero;
-                    return znnBal >= kMinDelegationAmount;
+                    return canDelegateWithZnnBalance(znnBal);
                   },
                   builder: (BuildContext context, bool canDelegate) {
                     return _PillarsTableView(

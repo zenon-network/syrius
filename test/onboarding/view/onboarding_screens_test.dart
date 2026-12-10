@@ -4,7 +4,6 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
@@ -40,13 +39,11 @@ class _FakeWalletDefinition extends Fake implements WalletDefinition {
 }
 
 Widget _buildDesktopApp(Widget home, {ThemeData? theme}) {
-  return Layout(
-    child: MaterialApp(
-      theme: theme ?? AppTheme.darkTheme,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: home,
-    ),
+  return MaterialApp(
+    theme: theme ?? AppTheme.darkTheme,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: home,
   );
 }
 
@@ -180,22 +177,20 @@ void main() {
         await tester.pumpWidget(
           ChangeNotifierProvider<ValueNotifier<List<String>>>.value(
             value: exportedSeeds,
-            child: Layout(
-              child: MaterialApp(
-                theme: AppTheme.darkTheme,
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
-                supportedLocales: AppLocalizations.supportedLocales,
-                builder: (BuildContext context, Widget? child) => MediaQuery(
-                  data: MediaQuery.of(
-                    context,
-                  ).copyWith(textScaler: const TextScaler.linear(0.6)),
-                  child: child ?? const SizedBox.shrink(),
-                ),
-                initialRoute: AccessWalletScreen.route,
-                routes: <String, WidgetBuilder>{
-                  AccessWalletScreen.route: (_) => const AccessWalletScreen(),
-                },
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (BuildContext context, Widget? child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(0.6)),
+                child: child ?? const SizedBox.shrink(),
               ),
+              initialRoute: AccessWalletScreen.route,
+              routes: <String, WidgetBuilder>{
+                AccessWalletScreen.route: (_) => const AccessWalletScreen(),
+              },
             ),
           ),
         );

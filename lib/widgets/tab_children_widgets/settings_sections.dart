@@ -6505,6 +6505,9 @@ class _ConnectWalletLinkDialogState extends State<_ConnectWalletLinkDialog> {
   bool _isScanning = false;
   String? _inlineError;
   late int _initialSuccessCount;
+  late String _lastObservedText;
+  int _inputRevision = 0;
+  int? _submittedInputRevision;
 
   @override
   void initState() {
@@ -6512,10 +6515,23 @@ class _ConnectWalletLinkDialogState extends State<_ConnectWalletLinkDialog> {
     _initialSuccessCount = widget.pairBloc.state.successCount;
     final String? initialUri = kLastWalletConnectUriNotifier.value;
     _uriController = TextEditingController(text: initialUri ?? '');
+    _lastObservedText = _uriController.text;
     if (initialUri != null && initialUri.isNotEmpty) {
       kLastWalletConnectUriNotifier.value = null;
     }
+    _uriController.addListener(_onUriTextChanged);
     kLastWalletConnectUriNotifier.addListener(_onExternalUriChanged);
+  }
+
+  void _onUriTextChanged() {
+    final String currentText = _uriController.text;
+    if (currentText != _lastObservedText) {
+      _lastObservedText = currentText;
+      _inputRevision++;
+    }
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   void _onExternalUriChanged() {
@@ -6533,11 +6549,18 @@ class _ConnectWalletLinkDialogState extends State<_ConnectWalletLinkDialog> {
   @override
   void dispose() {
     kLastWalletConnectUriNotifier.removeListener(_onExternalUriChanged);
-    _uriController.dispose();
+    _uriController
+      ..removeListener(_onUriTextChanged)
+      ..dispose();
     super.dispose();
   }
 
   void _dispatchPair(String rawUri) {
+    if (_submittedInputRevision != null ||
+        widget.pairBloc.state.status == WalletConnectPairStatus.loading) {
+      return;
+    }
+    _submittedInputRevision = _inputRevision;
     setState(() => _inlineError = null);
     widget.pairBloc.add(
       WalletConnectPairRequested(rawUri: rawUri, isWindows: Platform.isWindows),
@@ -6677,13 +6700,26 @@ class _ConnectWalletLinkDialogState extends State<_ConnectWalletLinkDialog> {
     return BlocProvider<WalletConnectPairBloc>.value(
       value: widget.pairBloc,
       child: BlocConsumer<WalletConnectPairBloc, WalletConnectPairState>(
+        listenWhen:
+            (WalletConnectPairState previous, WalletConnectPairState current) =>
+                previous.successCount != current.successCount ||
+                (current.error != null &&
+                    previous.errorCount != current.errorCount),
         listener: (BuildContext context, WalletConnectPairState state) {
           if (state.successCount > _initialSuccessCount && mounted) {
-            Navigator.of(context).pop();
-          } else if (state.status == WalletConnectPairStatus.failure &&
-              state.error != null &&
-              mounted) {
-            setState(() => _inlineError = state.error.toString());
+            final bool matchesSubmittedInput =
+                _submittedInputRevision == _inputRevision;
+            _submittedInputRevision = null;
+            _initialSuccessCount = state.successCount;
+            if (matchesSubmittedInput) {
+              _uriController.clear();
+              Navigator.of(context).pop();
+            }
+          } else if (state.status == WalletConnectPairStatus.failure) {
+            _submittedInputRevision = null;
+            if (state.error != null && mounted) {
+              setState(() => _inlineError = state.error.toString());
+            }
           }
         },
         builder: (BuildContext context, WalletConnectPairState state) {
@@ -6809,20 +6845,12 @@ class _SettingsCameraScannerPageState
   }
 
   String? _extractFromCapture(BarcodeCapture capture) {
-    for (final Barcode barcode in capture.barcodes) {
-      final String? raw = barcode.rawValue ?? barcode.displayValue;
-      if (raw == null) {
-        continue;
-      }
-      final String? extracted = extractWalletConnectUri(
-        raw,
-        isWindows: Platform.isWindows,
-      );
-      if (extracted != null) {
-        return extracted;
-      }
-    }
-    return null;
+    return extractWalletConnectUriFromBarcodes(
+      capture.barcodes.map(
+        (Barcode barcode) => barcode.rawValue ?? barcode.displayValue,
+      ),
+      isWindows: Platform.isWindows,
+    );
   }
 
   @override

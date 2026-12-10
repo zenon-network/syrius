@@ -72,17 +72,13 @@ Future<void> theInitiatorCompletesTheP2pHtlcSwapFromTheP2pSwapModal(
       }
     });
 
+    await tester.tap(completeButton);
     swapContext.initiatorUnlockBlock =
-        await runIgnoringInstructionButtonCrossFadeOverflow<
-          AccountBlockTemplate
-        >(() async {
-          await tester.tap(completeButton);
-          return await pumpUntilComplete<AccountBlockTemplate>(
-            tester,
-            unlockCompleter.future,
-            'CompleteSwapBloc unlock submission',
-          );
-        });
+        await pumpUntilComplete<AccountBlockTemplate>(
+          tester,
+          unlockCompleter.future,
+          'CompleteSwapBloc unlock submission',
+        );
 
     await pumpUntilFound(
       tester,

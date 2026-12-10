@@ -10,7 +10,6 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:get_it/get_it.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:hydrated_bloc/hydrated_bloc.dart';
-import 'package:layout/layout.dart';
 import 'package:logging/logging.dart';
 import 'package:nested/nested.dart';
 import 'package:overlay_support/overlay_support.dart';
@@ -759,45 +758,43 @@ class _MyAppState extends State<MyApp>
                         },
                         child: MobilePrivacyCurtain(
                           visible: _privacyCurtainVisible,
-                          child: Layout(
-                            child: MaterialApp(
-                              title: 's y r i u s',
-                              navigatorKey: globalNavigatorKey,
-                              debugShowCheckedModeBanner: false,
-                              theme: AppTheme.lightTheme,
-                              darkTheme: AppTheme.darkTheme,
-                              themeMode: appThemeNotifier.currentThemeMode,
-                              initialRoute: SplashScreen.route,
-                              scrollBehavior: RemoveOverscrollEffect(),
-                              localizationsDelegates:
-                                  AppLocalizations.localizationsDelegates,
-                              supportedLocales:
-                                  AppLocalizations.supportedLocales,
-                              routes: <String, WidgetBuilder>{
-                                AccessWalletScreen.route:
-                                    (BuildContext context) =>
-                                        const AccessWalletScreen(),
-                                SplashScreen.route: (BuildContext context) =>
-                                    SplashScreen(initApp: widget.splashInitApp),
-                                MainAppContainer.route:
-                                    (BuildContext context) =>
-                                        const MainAppContainer(),
-                                NodeManagementScreen.route: (_) =>
-                                    const NodeManagementScreen(),
-                              },
-                              onGenerateRoute: (RouteSettings settings) {
-                                if (settings.name == SyriusErrorWidget.route) {
-                                  final CustomSyriusErrorWidgetArguments args =
-                                      settings.arguments!
-                                          as CustomSyriusErrorWidgetArguments;
-                                  return MaterialPageRoute<dynamic>(
-                                    builder: (BuildContext context) =>
-                                        SyriusErrorWidget(args.errorText),
-                                  );
-                                }
-                                return null;
-                              },
-                            ),
+                          child: MaterialApp(
+                            title: 's y r i u s',
+                            navigatorKey: globalNavigatorKey,
+                            debugShowCheckedModeBanner: false,
+                            theme: AppTheme.lightTheme,
+                            darkTheme: AppTheme.darkTheme,
+                            themeMode: appThemeNotifier.currentThemeMode,
+                            initialRoute: SplashScreen.route,
+                            scrollBehavior: RemoveOverscrollEffect(),
+                            localizationsDelegates:
+                                AppLocalizations.localizationsDelegates,
+                            supportedLocales:
+                                AppLocalizations.supportedLocales,
+                            routes: <String, WidgetBuilder>{
+                              AccessWalletScreen.route:
+                                  (BuildContext context) =>
+                                      const AccessWalletScreen(),
+                              SplashScreen.route: (BuildContext context) =>
+                                  SplashScreen(initApp: widget.splashInitApp),
+                              MainAppContainer.route:
+                                  (BuildContext context) =>
+                                      const MainAppContainer(),
+                              NodeManagementScreen.route: (_) =>
+                                  const NodeManagementScreen(),
+                            },
+                            onGenerateRoute: (RouteSettings settings) {
+                              if (settings.name == SyriusErrorWidget.route) {
+                                final CustomSyriusErrorWidgetArguments args =
+                                    settings.arguments!
+                                        as CustomSyriusErrorWidgetArguments;
+                                return MaterialPageRoute<dynamic>(
+                                  builder: (BuildContext context) =>
+                                      SyriusErrorWidget(args.errorText),
+                                );
+                              }
+                              return null;
+                            },
                           ),
                         ),
                       ),

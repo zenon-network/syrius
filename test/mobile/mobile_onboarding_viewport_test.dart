@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
@@ -133,13 +132,11 @@ Widget _buildPhoneApp(
   Widget home, {
   ValueNotifier<List<String>>? exportedSeeds,
 }) {
-  Widget app = Layout(
-    child: MaterialApp(
-      theme: AppTheme.darkTheme,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: home,
-    ),
+  Widget app = MaterialApp(
+    theme: AppTheme.darkTheme,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: home,
   );
   if (exportedSeeds != null) {
     app = ChangeNotifierProvider<ValueNotifier<List<String>>>.value(
@@ -223,8 +220,7 @@ Finder _onboardingButton(String text) {
   return find.byWidgetPredicate(
     (Widget widget) =>
         (widget is SyriusGradientButton && widget.label == text) ||
-        (widget is SyriusPillButton && widget.label == text) ||
-        (widget is OnboardingButton && widget.text == text),
+        (widget is SyriusPillButton && widget.label == text),
   );
 }
 
@@ -904,43 +900,6 @@ void main() {
               safeAreaChildRect.bottom,
               lessThanOrEqualTo(spec.size.height - spec.bottomPadding),
               reason: 'Splash SafeArea must clear the bottom home indicator',
-            );
-          });
-        } finally {
-          await _closeBloc(tester, bloc);
-        }
-      });
-
-      testWidgets('DevelopmentInitializationScreen error clears SafeArea', (
-        WidgetTester tester,
-      ) async {
-        _configureViewport(tester, spec);
-        final SplashBloc bloc = SplashBloc(
-          getWalletPath: () => null,
-          getSelectedNode: () => null,
-        );
-
-        try {
-          await _expectNoFlutterErrors(tester, () async {
-            await tester.pumpWidget(
-              _buildPhoneApp(
-                Scaffold(
-                  body: DevelopmentInitializationScreen(
-                    splashBloc: bloc,
-                    initApp: (_) =>
-                        Future<void>.error(Exception('dev init failed')),
-                  ),
-                ),
-              ),
-            );
-            await tester.pump();
-            await tester.pump();
-
-            final Finder errorFinder = find.textContaining('dev init failed');
-            expect(errorFinder, findsOneWidget);
-            expect(
-              tester.getTopLeft(errorFinder).dy,
-              greaterThanOrEqualTo(spec.topPadding),
             );
           });
         } finally {

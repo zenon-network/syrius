@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/settings_display/model/display_settings_enums.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_colors.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
-import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 // WalletConnect
 /// WalletConnect / Reown relay project identifier.
@@ -15,36 +13,15 @@ const String kZenonNameSpace = 'zenon';
 const String walletConnectDirName = 'walletconnect';
 
 // Dimensions
-/// Height of the token amount input suffix widget.
-const double kAmountSuffixHeight = 25;
-
-/// Width of the token amount input suffix widget.
-const double kAmountSuffixWidth = 40;
-
-/// Corner radius of the token amount input suffix widget.
-const double kAmountSuffixRadius = 5;
-
 /// Default inner padding for content containers.
 const double kContentPadding = 8;
-
-/// Width of each seed phrase word grid cell.
-const double kSeedWordCellWidth = 200;
 
 /// Width of password text input fields.
 const double kPasswordInputFieldWidth = 360;
 
 // Size widgets
-/// Minimum dimensions for loading action buttons.
-const Size kLoadingButtonMinSize = Size(120, 40);
-
-/// Minimum dimensions for settings action buttons.
-const Size kSettingsButtonMinSize = Size(100, 35);
-
 /// Standard vertical spacer between form sections.
 const SizedBox kVerticalSpacing = SizedBox(height: 15);
-
-/// Standard horizontal spacer between paired action buttons.
-const SizedBox kSpacingBetweenActionButtons = SizedBox(width: 70);
 
 /// Size of Accelerator-Z project voting progress bars.
 const Size kAcceleratorProgressBarSize = Size(300, 10);
@@ -109,10 +86,6 @@ const List<String> kCacheOnlyBoxesToBeDeleted = <String>[
   kLastCheckedHtlcBlockBox,
 ];
 
-// Wallet file name
-/// Default filename used when saving a keystore wallet.
-const String kNameWalletFile = 'wallet';
-
 // Github Syrius releases link
 /// URL of the latest GitHub releases page for Syrius.
 const String kGithubReleasesLink =
@@ -120,9 +93,6 @@ const String kGithubReleasesLink =
 
 /// Notification title shown when wallet decryption fails due to wrong password.
 const String kIncorrectPasswordNotificationTitle = 'Incorrect password';
-
-/// Notification title shown when wallet unlock fails for another reason.
-const String kUnlockFailedNotificationTitle = 'Unlock failed';
 
 /// Default date formatting pattern.
 const String kDefaultDateFormat = 'dd MMMM, yyyy';
@@ -164,19 +134,10 @@ const String kWindowPositionYKey = 'window_position_y_key';
 /// Shared preferences key for whether the desktop window is maximized.
 const String kWindowMaximizedKey = 'window_maximized_key';
 
-/// Shared preferences key for enabling automatic P2P HTLC unlocks.
-const String kP2pAtomicUnlockKey = 'p2p_atomic_unlock_key';
-
-/// Shared preferences key for enabling automatic P2P HTLC reclaims.
-const String kP2pAutoReclaimKey = 'p2p_auto_reclaim_key';
-
 /// Legacy key for the last checked HTLC block height inside
 /// [kLastCheckedHtlcBlockBox] (referenced only by
 /// `legacy_htlc_swaps_migrator_test.dart`).
 const String kLastCheckedHtlcBlockKey = 'last_checked_htlc_block_key';
-
-/// Default border width for outlined containers and inputs.
-const double kDefaultBorderOutlineWidth = 1;
 
 // TODO(maznnwell): to change to int
 /// Default number of days plotted in dashboard charts.
@@ -187,12 +148,6 @@ const int kAddressLabelMaxLength = 80;
 
 /// Number of addresses automatically derived when initializing a new wallet.
 const int kNumOfInitialAddresses = 1;
-
-/// Number of rows in the mnemonic seed confirmation grid.
-const int kSeedGridNumOfRows = 4;
-
-/// Number of mnemonic words the user must confirm during wallet creation.
-const int kNumOfSeedWordsToBeFound = 6;
 
 /// Number of seconds in one hour.
 const int kOneHourInSeconds = 3600;
@@ -227,27 +182,11 @@ const int kDelegatePlasmaAmountNeeded = 84000;
 /// Plasma required for ZTS token issuance transactions.
 const int kIssueTokenPlasmaAmountNeeded = 189000;
 
-/// Maximum character length allowed in token amount text inputs.
-const int kAmountInputMaxCharacterLength = 21;
-
 /// Target block interval in seconds between Zenon momentums.
 const int kSecondsPerMomentum = 10;
 
 /// Maximum number of P2P swap records retained locally.
 const int kMaxP2pSwapsToStore = 500;
-
-/// Plasma thresholds relevant to regular wallet users.
-const List<int> kNormalUsersPlasmaRequirements = <int>[
-  kStakePlasmaAmountNeeded,
-  kDelegatePlasmaAmountNeeded,
-];
-
-/// Plasma thresholds relevant to power-user operations.
-const List<int> kPowerUsersPlasmaRequirements = <int>[
-  kPillarPlasmaAmountNeeded,
-  kSentinelPlasmaAmountNeeded,
-  kIssueTokenPlasmaAmountNeeded,
-];
 
 /// Placeholder value of `kCurrentNode` that selects the bundled embedded node.
 const String kEmbeddedNode = 'Embedded Node';
@@ -266,30 +205,12 @@ const List<String> kDefaultPublicCommunityNodes = <String>[
   'wss://node.atsocy.com:35998',
 ];
 
-/// Identifiers for core wallet staking and network actions.
-const List<String> kWalletActions = <String>[
-  'pillar',
-  'sentinel',
-  'delegation',
-  'stake',
-  'plasma',
-];
-
 // Notifications constants
 /// Maximum number of notifications fetched per page/query.
 const int kNotificationsResultLimit = 100;
 
 /// Maximum total notification records stored in Hive.
 const int kNotificationsEntriesLimit = 10000;
-
-/// Time formatting pattern used on notification entries.
-const String kNotificationsTimeFormat = 'hh:mm aaa';
-
-/// Hive TypeAdapter ID for `WalletNotification`.
-const int kWalletNotificationHiveTypeId = 100;
-
-/// Hive TypeAdapter ID for `NotificationType`.
-const int kNotificationTypeEnumHiveTypeId = 101;
 
 // Community links
 /// Official Zenon Network website URL.
@@ -453,18 +374,9 @@ const ThemeMode kDefaultThemeMode = ThemeMode.dark;
 /// Default application [TextScaling] setting.
 const TextScaling kDefaultTextScaling = TextScaling.system;
 
-/// Color mapping for user send and receive block types.
-const Map<BlockTypeEnum, Color> kBlockTypeColorMap = <BlockTypeEnum, Color>{
-  BlockTypeEnum.userReceive: AppColors.darkHintTextColor,
-  BlockTypeEnum.userSend: AppColors.lightHintTextColor,
-};
-
 // Duration constants
 /// Cooldown duration after account block creation calls.
 const Duration kDelayAfterAccountBlockCreationCall = Duration(seconds: 31);
-
-/// Voting window duration for Accelerator-Z projects and phases.
-const Duration kProjectVotingPeriod = Duration(days: 14);
 
 /// Delay before attempting to connect to a newly spawned embedded node.
 const Duration kEmbeddedConnectionDelay = Duration(seconds: 30);
@@ -497,12 +409,6 @@ const Duration kMinSafeTimeToFindPreimage = Duration(hours: 6);
 
 /// Minimum remaining time considered safe to complete a swap unlock.
 const Duration kMinSafeTimeToCompleteSwap = Duration(minutes: 10);
-
-/// Shared preferences key tracking acknowledgement of the P2P swap warning.
-const String kHasReadP2pSwapWarningKey = 'has_read_p2p_swap_warning';
-
-/// Default value for [kHasReadP2pSwapWarningKey].
-const bool kHasReadP2pSwapWarningDefaultValue = false;
 
 /// URL of the P2P atomic swap tutorial article.
 const String kP2pSwapTutorialLink =

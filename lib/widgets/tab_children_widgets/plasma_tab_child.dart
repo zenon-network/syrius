@@ -607,6 +607,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
             )
           else
             SyriusGradientButton(
+              key: const Key('plasma_open_fuse_drawer_button'),
               label: context.l10n.fuse,
               icon: Icons.bolt_rounded,
               height: 38,
@@ -683,6 +684,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                     ),
                     const SizedBox(height: 8),
                     TextField(
+                      key: const Key('fuse_plasma_amount_field'),
                       controller: _amountController,
                       onChanged: (_) => setState(() {}),
                       inputFormatters: FormatUtils.getAmountTextInputFormatters(
@@ -776,6 +778,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                       )
                     else
                       TextField(
+                        key: const Key('fuse_plasma_beneficiary_address_field'),
                         controller: _beneficiaryController,
                         onChanged: (_) => setState(() {}),
                         style: tokens.monoStyle(
@@ -799,6 +802,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
               ),
               const SizedBox(width: 12),
               SyriusGradientButton(
+                key: const Key('fuse_plasma_submit_button'),
                 height: 42,
                 isLoading: _fusing,
                 label: amountText.isNotEmpty
@@ -849,6 +853,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
         children: <Widget>[
           Expanded(
             child: InkWell(
+              key: const Key('fuse_plasma_beneficiary_display'),
               onTap: () => setState(() => _editingCustomBeneficiary = true),
               child: Row(
                 children: <Widget>[

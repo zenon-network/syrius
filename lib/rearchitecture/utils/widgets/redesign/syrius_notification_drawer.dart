@@ -15,6 +15,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesig
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_controls.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_modal.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
 /// Actionable pending approval item surfaced in the `Needs you` section of
@@ -62,6 +63,7 @@ class SyriusNotificationDrawer extends StatelessWidget {
     this.pendingApprovals,
     this.onOpenAppsSettings,
     this.repository,
+    this.notificationsListBloc,
     super.key,
   });
 
@@ -80,18 +82,29 @@ class SyriusNotificationDrawer extends StatelessWidget {
   /// [HiveNotificationsRepository]).
   final NotificationsRepository? repository;
 
+  /// Optional injected [NotificationsListBloc] for widget tests.
+  final NotificationsListBloc? notificationsListBloc;
+
   @override
   Widget build(BuildContext context) {
+    final Widget body = _DrawerBody(
+      onClose: onClose,
+      pendingApprovals: pendingApprovals,
+      onOpenAppsSettings: onOpenAppsSettings,
+    );
+    final NotificationsListBloc? injectedBloc = notificationsListBloc;
+    if (injectedBloc != null) {
+      return BlocProvider<NotificationsListBloc>.value(
+        value: injectedBloc,
+        child: body,
+      );
+    }
     return BlocProvider<NotificationsListBloc>(
       create: (_) =>
           NotificationsListBloc(
             repository: repository ?? const HiveNotificationsRepository(),
           )..add(const NotificationsListStarted()),
-      child: _DrawerBody(
-        onClose: onClose,
-        pendingApprovals: pendingApprovals,
-        onOpenAppsSettings: onOpenAppsSettings,
-      ),
+      child: body,
     );
   }
 }
@@ -274,10 +287,48 @@ class _DrawerBodyState extends State<_DrawerBody> {
                   Divider(height: 1, color: tokens.border),
                   Expanded(
                     child:
-                        BlocBuilder<
+                        BlocConsumer<
                           NotificationsListBloc,
                           NotificationsListState
                         >(
+                          listenWhen:
+                              (
+                                NotificationsListState previous,
+                                NotificationsListState current,
+                              ) {
+                                if (current is! NotificationsListPopulated ||
+                                    current.actionError == null) {
+                                  return false;
+                                }
+                                return previous
+                                        is! NotificationsListPopulated ||
+                                    previous.errorNonce != current.errorNonce;
+                              },
+                          listener:
+                              (
+                                BuildContext context,
+                                NotificationsListState state,
+                              ) {
+                                if (state is! NotificationsListPopulated ||
+                                    state.actionError == null) {
+                                  return;
+                                }
+                                final String title = switch (state
+                                    .actionError!) {
+                                  NotificationsListActionError.delete =>
+                                    context.l10n.errorDeletingNotification,
+                                  NotificationsListActionError.clearAll =>
+                                    context.l10n.errorClearingNotifications,
+                                };
+                                unawaited(
+                                  NotificationUtils.showForegroundError(
+                                    context,
+                                    state.actionException ??
+                                        FailureException(message: title),
+                                    title,
+                                  ),
+                                );
+                              },
                           builder:
                               (
                                 BuildContext context,

@@ -27,6 +27,8 @@ class ProjectDetailsScreen extends StatelessWidget {
     required this._onStepperNotificationSeeMorePressed,
     this._activePillarCount,
     this._refreshProjectBloc,
+    this._voteProjectBloc,
+    this._voteBreakdownBloc,
     super.key,
   });
 
@@ -35,18 +37,24 @@ class ProjectDetailsScreen extends StatelessWidget {
   final PillarInfo? _pillarInfo;
   final int? _activePillarCount;
   final RefreshProjectBloc? _refreshProjectBloc;
+  final VoteProjectBloc? _voteProjectBloc;
+  final ProjectVoteBreakdownBloc? _voteBreakdownBloc;
 
   @override
   Widget build(BuildContext context) {
     final RefreshProjectBloc? providedBloc = _refreshProjectBloc;
+    final VoteProjectBloc? providedVoteBloc = _voteProjectBloc;
+    final Zenon? znn = zenon;
+    final bool hasVoteBloc = providedVoteBloc != null || znn != null;
     final Widget view = _View(
       projectId: _project.id,
       pillarInfo: _pillarInfo,
       activePillarCount: _activePillarCount,
       onStepperNotificationSeeMorePressed: _onStepperNotificationSeeMorePressed,
+      voteBreakdownBloc: _voteBreakdownBloc,
+      hasVoteBloc: hasVoteBloc,
     );
 
-    final Zenon? znn = zenon;
     final List<SingleChildWidget> providers = <SingleChildWidget>[
       if (providedBloc != null)
         BlocProvider<RefreshProjectBloc>.value(value: providedBloc)
@@ -56,7 +64,9 @@ class ProjectDetailsScreen extends StatelessWidget {
               RefreshProjectBloc(zenon: znn!)
                 ..add(RefreshProjectRequested(projectId: _project.id)),
         ),
-      if (znn != null)
+      if (providedVoteBloc != null)
+        BlocProvider<VoteProjectBloc>.value(value: providedVoteBloc)
+      else if (znn != null)
         BlocProvider<VoteProjectBloc>(
           create: (_) => VoteProjectBloc(
             accountBlockUtils: AccountBlockUtils(),
@@ -74,13 +84,17 @@ class _View extends StatefulWidget {
     required this._projectId,
     required this._pillarInfo,
     required this._onStepperNotificationSeeMorePressed,
+    required this._hasVoteBloc,
     this._activePillarCount,
+    this._voteBreakdownBloc,
   });
 
   final Hash _projectId;
   final VoidCallback _onStepperNotificationSeeMorePressed;
+  final bool _hasVoteBloc;
   final PillarInfo? _pillarInfo;
   final int? _activePillarCount;
+  final ProjectVoteBreakdownBloc? _voteBreakdownBloc;
 
   @override
   State<_View> createState() => _ViewState();
@@ -182,7 +196,7 @@ class _ViewState extends State<_View> {
       ),
     );
 
-    if (zenon == null) {
+    if (!widget._hasVoteBloc) {
       return scaffold;
     }
 
@@ -368,6 +382,7 @@ class _ViewState extends State<_View> {
                       pillarInfo: showPillarMode ? widget._pillarInfo : null,
                       totalPillars: totalPillars,
                       onVoted: refreshProject,
+                      voteBreakdownBloc: widget._voteBreakdownBloc,
                     ),
                   ),
                 ),
@@ -845,6 +860,7 @@ class _ProjectVotingSidebar extends StatelessWidget {
     required this.pillarInfo,
     required this.totalPillars,
     required this.onVoted,
+    this.voteBreakdownBloc,
     super.key,
   });
 
@@ -855,6 +871,7 @@ class _ProjectVotingSidebar extends StatelessWidget {
   final PillarInfo? pillarInfo;
   final int totalPillars;
   final VoidCallback onVoted;
+  final ProjectVoteBreakdownBloc? voteBreakdownBloc;
 
   static String? _votingCountdownText(
     BuildContext context,
@@ -880,6 +897,21 @@ class _ProjectVotingSidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ProjectVoteBreakdownBloc? providedBreakdownBloc = voteBreakdownBloc;
+    final Widget sidebarView = _ProjectVotingSidebarView(
+      target: target,
+      phaseNumber: phaseNumber,
+      pillarInfo: pillarInfo,
+      totalPillars: totalPillars,
+      onVoted: onVoted,
+    );
+    if (providedBreakdownBloc != null) {
+      return BlocProvider<ProjectVoteBreakdownBloc>.value(
+        value: providedBreakdownBloc,
+        child: sidebarView,
+      );
+    }
+
     final Zenon? znn = zenon;
     if (znn == null) {
       return _buildTallyCard(
@@ -897,13 +929,7 @@ class _ProjectVotingSidebar extends StatelessWidget {
             projectId: target.id,
           ),
         ),
-      child: _ProjectVotingSidebarView(
-        target: target,
-        phaseNumber: phaseNumber,
-        pillarInfo: pillarInfo,
-        totalPillars: totalPillars,
-        onVoted: onVoted,
-      ),
+      child: sidebarView,
     );
   }
 

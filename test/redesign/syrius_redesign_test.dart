@@ -1560,8 +1560,8 @@ void main() {
     );
 
     testWidgets(
-      'JoinP2pSwapModal, JoinP2pSwapForm, P2pSwapModal, and SendCard BDD '
-      'widget paths render inside dialogs without overflow',
+      'JoinP2pSwapModal, JoinP2pSwapForm, P2pSwapModal, and TransferTabChild '
+      'BDD widget paths render inside dialogs without overflow',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1400, 1000);
         tester.view.devicePixelRatio = 1.0;
@@ -1834,11 +1834,15 @@ void main() {
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
 
-        // 4. SendCard confirmation dialog key ('dialog_yes_button').
+        // 4. TransferTabChild confirmation dialog key
+        // ('send_confirm_dialog_button').
         final _MockSharedPrefsService mockPrefs = _MockSharedPrefsService();
         when(
           () => mockPrefs.get(any(), defaultValue: any(named: 'defaultValue')),
-        ).thenReturn(false);
+        ).thenAnswer((Invocation inv) => inv.namedArguments[#defaultValue]);
+        when(() => mockPrefs.put(any(), any<dynamic>())).thenAnswer(
+          (_) async {},
+        );
         final SharedPrefsService? prevPrefs = app.sharedPrefsService;
         app.sharedPrefsService = mockPrefs;
         addTearDown(() => app.sharedPrefsService = prevPrefs);
@@ -1854,18 +1858,39 @@ void main() {
           const Stream<SendTransactionState>.empty(),
           initialState: const SendTransactionState(),
         );
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        when(() => pendingBloc.state).thenReturn(
+          const InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: <AccountBlock>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen<InfiniteListState<AccountBlock>>(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: const InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: <AccountBlock>[],
+            hasReachedMax: true,
+          ),
+        );
         await tester.pumpWidget(
-          MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(
-              body: BlocProvider<MultipleBalanceBloc>.value(
-                value: balanceBloc,
-                child: BlocProvider<SendTransactionBloc>.value(
-                  value: sendBloc,
-                  child: const SendCard(),
-                ),
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>(
+                create: (_) => AppUiPreferencesNotifier(),
               ),
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+              BlocProvider<SendTransactionBloc>.value(value: sendBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: const Scaffold(body: TransferTabChild()),
             ),
           ),
         );
@@ -1880,8 +1905,11 @@ void main() {
         await tester.tap(find.byKey(const Key('send_submit_button')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        expect(find.byKey(const Key('dialog_yes_button')), findsOneWidget);
-        await tester.tap(find.byKey(const Key('dialog_yes_button')));
+        expect(
+          find.byKey(const Key('send_confirm_dialog_button')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('send_confirm_dialog_button')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         verify(

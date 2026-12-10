@@ -434,6 +434,7 @@ class _StakingTabChildState extends State<StakingTabChild> {
             )
           else
             SyriusGradientButton(
+              key: const Key('staking_open_create_drawer_button'),
               label: context.l10n.stake,
               icon: Icons.add_rounded,
               height: 38,
@@ -504,6 +505,7 @@ class _StakingTabChildState extends State<StakingTabChild> {
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: SyriusSegmentedControl<int>(
+            key: const Key('create_stake_duration_control'),
             compact: true,
             selected: selectedMonths,
             onChanged: (int m) => setState(() => _selectedMonths = m),

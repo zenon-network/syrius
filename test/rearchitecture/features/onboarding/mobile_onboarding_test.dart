@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
-import 'package:layout/layout.dart';
 import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
@@ -163,28 +162,26 @@ Widget _buildTestApp(
 }) {
   return ChangeNotifierProvider<ValueNotifier<List<String>>>(
     create: (_) => ValueNotifier<List<String>>(<String>[]),
-    child: Layout(
-      child: MaterialApp(
-        theme: AppTheme.darkTheme,
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        navigatorObservers: navigatorObserver != null
-            ? <NavigatorObserver>[navigatorObserver]
-            : const <NavigatorObserver>[],
-        builder: textScaleFactor == 1.0
-            ? null
-            : (BuildContext context, Widget? child) => MediaQuery(
-                data: MediaQuery.of(
-                  context,
-                ).copyWith(textScaler: TextScaler.linear(textScaleFactor)),
-                child: child!,
-              ),
-        home: namedAccessRoute ? null : home,
-        initialRoute: namedAccessRoute ? AccessWalletScreen.route : null,
-        routes: namedAccessRoute
-            ? <String, WidgetBuilder>{AccessWalletScreen.route: (_) => home}
-            : const <String, WidgetBuilder>{},
-      ),
+    child: MaterialApp(
+      theme: AppTheme.darkTheme,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      navigatorObservers: navigatorObserver != null
+          ? <NavigatorObserver>[navigatorObserver]
+          : const <NavigatorObserver>[],
+      builder: textScaleFactor == 1.0
+          ? null
+          : (BuildContext context, Widget? child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(textScaleFactor)),
+              child: child!,
+            ),
+      home: namedAccessRoute ? null : home,
+      initialRoute: namedAccessRoute ? AccessWalletScreen.route : null,
+      routes: namedAccessRoute
+          ? <String, WidgetBuilder>{AccessWalletScreen.route: (_) => home}
+          : const <String, WidgetBuilder>{},
     ),
   );
 }

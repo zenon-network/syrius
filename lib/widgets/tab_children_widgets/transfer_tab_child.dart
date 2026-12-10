@@ -889,6 +889,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
                 },
               ),
               SyriusGradientButton(
+                key: const Key('send_confirm_dialog_button'),
                 label: context.l10n.send,
                 height: 36,
                 padding: const EdgeInsets.symmetric(horizontal: 22),

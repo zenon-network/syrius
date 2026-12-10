@@ -5,7 +5,6 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as path;
@@ -386,20 +385,18 @@ void main() {
             BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
             BlocProvider<NodeSyncStatusCubit>.value(value: syncCubit),
           ],
-          child: Layout(
-            child: MaterialApp(
-              theme: AppTheme.darkTheme,
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: Scaffold(
-                body: SettingsTabChild(
-                  () {},
-                  onStepperNotificationSeeMorePressed: () {},
-                  onNodeChangedCallback: () {},
-                  nodeManagementBloc: nodeBloc,
-                  peersBloc: peersBloc,
-                  aboutBloc: aboutBloc,
-                ),
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SettingsTabChild(
+                () {},
+                onStepperNotificationSeeMorePressed: () {},
+                onNodeChangedCallback: () {},
+                nodeManagementBloc: nodeBloc,
+                peersBloc: peersBloc,
+                aboutBloc: aboutBloc,
               ),
             ),
           ),
@@ -1621,13 +1618,8 @@ void main() {
             disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
           ),
         );
-        verify(
-          () => harness.repo.reportError(missingGenesis, any()),
-        ).called(1);
-        expect(
-          harness.nodeBloc.state.embeddedNodeConfigError,
-          missingGenesis,
-        );
+        verify(() => harness.repo.reportError(missingGenesis, any())).called(1);
+        expect(harness.nodeBloc.state.embeddedNodeConfigError, missingGenesis);
         expect(harness.nodeBloc.state.isDisconnected, isFalse);
       },
     );

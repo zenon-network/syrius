@@ -5,7 +5,6 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:provider/provider.dart';
@@ -112,13 +111,11 @@ AccountBlock _buildPendingReceiveBlock({
 }
 
 Widget _wrapThemed(Widget child, {required ThemeData theme}) {
-  return Layout(
-    child: MaterialApp(
-      theme: theme,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(body: child),
-    ),
+  return MaterialApp(
+    theme: theme,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(body: child),
   );
 }
 
@@ -519,7 +516,7 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Pending "To receive" row renders cleanly without ReceiveCell crash.
+          // Pending "To receive" row renders cleanly without crash.
           expect(find.text('To receive'), findsOneWidget);
           expect(find.textContaining('25'), findsWidgets);
 

@@ -4,7 +4,6 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
@@ -263,18 +262,16 @@ void main() {
           BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
           BlocProvider<NodeSyncStatusCubit>.value(value: syncCubit),
         ],
-        child: Layout(
-          child: MaterialApp(
-            theme: AppTheme.darkTheme,
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            routes: routes ?? const <String, WidgetBuilder>{},
-            home: Scaffold(
-              body: SettingsTabChild(
-                () {},
-                onStepperNotificationSeeMorePressed: () {},
-                onNodeChangedCallback: () {},
-              ),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          routes: routes ?? const <String, WidgetBuilder>{},
+          home: Scaffold(
+            body: SettingsTabChild(
+              () {},
+              onStepperNotificationSeeMorePressed: () {},
+              onNodeChangedCallback: () {},
             ),
           ),
         ),

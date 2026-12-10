@@ -33,6 +33,12 @@ import 'package:zxing2/qrcode.dart';
 
 part 'settings_sections.dart';
 
+/// Builds the live WalletConnect link pairing dialog directly for widget tests.
+@visibleForTesting
+Widget buildConnectWalletLinkDialogForTest({
+  required WalletConnectPairBloc pairBloc,
+}) => _ConnectWalletLinkDialog(pairBloc: pairBloc);
+
 /// Redesigned split-pane Settings screen matching mockups Screens 30–37.
 class SettingsTabChild extends StatelessWidget {
   /// Creates a [SettingsTabChild].
@@ -43,6 +49,8 @@ class SettingsTabChild extends StatelessWidget {
     @visibleForTesting this.nodeManagementBloc,
     @visibleForTesting this.peersBloc,
     @visibleForTesting this.aboutBloc,
+    @visibleForTesting this.settingsSecurityBloc,
+    @visibleForTesting this.settingsBackupCubit,
     super.key,
   });
 
@@ -61,6 +69,14 @@ class SettingsTabChild extends StatelessWidget {
   /// Optional injected [AboutBloc] for widget tests.
   @visibleForTesting
   final AboutBloc? aboutBloc;
+
+  /// Optional injected [SettingsSecurityBloc] for widget tests.
+  @visibleForTesting
+  final SettingsSecurityBloc? settingsSecurityBloc;
+
+  /// Optional injected [SettingsBackupCubit] for widget tests.
+  @visibleForTesting
+  final SettingsBackupCubit? settingsBackupCubit;
 
   @override
   Widget build(BuildContext context) {
@@ -94,16 +110,24 @@ class SettingsTabChild extends StatelessWidget {
               resetHtlcBlockHeightOnChange: true,
             ),
           ),
-        BlocProvider<SettingsSecurityBloc>(
-          create: (_) => SettingsSecurityBloc(),
-        ),
+        if (settingsSecurityBloc != null)
+          BlocProvider<SettingsSecurityBloc>.value(value: settingsSecurityBloc!)
+        else
+          BlocProvider<SettingsSecurityBloc>(
+            create: (_) => SettingsSecurityBloc(),
+          ),
         BlocProvider<SettingsDisplayCubit>(
           create: (_) => SettingsDisplayCubit(),
         ),
         BlocProvider<SettingsWalletOptionsBloc>(
           create: (_) => SettingsWalletOptionsBloc(),
         ),
-        BlocProvider<SettingsBackupCubit>(create: (_) => SettingsBackupCubit()),
+        if (settingsBackupCubit != null)
+          BlocProvider<SettingsBackupCubit>.value(value: settingsBackupCubit!)
+        else
+          BlocProvider<SettingsBackupCubit>(
+            create: (_) => SettingsBackupCubit(),
+          ),
         if (peersBloc != null)
           BlocProvider<PeersBloc>.value(value: peersBloc!)
         else
