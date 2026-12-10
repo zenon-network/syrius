@@ -8,8 +8,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class MockLedger extends Mock implements LedgerApi {}
@@ -17,8 +15,6 @@ class MockLedger extends Mock implements LedgerApi {}
 class FakeAddress extends Fake implements Address {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(FakeAddress());
   });
@@ -105,57 +101,6 @@ void main() {
         pendingTransactionsBloc.state.status,
         InfiniteListStatus.initial,
       );
-    });
-
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        const InfiniteListState<AccountBlock> initialState =
-            InfiniteListState<AccountBlock>.initial();
-
-        final Map<String, dynamic>? serialized = pendingTransactionsBloc.toJson(
-          initialState,
-        );
-        final InfiniteListState<AccountBlock>? deserialized =
-            pendingTransactionsBloc.fromJson(serialized!);
-
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize success state', () {
-        final InfiniteListState<AccountBlock> successState =
-            InfiniteListState<AccountBlock>(
-              status: InfiniteListStatus.success,
-              data: <AccountBlock>[accountBlock],
-            );
-
-        final Map<String, dynamic>? serialized = pendingTransactionsBloc.toJson(
-          successState,
-        );
-        final InfiniteListState<AccountBlock>? deserialized =
-            pendingTransactionsBloc.fromJson(
-              serialized!,
-            );
-        expect(deserialized, isA<InfiniteListState<AccountBlock>>());
-        expect(deserialized!.status, equals(InfiniteListStatus.success));
-        expect(deserialized.data, isA<List<AccountBlock>?>());
-      });
-
-      test('can (de)serialize failure state', () {
-        final InfiniteListState<AccountBlock> failureState =
-            InfiniteListState<AccountBlock>(
-              status: InfiniteListStatus.failure,
-              error: exception,
-            );
-
-        final Map<String, dynamic>? serialized = pendingTransactionsBloc.toJson(
-          failureState,
-        );
-        final InfiniteListState<AccountBlock>? deserialized =
-            pendingTransactionsBloc.fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(failureState));
-      });
     });
 
     blocTest<PendingTransactionsBloc, InfiniteListState<AccountBlock>>(

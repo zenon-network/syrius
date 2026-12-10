@@ -28,8 +28,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../helpers/hydrated_bloc.dart';
-
 class _MockZenon extends Mock implements Zenon {}
 
 class _MockWsClient extends Mock implements WsClient {}
@@ -120,8 +118,6 @@ Widget _wrapThemed(Widget child, {required ThemeData theme}) {
 }
 
 void main() {
-  initHydratedStorage();
-
   const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
   const String counterpartyAddress = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
 

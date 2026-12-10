@@ -1,6 +1,6 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/all_tokens/all_tokens.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -12,7 +12,7 @@ part 'all_tokens_state.dart';
 /// A bloc who's purpose is to retrieve the available list of all_tokens
 ///
 /// It uses the class [AllTokensState] to send updates to the UI
-class AllTokensBloc extends HydratedBloc<AllTokensEvent, AllTokensState>
+class AllTokensBloc extends Bloc<AllTokensEvent, AllTokensState>
     with RefreshBlocMixin {
   /// Creates a new instance.
   AllTokensBloc({required this.zenon}) : super(const AllTokensInitial()) {
@@ -64,13 +64,6 @@ class AllTokensBloc extends HydratedBloc<AllTokensEvent, AllTokensState>
       }
     }
   }
-
-  @override
-  AllTokensState? fromJson(Map<String, dynamic> json) =>
-      AllTokensState.fromJson(json);
-
-  @override
-  Map<String, dynamic>? toJson(AllTokensState state) => state.toJson();
 
   @override
   Future<void> close() async {

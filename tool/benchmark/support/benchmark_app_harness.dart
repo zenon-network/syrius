@@ -7,9 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
-import 'package:layout/layout.dart';
-import 'package:overlay_support/overlay_support.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:reown_walletkit/reown_walletkit.dart' hide Address, Wallet;
@@ -19,7 +16,6 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
-import 'package:zenon_syrius_wallet_flutter/services/in_memory_hydrated_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -458,7 +454,6 @@ class BenchmarkAppHarness {
     bool installPlatformChannelMocks = true,
   }) async {
     final BenchmarkFixtures resolvedFixtures = fixtures ?? BenchmarkFixtures();
-    HydratedBloc.storage = InMemoryHydratedStorage();
 
     final Directory tempDir = Directory.systemTemp.createTempSync(
       'syrius_bench_env_',
@@ -745,20 +740,15 @@ class BenchmarkAppHarness {
           else
             BlocProvider<LockBloc>(create: (_) => LockBloc()),
         ],
-        child: OverlaySupport(
-          child: Layout(
-            child: MaterialApp(
-              debugShowCheckedModeBanner: false,
-              theme: AppTheme.lightTheme,
-              darkTheme: AppTheme.darkTheme,
-              themeMode: themeMode,
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home:
-                  home ??
-                  const MainAppContainer(redirectedFromWalletSuccess: true),
-            ),
-          ),
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          darkTheme: AppTheme.darkTheme,
+          themeMode: themeMode,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home:
+              home ?? const MainAppContainer(redirectedFromWalletSuccess: true),
         ),
       ),
     );

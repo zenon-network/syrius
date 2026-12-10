@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_vector_icons/flutter_vector_icons.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_colors.dart';
 
@@ -45,20 +44,22 @@ class WalletNotification {
   Widget getIcon() {
     switch (type) {
       case NotificationType.stakingDeactivated:
-        return _getCircledIcon(MaterialCommunityIcons.alert_circle_outline,
-            iconColor: Colors.grey,);
+        return _getCircledIcon(
+          Icons.error_outline,
+          iconColor: Colors.grey,
+        );
       case NotificationType.error:
         return const Icon(
-          MaterialCommunityIcons.alert_circle_outline,
+          Icons.error_outline,
           size: 20,
           color: AppColors.errorColor,
         );
       case NotificationType.paymentSent:
-        return _getCircledIcon(MaterialCommunityIcons.arrow_top_right);
+        return _getCircledIcon(Icons.north_east);
       case NotificationType.paymentReceived:
-        return _getCircledIcon(MaterialCommunityIcons.arrow_bottom_right);
+        return _getCircledIcon(Icons.south_east);
       case NotificationType.rewardReceived:
-        return _getCircledIcon(MaterialCommunityIcons.arrow_bottom_left);
+        return _getCircledIcon(Icons.south_west);
       case NotificationType.autoLockIntervalChanged:
         return _getCircledIcon(Icons.lock_clock);
       case NotificationType.copiedToClipboard:
@@ -81,7 +82,7 @@ class WalletNotification {
         return _getCircledIcon(Icons.remove_red_eye,
             iconColor: AppColors.alertNotification,);
       default:
-        return _getCircledIcon(MaterialCommunityIcons.arrow_top_right);
+        return _getCircledIcon(Icons.north_east);
     }
   }
 

@@ -6,8 +6,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/rearchitecture.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class MockWsClient extends Mock implements WsClient {}
@@ -19,8 +17,6 @@ class MockStake extends Mock implements StakeApi {}
 class FakeAddress extends Fake implements Address {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(FakeAddress());
   });
@@ -71,64 +67,6 @@ void main() {
 
     test('initial status is correct', () {
       expect(stakingCubit.state.status, TimerStatus.initial);
-    });
-
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        const StakingState initialState = StakingState();
-
-        final Map<String, dynamic>? serialized = stakingCubit.toJson(
-          initialState,
-        );
-        final StakingState? deserialized = stakingCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize loading state', () {
-        const StakingState loadingState = StakingState(
-          status: TimerStatus.loading,
-        );
-
-        final Map<String, dynamic>? serialized = stakingCubit.toJson(
-          loadingState,
-        );
-        final StakingState? deserialized = stakingCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(loadingState));
-      });
-
-      test('can (de)serialize success state', () {
-        final StakingState successState = StakingState(
-          status: TimerStatus.success,
-          data: testStakeList,
-        );
-
-        final Map<String, dynamic>? serialized = stakingCubit.toJson(
-          successState,
-        );
-        final StakingState? deserialized = stakingCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(successState));
-      });
-
-      test('can (de)serialize failure state', () {
-        final StakingState failureState = StakingState(
-          status: TimerStatus.failure,
-          error: stakingException,
-        );
-
-        final Map<String, dynamic>? serialized = stakingCubit.toJson(
-          failureState,
-        );
-        final StakingState? deserialized = stakingCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(failureState));
-      });
     });
 
     group('fetchDataPeriodically', () {

@@ -19,8 +19,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/tab_children_widgets/transfer_tab_child.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class _MockPendingTransactionsBloc
     extends MockBloc<InfiniteListEvent, InfiniteListState<AccountBlock>>
     implements PendingTransactionsBloc {}
@@ -83,8 +81,6 @@ AccountBlock _buildPendingBlock(int seed) {
 }
 
 void main() {
-  initHydratedStorage();
-
   const String selectedAddressStr = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
   final Address selectedAddress = Address.parse(selectedAddressStr);
 

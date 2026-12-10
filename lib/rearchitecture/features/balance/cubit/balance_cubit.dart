@@ -1,9 +1,6 @@
-import 'package:json_annotation/json_annotation.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-part 'balance_cubit.g.dart';
 
 part 'balance_state.dart';
 
@@ -39,12 +36,4 @@ class BalanceCubit extends TimerCubit<AccountInfo, BalanceState> {
       throw NoBalanceException();
     }
   }
-
-  @override
-  BalanceState? fromJson(Map<String, dynamic> json) => BalanceState.fromJson(
-    json,
-  );
-
-  @override
-  Map<String, dynamic>? toJson(BalanceState state) => state.toJson();
 }

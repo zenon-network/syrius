@@ -7,8 +7,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exce
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class MockWsClient extends Mock implements WsClient {}
@@ -20,8 +18,6 @@ class FakeAddress extends Fake implements Address {}
 class MockMomentum extends Mock implements Momentum {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(FakeAddress());
   });
@@ -110,64 +106,6 @@ void main() {
 
     test('initial status is correct', () {
       expect(statsCubit.state.status, TimerStatus.initial);
-    });
-
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        const RealtimeStatisticsState initialState = RealtimeStatisticsState();
-
-        final Map<String, dynamic>? serialized = statsCubit.toJson(
-          initialState,
-        );
-        final RealtimeStatisticsState? deserialized = statsCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize loading state', () {
-        const RealtimeStatisticsState loadingState = RealtimeStatisticsState(
-          status: TimerStatus.loading,
-        );
-
-        final Map<String, dynamic>? serialized = statsCubit.toJson(
-          loadingState,
-        );
-        final RealtimeStatisticsState? deserialized = statsCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(loadingState));
-      });
-
-      test('can (de)serialize success state', () {
-        final RealtimeStatisticsState successState = RealtimeStatisticsState(
-          status: TimerStatus.success,
-          data: <AccountBlock>[accountBlock],
-        );
-
-        final Map<String, dynamic>? serialized = statsCubit.toJson(
-          successState,
-        );
-        final RealtimeStatisticsState? deserialized = statsCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(successState));
-      });
-
-      test('can (de)serialize failure state', () {
-        final RealtimeStatisticsState failureState = RealtimeStatisticsState(
-          status: TimerStatus.failure,
-          error: statsException,
-        );
-
-        final Map<String, dynamic>? serialized = statsCubit.toJson(
-          failureState,
-        );
-        final RealtimeStatisticsState? deserialized = statsCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(failureState));
-      });
     });
 
     group('fetch', () {

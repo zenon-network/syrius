@@ -14,7 +14,6 @@ enum InfiniteListStatus {
 
 /// Holds the state for the latest transactions, including status, data,
 /// and error information.
-@JsonSerializable(explicitToJson: true, genericArgumentFactories: true)
 class InfiniteListState<T> extends Equatable {
   /// Creates a new instance of LatestTransactionsState.
   ///
@@ -31,12 +30,6 @@ class InfiniteListState<T> extends Equatable {
     : this(
         status: InfiniteListStatus.initial,
       );
-
-  /// Creates a new instance from a JSON object.
-  factory InfiniteListState.fromJson(
-    Map<String, dynamic> json,
-    T Function(Object?) fromJsonT,
-  ) => _$InfiniteListStateFromJson(json, fromJsonT);
 
   /// The current status of the latest transactions operation.
   final InfiniteListStatus status;
@@ -69,17 +62,6 @@ class InfiniteListState<T> extends Equatable {
       hasReachedMax: hasReachedMax ?? this.hasReachedMax,
     );
   }
-
-  /// {@template state_to_json}
-  /// Converts this state into a JSON map for persistence.
-  ///
-  /// This is used during serialization to save the state across app restarts.
-  /// {@endtemplate}
-  Map<String, dynamic> toJson(Object? Function(T) toJsonT) =>
-      _$InfiniteListStateToJson(
-        this,
-        toJsonT,
-      );
 
   @override
   List<Object?> get props => <Object?>[status, data, error, hasReachedMax];

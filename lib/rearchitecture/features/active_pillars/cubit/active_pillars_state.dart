@@ -5,7 +5,6 @@ part of 'active_pillars_cubit.dart';
 ///
 /// [ActivePillarsState] stores an integer value representing the number of
 /// active_pillars retrieved from the Zenon network.
-@JsonSerializable(explicitToJson: true)
 class ActivePillarsState extends TimerState<int> {
   /// Constructs a new [ActivePillarsState] object.
   ///
@@ -16,10 +15,6 @@ class ActivePillarsState extends TimerState<int> {
     super.data,
     super.error,
   });
-
-  /// {@macro instance_from_json}
-  factory ActivePillarsState.fromJson(Map<String, dynamic> json) =>
-      _$ActivePillarsStateFromJson(json);
 
   /// {@macro state_copy_with}
   @override
@@ -34,7 +29,4 @@ class ActivePillarsState extends TimerState<int> {
       error: error ?? this.error,
     );
   }
-
-  /// {@macro state_to_json}
-  Map<String, dynamic> toJson() => _$ActivePillarsStateToJson(this);
 }

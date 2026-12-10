@@ -10,13 +10,7 @@ class LatestTransactionsBloc extends InfiniteListBloc<AccountBlock> {
   /// Creates an instance of [LatestTransactionsBloc].
   ///
   /// The constructor requires a [Zenon] SDK instance.
-  LatestTransactionsBloc({required super.zenon, super.pageSize = kPageSize})
-    : super(
-        fromJsonT: (Object? map) => AccountBlock.fromJson(
-          map! as Map<String, dynamic>,
-        ),
-        toJsonT: (AccountBlock block) => block.toJson(),
-      );
+  LatestTransactionsBloc({required super.zenon, super.pageSize = kPageSize});
 
   int _allAddressesNextPage = 0;
   final Set<String> _exhaustedAddresses = <String>{};

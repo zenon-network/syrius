@@ -17,10 +17,6 @@ class AccountChainStatsBloc extends FetchBloc<AccountChainStats> {
          1,
          rpcMaxPageSize,
          'pageSize',
-       ),
-       super(
-         fromJsonT: AccountChainStats.fromJson,
-         toJsonT: (AccountChainStats data) => data.toJson(),
        ) {
     _wsRestartSubscription = wsRestartedStream?.listen((bool restarted) {
       final Address? address = _lastRequestedAddress;

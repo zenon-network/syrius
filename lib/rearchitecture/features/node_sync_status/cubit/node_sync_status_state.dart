@@ -2,7 +2,6 @@ part of 'node_sync_status_cubit.dart';
 
 /// Class used by [NodeSyncStatusCubit] to send state updates to the
 /// connected view
-@JsonSerializable(explicitToJson: true)
 class NodeSyncStatusState extends TimerState<Pair<SyncState, SyncInfo>> {
   /// Creates a NodeSyncStatusState object.
   const NodeSyncStatusState({
@@ -10,10 +9,6 @@ class NodeSyncStatusState extends TimerState<Pair<SyncState, SyncInfo>> {
     super.data,
     super.error,
   });
-
-  /// {@macro instance_from_json}
-  factory NodeSyncStatusState.fromJson(Map<String, dynamic> json) =>
-      _$NodeSyncStatusStateFromJson(json);
 
   @override
   TimerState<Pair<SyncState, SyncInfo>> copyWith({
@@ -27,7 +22,4 @@ class NodeSyncStatusState extends TimerState<Pair<SyncState, SyncInfo>> {
       error: error ?? this.error,
     );
   }
-
-  /// {@macro state_to_json}
-  Map<String, dynamic> toJson() => _$NodeSyncStatusStateToJson(this);
 }

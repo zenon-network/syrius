@@ -23,6 +23,17 @@ void main() {
           counterHtlcId: 'counter-htlc-id',
         ),
       );
+
+      final HtlcSwap clearedSwap = updatedSwap.copyWith(
+        counterHtlcId: null,
+        toAmount: null,
+        toToken: null,
+      );
+      expect(clearedSwap.state, P2pSwapState.active);
+      expect(clearedSwap.counterHtlcId, isNull);
+      expect(clearedSwap.toAmount, isNull);
+      expect(clearedSwap.toToken, isNull);
+      expect(clearedSwap.hashLock, swap.hashLock);
     });
 
     test('round-trips an HTLC swap through polymorphic JSON', () {

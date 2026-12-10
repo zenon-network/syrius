@@ -6,13 +6,7 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// A bloc that fetches Plasma fusion entries for a wallet address.
 class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
   /// Creates a new [FusedPlasmaBloc].
-  FusedPlasmaBloc({required super.zenon, super.pageSize = kPageSize})
-    : super(
-        fromJsonT: (Object? map) =>
-            FusionEntryWrapper.fromJson(map! as Map<String, dynamic>),
-        toJsonT: (FusionEntryWrapper fusionEntryWrapper) =>
-            fusionEntryWrapper.toJson(),
-      );
+  FusedPlasmaBloc({required super.zenon, super.pageSize = kPageSize});
 
   int? _lastMomentumHeight;
   BigInt? _totalFusedQsr;

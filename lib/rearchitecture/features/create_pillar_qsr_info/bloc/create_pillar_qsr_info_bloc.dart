@@ -10,10 +10,7 @@ class CreatePillarQsrInfoBloc extends FetchBloc<CreatePillarQsrInfoData> {
   CreatePillarQsrInfoBloc({
     required super.zenon,
     this._requestTimeout = const Duration(seconds: 15),
-  }) : super(
-         fromJsonT: CreatePillarQsrInfoData.fromJson,
-         toJsonT: (CreatePillarQsrInfoData data) => data.toJson(),
-       );
+  });
 
   final Duration _requestTimeout;
 

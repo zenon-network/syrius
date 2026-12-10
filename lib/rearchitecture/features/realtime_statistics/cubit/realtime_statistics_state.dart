@@ -7,7 +7,6 @@ part of 'realtime_statistics_cubit.dart';
 /// blockchain data, such as recent transactions.
 /// It's used to track the state of the data loading process in the
 /// [RealtimeStatisticsCubit].
-@JsonSerializable(explicitToJson: true)
 class RealtimeStatisticsState extends TimerState<List<AccountBlock>> {
   /// Constructs a new [RealtimeStatisticsState] with optional values for
   /// [status], [data], and [error].
@@ -19,10 +18,6 @@ class RealtimeStatisticsState extends TimerState<List<AccountBlock>> {
     super.data,
     super.error,
   });
-
-  /// {@macro instance_from_json}
-  factory RealtimeStatisticsState.fromJson(Map<String, dynamic> json) =>
-      _$RealtimeStatisticsStateFromJson(json);
 
   /// {@macro state_copy_with}
   @override
@@ -37,7 +32,4 @@ class RealtimeStatisticsState extends TimerState<List<AccountBlock>> {
       error: error ?? this.error,
     );
   }
-
-  /// {@macro state_to_json}
-  Map<String, dynamic> toJson() => _$RealtimeStatisticsStateToJson(this);
 }

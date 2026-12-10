@@ -1,10 +1,7 @@
-import 'package:json_annotation/json_annotation.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-part 'realtime_statistics_cubit.g.dart';
 
 part 'realtime_statistics_state.dart';
 
@@ -92,13 +89,4 @@ class RealtimeStatisticsCubit
       throw NoBlocksAvailableException();
     }
   }
-
-  @override
-  RealtimeStatisticsState? fromJson(Map<String, dynamic> json) =>
-      RealtimeStatisticsState.fromJson(
-        json,
-      );
-
-  @override
-  Map<String, dynamic>? toJson(RealtimeStatisticsState state) => state.toJson();
 }

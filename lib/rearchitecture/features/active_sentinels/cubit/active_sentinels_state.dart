@@ -6,7 +6,6 @@ part of 'active_sentinels_cubit.dart';
 /// This class manages a [SentinelInfoList] object representing information
 /// about active sentinels. It is used to track
 /// the state of sentinel data loading within the [ActiveSentinelsCubit].
-@JsonSerializable(explicitToJson: true)
 class ActiveSentinelsState extends TimerState<SentinelInfoList> {
   /// Constructs a new [ActiveSentinelsState] with optional values for [status],
   /// [data], and [error].
@@ -18,10 +17,6 @@ class ActiveSentinelsState extends TimerState<SentinelInfoList> {
     super.data,
     super.error,
   });
-
-  /// {@macro instance_from_json}
-  factory ActiveSentinelsState.fromJson(Map<String, dynamic> json) =>
-      _$ActiveSentinelsStateFromJson(json);
 
   /// {@macro state_copy_with}
   @override
@@ -36,7 +31,4 @@ class ActiveSentinelsState extends TimerState<SentinelInfoList> {
       error: error ?? this.error,
     );
   }
-
-  /// {@macro state_to_json}
-  Map<String, dynamic> toJson() => _$ActiveSentinelsStateToJson(this);
 }

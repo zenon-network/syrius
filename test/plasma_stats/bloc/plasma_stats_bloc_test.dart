@@ -6,8 +6,6 @@ import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart'
     show Tabs;
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class _MockZenon extends Mock implements Zenon {}
 
 class _MockEmbeddedApi extends Mock implements EmbeddedApi {}
@@ -15,8 +13,6 @@ class _MockEmbeddedApi extends Mock implements EmbeddedApi {}
 class _MockPlasmaApi extends Mock implements PlasmaApi {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(emptyAddress);
   });

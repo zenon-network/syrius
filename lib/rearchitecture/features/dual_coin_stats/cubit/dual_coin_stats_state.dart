@@ -7,7 +7,6 @@ part of 'dual_coin_stats_cubit.dart';
 /// for two tokens.
 /// This state is used by the [DualCoinStatsCubit] to track and update the
 /// state of both tokens.
-@JsonSerializable(explicitToJson: true)
 class DualCoinStatsState extends TimerState<List<Token>> {
   /// Constructs a new [DualCoinStatsState].
   ///
@@ -19,10 +18,6 @@ class DualCoinStatsState extends TimerState<List<Token>> {
     super.data,
     super.error,
   });
-
-  /// {@macro instance_from_json}
-  factory DualCoinStatsState.fromJson(Map<String, dynamic> json) =>
-      _$DualCoinStatsStateFromJson(json);
 
   /// {@macro state_copy_with}
   @override
@@ -37,7 +32,4 @@ class DualCoinStatsState extends TimerState<List<Token>> {
       error: error ?? this.error,
     );
   }
-
-  /// {@macro state_to_json}
-  Map<String, dynamic> toJson() => _$DualCoinStatsStateToJson(this);
 }

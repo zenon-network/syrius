@@ -8,10 +8,7 @@ class CreateSentinelQsrInfoBloc extends FetchBloc<CreateSentinelQsrInfoData> {
   CreateSentinelQsrInfoBloc({
     required super.zenon,
     this._requestTimeout = const Duration(seconds: 15),
-  }) : super(
-         fromJsonT: CreateSentinelQsrInfoData.fromJson,
-         toJsonT: (CreateSentinelQsrInfoData data) => data.toJson(),
-       );
+  });
 
   final Duration _requestTimeout;
 

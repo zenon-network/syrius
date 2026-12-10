@@ -1,12 +1,9 @@
-import 'package:json_annotation/json_annotation.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/cubits/timer_cubit.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-part 'total_hourly_transactions_cubit.g.dart';
 
 part 'total_hourly_transactions_state.dart';
 
@@ -67,12 +64,4 @@ class TotalHourlyTransactionsCubit
       rethrow;
     }
   }
-
-  @override
-  TotalHourlyTransactionsState? fromJson(Map<String, dynamic> json) =>
-      TotalHourlyTransactionsState.fromJson(json);
-
-  @override
-  Map<String, dynamic>? toJson(TotalHourlyTransactionsState state) =>
-      state.toJson();
 }

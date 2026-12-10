@@ -9,12 +9,10 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:get_it/get_it.dart';
 import 'package:hive_ce/hive_ce.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:logging/logging.dart';
-import 'package:nested/nested.dart';
-import 'package:overlay_support/overlay_support.dart';
 import 'package:path/path.dart' as path;
 import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
 import 'package:retry/retry.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
@@ -252,11 +250,8 @@ Future<void> main() async {
     znnPathsSpan?.finish();
   }
 
-  // Back HydratedBloc with wallet-scoped in-memory storage BEFORE setup() so
-  // financial state never touches disk in cleartext. Legacy plaintext box
-  // scrubbing runs asynchronously post-first-frame so cold start is never
-  // blocked.
-  HydratedBloc.storage = InMemoryHydratedStorage();
+  // Legacy plaintext hydrated_bloc box scrubbing runs asynchronously
+  // post-first-frame so cold start is never blocked.
   Provider.debugCheckInvalidValueType = null;
 
   final Directory syriusLogDir = Directory(
@@ -736,66 +731,62 @@ class _MyAppState extends State<MyApp>
           builder:
               (BuildContext context, AppThemeNotifier appThemeNotifier, _) {
                 final LockBloc lockBloc = context.read<LockBloc>();
-                return OverlaySupport(
-                  child: Listener(
-                    onPointerSignal: (PointerSignalEvent event) {
-                      if (event is PointerScrollEvent) {
+                return Listener(
+                  onPointerSignal: (PointerSignalEvent event) {
+                    if (event is PointerScrollEvent) {
+                      _notifyUserActivity(lockBloc);
+                    }
+                  },
+                  onPointerCancel: (_) => _notifyUserActivity(lockBloc),
+                  onPointerDown: (_) => _notifyUserActivity(lockBloc),
+                  onPointerHover: (_) => _notifyUserActivity(lockBloc),
+                  onPointerMove: (_) => _notifyUserActivity(lockBloc),
+                  onPointerUp: (_) => _notifyUserActivity(lockBloc),
+                  child: MouseRegion(
+                    onEnter: (_) => _notifyUserActivity(lockBloc),
+                    onExit: (_) => _notifyUserActivity(lockBloc),
+                    child: KeyboardListener(
+                      focusNode: _keyboardFocusNode,
+                      onKeyEvent: (KeyEvent event) {
                         _notifyUserActivity(lockBloc);
-                      }
-                    },
-                    onPointerCancel: (_) => _notifyUserActivity(lockBloc),
-                    onPointerDown: (_) => _notifyUserActivity(lockBloc),
-                    onPointerHover: (_) => _notifyUserActivity(lockBloc),
-                    onPointerMove: (_) => _notifyUserActivity(lockBloc),
-                    onPointerUp: (_) => _notifyUserActivity(lockBloc),
-                    child: MouseRegion(
-                      onEnter: (_) => _notifyUserActivity(lockBloc),
-                      onExit: (_) => _notifyUserActivity(lockBloc),
-                      child: KeyboardListener(
-                        focusNode: _keyboardFocusNode,
-                        onKeyEvent: (KeyEvent event) {
-                          _notifyUserActivity(lockBloc);
-                        },
-                        child: MobilePrivacyCurtain(
-                          visible: _privacyCurtainVisible,
-                          child: MaterialApp(
-                            title: 's y r i u s',
-                            navigatorKey: globalNavigatorKey,
-                            debugShowCheckedModeBanner: false,
-                            theme: AppTheme.lightTheme,
-                            darkTheme: AppTheme.darkTheme,
-                            themeMode: appThemeNotifier.currentThemeMode,
-                            initialRoute: SplashScreen.route,
-                            scrollBehavior: RemoveOverscrollEffect(),
-                            localizationsDelegates:
-                                AppLocalizations.localizationsDelegates,
-                            supportedLocales:
-                                AppLocalizations.supportedLocales,
-                            routes: <String, WidgetBuilder>{
-                              AccessWalletScreen.route:
-                                  (BuildContext context) =>
-                                      const AccessWalletScreen(),
-                              SplashScreen.route: (BuildContext context) =>
-                                  SplashScreen(initApp: widget.splashInitApp),
-                              MainAppContainer.route:
-                                  (BuildContext context) =>
-                                      const MainAppContainer(),
-                              NodeManagementScreen.route: (_) =>
-                                  const NodeManagementScreen(),
-                            },
-                            onGenerateRoute: (RouteSettings settings) {
-                              if (settings.name == SyriusErrorWidget.route) {
-                                final CustomSyriusErrorWidgetArguments args =
-                                    settings.arguments!
-                                        as CustomSyriusErrorWidgetArguments;
-                                return MaterialPageRoute<dynamic>(
-                                  builder: (BuildContext context) =>
-                                      SyriusErrorWidget(args.errorText),
-                                );
-                              }
-                              return null;
-                            },
-                          ),
+                      },
+                      child: MobilePrivacyCurtain(
+                        visible: _privacyCurtainVisible,
+                        child: MaterialApp(
+                          title: 's y r i u s',
+                          navigatorKey: globalNavigatorKey,
+                          debugShowCheckedModeBanner: false,
+                          theme: AppTheme.lightTheme,
+                          darkTheme: AppTheme.darkTheme,
+                          themeMode: appThemeNotifier.currentThemeMode,
+                          initialRoute: SplashScreen.route,
+                          scrollBehavior: RemoveOverscrollEffect(),
+                          localizationsDelegates:
+                              AppLocalizations.localizationsDelegates,
+                          supportedLocales:
+                              AppLocalizations.supportedLocales,
+                          routes: <String, WidgetBuilder>{
+                            AccessWalletScreen.route: (BuildContext context) =>
+                                const AccessWalletScreen(),
+                            SplashScreen.route: (BuildContext context) =>
+                                SplashScreen(initApp: widget.splashInitApp),
+                            MainAppContainer.route: (BuildContext context) =>
+                                const MainAppContainer(),
+                            NodeManagementScreen.route: (_) =>
+                                const NodeManagementScreen(),
+                          },
+                          onGenerateRoute: (RouteSettings settings) {
+                            if (settings.name == SyriusErrorWidget.route) {
+                              final CustomSyriusErrorWidgetArguments args =
+                                  settings.arguments!
+                                      as CustomSyriusErrorWidgetArguments;
+                              return MaterialPageRoute<dynamic>(
+                                builder: (BuildContext context) =>
+                                    SyriusErrorWidget(args.errorText),
+                              );
+                            }
+                            return null;
+                          },
                         ),
                       ),
                     ),

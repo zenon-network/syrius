@@ -4,7 +4,6 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -25,8 +24,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/pair.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-class _MockStorage extends Mock implements Storage {}
 
 class _MockZenon extends Mock implements Zenon {}
 
@@ -252,15 +249,6 @@ void main() {
         addTearDown(tester.view.reset);
 
         const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
-
-        final _MockStorage mockStorage = _MockStorage();
-        when(() => mockStorage.read(any())).thenReturn(null);
-        when(
-          () => mockStorage.write(any(), any<dynamic>()),
-        ).thenAnswer((_) async {});
-        when(() => mockStorage.delete(any())).thenAnswer((_) async {});
-        when(mockStorage.clear).thenAnswer((_) async {});
-        HydratedBloc.storage = mockStorage;
 
         final _MockZenon mockZenon = _MockZenon();
         final _MockWsClient mockWsClient = _MockWsClient();

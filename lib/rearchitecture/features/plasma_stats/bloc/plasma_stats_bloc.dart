@@ -9,12 +9,7 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// Bloc that loads Plasma stats for wallet addresses.
 class PlasmaStatsBloc extends InfiniteListBloc<PlasmaInfoWrapper> {
   /// Creates a [PlasmaStatsBloc].
-  PlasmaStatsBloc({required super.zenon, super.pageSize = kPageSize})
-    : super(
-        fromJsonT: (Object? map) =>
-            PlasmaInfoWrapper.fromJson(map! as Map<String, dynamic>),
-        toJsonT: (PlasmaInfoWrapper info) => info.toJson(),
-      );
+  PlasmaStatsBloc({required super.zenon, super.pageSize = kPageSize});
 
   @override
   Future<List<PlasmaInfoWrapper>> paginationFetch({

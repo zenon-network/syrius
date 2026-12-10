@@ -52,7 +52,6 @@ void main() {
           callLog.add('closeAndDeleteWalletFile');
           walletPath = null;
         },
-        clearHydratedStorage: () async => callLog.add('clearHydratedStorage'),
         readWalletFileEntry: (_) async => null,
         getWalletPath: () => walletPath,
         getSelectedNode: () => selectedNode,
@@ -165,7 +164,6 @@ void main() {
       ],
       verify: (_) {
         expect(callLog, <String>[
-          'clearHydratedStorage',
           'stopHtlcSwapSync',
           'closeHtlcSwapStorage',
           'closeHive',
@@ -205,7 +203,6 @@ void main() {
           'clearAutoReceivePool',
           'closeAndDeleteWalletFile',
           'deleteKeyStoreBox',
-          'clearHydratedStorage',
           'stopHtlcSwapSync',
           'closeHtlcSwapStorage',
           'closeHive',
@@ -236,7 +233,6 @@ void main() {
         deleteLegacyHtlcBoxes: () async => callLog.add('deleteLegacyHtlcBoxes'),
         clearBiometricCredential: () async =>
             callLog.add('clearBiometricCredential'),
-        clearHydratedStorage: () async => callLog.add('clearHydratedStorage'),
         deleteWeb3Cache: () => Future<void>.error(StateError('wc reset hung')),
         deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
         closeAndDeleteWalletFile: () async =>
@@ -266,7 +262,6 @@ void main() {
       verify: (_) {
         expect(callLog, contains('closeAndDeleteWalletFile'));
         expect(callLog, contains('deleteKeyStoreBox'));
-        expect(callLog, contains('clearHydratedStorage'));
       },
     );
 

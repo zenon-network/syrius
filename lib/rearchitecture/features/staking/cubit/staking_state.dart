@@ -4,7 +4,6 @@ part of 'staking_cubit.dart';
 /// staking entries.
 /// It tracks the loading, success, or failure of fetching staking data within
 /// the [StakingCubit].
-@JsonSerializable(explicitToJson: true)
 class StakingState extends TimerState<StakeList> {
   /// Constructs a new [StakingState] with optional values for [status],
   /// [data], and [error].
@@ -16,10 +15,6 @@ class StakingState extends TimerState<StakeList> {
     super.data,
     super.error,
   });
-
-  /// {@macro instance_from_json}
-  factory StakingState.fromJson(Map<String, dynamic> json) =>
-      _$StakingStateFromJson(json);
 
   /// {@macro state_copy_with}
   @override
@@ -34,7 +29,4 @@ class StakingState extends TimerState<StakeList> {
       error: error ?? this.error,
     );
   }
-
-  /// {@macro state_to_json}
-  Map<String, dynamic> toJson() => _$StakingStateToJson(this);
 }

@@ -8,10 +8,7 @@ class SentinelRewardsHistoryBloc extends FetchBloc<RewardHistoryList> {
   /// Creates a new instance.
   SentinelRewardsHistoryBloc({
     required super.zenon,
-  }) : super(
-         fromJsonT: RewardHistoryList.fromJson,
-         toJsonT: (RewardHistoryList list) => list.toJson(),
-       );
+  });
 
   @override
   Future<RewardHistoryList> getData({required Address address}) async {

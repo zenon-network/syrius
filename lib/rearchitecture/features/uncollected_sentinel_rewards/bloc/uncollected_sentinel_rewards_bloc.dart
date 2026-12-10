@@ -7,10 +7,7 @@ class UncollectedSentinelRewardsBloc extends FetchBloc<UncollectedReward> {
   /// {@macro default_constructor}
   UncollectedSentinelRewardsBloc({
     required super.zenon,
-  }) : super(
-         fromJsonT: UncollectedReward.fromJson,
-         toJsonT: (UncollectedReward data) => data.toJson(),
-       );
+  });
 
   @override
   Future<UncollectedReward> getData({required Address address}) =>

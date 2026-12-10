@@ -13,8 +13,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class _MockZenon extends Mock implements Zenon {}
 
 class _MockEmbeddedApi extends Mock implements EmbeddedApi {}
@@ -195,8 +193,6 @@ Future<_Harness> _createHarness({
 }
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(_FakeAddress());
     registerFallbackValue(const MultipleBalanceFetch(addresses: <String>[]));

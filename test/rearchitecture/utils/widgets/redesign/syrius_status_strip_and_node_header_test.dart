@@ -17,8 +17,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../../../helpers/hydrated_bloc.dart';
-
 class _MockNodeSyncStatusCubit extends MockCubit<NodeSyncStatusState>
     implements NodeSyncStatusCubit {}
 
@@ -57,8 +55,6 @@ class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
 class _FakeWalletNotification extends Fake implements WalletNotification {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(_FakeWalletNotification());
   });

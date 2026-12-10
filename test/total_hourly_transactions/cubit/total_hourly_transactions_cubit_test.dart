@@ -7,8 +7,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exce
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class MockWsClient extends Mock implements WsClient {}
@@ -24,8 +22,6 @@ class MockMomentum extends Mock implements Momentum {}
 class MockAccountBlock extends Mock implements AccountBlock {}
 
 void main() {
-  initHydratedStorage();
-
   group('TotalHourlyTransactionsCubit', () {
     late MockZenon mockZenon;
     late MockWsClient mockWsClient;
@@ -74,72 +70,6 @@ void main() {
         zenon: mockZenon,
       );
       expect(cubit.state.status, TimerStatus.initial);
-    });
-
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        const TotalHourlyTransactionsState initialState =
-            TotalHourlyTransactionsState();
-
-        final Map<String, dynamic>? serialized = transactionsCubit.toJson(
-          initialState,
-        );
-        final TotalHourlyTransactionsState? deserialized = transactionsCubit
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize loading state', () {
-        const TotalHourlyTransactionsState loadingState =
-            TotalHourlyTransactionsState(
-              status: TimerStatus.loading,
-            );
-
-        final Map<String, dynamic>? serialized = transactionsCubit.toJson(
-          loadingState,
-        );
-        final TotalHourlyTransactionsState? deserialized = transactionsCubit
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(loadingState));
-      });
-
-      test('can (de)serialize success state', () {
-        const TotalHourlyTransactionsState successState =
-            TotalHourlyTransactionsState(
-              status: TimerStatus.success,
-              data: 2,
-            );
-
-        final Map<String, dynamic>? serialized = transactionsCubit.toJson(
-          successState,
-        );
-        final TotalHourlyTransactionsState? deserialized = transactionsCubit
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(successState));
-      });
-
-      test('can (de)serialize failure state', () {
-        final TotalHourlyTransactionsState failureState =
-            TotalHourlyTransactionsState(
-              status: TimerStatus.failure,
-              error: fetchException,
-            );
-
-        final Map<String, dynamic>? serialized = transactionsCubit.toJson(
-          failureState,
-        );
-        final TotalHourlyTransactionsState? deserialized = transactionsCubit
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(failureState));
-      });
     });
 
     group('fetch', () {

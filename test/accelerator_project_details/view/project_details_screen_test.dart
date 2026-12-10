@@ -13,8 +13,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class _MockRefreshProjectBloc
     extends MockBloc<RefreshProjectEvent, RefreshProjectState>
     implements RefreshProjectBloc {}
@@ -57,8 +55,6 @@ Project _project(Hash id, Address owner) => Project(
 );
 
 void main() {
-  initHydratedStorage();
-
   final Address owner = _address(1);
   final Address visitor = _address(2);
   final Hash projectId = _hash(7);

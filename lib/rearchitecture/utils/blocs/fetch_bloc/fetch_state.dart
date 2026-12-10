@@ -7,48 +7,6 @@ sealed class FetchState<T extends Object> extends Equatable {
 
   @override
   List<Object> get props => <Object>[];
-
-  /// Converts this state into a JSON map for persistence.
-  Map<String, dynamic> toJson(Map<String, dynamic> Function(T) toJsonT) {
-    return switch (this) {
-      FetchFailure<T>(:final SyriusException exception) => <String, dynamic>{
-        'state': 'failure',
-        'exception': exception.toJson(),
-      },
-      FetchInitial<T>() => <String, dynamic>{
-        'state': 'initial',
-      },
-      FetchPopulated<T>(:final T data) => <String, dynamic>{
-        'state': 'populated',
-        'data': toJsonT(data),
-      },
-    };
-  }
-
-  /// Creates a new [FetchState] from a JSON object.
-  FetchState<T> fromJson(
-    Map<String, dynamic> json,
-    T Function(Map<String, dynamic>) fromJsonT,
-  ) {
-    switch (json['state']) {
-      case 'failure':
-        final Map<String, dynamic> exceptionJson = json['exception'];
-
-        final SyriusException exception = SyriusException.fromJson(
-          exceptionJson,
-        );
-
-        return FetchFailure<T>(exception: exception);
-      case 'initial':
-        return FetchInitial<T>();
-      case 'populated':
-        final Map<String, dynamic> dataJson = json['data'];
-
-        return FetchPopulated<T>(data: fromJsonT(dataJson));
-      default:
-        throw UnsupportedError('State unsupported');
-    }
-  }
 }
 
 /// State emitted when fetching data fails.
@@ -67,9 +25,6 @@ final class FetchFailure<T extends Object> extends FetchState<T> {
 final class FetchInitial<T extends Object> extends FetchState<T> {
   /// Creates a new instance.
   const FetchInitial();
-
-  /// Creates a new [FetchInitial] from a JSON object.
-  factory FetchInitial.fromJson(Map<String, dynamic> _) => FetchInitial<T>();
 }
 
 /// State emitted when data has been successfully fetched.

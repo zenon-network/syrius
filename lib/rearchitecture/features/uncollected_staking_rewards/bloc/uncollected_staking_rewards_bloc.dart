@@ -6,10 +6,7 @@ class UncollectedStakingRewardsBloc extends FetchBloc<UncollectedReward> {
   /// Creates an [UncollectedStakingRewardsBloc].
   UncollectedStakingRewardsBloc({
     required super.zenon,
-  }) : super(
-         fromJsonT: UncollectedReward.fromJson,
-         toJsonT: (UncollectedReward data) => data.toJson(),
-       );
+  });
 
   @override
   Future<UncollectedReward> getData({required Address address}) =>

@@ -7,8 +7,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exce
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class MockWsClient extends Mock implements WsClient {}
@@ -20,8 +18,6 @@ class MockTokenApi extends Mock implements TokenApi {}
 class FakeTokenStandard extends Fake implements TokenStandard {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(FakeTokenStandard());
   });
@@ -63,64 +59,6 @@ void main() {
       );
       expect(dualCoinStatsCubit.state.status, TimerStatus.initial);
     });
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        const DualCoinStatsState initialState = DualCoinStatsState();
-
-        final Map<String, dynamic>? serialized = dualCoinStatsCubit.toJson(
-          initialState,
-        );
-        final DualCoinStatsState? deserialized = dualCoinStatsCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize loading state', () {
-        const DualCoinStatsState loadingState = DualCoinStatsState(
-          status: TimerStatus.loading,
-        );
-
-        final Map<String, dynamic>? serialized = dualCoinStatsCubit.toJson(
-          loadingState,
-        );
-        final DualCoinStatsState? deserialized = dualCoinStatsCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(loadingState));
-      });
-
-      test('can (de)serialize success state', () {
-        final DualCoinStatsState dualCoinStatsState = DualCoinStatsState(
-          data: <Token>[kZnnCoin, kQsrCoin],
-          status: TimerStatus.success,
-        );
-
-        final Map<String, dynamic>? serialized = dualCoinStatsCubit.toJson(
-          dualCoinStatsState,
-        );
-        final DualCoinStatsState? deserialized = dualCoinStatsCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, dualCoinStatsState);
-      });
-
-      test('can (de)serialize failure state', () {
-        final DualCoinStatsState failureState = DualCoinStatsState(
-          status: TimerStatus.failure,
-          error: exception,
-        );
-
-        final Map<String, dynamic>? serialized = dualCoinStatsCubit.toJson(
-          failureState,
-        );
-        final DualCoinStatsState? deserialized = dualCoinStatsCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(failureState));
-      });
-    });
-
     blocTest<DualCoinStatsCubit, DualCoinStatsState>(
       'calls getByZts for each address in token once',
       build: () => dualCoinStatsCubit,

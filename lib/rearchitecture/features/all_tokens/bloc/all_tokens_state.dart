@@ -5,45 +5,6 @@ sealed class AllTokensState extends Equatable {
   /// Creates a token state.
   const AllTokensState();
 
-  /// Creates a token state from persisted JSON.
-  factory AllTokensState.fromJson(Map<String, dynamic> json) {
-    return switch (json['state']) {
-      'failure' => AllTokensFailure(
-        exception: SyriusException.fromJson(
-          json['exception'] as Map<String, dynamic>,
-        ),
-      ),
-      'initial' => const AllTokensInitial(),
-      'populated' => AllTokensPopulated(
-        data: (json['data'] as List<dynamic>)
-            .map(
-              (Object? token) => Token.fromJson(
-                token! as Map<String, dynamic>,
-              ),
-            )
-            .toList(),
-      ),
-      _ => throw UnsupportedError('Unsupported all_tokens state'),
-    };
-  }
-
-  /// Converts this state to JSON for persistence.
-  Map<String, dynamic> toJson() {
-    return switch (this) {
-      AllTokensFailure(:final SyriusException exception) => <String, dynamic>{
-        'state': 'failure',
-        'exception': exception.toJson(),
-      },
-      AllTokensInitial() => <String, dynamic>{
-        'state': 'initial',
-      },
-      AllTokensPopulated(:final List<Token> data) => <String, dynamic>{
-        'state': 'populated',
-        'data': data.map((Token token) => token.toJson()).toList(),
-      },
-    };
-  }
-
   @override
   List<Object?> get props => <Object?>[];
 }

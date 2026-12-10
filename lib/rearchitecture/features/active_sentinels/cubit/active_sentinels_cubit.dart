@@ -1,8 +1,5 @@
-import 'package:json_annotation/json_annotation.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-part 'active_sentinels_cubit.g.dart';
 
 part 'active_sentinels_state.dart';
 
@@ -28,13 +25,4 @@ class ActiveSentinelsCubit
     final SentinelInfoList data = await zenon.embedded.sentinel.getAllActive();
     return data;
   }
-
-  @override
-  ActiveSentinelsState? fromJson(Map<String, dynamic> json) =>
-      ActiveSentinelsState.fromJson(
-        json,
-      );
-
-  @override
-  Map<String, dynamic>? toJson(ActiveSentinelsState state) => state.toJson();
 }

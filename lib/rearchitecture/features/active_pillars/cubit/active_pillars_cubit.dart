@@ -1,9 +1,6 @@
-import 'package:json_annotation/json_annotation.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-part 'active_pillars_cubit.g.dart';
 
 part 'active_pillars_state.dart';
 
@@ -30,11 +27,4 @@ class ActivePillarsCubit extends TimerCubit<int, ActivePillarsState> {
     kNumOfPillars = data;
     return data;
   }
-
-  @override
-  ActivePillarsState? fromJson(Map<String, dynamic> json) =>
-      ActivePillarsState.fromJson(json);
-
-  @override
-  Map<String, dynamic>? toJson(ActivePillarsState state) => state.toJson();
 }

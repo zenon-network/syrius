@@ -1,8 +1,5 @@
-import 'package:json_annotation/json_annotation.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-part 'dual_coin_stats_cubit.g.dart';
 
 part 'dual_coin_stats_state.dart';
 
@@ -48,11 +45,4 @@ class DualCoinStatsCubit extends TimerCubit<List<Token>, DualCoinStatsState> {
 
     return nonNullableData;
   }
-
-  @override
-  DualCoinStatsState? fromJson(Map<String, dynamic> json) =>
-      DualCoinStatsState.fromJson(json);
-
-  @override
-  Map<String, dynamic>? toJson(DualCoinStatsState state) => state.toJson();
 }

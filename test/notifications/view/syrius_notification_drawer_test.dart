@@ -13,8 +13,6 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class _MockNotificationsListBloc
     extends MockBloc<NotificationsListEvent, NotificationsListState>
     implements NotificationsListBloc {}
@@ -31,7 +29,6 @@ void main() {
   bool registeredNotificationsBloc = false;
 
   setUpAll(() {
-    initHydratedStorage();
     registerFallbackValue(const NotificationsListStarted());
     registerFallbackValue(FailureException());
   });

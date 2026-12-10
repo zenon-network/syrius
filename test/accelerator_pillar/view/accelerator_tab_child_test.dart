@@ -17,8 +17,6 @@ import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/loading_wid
 import 'package:zenon_syrius_wallet_flutter/widgets/tab_children_widgets/accelerator_tab_child.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class _TestSelectedAddressNotifier extends SelectedAddressNotifier {
   void select(String address) {
     kSelectedAddress = address;
@@ -76,8 +74,6 @@ Widget _bodyHarness(AcceleratorPillarState state) {
 }
 
 void main() {
-  initHydratedStorage();
-
   final Address owner = _address(1);
   final Address producer = _address(2);
   final Address stranger = _address(3);

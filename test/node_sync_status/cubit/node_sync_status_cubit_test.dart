@@ -11,8 +11,6 @@ import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart'
     show Tabs;
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class MockWsClient extends Mock implements WsClient {}
@@ -20,8 +18,6 @@ class MockWsClient extends Mock implements WsClient {}
 class MockNodeSyncMonitor extends Mock implements NodeSyncMonitor {}
 
 void main() {
-  initHydratedStorage();
-
   group('NodeSyncStatusCubit', () {
     late MockZenon mockZenon;
     late MockWsClient mockWsClient;
@@ -58,69 +54,6 @@ void main() {
 
     test('initial status is correct', () {
       expect(nodeSyncStatusCubit.state.status, TimerStatus.initial);
-    });
-
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        const NodeSyncStatusState initialState = NodeSyncStatusState();
-
-        final Map<String, dynamic>? serialized = nodeSyncStatusCubit.toJson(
-          initialState,
-        );
-        final NodeSyncStatusState? deserialized = nodeSyncStatusCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize loading state', () {
-        const NodeSyncStatusState loadingState = NodeSyncStatusState(
-          status: TimerStatus.loading,
-        );
-
-        final Map<String, dynamic>? serialized = nodeSyncStatusCubit.toJson(
-          loadingState,
-        );
-        final NodeSyncStatusState? deserialized = nodeSyncStatusCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(loadingState));
-      });
-
-      test('can (de)serialize success state', () {
-        final NodeSyncStatusState successState = NodeSyncStatusState(
-          status: TimerStatus.success,
-          data: syncPair,
-        );
-
-        final Map<String, dynamic>? serialized = nodeSyncStatusCubit.toJson(
-          successState,
-        );
-        final NodeSyncStatusState? deserialized = nodeSyncStatusCubit.fromJson(
-          serialized!,
-        );
-
-        expect(deserialized, isA<NodeSyncStatusState>());
-        expect(deserialized!.status, equals(TimerStatus.success));
-        expect(deserialized.data, isA<Pair<SyncState, SyncInfo>>());
-        expect(deserialized.data!.first, equals(SyncState.syncDone));
-        expect(deserialized.data!.second, isA<SyncInfo>());
-      });
-
-      test('can (de)serialize failure state', () {
-        final NodeSyncStatusState failureState = NodeSyncStatusState(
-          status: TimerStatus.failure,
-          error: exception,
-        );
-
-        final Map<String, dynamic>? serialized = nodeSyncStatusCubit.toJson(
-          failureState,
-        );
-        final NodeSyncStatusState? deserialized = nodeSyncStatusCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(failureState));
-      });
     });
 
     group('fetch', () {

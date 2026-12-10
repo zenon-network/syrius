@@ -12,12 +12,7 @@ class PendingTransactionsBloc extends InfiniteListBloc<AccountBlock> {
   PendingTransactionsBloc({
     required super.zenon,
     super.pageSize = kPageSize,
-  }) : super(
-         fromJsonT: (Object? map) => AccountBlock.fromJson(
-           map! as Map<String, dynamic>,
-         ),
-         toJsonT: (AccountBlock block) => block.toJson(),
-       );
+  });
 
   @override
   Future<List<AccountBlock>> paginationFetch({

@@ -5,13 +5,9 @@ import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../helpers/hydrated_bloc.dart';
-
 class _MockWalletFile extends Mock implements WalletFile {}
 
 void main() {
-  initHydratedStorage();
-
   group('HideWidgetCubit temporary WalletFile cleanup', () {
     test('closes temporary WalletFile after unhiding succeeds', () async {
       final _MockWalletFile walletFile = _MockWalletFile();

@@ -20,7 +20,6 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../helpers/hydrated_bloc.dart';
 import 'bend_conformance_helper.dart';
 
 const String _kDomain = 'node_sync';
@@ -520,8 +519,6 @@ Future<bool> _runWalletOptDesktopNotifs({
 }
 
 void main() {
-  initHydratedStorage();
-
   late Directory hiveDirectory;
   int boxCounter = 0;
 

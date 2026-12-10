@@ -4,7 +4,6 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
@@ -18,8 +17,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-class _MockStorage extends Mock implements Storage {}
 
 class _MockMultipleBalanceBloc
     extends MockBloc<MultipleBalanceEvent, MultipleBalanceState>
@@ -215,7 +212,6 @@ void main() {
   });
 
   group('MobileSendScreen QR ZTS resolution', () {
-    late _MockStorage mockStorage;
     late _MockMultipleBalanceBloc mockBalanceBloc;
     late _MockSendTransactionBloc mockSendBloc;
     late String? previousSelectedAddress;
@@ -224,15 +220,6 @@ void main() {
     setUp(() async {
       previousSelectedAddress = kSelectedAddress;
       previousAddressList = List<String?>.of(kDefaultAddressList);
-
-      mockStorage = _MockStorage();
-      when(() => mockStorage.read(any())).thenReturn(null);
-      when(
-        () => mockStorage.write(any(), any<dynamic>()),
-      ).thenAnswer((_) async {});
-      when(() => mockStorage.delete(any())).thenAnswer((_) async {});
-      when(mockStorage.clear).thenAnswer((_) async {});
-      HydratedBloc.storage = mockStorage;
 
       kSelectedAddress = validAddress;
       kDefaultAddressList = <String?>[validAddress, secondaryAddress];

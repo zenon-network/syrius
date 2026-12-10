@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_vector_icons/flutter_vector_icons.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 
 /// Circular icon button that launches an external URL.
@@ -25,7 +24,7 @@ class LinkIcon extends RawMaterialButton {
               color: Colors.white12,
             ),
             child: const Icon(
-              SimpleLineIcons.link,
+              Icons.link,
               size: 10,
               color: AppColors.znnColor,
             ),
