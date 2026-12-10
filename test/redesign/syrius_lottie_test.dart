@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,20 +8,69 @@ import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 
-const List<String> _kCompressedDotLottieAssets = <String>[
-  'assets/lottie/ic_anim_welcome.lottie',
-  'assets/lottie/ic_anim_map.lottie',
-  'assets/lottie/ic_anim_eye.lottie',
-  'assets/lottie/ic_anim_pillar.lottie',
-  'assets/lottie/ic_anim_sentinel.lottie',
-  'assets/lottie/ic_anim_zts.lottie',
-];
+class _ExpectedLottieMetadata {
+  const _ExpectedLottieMetadata({
+    required this.width,
+    required this.height,
+    required this.frameRate,
+    required this.durationMs,
+    this.expectedImageCount = 0,
+    this.expectedImageDimension,
+  });
 
-const Map<String, int> _kExpectedRasterImageCounts = <String, int>{
-  'assets/lottie/ic_anim_pillar.lottie': 78,
-  'assets/lottie/ic_anim_sentinel.lottie': 67,
-  'assets/lottie/ic_anim_zts.lottie': 42,
-};
+  final int width;
+  final int height;
+  final double frameRate;
+  final int durationMs;
+  final int expectedImageCount;
+  final int? expectedImageDimension;
+}
+
+const Map<String, _ExpectedLottieMetadata> _kCompressedDotLottieAssets =
+    <String, _ExpectedLottieMetadata>{
+      'assets/lottie/ic_anim_welcome.lottie': _ExpectedLottieMetadata(
+        width: 1920,
+        height: 1080,
+        frameRate: 60,
+        durationMs: 30000,
+      ),
+      'assets/lottie/ic_anim_map.lottie': _ExpectedLottieMetadata(
+        width: 1920,
+        height: 1080,
+        frameRate: 29.9700012207031,
+        durationMs: 6373,
+      ),
+      'assets/lottie/ic_anim_eye.lottie': _ExpectedLottieMetadata(
+        width: 800,
+        height: 800,
+        frameRate: 60,
+        durationMs: 3867,
+      ),
+      'assets/lottie/ic_anim_pillar.lottie': _ExpectedLottieMetadata(
+        width: 800,
+        height: 800,
+        frameRate: 30,
+        durationMs: 2766,
+        expectedImageCount: 78,
+        expectedImageDimension: 680,
+      ),
+      'assets/lottie/ic_anim_sentinel.lottie': _ExpectedLottieMetadata(
+        width: 800,
+        height: 800,
+        frameRate: 30,
+        durationMs: 2300,
+        expectedImageCount: 67,
+        expectedImageDimension: 680,
+      ),
+      'assets/lottie/ic_anim_zts.lottie': _ExpectedLottieMetadata(
+        width: 800,
+        height: 800,
+        frameRate: 30,
+        durationMs: 1533,
+        expectedImageCount: 42,
+        expectedImageDimension: 680,
+      ),
+    };
 
 const List<String> _kJsonLottieAssets = <String>[
   'assets/lottie/ic_anim_no_data.json',
@@ -47,39 +97,57 @@ void main() {
       );
     });
 
-    for (final String assetPath in _kCompressedDotLottieAssets) {
-      test(
-        'decodes $assetPath with valid duration and 100% embedded images',
-        () async {
-          _evictCaches(assetPath);
-          final LottieComposition composition = await AssetLottie(
-            assetPath,
-            decoder: syriusDotLottieDecoder,
-          ).load();
+    for (final MapEntry<String, _ExpectedLottieMetadata> entry
+        in _kCompressedDotLottieAssets.entries) {
+      final String assetPath = entry.key;
+      final _ExpectedLottieMetadata expected = entry.value;
 
-          expect(composition.duration, greaterThan(Duration.zero));
-          expect(composition.bounds.width, greaterThan(0));
-          expect(composition.bounds.height, greaterThan(0));
+      test('decodes $assetPath with exact bounds, frame rate, duration, and '
+          '100% embedded images', () async {
+        _evictCaches(assetPath);
+        final LottieComposition composition = await AssetLottie(
+          assetPath,
+          decoder: syriusDotLottieDecoder,
+        ).load();
 
-          final int? expectedRasterCount =
-              _kExpectedRasterImageCounts[assetPath];
-          if (expectedRasterCount != null) {
-            expect(composition.images.length, expectedRasterCount);
+        expect(composition.bounds.width, expected.width);
+        expect(composition.bounds.height, expected.height);
+        expect(composition.frameRate, closeTo(expected.frameRate, 1e-4));
+        expect(composition.duration.inMilliseconds, expected.durationMs);
+        expect(composition.images.length, expected.expectedImageCount);
+
+        for (final LottieImageAsset image in composition.images.values) {
+          expect(
+            image.loadedImage,
+            isNotNull,
+            reason: 'Embedded image ${image.id} in $assetPath failed to decode',
+          );
+          expect(image.loadedImage!.width, expected.expectedImageDimension);
+          expect(image.loadedImage!.height, expected.expectedImageDimension);
+        }
+
+        if (expected.expectedImageCount > 0) {
+          // Verify RGBA alpha transparency is preserved in decoded frames.
+          final List<LottieImageAsset> images = composition.images.values
+              .toList();
+          final ui.Image sample = images[images.length ~/ 2].loadedImage!;
+          final ByteData? rgba = await sample.toByteData();
+          expect(rgba, isNotNull);
+          final Uint8List pixels = rgba!.buffer.asUint8List();
+          // Top-left corner (0, 0) lies in transparent padding.
+          expect(pixels[3], 0);
+          bool hasOpaquePixel = false;
+          for (int i = 3; i < pixels.length; i += 4) {
+            if (pixels[i] == 255) {
+              hasOpaquePixel = true;
+              break;
+            }
           }
+          expect(hasOpaquePixel, isTrue);
+        }
 
-          for (final LottieImageAsset image in composition.images.values) {
-            expect(
-              image.loadedImage,
-              isNotNull,
-              reason:
-                  'Embedded image ${image.id} in $assetPath failed to decode',
-            );
-            expect(image.loadedImage!.width, 320);
-            expect(image.loadedImage!.height, 320);
-          }
-          _evictCaches(assetPath);
-        },
-      );
+        _evictCaches(assetPath);
+      });
 
       test('loads $assetPath cleanly with backgroundLoading: true', () async {
         _evictCaches(assetPath);
@@ -87,13 +155,17 @@ void main() {
           assetPath,
         ).load();
 
-        expect(composition.duration, greaterThan(Duration.zero));
+        expect(composition.bounds.width, expected.width);
+        expect(composition.bounds.height, expected.height);
+        expect(composition.duration.inMilliseconds, expected.durationMs);
         for (final LottieImageAsset image in composition.images.values) {
           expect(
             image.loadedImage,
             isNotNull,
             reason: 'Background-loaded image ${image.id} in $assetPath is null',
           );
+          expect(image.loadedImage!.width, expected.expectedImageDimension);
+          expect(image.loadedImage!.height, expected.expectedImageDimension);
         }
         _evictCaches(assetPath);
       });

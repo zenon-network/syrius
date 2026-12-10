@@ -6,7 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_vector_icons/flutter_vector_icons.dart';
-import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/new_app_themes.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -299,11 +298,7 @@ class _NewCardScaffoldState extends State<NewCardScaffold> {
   }
 
   Widget _getHiddenInfoWidget() {
-    return Lottie.asset(
-      'assets/lottie/ic_anim_eye.lottie',
-      decoder: syriusDotLottieDecoder,
-      backgroundLoading: true,
-    );
+    return syriusLottieAsset('assets/lottie/ic_anim_eye.lottie');
   }
 
   bool _isFrontWidgetHidden(String title) {

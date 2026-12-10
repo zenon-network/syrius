@@ -1139,7 +1139,7 @@ class TestRunAllOrchestrator(unittest.TestCase):
             "path": "assets/lottie/ic_anim_welcome.lottie",
             "size_bytes": 566888,
             "embedded_image_count": 0,
-            "json_decode_ms": {"n": 5, "min": 0, "median": 0, "p95": 0, "max": 0, "mean": 0},
+            "json_decode_ms": None,
             "lottie_parse_ms": {"n": 5, "min": 30, "median": 33, "p95": 35, "max": 36, "mean": 33},
             "lottie_load_ms": {"n": 5, "min": 32, "median": 34.0, "p95": 36, "max": 37, "mean": 34},
             "total_ms": {"n": 5, "min": 32, "median": 34.0, "p95": 36, "max": 37, "mean": 34},
@@ -1148,6 +1148,24 @@ class TestRunAllOrchestrator(unittest.TestCase):
         self.assertIn("`ic_anim_welcome.json` → `.lottie`", md)
         self.assertIn("34.0 ms", md)
         self.assertIn("-96.8%", md)
+        self.assertIn("680px Retina raster resampling", md)
+
+    def test_pair_lottie_entries_prefers_exact_before_stem(self) -> None:
+        m0 = {
+            "foo.json": {"bytes": 100},
+            "foo.lottie": {"bytes": 50},
+        }
+        m1 = {
+            "foo.lottie": {"bytes": 40},
+        }
+        paired = compare_baseline._pair_lottie_entries(m0, m1)
+        self.assertEqual(
+            [(lbl, a.get("bytes"), b.get("bytes")) for lbl, a, b in paired],
+            [
+                ("`foo.json`", 100, None),
+                ("`foo.lottie`", 50, 40),
+            ],
+        )
 
 
 if __name__ == "__main__":

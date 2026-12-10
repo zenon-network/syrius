@@ -1181,12 +1181,10 @@ class _SyriusHoverLottieState extends State<SyriusHoverLottie>
         width: widget.width,
         height: widget.height,
         child: RepaintBoundary(
-          child: Lottie.asset(
+          child: syriusLottieAsset(
             widget.assetPath,
             controller: _controller,
             fit: widget.fit,
-            decoder: syriusDotLottieDecoder,
-            backgroundLoading: true,
             onLoaded: _onLoaded,
             errorBuilder: (_, _, _) => Center(
               child: Icon(

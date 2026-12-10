@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/screens/screens.dart';
@@ -43,13 +42,11 @@ class _View extends StatelessWidget {
     return Column(
       mainAxisAlignment: .spaceEvenly,
       children: <Widget>[
-        Lottie.asset(
+        syriusLottieAsset(
           'assets/lottie/ic_anim_zts.lottie',
           width: 128,
           height: 128,
           repeat: false,
-          decoder: syriusDotLottieDecoder,
-          backgroundLoading: true,
         ),
         ElevatedButton.icon(
           onPressed: () {

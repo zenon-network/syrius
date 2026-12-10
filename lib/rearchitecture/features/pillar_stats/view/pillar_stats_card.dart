@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/screens/screens.dart';
@@ -69,12 +68,7 @@ class _PillarStatsView extends StatelessWidget {
   Widget _buildBody(BuildContext context) {
     return Row(
       children: <Widget>[
-        Lottie.asset(
-          'assets/lottie/ic_anim_pillar.lottie',
-          repeat: false,
-          decoder: syriusDotLottieDecoder,
-          backgroundLoading: true,
-        ),
+        syriusLottieAsset('assets/lottie/ic_anim_pillar.lottie', repeat: false),
         BlocBuilder<PillarsByOwnerBloc, FetchState<List<PillarInfo>>>(
           builder: (_, FetchState<List<PillarInfo>> state) {
             return switch (state) {

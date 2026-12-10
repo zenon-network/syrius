@@ -230,9 +230,7 @@ void main() {
         final List<double> lottieLoadMs = <double>[];
 
         for (int iter = 0; iter < _kLottieIterations; iter += 1) {
-          if (isDotLottie) {
-            jsonDecodeMs.add(0);
-          } else {
+          if (!isDotLottie) {
             final Stopwatch jsonSw = Stopwatch()..start();
             final Object? decodedJson = json.decode(
               utf8.decode(preloadedBytes),
@@ -278,7 +276,7 @@ void main() {
           'path': assetPath,
           'size_bytes': sizeBytes,
           'embedded_image_count': embeddedImageCount,
-          'json_decode_ms': statsSummary(jsonDecodeMs),
+          'json_decode_ms': isDotLottie ? null : statsSummary(jsonDecodeMs),
           'lottie_parse_ms': parseStats,
           'lottie_load_ms': loadStats,
           'total_ms': loadStats,

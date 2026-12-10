@@ -402,21 +402,27 @@ def _pair_lottie_entries(
     m0: Dict[str, Dict[str, Any]],
     m1: Dict[str, Dict[str, Any]],
 ) -> List[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
-    """Pair baseline and PR Lottie dicts by exact filename or shared stem (.json -> .lottie)."""
-    by_stem_1: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    """Pair baseline and PR Lottie dicts: reserve all exact-name matches before stem fallback."""
+    exact_matched: set[str] = set(m0) & set(m1)
+    by_stem_1: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
     for k1, v1 in m1.items():
-        by_stem_1.setdefault(Path(k1).stem, (k1, v1))
+        if k1 not in exact_matched:
+            by_stem_1.setdefault(Path(k1).stem, []).append((k1, v1))
 
-    used_1: set[str] = set()
+    used_1: set[str] = set(exact_matched)
     paired: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
     for k0, v0 in m0.items():
-        if k0 in m1:
-            used_1.add(k0)
+        if k0 in exact_matched:
             paired.append((f"`{k0}`", v0, m1[k0]))
             continue
         stem = Path(k0).stem
-        if stem in by_stem_1 and by_stem_1[stem][0] not in used_1:
-            k1, v1 = by_stem_1[stem]
+        match: Optional[Tuple[str, Dict[str, Any]]] = None
+        for k1, v1 in by_stem_1.get(stem, ()):
+            if k1 not in used_1:
+                match = (k1, v1)
+                break
+        if match is not None:
+            k1, v1 = match
             used_1.add(k1)
             suffix = Path(k1).suffix
             label = f"`{k0}` → `{suffix}`" if suffix else f"`{k0}` → `{k1}`"
@@ -2117,6 +2123,7 @@ def render_report(
             "- **Returning-user unlock boundary**: The returning-user cold-start suite (`--exit-after lock_ready`) generates a synthetic non-secret dummy keystore and Hive preferences at benchmark time inside each isolated temp `HOME` to measure startup through `LockTabChild` wallet discovery and first paint. Interactive Argon2id password entry and live node unlock are not automated in the cold-start binary runner (post-unlock RPC fan-out is measured in `rpc_benchmark_test.dart` S1).",
             "- **Frame budget & binary units**: `--profile` dropped-frame counts use the **60 Hz reference frame budget (`16.67 ms`)** (120 Hz ProMotion displays have an `8.33 ms` refresh interval). Memory, `.app` bundle, and asset tables use binary **MiB** (`1,048,576` bytes); SI **MB** (`1,000,000` bytes) is explicitly labeled `MB (SI)` where shown.",
             "- **Test-binding ambient animation gating**: Production ambient animations (`SyriusHeroBanner`, `_PulsingStatusDot`, `_HiddenBalanceEye`, plasma animations) are gated on `WidgetsBinding.instance is WidgetsFlutterBinding`, so `flutter test` and `IntegrationTestWidgetsFlutterBinding` (`flutter drive`) run with ambient animations disabled, and `fullyLive` latches vsync frames after any scheduled frame. `dashboard_idle_2s` is therefore tracked for regression awareness rather than as a `-50%` goal row.",
+            "- **dotLottie (`.lottie`) & 680px Retina raster resampling**: Pure-vector Lotties (`welcome`, `map`, `eye`) are losslessly minified and ZIP-packaged as `.lottie` archives; raster-flipbook Lotties (`pillar`, `sentinel`, `zts`) are resampled from `1000×1000` PNGs to `680×680` (2× Retina native resolution for the `340px` success heroes) preserving full alpha transparency and exact `800×800` composition bounds. In comparisons, `compare_baseline.py` pairs exact filenames first and falls back to shared filename stems (`.json` → `.lottie`), and `io_and_assets` emits `null` (`—`) for raw UTF-8 `json_decode_ms` on binary `.lottie` archives.",
             "",
             "## How to Reproduce",
             "",
