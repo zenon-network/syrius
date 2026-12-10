@@ -5713,15 +5713,351 @@ void main() {
     );
 
     test(
-      'retry preserves retry-written OS sub-keys when a manifest-owned bucket '
-      'has no plaintext copy during startup timeout read view',
+      'retry and cold restart preserve OS-only retry-written sub-keys when an '
+      'unrelated sub-key is added after startup timeout read view, while '
+      'explicit tombstones still take precedence',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+
+        Future<
+          ({
+            _FakeSecureStorage os,
+            _MemoryStore fallback,
+            StickyFallbackSecureStore store,
+            Completer<void> otherWriteGate,
+          })
+        >
+        setupMissingPlaintextTimeout() async {
+          final _FakeSecureStorage os = _FakeSecureStorage(
+            initialData: <String, String>{
+              '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+                'osA': 'os-secret-a',
+                'fbKey': 'retry-written-secret',
+              }),
+            },
+          );
+          final _MemoryStore fallback = _MemoryStore();
+          await fallback.set(
+            StickyFallbackSecureStore.fallbackFlagKey,
+            <String, dynamic>{
+              'enabled': true,
+              'authoritative': false,
+              'keys': <String>['0.3//keychain', '0.3//other'],
+              'retrySubKeys': <String, List<String>>{
+                '0.3//keychain': <String>['fbKey'],
+              },
+            },
+          );
+          // No plaintext 0.3//keychain; only plaintext 0.3//other exists.
+          await fallback.set('0.3//other', <String, dynamic>{'k': 'v'});
+
+          final Completer<void> otherWriteGate = Completer<void>();
+          os.onBeforeWrite = (String key) async {
+            if (key == '${prefix}0.3//other' && !otherWriteGate.isCompleted) {
+              await otherWriteGate.future;
+            }
+          };
+
+          final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+            fallbackStorage: fallback,
+            secureStorage: os,
+            secureStorageIoTimeout: const Duration(milliseconds: 40),
+          );
+          await store.init();
+          expect(store.isUsingFallback, isTrue);
+          return (
+            os: os,
+            fallback: fallback,
+            store: store,
+            otherWriteGate: otherWriteGate,
+          );
+        }
+
+        // Subcase (0): in-process retry WITHOUT any set() call exercises the
+        // missing-plaintext skip branch and preserves both osA and fbKey.
+        final ({
+          _FakeSecureStorage os,
+          _MemoryStore fallback,
+          StickyFallbackSecureStore store,
+          Completer<void> otherWriteGate,
+        })
+        noSetRetry = await setupMissingPlaintextTimeout();
+        noSetRetry.otherWriteGate.complete();
+        expect(await noSetRetry.store.retrySecureStorage(), isTrue);
+        expect(noSetRetry.store.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(noSetRetry.os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'osA': 'os-secret-a',
+            'fbKey': 'retry-written-secret',
+          }),
+        );
+
+        // Subcase (a): in-process retry after adding an unrelated sub-key ->
+        // plaintext contains ONLY the new sub-key (no OS-only secrets), and
+        // retry preserves osA, fbKey, and newKey in OS storage!
+        final ({
+          _FakeSecureStorage os,
+          _MemoryStore fallback,
+          StickyFallbackSecureStore store,
+          Completer<void> otherWriteGate,
+        })
+        inProc = await setupMissingPlaintextTimeout();
+        await inProc.store.set('0.3//keychain', <String, dynamic>{
+          'osA': 'os-secret-a',
+          'fbKey': 'retry-written-secret',
+          'newKey': 'new-val',
+        });
+        expect(
+          inProc.fallback.get('0.3//keychain'),
+          equals(<String, dynamic>{'newKey': 'new-val'}),
+        );
+        inProc.otherWriteGate.complete();
+        expect(await inProc.store.retrySecureStorage(), isTrue);
+        expect(inProc.store.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(inProc.os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'osA': 'os-secret-a',
+            'fbKey': 'retry-written-secret',
+            'newKey': 'new-val',
+          }),
+        );
+
+        // Subcase (b): cold restart after adding an unrelated sub-key ->
+        // startup reconciliation MUST preserve fbKey (not treat its absence
+        // from plaintext as a deletion!) alongside osA and newKey.
+        final ({
+          _FakeSecureStorage os,
+          _MemoryStore fallback,
+          StickyFallbackSecureStore store,
+          Completer<void> otherWriteGate,
+        })
+        restartCase = await setupMissingPlaintextTimeout();
+        await restartCase.store.set('0.3//keychain', <String, dynamic>{
+          'osA': 'os-secret-a',
+          'fbKey': 'retry-written-secret',
+          'newKey': 'new-val',
+        });
+        expect(
+          restartCase.fallback.get('0.3//keychain'),
+          equals(<String, dynamic>{'newKey': 'new-val'}),
+        );
+        restartCase.otherWriteGate.complete();
+        restartCase.os.onBeforeWrite = null;
+        await Future<void>.delayed(Duration.zero);
+
+        final StickyFallbackSecureStore restarted = StickyFallbackSecureStore(
+          fallbackStorage: restartCase.fallback,
+          secureStorage: restartCase.os,
+        );
+        await restarted.init();
+        expect(restarted.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(restartCase.os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'osA': 'os-secret-a',
+            'fbKey': 'retry-written-secret',
+            'newKey': 'new-val',
+          }),
+        );
+
+        // Subcase (c): explicit tombstone for fbKey STILL takes precedence
+        // across cold restart without leaking osA into plaintext!
+        final ({
+          _FakeSecureStorage os,
+          _MemoryStore fallback,
+          StickyFallbackSecureStore store,
+          Completer<void> otherWriteGate,
+        })
+        tombstoneCase = await setupMissingPlaintextTimeout();
+        await tombstoneCase.store.set('0.3//keychain', <String, dynamic>{
+          'osA': 'os-secret-a',
+          'fbKey': 'retry-written-secret',
+          'newKey': 'new-val',
+        });
+        await tombstoneCase.store.recordTransientSubKeyDeletions(
+          '0.3//keychain',
+          <String>['fbKey'],
+        );
+        expect(
+          tombstoneCase.fallback.get('0.3//keychain'),
+          equals(<String, dynamic>{'newKey': 'new-val'}),
+        );
+        tombstoneCase.otherWriteGate.complete();
+        tombstoneCase.os.onBeforeWrite = null;
+        await Future<void>.delayed(Duration.zero);
+
+        final StickyFallbackSecureStore restartedAfterTombstone =
+            StickyFallbackSecureStore(
+              fallbackStorage: tombstoneCase.fallback,
+              secureStorage: tombstoneCase.os,
+            );
+        await restartedAfterTombstone.init();
+        expect(restartedAfterTombstone.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(tombstoneCase.os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'osA': 'os-secret-a', 'newKey': 'new-val'}),
+        );
+      },
+    );
+
+    test(
+      'same-value recreation during fallback migration is preserved while '
+      'untouched stale deleted sub-key is pruned',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+
+        Future<
+          ({
+            _FakeSecureStorage os,
+            _MemoryStore fallback,
+            StickyFallbackSecureStore store,
+            GenericStore<String> keyChain,
+            Completer<void> migrationGateEntered,
+            Completer<void> releaseMigrationGate,
+            Future<void> setCFuture,
+          })
+        >
+        startMigrationAfterUncertainDelete() async {
+          final _FakeSecureStorage os = _FakeSecureStorage(
+            initialData: <String, String>{
+              '${prefix}keychain': jsonEncode(<String, dynamic>{
+                'version': StoreVersions.VERSION_KEYCHAIN,
+              }),
+              '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+                'keyA': 'valA',
+                'keyB': 'valB',
+              }),
+            },
+          );
+          final _MemoryStore fallback = _MemoryStore();
+          final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+            fallbackStorage: fallback,
+            secureStorage: os,
+            secureStorageIoTimeout: const Duration(milliseconds: 50),
+          );
+          final GenericStore<String> keyChain = GenericStore<String>(
+            storage: store,
+            context: StoreVersions.CONTEXT_KEYCHAIN,
+            version: StoreVersions.VERSION_KEYCHAIN,
+            fromJson: (dynamic v) => v as String,
+          );
+          store.attachedKeyChain = keyChain;
+          await store.init();
+          await keyChain.init();
+
+          // Delete keyA: write lands in OS, read-back verification throws so
+          // keyA remains in keyChain.data and _uncertainOsSubKeyDeletions.
+          bool failVerifyRead = true;
+          os.onBeforeRead = (String key) async {
+            if (key == '${prefix}0.3//keychain' && failVerifyRead) {
+              failVerifyRead = false;
+              throw StateError('verify read failed');
+            }
+          };
+          await expectLater(
+            store.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+              'keyA',
+            ]),
+            throwsA(isA<StateError>()),
+          );
+          // Make the next OS write fail (triggering authoritative fallback
+          // migration) and pause inside migration before fallbackFlagKey
+          // commits.
+          os
+            ..onBeforeRead = null
+            ..onBeforeWrite = (String key) async {
+              if (key == '${prefix}0.3//keychain') {
+                throw StateError('OS keychain write broken');
+              }
+            };
+          final Completer<void> migrationGateEntered = Completer<void>();
+          final Completer<void> releaseMigrationGate = Completer<void>();
+          fallback.onBeforeSet = (String key) async {
+            if (key == '0.3//keychain' && !migrationGateEntered.isCompleted) {
+              migrationGateEntered.complete();
+              await releaseMigrationGate.future;
+            }
+          };
+
+          final Future<void> setCFuture = keyChain.set('keyC', 'valC');
+          await migrationGateEntered.future.timeout(const Duration(seconds: 1));
+          return (
+            os: os,
+            fallback: fallback,
+            store: store,
+            keyChain: keyChain,
+            migrationGateEntered: migrationGateEntered,
+            releaseMigrationGate: releaseMigrationGate,
+            setCFuture: setCFuture,
+          );
+        }
+
+        // Subcase (a): same-value recreation keyChain.set('keyA', 'valA')
+        // arrives WHILE migration is paused -> MUST NOT prune keyA from live
+        // keyChain.data, so queued recreation persists keyA into fallback!
+        final ({
+          _FakeSecureStorage os,
+          _MemoryStore fallback,
+          StickyFallbackSecureStore store,
+          GenericStore<String> keyChain,
+          Completer<void> migrationGateEntered,
+          Completer<void> releaseMigrationGate,
+          Future<void> setCFuture,
+        })
+        recreated = await startMigrationAfterUncertainDelete();
+        final Future<void> recreateAFuture = recreated.keyChain.set(
+          'keyA',
+          'valA',
+        );
+        recreated.releaseMigrationGate.complete();
+        await recreated.setCFuture;
+        await recreateAFuture;
+        expect(recreated.store.isUsingFallback, isTrue);
+        expect(recreated.keyChain.get('keyA'), equals('valA'));
+        expect(
+          recreated.fallback.get('0.3//keychain'),
+          equals(<String, dynamic>{
+            'keyA': 'valA',
+            'keyB': 'valB',
+            'keyC': 'valC',
+          }),
+        );
+
+        // Subcase (b): no-recreation control -> stale keyA IS pruned from live
+        // keyChain.data and absent from fallback storage!
+        final ({
+          _FakeSecureStorage os,
+          _MemoryStore fallback,
+          StickyFallbackSecureStore store,
+          GenericStore<String> keyChain,
+          Completer<void> migrationGateEntered,
+          Completer<void> releaseMigrationGate,
+          Future<void> setCFuture,
+        })
+        control = await startMigrationAfterUncertainDelete();
+        control.releaseMigrationGate.complete();
+        await control.setCFuture;
+        expect(control.store.isUsingFallback, isTrue);
+        expect(control.keyChain.has('keyA'), isFalse);
+        expect(
+          control.fallback.get('0.3//keychain'),
+          equals(<String, dynamic>{'keyB': 'valB', 'keyC': 'valC'}),
+        );
+      },
+    );
+
+    test(
+      'startup sub-key-deletion-only OS write failure keeps erasure pending '
+      'without promoting surviving OS-only keys to authoritative plaintext',
       () async {
         const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
         final _FakeSecureStorage os = _FakeSecureStorage(
           initialData: <String, String>{
             '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
-              'osA': 'os-secret-a',
-              'fbKey': 'retry-written-secret',
+              'doomed': 'del-secret',
+              'surviving': 'os-only-secret',
             }),
           },
         );
@@ -5731,39 +6067,53 @@ void main() {
           <String, dynamic>{
             'enabled': true,
             'authoritative': false,
-            'keys': <String>['0.3//keychain', '0.3//other'],
-            'retrySubKeys': <String, List<String>>{
-              '0.3//keychain': <String>['fbKey'],
+            'keys': <String>[],
+            'deletedSubKeys': <String, List<String>>{
+              '0.3//keychain': <String>['doomed'],
             },
           },
         );
-        // No plaintext 0.3//keychain; only plaintext 0.3//other exists.
-        await fallback.set('0.3//other', <String, dynamic>{'k': 'v'});
 
-        final Completer<void> otherWriteGate = Completer<void>();
+        // Non-timeout OS write failure during startup sub-key deletion.
         os.onBeforeWrite = (String key) async {
-          if (key == '${prefix}0.3//other' && !otherWriteGate.isCompleted) {
-            await otherWriteGate.future;
+          if (key == '${prefix}0.3//keychain') {
+            throw StateError('OS keychain write denied');
           }
         };
 
         final StickyFallbackSecureStore store = StickyFallbackSecureStore(
           fallbackStorage: fallback,
           secureStorage: os,
-          secureStorageIoTimeout: const Duration(milliseconds: 40),
         );
         await store.init();
-        expect(store.isUsingFallback, isTrue);
 
-        otherWriteGate.complete();
+        // Store stays in non-authoritative fallback with erasure pending and
+        // NEVER copies surviving OS-only secrets into plaintext fallback!
+        expect(store.isUsingFallback, isTrue);
+        expect(fallback.has('0.3//keychain'), isFalse);
+        expect(
+          fallback.get(
+            StickyFallbackSecureStore.fallbackFlagKey,
+          )?['authoritative'],
+          isFalse,
+        );
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+        );
+
+        // Once OS writes work again, Retry applies the pending erasure and
+        // retires the marker cleanly!
+        os.onBeforeWrite = null;
         expect(await store.retrySecureStorage(), isTrue);
         expect(store.isUsingFallback, isFalse);
         expect(
           jsonDecode(os.data['${prefix}0.3//keychain']!),
-          equals(<String, dynamic>{
-            'osA': 'os-secret-a',
-            'fbKey': 'retry-written-secret',
-          }),
+          equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+        );
+        expect(
+          fallback.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isFalse,
         );
       },
     );

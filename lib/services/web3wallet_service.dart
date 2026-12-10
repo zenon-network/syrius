@@ -160,6 +160,7 @@ class Web3WalletService extends IWeb3WalletService {
       <String, Set<Future<Object?>>>{};
 
   final Map<String, String> _pendingSessionCleanups = <String, String>{};
+  final Set<String> _abortedApprovalSessionCleanupTopics = <String>{};
   final Map<String, String> _pendingTransientSessionKeyDeletions =
       <String, String>{};
   final Map<String, String> _pendingRollbackMarkerSessions = <String, String>{};
@@ -339,7 +340,9 @@ class Web3WalletService extends IWeb3WalletService {
   }
 
   bool get _hasBlockingResetForSecureStorageRecovery {
-    if (_hasActiveOrPendingReset || _resetInFlight != null) {
+    if (_hasActiveOrPendingReset ||
+        _resetInFlight != null ||
+        _abortedApprovalSessionCleanupTopics.isNotEmpty) {
       return true;
     }
     if (!_hasPendingResetMarker()) {
@@ -1265,12 +1268,74 @@ class Web3WalletService extends IWeb3WalletService {
     _syncFallbackWarningState();
   }
 
+  Future<bool> _retryPendingAbortedApprovalSessionCleanups() async {
+    if (_abortedApprovalSessionCleanupTopics.isEmpty) {
+      return true;
+    }
+    if (_isDisposed ||
+        _wcClient == null ||
+        _inFlightDisconnectCalls.isNotEmpty ||
+        _hasActiveOrPendingReset ||
+        _resetInFlight != null) {
+      return false;
+    }
+    bool allCleaned = true;
+    for (final String topic in List<String>.from(
+      _abortedApprovalSessionCleanupTopics,
+    )) {
+      if (_isDisposed ||
+          _wcClient == null ||
+          _inFlightDisconnectCalls.isNotEmpty ||
+          _hasActiveOrPendingReset ||
+          _resetInFlight != null) {
+        return false;
+      }
+      if (!_pendingSessionCleanups.containsKey(topic) &&
+          !_sessionMayStillExist(topic)) {
+        _abortedApprovalSessionCleanupTopics.remove(topic);
+        continue;
+      }
+      try {
+        await disconnectSession(topic: topic);
+        if (!_pendingSessionCleanups.containsKey(topic) &&
+            !_sessionMayStillExist(topic)) {
+          _abortedApprovalSessionCleanupTopics.remove(topic);
+        } else {
+          allCleaned = false;
+        }
+      } on Object catch (e, s) {
+        allCleaned = false;
+        _logger.warning(
+          'Retry disconnecting aborted-approval session $topic failed',
+          e,
+          s,
+        );
+      }
+    }
+    return allCleaned && _abortedApprovalSessionCleanupTopics.isEmpty;
+  }
+
   @override
   Future<bool> retrySecureStorage() async {
     _attachSecureStoreFallbackListener();
     final StickyFallbackSecureStore? store = _attachedSecureStore;
     if (store == null) {
       return true;
+    }
+    if (_isDisposed ||
+        _wcClient == null ||
+        _inFlightDisconnectCalls.isNotEmpty ||
+        _hasActiveOrPendingReset ||
+        _resetInFlight != null) {
+      return false;
+    }
+    if (_abortedApprovalSessionCleanupTopics.isNotEmpty &&
+        !await _retryPendingAbortedApprovalSessionCleanups()) {
+      _startupRecoveryGraceTimer?.cancel();
+      _startupRecoveryGraceTimer = null;
+      _suppressFallbackWarningNotification = false;
+      _syncFallbackWarningState();
+      return false;
     }
     if (_isDisposed ||
         _wcClient == null ||
@@ -1704,6 +1769,7 @@ class Web3WalletService extends IWeb3WalletService {
     _stalePendingTopics.clear();
     _registeredAccounts.clear();
     _pendingSessionCleanups.clear();
+    _abortedApprovalSessionCleanupTopics.clear();
     _pendingTransientSessionKeyDeletions.clear();
     _pendingRollbackMarkerSessions.clear();
     _pendingPairingCleanups.clear();
@@ -1793,6 +1859,11 @@ class Web3WalletService extends IWeb3WalletService {
         );
       }
       unawaited(_drainPendingSessionRequests());
+    }
+    if (_abortedApprovalSessionCleanupTopics.isNotEmpty &&
+        !_hasActiveOrPendingReset &&
+        _resetInFlight == null) {
+      await _retryPendingAbortedApprovalSessionCleanups();
     }
 
     if (kAddressLabelMap.isEmpty) {
@@ -5367,6 +5438,7 @@ class Web3WalletService extends IWeb3WalletService {
         _pendingRollbackMarkerSessions.clear();
         _pendingRollbackMarkerPairings.clear();
         _activeUnconfirmedDeactivations.clear();
+        _abortedApprovalSessionCleanupTopics.clear();
       }
     });
 
@@ -6931,6 +7003,9 @@ class Web3WalletService extends IWeb3WalletService {
   }
 
   bool _hasActiveSessionTopic(String topic) {
+    if (_abortedApprovalSessionCleanupTopics.contains(topic)) {
+      return false;
+    }
     try {
       return _wcClient!.getActiveSessions().containsKey(topic);
     } on Object {
@@ -7007,10 +7082,19 @@ class Web3WalletService extends IWeb3WalletService {
     final List<PairingInfo> updatedPairings = List<PairingInfo>.from(
       _wcClient!.pairings.getAll(),
     );
-    final List<SessionData> updatedSessions = List<SessionData>.from(
+    final List<SessionData> allStoredSessions = List<SessionData>.from(
       _wcClient!.sessions.getAll(),
     );
-    _rememberSessionMetadata(updatedSessions);
+    _rememberSessionMetadata(allStoredSessions);
+    final List<SessionData> updatedSessions =
+        _abortedApprovalSessionCleanupTopics.isEmpty
+        ? allStoredSessions
+        : allStoredSessions
+              .where(
+                (SessionData s) =>
+                    !_abortedApprovalSessionCleanupTopics.contains(s.topic),
+              )
+              .toList();
 
     pairings.value = updatedPairings;
     sessions.value = updatedSessions;
@@ -7702,7 +7786,53 @@ class Web3WalletService extends IWeb3WalletService {
             if (_findStoredSession(racedSession.topic) != null) {
               try {
                 await disconnectSession(topic: racedSession.topic);
+                if (!_pendingSessionCleanups.containsKey(racedSession.topic) &&
+                    !_sessionMayStillExist(racedSession.topic)) {
+                  _abortedApprovalSessionCleanupTopics.remove(
+                    racedSession.topic,
+                  );
+                }
               } on Object catch (e, s) {
+                if (!_isDisposed &&
+                    (_sessionMayStillExist(racedSession.topic) ||
+                        _pendingSessionCleanups.containsKey(
+                          racedSession.topic,
+                        ))) {
+                  final String existingKey =
+                      _pendingSessionCleanups[racedSession.topic] ?? '';
+                  final String preservedKey =
+                      racedSession.self.publicKey.isNotEmpty
+                      ? racedSession.self.publicKey
+                      : existingKey;
+                  _pendingSessionCleanups[racedSession.topic] = preservedKey;
+                  _abortedApprovalSessionCleanupTopics.add(racedSession.topic);
+                  try {
+                    await _synchronizedMarkerOp<void>(() async {
+                      if (_isDisposed || _wcClient == null) {
+                        return;
+                      }
+                      final _PendingResetState existingMarker =
+                          _readPendingResetMarker();
+                      await _persistPendingResetMarkerLocked(
+                        fullReset: existingMarker.fullReset,
+                        pendingSessions: <String, String>{
+                          ...existingMarker.pendingSessions,
+                          ..._pendingSessionCleanups,
+                        },
+                        pendingPairings: <String>{
+                          ...existingMarker.pendingPairings,
+                          ..._pendingPairingCleanups,
+                        },
+                        unconfirmedDeactivations:
+                            existingMarker.unconfirmedDeactivations,
+                      );
+                    });
+                  } on Object {
+                    // Best-effort durability: in-memory _pendingSessionCleanups
+                    // and _abortedApprovalSessionCleanupTopics retain the exact
+                    // topic & public key for retry once storage recovers.
+                  }
+                }
                 _logger.warning(
                   'Failed disconnecting session ${racedSession.topic} that '
                   'raced with pairing deactivation',
@@ -8061,6 +8191,10 @@ class Web3WalletService extends IWeb3WalletService {
     if (_isInitialized && !_isDisposed && !_hasActiveOrPendingReset) {
       unawaited(_reconcilePendingRelayUnsubscriptions());
       unawaited(_drainPendingSessionRequests());
+      if (_abortedApprovalSessionCleanupTopics.isNotEmpty &&
+          _resetInFlight == null) {
+        unawaited(_retryPendingAbortedApprovalSessionCleanups());
+      }
     }
   }
 

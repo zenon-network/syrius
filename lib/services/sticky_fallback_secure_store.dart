@@ -3937,6 +3937,49 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         persistedPreWriteCleanup = true;
       }
 
+      // Before writing a plaintext bucket that intentionally omits unchanged
+      // OS-only sub-keys (including any OS-only sub-keys omitted from `value`,
+      // since non-authoritative `set()` never deletes OS-only keys without an
+      // explicit tombstone in `deletedSubKeys`), drop those OS-only sub-keys
+      // from `retrySubKeys` on disk first so neither in-process retry nor a
+      // subsequent cold restart misinterprets their absence from plaintext as
+      // a deletion of a retry-written key.
+      if (!_isLegacyFallbackMarker &&
+          !_fallbackAuthoritative &&
+          remainingOsOnlySubKeys.isNotEmpty) {
+        final Map<String, Set<String>> preWriteRetrySubKeys = _cloneSubKeyMap(
+          _transientRetryWrittenSubKeys,
+        );
+        final Set<String>? preWriteBucketRetry = preWriteRetrySubKeys[key];
+        if (preWriteBucketRetry != null) {
+          bool prunedAnyRetry = false;
+          for (final String osOnlySubKey in remainingOsOnlySubKeys.keys) {
+            if (preWriteBucketRetry.remove(osOnlySubKey)) {
+              prunedAnyRetry = true;
+            }
+          }
+          if (preWriteBucketRetry.isEmpty) {
+            preWriteRetrySubKeys.remove(key);
+          }
+          if (prunedAnyRetry) {
+            await _persistFallbackFlag(
+              _ownedFallbackKeys,
+              authoritative: false,
+              deletedKeys: _transientDeletedKeys,
+              replacedKeys: _transientReplacedKeys,
+              retryWrittenSubKeys: preWriteRetrySubKeys,
+              deletedSubKeys: _transientDeletedSubKeys,
+              clearedAll: _transientClearedAll,
+            );
+            _fallbackPersisted = true;
+            _hasFallbackKeyManifest = true;
+            _transientRetryWrittenSubKeys
+              ..clear()
+              ..addAll(preWriteRetrySubKeys);
+          }
+        }
+      }
+
       // Use checked set() rather than update() so a cold SharedPrefsStores
       // instance persists cleanly and failed disk writes fail closed. Never
       // write unchanged OS-only sub-keys into plaintext fallback storage.
@@ -4116,6 +4159,26 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       }
     }
 
+    final Set<String> mutatedDuringPersist = <String>{};
+    void onKeyChainCreateDuringPersist(StoreCreateEvent<String>? args) {
+      if (args != null) {
+        mutatedDuringPersist.add(args.key);
+      }
+    }
+
+    void onKeyChainUpdateDuringPersist(StoreUpdateEvent<String>? args) {
+      if (args != null) {
+        mutatedDuringPersist.add(args.key);
+      }
+    }
+
+    final bool trackLiveMutationsDuringPersist =
+        confirmedAbsentForLivePrune.isNotEmpty && keyChain != null;
+    if (trackLiveMutationsDuringPersist) {
+      keyChain.onCreate.subscribe(onKeyChainCreateDuringPersist);
+      keyChain.onUpdate.subscribe(onKeyChainUpdateDuringPersist);
+    }
+
     try {
       await _secureStorage.write(
         key: keyWithPrefix,
@@ -4130,16 +4193,17 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         final Map<String, Object?> stillUnmutated = <String, Object?>{
           for (final MapEntry<String, Object?> entry
               in confirmedAbsentForLivePrune.entries)
-            if (postWriteUncertain.containsKey(entry.key))
+            if (postWriteUncertain.containsKey(entry.key) &&
+                !mutatedDuringPersist.contains(entry.key))
               entry.key: entry.value,
         };
         if (stillUnmutated.isNotEmpty) {
           _pruneAttachedKeyChainAfterDelete(
             bucketKey: key,
             normalizedSubKeys: stillUnmutated.keys.toSet(),
-            trackedKeyChain: null,
+            trackedKeyChain: keyChain,
             preDeleteKeyChainData: null,
-            mutatedKeyChainSubKeys: const <String>{},
+            mutatedKeyChainSubKeys: mutatedDuringPersist,
             removedOsValues: stillUnmutated,
           );
         }
@@ -4157,19 +4221,25 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         final Map<String, Object?> stillUnmutated = <String, Object?>{
           for (final MapEntry<String, Object?> entry
               in confirmedAbsentForLivePrune.entries)
-            if (unmutatedBeforeMigration.contains(entry.key))
+            if (unmutatedBeforeMigration.contains(entry.key) &&
+                !mutatedDuringPersist.contains(entry.key))
               entry.key: entry.value,
         };
         if (stillUnmutated.isNotEmpty) {
           _pruneAttachedKeyChainAfterDelete(
             bucketKey: key,
             normalizedSubKeys: stillUnmutated.keys.toSet(),
-            trackedKeyChain: null,
+            trackedKeyChain: keyChain,
             preDeleteKeyChainData: null,
-            mutatedKeyChainSubKeys: const <String>{},
+            mutatedKeyChainSubKeys: mutatedDuringPersist,
             removedOsValues: stillUnmutated,
           );
         }
+      }
+    } finally {
+      if (trackLiveMutationsDuringPersist) {
+        keyChain.onCreate.unsubscribe(onKeyChainCreateDuringPersist);
+        keyChain.onUpdate.unsubscribe(onKeyChainUpdateDuringPersist);
       }
     }
   }
@@ -4858,6 +4928,31 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       );
       return;
     } on Object catch (writeError) {
+      final bool isSubKeyDeletionOnly =
+          deletedSubKeys.isNotEmpty &&
+          !clearedAll &&
+          transientKeys.isEmpty &&
+          deletedKeys.isEmpty &&
+          replacedKeys.isEmpty &&
+          retryWrittenSubKeys.isEmpty;
+      if (isSubKeyDeletionOnly) {
+        // Keep a deferred sub-key erasure pending without promoting untouched
+        // OS-only keys into authoritative plaintext merely because the OS write
+        // or verification failed.
+        _logger.warning(
+          'Startup OS keychain sub-key deletion failed '
+          '(${writeError.runtimeType}); keeping non-authoritative reconciled '
+          'read view with erasure pending',
+        );
+        _enterReconciledFallbackReadView(
+          existingFlag: existingFlag,
+          reconciledMap: reconciledMap,
+          plaintextFallbackBuckets: plaintextFallbackBuckets,
+          hasPendingCleanup:
+              existingCleanupKeys.isNotEmpty || _hasPendingCleanupMarker,
+        );
+        return;
+      }
       // OS keychain reads worked, but writes/deletes or read-back verification
       // failed: commit the complete reconciled state into authoritative
       // fallback storage before removing any stale transient copies.
