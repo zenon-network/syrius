@@ -161,6 +161,11 @@ class Web3WalletService extends IWeb3WalletService {
 
   final Map<String, String> _pendingSessionCleanups = <String, String>{};
   final Set<String> _abortedApprovalSessionCleanupTopics = <String>{};
+
+  /// Session topics whose aborted-approval cleanup is still pending.
+  @visibleForTesting
+  Set<String> get pendingAbortedApprovalCleanupTopics =>
+      Set<String>.unmodifiable(_abortedApprovalSessionCleanupTopics);
   Future<bool>? _abortedApprovalCleanupInFlight;
   final Map<String, String> _pendingTransientSessionKeyDeletions =
       <String, String>{};

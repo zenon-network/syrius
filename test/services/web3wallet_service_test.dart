@@ -17121,21 +17121,27 @@ void main() {
 
         // Unrelated pair() MUST NOT wait on a stalled aborted-session cleanup
         // even while the persisted aborted-session marker stays in coreData.
+        // Start pair() without awaiting it so a regression that awaits the
+        // stalled cleanup fails immediately after pumping instead of stalling.
         final int persistCallsBeforePair = sessionPersistCalls;
         final Completer<void> enteredGate1 = Completer<void>();
         final Completer<void> releaseGate1 = Completer<void>();
         cleanupPersistEntered = enteredGate1;
         releaseCleanupPersist = releaseGate1;
-        final PairingInfo paired = await service.pair(
-          Uri.parse(
-            'wc:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-            'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@2?relay-protocol=irn&symKey='
-            '22222222222222222222222222222222'
-            '22222222222222222222222222222222',
-          ),
+        final Uri unrelatedPairUri = Uri.parse(
+          'wc:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+          'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@2?relay-protocol=irn&symKey='
+          '22222222222222222222222222222222'
+          '22222222222222222222222222222222',
         );
-        expect(paired.topic, equals('p-unrelated'));
+        PairingInfo? paired;
+        unawaited(
+          service.pair(unrelatedPairUri).then((PairingInfo value) {
+            paired = value;
+          }),
+        );
         await tester.pump();
+        expect(paired?.topic, equals('p-unrelated'));
         expect(enteredGate1.isCompleted, isTrue);
         expect(releaseGate1.isCompleted, isFalse);
 
@@ -17984,6 +17990,11 @@ void main() {
         releaseDeactivate2.complete();
         await deactivateExpectation2;
 
+        expect(
+          service2.pendingAbortedApprovalCleanupTopics,
+          equals(<String>{'s-flag-2'}),
+        );
+
         // Re-enable marker/session writes, but fail OS Keychain so the
         // post-cutover follow-up disconnectSession('s-flag-2') succeeds by
         // falling back to authoritative fallback via liveKeyChain2.persist()!
@@ -17992,10 +18003,11 @@ void main() {
         darwinFake2.failLegacyLogin = true;
         releaseFlagDelete2.complete();
         expect(await retryFuture2, isFalse);
-        // Confirm follow-up cleanup itself completed cleanly and cleared the
-        // session + marker before checking that store.isUsingFallback drove
-        // the false return!
+        // Confirm follow-up cleanup itself completed cleanly, released s-flag-2
+        // from the aborted-cleanup set, and cleared the session + marker before
+        // checking that store.isUsingFallback drove the false return!
         expect(disconnect2PersistCompleted, isTrue);
+        expect(service2.pendingAbortedApprovalCleanupTopics, isEmpty);
         expect(activeSessions.containsKey('s-flag-2'), isFalse);
         expect(
           coreData.containsKey(Web3WalletService.pendingResetStorageKey),
