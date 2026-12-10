@@ -196,6 +196,7 @@ void main() {
 
         final EmptyAccountChainException exception =
             EmptyAccountChainException();
+        expect(exception.message, 'Empty account-chain');
         expect(exception, equals(EmptyAccountChainException()));
         expect(exception.hashCode, EmptyAccountChainException().hashCode);
       },

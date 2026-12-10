@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 
-const String _kDefaultMessage = 'The account chain is empty';
+const String _kDefaultMessage = 'Empty account-chain';
 
 /// A [SyriusException] thrown when an address has no account blocks.
 @immutable

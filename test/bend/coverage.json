@@ -1109,6 +1109,7 @@
         "lib/rearchitecture/utils/functions/pillar_qsr_deposit_utils.dart",
         "lib/rearchitecture/features/pillars/utils/pillar_momentum_utils.dart",
         "lib/widgets/tab_children_widgets/pillars_tab_child.dart",
+        "lib/rearchitecture/features/pillars/widgets/node_creation_steps.dart",
         "lib/rearchitecture/features/create_pillar_stepper/widgets/pillar_qsr_management_step.dart",
         "lib/rearchitecture/features/create_sentinel_stepper/widgets/sentinel_qsr_management_step.dart",
         "lib/rearchitecture/features/pillar_deposit_qsr/bloc/pillar_deposit_qsr_bloc.dart",

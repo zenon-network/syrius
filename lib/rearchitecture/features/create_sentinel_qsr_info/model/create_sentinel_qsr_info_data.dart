@@ -1,13 +1,10 @@
 import 'package:equatable/equatable.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pillars/widgets/node_creation_steps.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pillars/models/qsr_slot_info_data.dart';
 
 /// QSR deposit and cost data required for sentinel creation.
 class CreateSentinelQsrInfoData extends Equatable implements QsrSlotInfoData {
   /// Creates a new [CreateSentinelQsrInfoData].
-  const CreateSentinelQsrInfoData({
-    required this.cost,
-    required this.deposit,
-  });
+  const CreateSentinelQsrInfoData({required this.cost, required this.deposit});
 
   /// The QSR cost required to register a sentinel.
   @override

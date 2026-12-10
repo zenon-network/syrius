@@ -78,7 +78,7 @@ Syrius defaults to **dark mode** (`kDefaultThemeMode = ThemeMode.dark` in `lib/u
 
 ### Semantic Design Tokens (`SyriusThemeTokens`)
 
-`SyriusThemeTokens` (`lib/rearchitecture/utils/theming/syrius_theme_tokens.dart`) is a Flutter `ThemeExtension<SyriusThemeTokens>` providing matched `SyriusThemeTokens.dark` and `SyriusThemeTokens.light` palettes, registered on both `AppTheme` (`lib/utils/app_theme.dart`) and the Material 3 redesign themes (`newLightTheme` / `newDarkTheme` in `lib/rearchitecture/utils/theming/new_app_themes.dart`).
+`SyriusThemeTokens` (`lib/rearchitecture/utils/theming/syrius_theme_tokens.dart`) is a Flutter `ThemeExtension<SyriusThemeTokens>` providing matched `SyriusThemeTokens.dark` and `SyriusThemeTokens.light` palettes, registered on both `AppTheme` and the Material 3 redesign themes (`newLightTheme` / `newDarkTheme`), all defined in `lib/rearchitecture/utils/theming/new_app_themes.dart`.
 
 Access tokens in any widget via `BuildContextExtension`:
 

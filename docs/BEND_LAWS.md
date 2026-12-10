@@ -352,8 +352,10 @@ pure helpers are wired live into Syrius production code:
   `TransferTabChild`, `PlasmaTabChild`, `StakingTabChild`, and
   `TokensTabChild`)
 - `lib/rearchitecture/utils/functions/pillar_qsr_deposit_utils.dart`:
-  `PillarQsrDepositSummary`, `computePillarQsrDepositSummary` (shared by
-  `PillarQsrManagementStep` and `SentinelQsrManagementStep`)
+  `PillarQsrDepositSummary`, `computePillarQsrDepositSummary` (wired into
+  `NodeQsrManagementStep` in
+  `lib/rearchitecture/features/pillars/widgets/node_creation_steps.dart`,
+  wrapped by `PillarQsrManagementStep` and `SentinelQsrManagementStep`)
 - `lib/rearchitecture/features/lock/utils/auto_lock_utils.dart`:
   `shouldAutoLockOnTimer` (used by
   `_MainAppContainerState._onAutoLockDeadlineReached`; the monotonic one-shot

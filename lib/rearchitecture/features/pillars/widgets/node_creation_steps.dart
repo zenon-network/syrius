@@ -4,20 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_balance/multiple_balance.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pillars/models/qsr_slot_info_data.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pillars/utils/pillar_rules_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-/// Shared interface for Pillar and Sentinel QSR slot cost and deposit figures.
-abstract interface class QsrSlotInfoData {
-  /// Required QSR amount to register the node slot.
-  BigInt get cost;
-
-  /// QSR amount already deposited for the address.
-  BigInt get deposit;
-}
 
 /// Shared plasma verification step for Pillar and Sentinel creation flows.
 class NodePlasmaCheckStep extends StatelessWidget {

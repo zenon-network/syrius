@@ -86,9 +86,20 @@ final OutlinedButtonThemeData _kNewOutlinedButtonThemeData =
       ),
     );
 
-ThemeData _buildBaseTheme({
+ThemeData _buildThemeData({
   required Brightness brightness,
   required SyriusThemeTokens tokens,
+  required ElevatedButtonThemeData elevatedButtonTheme,
+  required OutlinedButtonThemeData outlinedButtonTheme,
+  required TextButtonThemeData textButtonTheme,
+  required TextSelectionThemeData textSelectionTheme,
+  required InputDecorationTheme inputDecorationTheme,
+  required bool nullDisabledCheckboxFill,
+  TooltipThemeData? tooltipTheme,
+  FilledButtonThemeData? filledButtonTheme,
+  IconButtonThemeData? iconButtonTheme,
+  TextTheme? textTheme,
+  Color? unselectedWidgetColor,
 }) {
   final bool isDark = brightness == Brightness.dark;
   final ColorScheme colorScheme = isDark
@@ -156,9 +167,19 @@ ThemeData _buildBaseTheme({
       ),
       textStyle: TextStyle(fontSize: 13.5, color: tokens.textPrimary),
     ),
+    tooltipTheme: tooltipTheme,
+    textButtonTheme: textButtonTheme,
+    outlinedButtonTheme: outlinedButtonTheme,
+    elevatedButtonTheme: elevatedButtonTheme,
+    filledButtonTheme: filledButtonTheme,
+    iconButtonTheme: iconButtonTheme,
+    scaffoldBackgroundColor: tokens.shellBackground,
+    textSelectionTheme: textSelectionTheme,
+    inputDecorationTheme: inputDecorationTheme,
     dividerTheme: _kDefaultDividerThemeData.copyWith(color: tokens.border),
     iconTheme: IconThemeData(color: tokens.textSecondary),
-    scaffoldBackgroundColor: tokens.shellBackground,
+    textTheme: textTheme,
+    unselectedWidgetColor: unselectedWidgetColor,
     switchTheme: SwitchThemeData(
       thumbColor: WidgetStateProperty.resolveWith<Color?>(
         (Set<WidgetState> states) => states.contains(WidgetState.selected)
@@ -193,7 +214,7 @@ ThemeData _buildBaseTheme({
       fillColor: WidgetStateProperty.resolveWith<Color?>((
         Set<WidgetState> states,
       ) {
-        if (states.contains(WidgetState.disabled)) {
+        if (nullDisabledCheckboxFill && states.contains(WidgetState.disabled)) {
           return null;
         }
         if (states.contains(WidgetState.selected)) {
@@ -212,12 +233,12 @@ ThemeData _buildBaseTheme({
 InputDecorationTheme _buildInputDecorationTheme(
   SyriusThemeTokens tokens, {
   bool filled = false,
-  FloatingLabelBehavior? floatingLabelBehavior,
+  FloatingLabelBehavior floatingLabelBehavior = FloatingLabelBehavior.auto,
   bool includeIconColors = false,
 }) => InputDecorationTheme(
   fillColor: tokens.surfaceElevated,
   filled: filled,
-  floatingLabelBehavior: floatingLabelBehavior ?? FloatingLabelBehavior.auto,
+  floatingLabelBehavior: floatingLabelBehavior,
   hintStyle: _kHintTextStyle.copyWith(color: tokens.textMuted),
   errorStyle: TextStyle(color: tokens.error, fontSize: 12),
   enabledBorder: _kOutlineInputBorder.copyWith(
@@ -249,7 +270,10 @@ class AppTheme {
     required SyriusThemeTokens tokens,
   }) {
     final bool isDark = brightness == Brightness.dark;
-    return _buildBaseTheme(brightness: brightness, tokens: tokens).copyWith(
+    return _buildThemeData(
+      brightness: brightness,
+      tokens: tokens,
+      nullDisabledCheckboxFill: true,
       tooltipTheme: TooltipThemeData(
         decoration: BoxDecoration(
           color: tokens.surfaceLevel3,
@@ -340,7 +364,10 @@ class AppTheme {
 ThemeData _buildNewTheme({
   required Brightness brightness,
   required SyriusThemeTokens tokens,
-}) => _buildBaseTheme(brightness: brightness, tokens: tokens).copyWith(
+}) => _buildThemeData(
+  brightness: brightness,
+  tokens: tokens,
+  nullDisabledCheckboxFill: false,
   elevatedButtonTheme: _kNewElevatedButtonThemeData,
   filledButtonTheme: _kNewFilledButtonThemeData,
   iconButtonTheme: _kNewIconButtonThemeData,
