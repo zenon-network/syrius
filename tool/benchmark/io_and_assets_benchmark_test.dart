@@ -25,8 +25,6 @@ const List<String> _kLottieAssets = <String>[
   'assets/lottie/ic_anim_zts.lottie',
 ];
 
-const Set<String> _kRemovedLottieAssets = <String>{};
-
 List<LogRecord> _buildRealisticLogRecords(int count) {
   const List<({Level level, String loggerName, String message})>
   templates = <({Level level, String loggerName, String message})>[
@@ -180,19 +178,6 @@ void main() {
 
       for (final String assetPath in _kLottieAssets) {
         final File file = File(assetPath);
-        if (!file.existsSync() && _kRemovedLottieAssets.contains(assetPath)) {
-          assetReports.add(<String, dynamic>{
-            'path': assetPath,
-            'removed': true,
-            'size_bytes': 0,
-            'embedded_image_count': 0,
-            'json_decode_ms': statsSummary(const <double>[0]),
-            'lottie_parse_ms': statsSummary(const <double>[0]),
-            'lottie_load_ms': statsSummary(const <double>[0]),
-            'total_ms': statsSummary(const <double>[0]),
-          });
-          continue;
-        }
         expect(
           file.existsSync(),
           isTrue,

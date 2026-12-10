@@ -358,6 +358,7 @@
   "chooseYourDevice": "Choose your device",
   "clear": "Clear",
   "clearAllNotifications": "Clear all notifications",
+  "clickOrPressAKeyToSkip": "Click or press a key to skip",
   "clickToAddToFavorites": "Click to add to favorites",
   "clickToBrowseOrDragAndDropFile": "Click to browse or drag and drop a file",
   "clickToRemoveFromFavorites": "Click to remove from favorites",
@@ -372,7 +373,6 @@
       }
     }
   },
-  "clickOrPressAKeyToSkip": "Click or press a key to skip",
   "clientHostname": "Client hostname",
   "clientOperatingSystem": "Client operating system",
   "clipboardWatcherPreferenceStatus": "Clipboard watcher preference was {status}",

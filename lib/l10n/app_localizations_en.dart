@@ -534,6 +534,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get clearAllNotifications => 'Clear all notifications';
 
   @override
+  String get clickOrPressAKeyToSkip => 'Click or press a key to skip';
+
+  @override
   String get clickToAddToFavorites => 'Click to add to favorites';
 
   @override
@@ -547,9 +550,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String clientChainDiffersFromNode(int clientChainId, int nodeChainId) {
     return 'Client chain $clientChainId differs from connected node chain $nodeChainId.';
   }
-
-  @override
-  String get clickOrPressAKeyToSkip => 'Click or press a key to skip';
 
   @override
   String get clientHostname => 'Client hostname';

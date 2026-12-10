@@ -946,6 +946,12 @@ abstract class AppLocalizations {
   /// **'Clear all notifications'**
   String get clearAllNotifications;
 
+  /// No description provided for @clickOrPressAKeyToSkip.
+  ///
+  /// In en, this message translates to:
+  /// **'Click or press a key to skip'**
+  String get clickOrPressAKeyToSkip;
+
   /// No description provided for @clickToAddToFavorites.
   ///
   /// In en, this message translates to:
@@ -969,12 +975,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Client chain {clientChainId} differs from connected node chain {nodeChainId}.'**
   String clientChainDiffersFromNode(int clientChainId, int nodeChainId);
-
-  /// No description provided for @clickOrPressAKeyToSkip.
-  ///
-  /// In en, this message translates to:
-  /// **'Click or press a key to skip'**
-  String get clickOrPressAKeyToSkip;
 
   /// No description provided for @clientHostname.
   ///

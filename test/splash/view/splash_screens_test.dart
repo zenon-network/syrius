@@ -281,5 +281,241 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'holds completed destination until composition duration elapses and '
+      'navigates exactly once when timer fires',
+      (WidgetTester tester) async {
+        final LottieComposition? composition = await tester.runAsync(
+          () => LottieComposition.fromBytes(
+            File(kSplashLottieAssetPath).readAsBytesSync(),
+            decoder: syriusDotLottieDecoder,
+          ),
+        );
+        expect(composition, isNotNull);
+
+        int routeBuilds = 0;
+        final SplashBloc bloc = SplashBloc(
+          getWalletPath: () => null,
+          getSelectedNode: () => null,
+        );
+
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              routes: <String, WidgetBuilder>{
+                AccessWalletScreen.route: (_) {
+                  routeBuilds += 1;
+                  return const Text('access-wallet-page');
+                },
+              },
+              home: SplashScreen(
+                splashBloc: bloc,
+                compositionFuture: Future<LottieComposition>.value(
+                  composition!,
+                ),
+                initApp: (_) async {},
+              ),
+            ),
+          );
+
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(find.text('access-wallet-page'), findsNothing);
+
+          // Advance past the full composition duration so the intro timer
+          // fires.
+          await tester.pump(composition.duration);
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(find.text('access-wallet-page'), findsOneWidget);
+          expect(routeBuilds, 1);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'cancels active intro timer and routes to error screen immediately when '
+      'initialization fails mid-intro',
+      (WidgetTester tester) async {
+        final LottieComposition? composition = await tester.runAsync(
+          () => LottieComposition.fromBytes(
+            File(kSplashLottieAssetPath).readAsBytesSync(),
+            decoder: syriusDotLottieDecoder,
+          ),
+        );
+        expect(composition, isNotNull);
+
+        final Completer<void> initCompleter = Completer<void>();
+        final SplashBloc bloc = SplashBloc(
+          getWalletPath: () => null,
+          getSelectedNode: () => null,
+        );
+
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              onGenerateRoute: (RouteSettings settings) {
+                if (settings.name == SyriusErrorWidget.route) {
+                  final CustomSyriusErrorWidgetArguments args =
+                      settings.arguments! as CustomSyriusErrorWidgetArguments;
+                  return MaterialPageRoute<void>(
+                    builder: (_) => Text('error-route:${args.errorText}'),
+                  );
+                }
+                return null;
+              },
+              home: SplashScreen(
+                splashBloc: bloc,
+                compositionFuture: Future<LottieComposition>.value(
+                  composition!,
+                ),
+                initApp: (_) => initCompleter.future,
+              ),
+            ),
+          );
+
+          // Composition loaded and intro timer is running.
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(find.byType(Lottie), findsOneWidget);
+
+          // Fail init mid-intro; error screen should appear immediately.
+          initCompleter.completeError(Exception('mid-intro failure'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(find.textContaining('mid-intro failure'), findsOneWidget);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'deleteCacheFlow hides skip hint, skips intro timer, and retries cache '
+      'deletion on failure',
+      (WidgetTester tester) async {
+        int deleteBoxAttempts = 0;
+        int exitCalls = 0;
+        final Completer<LottieComposition> compositionCompleter =
+            Completer<LottieComposition>();
+        final SplashBloc bloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (_) async {
+            deleteBoxAttempts += 1;
+            if (deleteBoxAttempts == 1) {
+              throw StateError('cache locked');
+            }
+          },
+          exitApp: () async => exitCalls += 1,
+          getWalletPath: () => null,
+          getSelectedNode: () => null,
+        );
+
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: SplashScreen(
+                deleteCacheFlow: true,
+                splashBloc: bloc,
+                compositionFuture: compositionCompleter.future,
+                initApp: (_) async {},
+              ),
+            ),
+          );
+
+          await tester.pump();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(find.text('Click or press a key to skip'), findsNothing);
+          expect(find.text('Cache deletion failed'), findsOneWidget);
+          expect(find.textContaining('cache locked'), findsOneWidget);
+
+          await tester.tap(find.byKey(const Key('dialog_yes_button')));
+          await tester.pump();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(deleteBoxAttempts, greaterThan(1));
+          expect(exitCalls, 1);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'does not swallow modifier shortcuts (e.g. Cmd+Q) while splash has focus',
+      (WidgetTester tester) async {
+        final Completer<LottieComposition> compositionCompleter =
+            Completer<LottieComposition>();
+        final SplashBloc bloc = SplashBloc(
+          getWalletPath: () => null,
+          getSelectedNode: () => null,
+        );
+        int shortcutCount = 0;
+
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              routes: <String, WidgetBuilder>{
+                AccessWalletScreen.route: (_) =>
+                    const Text('access-wallet-page'),
+              },
+              home: CallbackShortcuts(
+                bindings: <ShortcutActivator, VoidCallback>{
+                  const SingleActivator(
+                    LogicalKeyboardKey.keyQ,
+                    meta: true,
+                  ): () =>
+                      shortcutCount += 1,
+                },
+                child: SplashScreen(
+                  splashBloc: bloc,
+                  compositionFuture: compositionCompleter.future,
+                  initApp: (_) async {},
+                ),
+              ),
+            ),
+          );
+
+          await tester.pump();
+          await tester.pump();
+
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.keyQ);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.keyQ);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+          await tester.pump();
+
+          expect(shortcutCount, 1);
+          expect(find.text('access-wallet-page'), findsNothing);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
   });
 }

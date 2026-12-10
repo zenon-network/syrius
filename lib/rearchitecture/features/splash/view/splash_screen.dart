@@ -194,6 +194,21 @@ class _ViewState extends State<_View> {
     );
   }
 
+  static bool _isModifierKey(LogicalKeyboardKey key) {
+    return key == LogicalKeyboardKey.meta ||
+        key == LogicalKeyboardKey.metaLeft ||
+        key == LogicalKeyboardKey.metaRight ||
+        key == LogicalKeyboardKey.control ||
+        key == LogicalKeyboardKey.controlLeft ||
+        key == LogicalKeyboardKey.controlRight ||
+        key == LogicalKeyboardKey.alt ||
+        key == LogicalKeyboardKey.altLeft ||
+        key == LogicalKeyboardKey.altRight ||
+        key == LogicalKeyboardKey.shift ||
+        key == LogicalKeyboardKey.shiftLeft ||
+        key == LogicalKeyboardKey.shiftRight;
+  }
+
   @override
   Widget build(BuildContext context) {
     return BlocListener<SplashBloc, SplashState>(
@@ -202,9 +217,13 @@ class _ViewState extends State<_View> {
         focusNode: _focusNode,
         autofocus: true,
         onKeyEvent: (FocusNode node, KeyEvent event) {
-          if (event is KeyDownEvent) {
+          if (event is KeyDownEvent &&
+              !_skipIntroForMaintenanceFlow &&
+              !_isModifierKey(event.logicalKey) &&
+              !HardwareKeyboard.instance.isMetaPressed &&
+              !HardwareKeyboard.instance.isControlPressed &&
+              !HardwareKeyboard.instance.isAltPressed) {
             _skipIntro();
-            return KeyEventResult.handled;
           }
           return KeyEventResult.ignored;
         },
@@ -271,26 +290,27 @@ class _ViewState extends State<_View> {
                           ),
                         ),
                       ),
-                      Positioned(
-                        bottom: 26,
-                        left: 24,
-                        right: 24,
-                        child: IgnorePointer(
-                          child: Center(
-                            child: Text(
-                              context.l10n.clickOrPressAKeyToSkip,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                letterSpacing: 0.48,
-                                color: Color(0xFF5A5F5A),
-                                fontWeight: FontWeight.w400,
-                                decoration: TextDecoration.none,
+                      if (!_skipIntroForMaintenanceFlow)
+                        Positioned(
+                          bottom: 26,
+                          left: 24,
+                          right: 24,
+                          child: IgnorePointer(
+                            child: Center(
+                              child: Text(
+                                context.l10n.clickOrPressAKeyToSkip,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  letterSpacing: 0.48,
+                                  color: Color(0xFF5A5F5A),
+                                  fontWeight: FontWeight.w400,
+                                  decoration: TextDecoration.none,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -347,9 +367,7 @@ class _ViewState extends State<_View> {
     Object error, {
     required bool failedWhileClearing,
   }) async {
-    if (failedWhileClearing &&
-        (widget._flow == SplashFlow.resetWallet ||
-            widget._flow == SplashFlow.deleteCache)) {
+    if (failedWhileClearing && _skipIntroForMaintenanceFlow) {
       final bool retry =
           await showDialogWithNoAndYesOptions(
             context: context,
