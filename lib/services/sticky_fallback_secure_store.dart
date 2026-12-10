@@ -1770,6 +1770,8 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   final Set<String> _osOnlyReadOnlyKeys = <String>{};
   final Map<String, Map<String, String>> _osOnlyReadOnlySubKeys =
       <String, Map<String, String>>{};
+  final Map<String, Map<String, dynamic>> _unverifiedOsSurvivorSnapshots =
+      <String, Map<String, dynamic>>{};
   final Set<String> _transientDeletedKeys = <String>{};
   final Set<String> _transientReplacedKeys = <String>{};
   final Map<String, Set<String>> _transientRetryWrittenSubKeys =
@@ -2483,6 +2485,14 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         _osOnlyReadOnlySubKeys.remove(bucketKey);
       }
     }
+    final Map<String, dynamic>? unverifiedBucket =
+        _unverifiedOsSurvivorSnapshots[bucketKey];
+    if (unverifiedBucket != null) {
+      normalizedSubKeys.forEach(unverifiedBucket.remove);
+      if (unverifiedBucket.isEmpty) {
+        _unverifiedOsSurvivorSnapshots.remove(bucketKey);
+      }
+    }
     final Map<String, dynamic>? inMemoryBucket = _map[prefixedKey];
     if (inMemoryBucket != null) {
       normalizedSubKeys.forEach(inMemoryBucket.remove);
@@ -2974,6 +2984,54 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           }
           reconciledMap.remove(prefixedKey);
         }
+        if (_unverifiedOsSurvivorSnapshots.isNotEmpty) {
+          for (final MapEntry<String, Map<String, dynamic>> entry
+              in _unverifiedOsSurvivorSnapshots.entries) {
+            final String bucketKey = entry.key;
+            if (_transientDeletedKeys.contains(bucketKey) ||
+                nextTransientReplacedKeys.contains(bucketKey)) {
+              continue;
+            }
+            final String prefixedKey = _addPrefix(bucketKey);
+            final Map<String, dynamic> expectedSurvivors =
+                _filterDeletedSubKeys(
+                  entry.value,
+                  _transientDeletedSubKeys[bucketKey],
+                );
+            if (expectedSurvivors.isEmpty) {
+              continue;
+            }
+            final Map<String, dynamic>? currentOsBucket =
+                reconciledMap[prefixedKey];
+            if (undecodableOsKeys.contains(prefixedKey) ||
+                currentOsBucket == null) {
+              // Earlier startup erasure failed with an unreadable verification
+              // read and OS is now missing or corrupt: heal OS directly from
+              // the in-memory survivor snapshot without exposing secrets to
+              // plaintext fallback.
+              undecodableOsKeys.remove(prefixedKey);
+              final Map<String, dynamic> healed = Map<String, dynamic>.from(
+                expectedSurvivors,
+              );
+              reconciledMap[prefixedKey] = healed;
+              osEntriesToWrite[prefixedKey] = healed;
+              osKeysToDelete.remove(prefixedKey);
+            } else {
+              bool addedAny = false;
+              for (final MapEntry<String, dynamic> sub
+                  in expectedSurvivors.entries) {
+                if (!currentOsBucket.containsKey(sub.key)) {
+                  currentOsBucket[sub.key] = sub.value;
+                  addedAny = true;
+                }
+              }
+              if (addedAny) {
+                osEntriesToWrite[prefixedKey] = currentOsBucket;
+                osKeysToDelete.remove(prefixedKey);
+              }
+            }
+          }
+        }
         for (final MapEntry<String, Set<String>> entry
             in _transientDeletedSubKeys.entries) {
           final String bucketKey = entry.key;
@@ -3401,6 +3459,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     _ownedFallbackKeys.clear();
     _osOnlyReadOnlyKeys.clear();
     _osOnlyReadOnlySubKeys.clear();
+    _unverifiedOsSurvivorSnapshots.clear();
     _transientDeletedKeys.clear();
     _transientReplacedKeys.clear();
     _transientRetryWrittenSubKeys.clear();
@@ -3737,8 +3796,18 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       );
       final bool clearedAll =
           (existingFlag[_fallbackClearedAllField] as bool?) ?? false;
+      final bool hasTargetedUndecodableOsEntry =
+          initOsSnapshot.undecodableOsKeys.isNotEmpty &&
+          (deletedSubKeys.keys.any(
+                (String k) =>
+                    initOsSnapshot.undecodableOsKeys.contains(_addPrefix(k)),
+              ) ||
+              transientKeys.any(
+                (String k) =>
+                    initOsSnapshot.undecodableOsKeys.contains(_addPrefix(k)),
+              ));
       final bool keychainHadEntries =
-          _map.isNotEmpty || initOsSnapshot.undecodableOsKeys.isNotEmpty;
+          _map.isNotEmpty || hasTargetedUndecodableOsEntry;
 
       if (keychainHadEntries ||
           clearedAll ||
@@ -4076,6 +4145,14 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         } else {
           _osOnlyReadOnlySubKeys[key] = remainingOsOnlySubKeys;
         }
+        final Map<String, dynamic>? unverifiedBucket =
+            _unverifiedOsSurvivorSnapshots[key];
+        if (unverifiedBucket != null && modifiedOsSubKeys.isNotEmpty) {
+          modifiedOsSubKeys.forEach(unverifiedBucket.remove);
+          if (unverifiedBucket.isEmpty) {
+            _unverifiedOsSurvivorSnapshots.remove(key);
+          }
+        }
       }
       _pendingFallbackCleanupKeys.remove(key);
       if (persistedPreWriteCleanup) {
@@ -4323,6 +4400,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       _ownedFallbackKeys.remove(key);
       _osOnlyReadOnlyKeys.remove(key);
       _osOnlyReadOnlySubKeys.remove(key);
+      _unverifiedOsSurvivorSnapshots.remove(key);
       if (!_fallbackAuthoritative) {
         _transientDeletedKeys.add(key);
         _transientReplacedKeys.remove(key);
@@ -4396,6 +4474,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       _ownedFallbackKeys.clear();
       _osOnlyReadOnlyKeys.clear();
       _osOnlyReadOnlySubKeys.clear();
+      _unverifiedOsSurvivorSnapshots.clear();
       _map.clear();
       return;
     }
@@ -4637,6 +4716,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             .where((String k) => !_ownedFallbackKeys.contains(k)),
       );
     _osOnlyReadOnlySubKeys.clear();
+    _unverifiedOsSurvivorSnapshots.clear();
     for (final MapEntry<String, Map<String, dynamic>> entry
         in reconciledMap.entries) {
       final String unprefixedKey = _removePrefix(entry.key);
@@ -4666,7 +4746,13 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
   }
 
-  Future<bool> _verifyOrRestoreOsSurvivorsLocked({
+  Future<
+    ({
+      bool safeToKeepReadView,
+      Map<String, Map<String, dynamic>> unverifiedSnapshots,
+    })
+  >
+  _verifyOrRestoreOsSurvivorsLocked({
     required List<String> attemptedKeys,
     required Map<String, Map<String, dynamic>> expectedEntries,
     required Map<String, String> rawOsEntries,
@@ -4695,6 +4781,8 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       }
     }
 
+    final Map<String, Map<String, dynamic>> unverifiedSnapshots =
+        <String, Map<String, dynamic>>{};
     for (final String key in attemptedKeys) {
       final Map<String, dynamic>? expected = expectedEntries[key];
       if (expected == null || expected.isEmpty) {
@@ -4707,8 +4795,13 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             .timeout(_secureStorageIoTimeout);
       } on Object {
         // An unreadable or timed-out verification read (e.g. macOS Keychain
-        // ACL denial/prompt timeout) does not prove the OS bucket was damaged;
-        // avoid copying OS-only keys to plaintext without confirmed damage.
+        // ACL denial/prompt timeout) proves neither intact preservation nor
+        // confirmed damage: avoid copying OS-only secrets to plaintext, but
+        // retain the in-memory survivor snapshot so retry can heal OS storage
+        // if the earlier write was destructive.
+        unverifiedSnapshots[_removePrefix(key)] = Map<String, dynamic>.from(
+          expected,
+        );
         continue;
       }
       if (containsAllSurvivors(currentRaw, expected)) {
@@ -4720,7 +4813,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       // survivors remain recoverable in OS.
       final String? originalRaw = rawOsEntries[key];
       if (originalRaw == null) {
-        return false;
+        return (
+          safeToKeepReadView: false,
+          unverifiedSnapshots: const <String, Map<String, dynamic>>{},
+        );
       }
       try {
         await _runBoundedOsMutation<void>(
@@ -4730,13 +4826,19 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             .read(key: key)
             .timeout(_secureStorageIoTimeout);
         if (restoredRaw != originalRaw) {
-          return false;
+          return (
+            safeToKeepReadView: false,
+            unverifiedSnapshots: const <String, Map<String, dynamic>>{},
+          );
         }
       } on Object {
-        return false;
+        return (
+          safeToKeepReadView: false,
+          unverifiedSnapshots: const <String, Map<String, dynamic>>{},
+        );
       }
     }
-    return true;
+    return (safeToKeepReadView: true, unverifiedSnapshots: unverifiedSnapshots);
   }
 
   Future<void> _reconcileTransientFallbackIntoSecureStorage({
@@ -5013,6 +5115,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     // verify OS deletes (matching explicit retry verification so silent
     // backend write/close drops on Windows never retire fallback copies).
     final List<String> attemptedOsWriteKeys = <String>[];
+    final Set<String> verifiedOsWriteKeys = <String>{};
     try {
       for (final MapEntry<String, Map<String, dynamic>> entry
           in osEntriesToWrite.entries) {
@@ -5029,6 +5132,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             'OS secure storage write verification failed for ${entry.key}',
           );
         }
+        verifiedOsWriteKeys.add(entry.key);
       }
       for (final String prefixedKey in osKeysToDelete) {
         await _runBoundedOsMutation<void>(
@@ -5072,6 +5176,16 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         hasPendingCleanup:
             existingCleanupKeys.isNotEmpty || _hasPendingCleanupMarker,
       );
+      for (final String attemptedKey in attemptedOsWriteKeys) {
+        if (verifiedOsWriteKeys.contains(attemptedKey)) {
+          continue;
+        }
+        final Map<String, dynamic>? expected = osEntriesToWrite[attemptedKey];
+        if (expected != null && expected.isNotEmpty) {
+          _unverifiedOsSurvivorSnapshots[_removePrefix(attemptedKey)] =
+              Map<String, dynamic>.from(expected);
+        }
+      }
       return;
     } on Object catch (writeError) {
       final bool isSubKeyDeletionOnlyWork =
@@ -5083,13 +5197,16 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         // std::ios::trunc) wiped or corrupted the OS bucket and restore failed,
         // fall through to authoritative fallback so survivors remain
         // recoverable across retry and restart.
-        final bool osStillPreservesSurvivors =
-            await _verifyOrRestoreOsSurvivorsLocked(
-              attemptedKeys: attemptedOsWriteKeys,
-              expectedEntries: osEntriesToWrite,
-              rawOsEntries: rawOsEntries,
-            );
-        if (osStillPreservesSurvivors) {
+        final ({
+          bool safeToKeepReadView,
+          Map<String, Map<String, dynamic>> unverifiedSnapshots,
+        })
+        survivorVerification = await _verifyOrRestoreOsSurvivorsLocked(
+          attemptedKeys: attemptedOsWriteKeys,
+          expectedEntries: osEntriesToWrite,
+          rawOsEntries: rawOsEntries,
+        );
+        if (survivorVerification.safeToKeepReadView) {
           _logger.warning(
             'Startup OS keychain sub-key deletion failed '
             '(${writeError.runtimeType}); keeping non-authoritative reconciled '
@@ -5102,6 +5219,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             hasPendingCleanup:
                 existingCleanupKeys.isNotEmpty || _hasPendingCleanupMarker,
           );
+          _unverifiedOsSurvivorSnapshots
+            ..clear()
+            ..addAll(survivorVerification.unverifiedSnapshots);
           return;
         }
       }
@@ -5449,6 +5569,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       _transientDeletedSubKeys.clear();
       _osOnlyReadOnlyKeys.clear();
       _osOnlyReadOnlySubKeys.clear();
+      _unverifiedOsSurvivorSnapshots.clear();
       _uncertainOsKeys.clear();
       _uncertainOsSubKeyDeletions.clear();
       _ownedFallbackKeys

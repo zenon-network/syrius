@@ -17087,10 +17087,36 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
 
-        // Unrelated pair() MUST NOT wait on a stalled aborted-session cleanup,
-        // and overlapping retrySecureStorage() joins the single in-flight pass
-        // instead of duplicating disconnectSession!
-        coreData.remove(Web3WalletService.pendingResetStorageKey);
+        // First verify a manual Retry that starts its OWN cleanup pass while
+        // sessionStore.persist() is stalled ALSO returns false promptly within
+        // its joinTimeout (leaving that pass in flight with zero duplicate
+        // disconnects).
+        final int persistCallsBeforeDirectRetry = sessionPersistCalls;
+        final Completer<void> directEntered = Completer<void>();
+        final Completer<void> directRelease = Completer<void>();
+        cleanupPersistEntered = directEntered;
+        releaseCleanupPersist = directRelease;
+        expect(
+          await service.retrySecureStorage().timeout(
+            const Duration(seconds: 1),
+          ),
+          isFalse,
+        );
+        await directEntered.future.timeout(const Duration(seconds: 1));
+        expect(sessionPersistCalls - persistCallsBeforeDirectRetry, equals(1));
+        expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
+        // Release that first stalled pass while failSessionPersist is still
+        // true so it fails cleanly and lets the pair() test below start a
+        // fresh background pass.
+        directRelease.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
+
+        // Unrelated pair() MUST NOT wait on a stalled aborted-session cleanup
+        // even while the persisted aborted-session marker stays in coreData,
+        // manual Retry MUST return false promptly when the background cleanup
+        // stays stalled past its join deadline (without starting a duplicate
+        // disconnect), and overlapping Retry once released joins cleanly!
         final int persistCallsBeforePair = sessionPersistCalls;
         final Completer<void> enteredGate = Completer<void>();
         final Completer<void> releaseGate = Completer<void>();
@@ -17111,31 +17137,53 @@ void main() {
         await enteredGate.future.timeout(const Duration(seconds: 1));
         expect(releaseGate.isCompleted, isFalse);
 
-        // Overlap Retry OS Keychain while the background cleanup is stalled,
-        // then let sessionStore.persist succeed: Retry joins the single
-        // in-flight cleanup pass and returns true with zero duplicate calls!
+        // Manual Retry while the background cleanup remains stalled MUST
+        // return false promptly (bounded by secureStorageIoTimeout) without
+        // launching a second concurrent cleanup or hiding the retry banner!
+        expect(
+          await service.retrySecureStorage().timeout(
+            const Duration(seconds: 1),
+          ),
+          isFalse,
+        );
+        expect(sessionPersistCalls - persistCallsBeforePair, equals(1));
+        expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
+
+        // Overlap Retry OS Keychain and release the stalled background pass
+        // with recovered sessionStore.persist: Retry joins the single
+        // in-flight cleanup pass, clears the marker, and returns true with
+        // zero duplicate calls!
         failSessionPersist = false;
         final Future<bool> overlappedRetry = service.retrySecureStorage();
         await Future<void>.delayed(Duration.zero);
         releaseGate.complete();
         expect(await overlappedRetry, isTrue);
         expect(sessionPersistCalls - persistCallsBeforePair, equals(1));
-        expect(service.hasPendingKeychainKeyDeletion.value, isFalse);
-
-        // Cold restart using the saved marker (containing topic + publicKey)
-        // also completes residual cleanup cleanly on a fresh service instance!
-        cleanupPersistEntered = null;
-        releaseCleanupPersist = null;
-        coreData[Web3WalletService.pendingResetStorageKey] = savedMarker;
-        clearInteractions(crypto);
-        final Web3WalletService freshService = buildService();
-        addTearDown(freshService.onDispose);
-        freshService.create();
-        await freshService.init();
         expect(
           coreData.containsKey(Web3WalletService.pendingResetStorageKey),
           isFalse,
         );
+        expect(service.hasPendingKeychainKeyDeletion.value, isFalse);
+
+        // Cold restart using a separate fixture seeded with BOTH the saved
+        // marker AND the unpersisted s-os session record MUST remove s-os from
+        // session storage and pass both saved identifiers to crypto cleanup!
+        cleanupPersistEntered = null;
+        releaseCleanupPersist = null;
+        activeSessions['s-os'] = racedSession;
+        coreData[Web3WalletService.pendingResetStorageKey] = savedMarker;
+        clearInteractions(crypto);
+        clearInteractions(sessionStore);
+        final Web3WalletService freshService = buildService();
+        addTearDown(freshService.onDispose);
+        freshService.create();
+        await freshService.init();
+        expect(activeSessions.containsKey('s-os'), isFalse);
+        expect(
+          coreData.containsKey(Web3WalletService.pendingResetStorageKey),
+          isFalse,
+        );
+        verify(() => sessionStore.delete('s-os')).called(1);
         verify(() => crypto.deleteSymKey('s-os')).called(1);
         verify(() => crypto.deleteKeyPair('s-os-pub')).called(1);
       },
@@ -17349,21 +17397,33 @@ void main() {
         releaseDeactivate.complete();
         await deactivateExpectation;
 
-        // First retry: sessionStore.persist recovers, but tombstone flag write
-        // fails -> drops _pendingSessionCleanups['s-stale'] while keeping
-        // 's-stale' in _abortedApprovalSessionCleanupTopics (all-stale set!).
+        // First retry: unlock OS Keychain and recover sessionStore.persist so
+        // the tombstone flag write failure is the ONLY reason Retry can fail ->
+        // drops _pendingSessionCleanups['s-stale'] while keeping 's-stale' in
+        // _abortedApprovalSessionCleanupTopics (all-stale set!).
+        darwinFake.failLegacyLogin = false;
         failSessionPersist = false;
         fallbackStorage.failFlagWrites = true;
         expect(await service.retrySecureStorage(), isFalse);
 
-        // Second retry with recovered flag + OS storage: MUST prune the
-        // all-stale topic synchronously without LateInitializationError,
-        // cut over to OS Keychain, and clear the banner!
+        // Second retry with recovered flag: MUST prune the all-stale topic
+        // synchronously without LateInitializationError, cut over to OS
+        // Keychain, remove both s-stale keys from OS storage, and clear the
+        // banner!
         fallbackStorage.failFlagWrites = false;
-        darwinFake.failLegacyLogin = false;
         expect(await service.retrySecureStorage(), isTrue);
         expect(stickyStore.isUsingFallback, isFalse);
         expect(service.hasPendingKeychainKeyDeletion.value, isFalse);
+        final Map<String, dynamic> staleFinalOsBucket =
+            jsonDecode(
+                  darwinFake
+                      .legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                      .macOsServiceName]!['${prefix}0.3//keychain']!,
+                )
+                as Map<String, dynamic>;
+        expect(staleFinalOsBucket['p-stale'], equals('sym-p-stale'));
+        expect(staleFinalOsBucket.containsKey('s-stale'), isFalse);
+        expect(staleFinalOsBucket.containsKey('s-stale-pub'), isFalse);
         // Subsequent retry also succeeds (proves in-flight field was cleared).
         expect(await service.retrySecureStorage(), isTrue);
 
@@ -17723,12 +17783,178 @@ void main() {
         expect(service.isUsingInsecureFallbackStorage.value, isFalse);
         expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
 
-        // Once marker + sessionStore writes recover, Retry OS Keychain
-        // completes the residual aborted-session cleanup and clears the banner.
+        // Once marker + sessionStore writes recover, if OS Keychain fails
+        // again during the follow-up aborted-approval cleanup (so
+        // liveKeyChain.persist() falls back to authoritative fallback and
+        // returns normally), retrySecureStorage() MUST recheck
+        // store.isUsingFallback and return false rather than claiming OS
+        // Keychain was restored!
+        final Completer<void> approveEntered2 = Completer<void>();
+        final Completer<void> releaseApprove2 = Completer<void>();
+        final Completer<void> deactivateEntered2 = Completer<void>();
+        final Completer<void> releaseDeactivate2 = Completer<void>();
+        final Completer<void> flagDeleteEntered2 = Completer<void>();
+        final Completer<void> releaseFlagDelete2 = Completer<void>();
+        addTearDown(() {
+          if (!releaseApprove2.isCompleted) {
+            releaseApprove2.complete();
+          }
+          if (!releaseDeactivate2.isCompleted) {
+            releaseDeactivate2.complete();
+          }
+          if (!releaseFlagDelete2.isCompleted) {
+            releaseFlagDelete2.complete();
+          }
+        });
+
+        // Complete the first cleanup cleanly first.
         failMarkerWrites = false;
         failSessionPersist = false;
         expect(await service.retrySecureStorage(), isTrue);
         expect(service.hasPendingKeychainKeyDeletion.value, isFalse);
+
+        // Fresh service in non-authoritative fallback: if follow-up cleanup
+        // after cutover completes by falling back to authoritative fallback
+        // (via liveKeyChain.persist() when OS Keychain fails again),
+        // retrySecureStorage() MUST recheck store.isUsingFallback and return
+        // false instead of falsely claiming OS Keychain was restored!
+        final _FailFlagSharedPrefsStore fallbackStorage2 =
+            _FailFlagSharedPrefsStore();
+        await fallbackStorage2.init();
+        final _MacOsServiceFakeSecureStorage darwinFake2 =
+            _MacOsServiceFakeSecureStorage(
+              dpkEntitled: false,
+              failLegacyLogin: true,
+            );
+        darwinFake2.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'p-flag': 'sym-p-flag',
+          }),
+        };
+        final StickyFallbackSecureStore stickyStore2 =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackStorage2,
+              secureStorage: MacOsKeychainFallbackSecureStorage(
+                delegate: darwinFake2,
+                isMacOsOverride: true,
+              ),
+              secureStorageIoTimeout: const Duration(milliseconds: 50),
+            );
+        final GenericStore<String> liveKeyChain2 = GenericStore<String>(
+          storage: stickyStore2,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        stickyStore2.attachedKeyChain = liveKeyChain2;
+        when(() => core.secureStorage).thenReturn(stickyStore2);
+        when(() => crypto.keyChain).thenReturn(liveKeyChain2);
+        when(() => walletKit.init()).thenAnswer((_) async {
+          await stickyStore2.init();
+          await liveKeyChain2.init();
+        });
+        coreData.clear();
+        activeSessions.clear();
+
+        final Web3WalletService service2 = buildService();
+        addTearDown(service2.onDispose);
+        service2.create();
+        await service2.init();
+        await service2.startupSecureStorageRecoveryInFlight;
+        await liveKeyChain2.set('fallback-key-2', 'fallback-val-2');
+        expect(stickyStore2.isUsingNonAuthoritativeFallback, isTrue);
+
+        final SessionData racedSession2 = _buildSession(
+          topic: 's-flag-2',
+          pairingTopic: 'p-flag',
+          selfPublicKey: 's-flag-2-pub',
+        );
+        when(
+          () => walletKit.approveSession(
+            id: 909,
+            namespaces: any(named: 'namespaces'),
+          ),
+        ).thenAnswer((_) async {
+          approveEntered2.complete();
+          await releaseApprove2.future;
+          activeSessions['s-flag-2'] = racedSession2;
+          return ApproveResponse(topic: 's-flag-2', session: racedSession2);
+        });
+        when(() => pairing.disconnect(topic: 'p-flag')).thenAnswer((_) async {
+          deactivateEntered2.complete();
+          await releaseDeactivate2.future;
+          await Future<void>.error(
+            const ReownCoreError(code: 1, message: 'deactivation failed'),
+          );
+        });
+        when(
+          () => walletKit.disconnectSession(
+            topic: 's-flag-2',
+            reason: any(named: 'reason'),
+          ),
+        ).thenAnswer((_) async {
+          activeSessions.remove('s-flag-2');
+          await liveKeyChain2.persist();
+        });
+
+        final Future<ApproveResponse> approveFuture2 = service2.approveSession(
+          id: 909,
+          namespaces: service2.buildApprovedNamespaces(proposal),
+          pairingTopic: 'p-flag',
+        );
+        final Future<void> approveExpectation2 = expectLater(
+          approveFuture2,
+          throwsStateError,
+        );
+        await approveEntered2.future.timeout(const Duration(seconds: 1));
+
+        darwinFake2.failLegacyLogin = false;
+        fallbackStorage2.onBeforeDelete = (String key) async {
+          if (key == StickyFallbackSecureStore.fallbackFlagKey &&
+              !flagDeleteEntered2.isCompleted) {
+            flagDeleteEntered2.complete();
+            await releaseFlagDelete2.future;
+          }
+        };
+        final Future<bool> retryFuture2 = service2.retrySecureStorage();
+        await flagDeleteEntered2.future.timeout(const Duration(seconds: 1));
+
+        final Future<void> deactivateFuture2 = service2.deactivatePairing(
+          topic: 'p-flag',
+        );
+        final Future<void> deactivateExpectation2 = expectLater(
+          deactivateFuture2,
+          throwsA(isA<ReownCoreError>()),
+        );
+        await deactivateEntered2.future.timeout(const Duration(seconds: 1));
+        failMarkerWrites = true;
+        releaseApprove2.complete();
+        await approveExpectation2;
+        releaseDeactivate2.complete();
+        await deactivateExpectation2;
+
+        // Re-enable marker/session writes, but fail OS Keychain so the
+        // post-cutover follow-up disconnectSession('s-flag-2') succeeds by
+        // falling back to authoritative fallback via liveKeyChain2.persist()!
+        failMarkerWrites = false;
+        failSessionPersist = false;
+        darwinFake2.failLegacyLogin = true;
+        releaseFlagDelete2.complete();
+        expect(await retryFuture2, isFalse);
+        expect(stickyStore2.isUsingFallback, isTrue);
+        expect(service2.isUsingInsecureFallbackStorage.value, isTrue);
+        expect(service2.hasPendingKeychainKeyDeletion.value, isFalse);
+
+        // Once OS Keychain recovers again, a follow-up Retry restores cleanly.
+        darwinFake2.failLegacyLogin = false;
+        expect(await service2.retrySecureStorage(), isTrue);
+        expect(stickyStore2.isUsingFallback, isFalse);
+        expect(service2.isUsingInsecureFallbackStorage.value, isFalse);
+        expect(service2.hasPendingKeychainKeyDeletion.value, isFalse);
       },
     );
   });

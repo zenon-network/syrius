@@ -1269,16 +1269,34 @@ class Web3WalletService extends IWeb3WalletService {
     _syncFallbackWarningState();
   }
 
-  Future<bool> _retryPendingAbortedApprovalSessionCleanups() async {
+  Future<bool> _retryPendingAbortedApprovalSessionCleanups({
+    Duration? joinTimeout,
+  }) async {
     final Future<bool>? existing = _abortedApprovalCleanupInFlight;
     if (existing != null) {
-      await existing;
+      if (joinTimeout != null) {
+        try {
+          await existing.timeout(joinTimeout);
+        } on TimeoutException {
+          return false;
+        }
+      } else {
+        await existing;
+      }
       if (_abortedApprovalSessionCleanupTopics.isEmpty) {
         return true;
       }
       final Future<bool>? followUp = _abortedApprovalCleanupInFlight;
       if (followUp != null) {
-        await followUp;
+        if (joinTimeout != null) {
+          try {
+            await followUp.timeout(joinTimeout);
+          } on TimeoutException {
+            return false;
+          }
+        } else {
+          await followUp;
+        }
         return _abortedApprovalSessionCleanupTopics.isEmpty;
       }
     }
@@ -1337,13 +1355,18 @@ class Web3WalletService extends IWeb3WalletService {
         if (identical(_abortedApprovalCleanupInFlight, run)) {
           _abortedApprovalCleanupInFlight = null;
         }
-        _syncFallbackWarningState();
-        if (!completer.isCompleted) {
-          completer.complete(result);
+        try {
+          _syncFallbackWarningState();
+        } finally {
+          if (!completer.isCompleted) {
+            completer.complete(result);
+          }
         }
       }
     }());
-    return await run;
+    return joinTimeout == null
+        ? await run
+        : await run.timeout(joinTimeout, onTimeout: () => false);
   }
 
   @override
@@ -1356,10 +1379,16 @@ class Web3WalletService extends IWeb3WalletService {
         _resetInFlight != null) {
       return false;
     }
+    final Duration cleanupJoinTimeout =
+        store?.secureStorageIoTimeout ?? _inFlightPairWaitTimeout;
     if (_abortedApprovalCleanupInFlight != null ||
         _abortedApprovalSessionCleanupTopics.isNotEmpty) {
-      final bool cleaned = await _retryPendingAbortedApprovalSessionCleanups();
-      if (!cleaned || _abortedApprovalSessionCleanupTopics.isNotEmpty) {
+      final bool cleaned = await _retryPendingAbortedApprovalSessionCleanups(
+        joinTimeout: cleanupJoinTimeout,
+      );
+      if (!cleaned ||
+          _abortedApprovalCleanupInFlight != null ||
+          _abortedApprovalSessionCleanupTopics.isNotEmpty) {
         _startupRecoveryGraceTimer?.cancel();
         _startupRecoveryGraceTimer = null;
         _suppressFallbackWarningNotification = false;
@@ -1400,7 +1429,9 @@ class Web3WalletService extends IWeb3WalletService {
         (_abortedApprovalCleanupInFlight != null ||
             _abortedApprovalSessionCleanupTopics.isNotEmpty)) {
       restored =
-          await _retryPendingAbortedApprovalSessionCleanups() &&
+          await _retryPendingAbortedApprovalSessionCleanups(
+            joinTimeout: cleanupJoinTimeout,
+          ) &&
           _abortedApprovalSessionCleanupTopics.isEmpty;
     }
     if (restored && _hasPendingTransientKeyDeletions) {
@@ -1412,7 +1443,8 @@ class Web3WalletService extends IWeb3WalletService {
           !_hasPendingTransientKeyDeletions;
     }
     if (restored &&
-        (_abortedApprovalCleanupInFlight != null ||
+        (store.isUsingFallback ||
+            _abortedApprovalCleanupInFlight != null ||
             _abortedApprovalSessionCleanupTopics.isNotEmpty ||
             _hasPendingTransientKeyDeletions)) {
       restored = false;
@@ -1503,7 +1535,9 @@ class Web3WalletService extends IWeb3WalletService {
           (_abortedApprovalCleanupInFlight != null ||
               _abortedApprovalSessionCleanupTopics.isNotEmpty)) {
         restored =
-            await _retryPendingAbortedApprovalSessionCleanups() &&
+            await _retryPendingAbortedApprovalSessionCleanups(
+              joinTimeout: store.secureStorageIoTimeout,
+            ) &&
             _abortedApprovalSessionCleanupTopics.isEmpty;
       }
       if (restored && _hasPendingTransientKeyDeletions) {
@@ -1512,7 +1546,8 @@ class Web3WalletService extends IWeb3WalletService {
             !_hasPendingTransientKeyDeletions;
       }
       if (restored &&
-          (_abortedApprovalCleanupInFlight != null ||
+          (store.isUsingFallback ||
+              _abortedApprovalCleanupInFlight != null ||
               _abortedApprovalSessionCleanupTopics.isNotEmpty ||
               _hasPendingTransientKeyDeletions)) {
         restored = false;

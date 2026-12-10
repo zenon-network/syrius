@@ -6466,6 +6466,156 @@ void main() {
           jsonDecode(osProbeOnly.data['${prefix}0.3//keychain']!),
           equals(<String, dynamic>{'fresh': 'secret'}),
         );
+
+        // Subcase (g): an unrelated undecodable OS row (`[]`) MUST NOT trigger
+        // startup migration of fallback keys before Web3WalletService checks a
+        // pending full-reset marker, while a targeted undecodable tombstone
+        // still keeps fallback active.
+        final _FakeSecureStorage osUnrelatedUndecodable = _FakeSecureStorage(
+          initialData: <String, String>{'${prefix}0.3//unrelated': '[]'},
+        );
+        final _MemoryStore fallbackPendingReset = _MemoryStore();
+        await fallbackPendingReset.set('0.3//keychain', <String, dynamic>{
+          'reset-me': 'secret',
+        });
+        await fallbackPendingReset.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        final StickyFallbackSecureStore storeUnrelatedUndecodable =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackPendingReset,
+              secureStorage: osUnrelatedUndecodable,
+            );
+        await storeUnrelatedUndecodable.init();
+        expect(storeUnrelatedUndecodable.isUsingFallback, isTrue);
+        expect(
+          osUnrelatedUndecodable.data.containsKey('${prefix}0.3//keychain'),
+          isFalse,
+        );
+        expect(
+          storeUnrelatedUndecodable.get('0.3//keychain'),
+          equals(<String, dynamic>{'reset-me': 'secret'}),
+        );
+
+        // Subcase (h): destructive erasure write (removes or truncates OS
+        // bucket) + unreadable verification read OR write TimeoutException on
+        // a nonempty no-op manifest MUST keep zero plaintext exposure
+        // (CWE-312) yet retain survivors in memory so Retry heals OS storage
+        // once I/O recovers (and explicit sub-key tombstones still prevent
+        // resurrecting a later-deleted survivor)!
+        for (final String mode in <String>[
+          'remove-and-read-error',
+          'truncate-and-read-error',
+          'remove-and-timeout',
+        ]) {
+          final _FakeSecureStorage osDestructiveUnreadable = _FakeSecureStorage(
+            initialData: <String, String>{
+              '${prefix}keychain': jsonEncode(<String, dynamic>{
+                'version': '0.3',
+              }),
+              '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+                'doomed': 'del-secret',
+                'surviving': 'os-only-secret',
+                'deleted-later': 'later-secret',
+              }),
+            },
+          );
+          final _MemoryStore fallbackDestructiveUnreadable = _MemoryStore();
+          await fallbackDestructiveUnreadable.set('keychain', <String, dynamic>{
+            'version': '0.3',
+          });
+          await fallbackDestructiveUnreadable.set(
+            '0.3//keychain',
+            <String, dynamic>{},
+          );
+          await fallbackDestructiveUnreadable.set(
+            StickyFallbackSecureStore.fallbackFlagKey,
+            <String, dynamic>{
+              'enabled': true,
+              'authoritative': false,
+              'keys': <String>['keychain', '0.3//keychain'],
+              'deletedSubKeys': <String, List<String>>{
+                '0.3//keychain': <String>['doomed'],
+              },
+            },
+          );
+          osDestructiveUnreadable
+            ..onBeforeWrite = ((String key) async {
+              if (key == '${prefix}0.3//keychain') {
+                if (mode == 'truncate-and-read-error') {
+                  osDestructiveUnreadable.data[key] = '{truncated';
+                } else {
+                  osDestructiveUnreadable.data.remove(key);
+                }
+                if (mode == 'remove-and-timeout') {
+                  throw TimeoutException('destructive write timed out');
+                }
+                throw StateError('destructive write failure');
+              }
+            })
+            ..onBeforeRead = ((String key) async {
+              if (key == '${prefix}0.3//keychain') {
+                throw StateError('verification read also failed');
+              }
+            });
+
+          final StickyFallbackSecureStore storeDestructiveUnreadable =
+              StickyFallbackSecureStore(
+                fallbackStorage: fallbackDestructiveUnreadable,
+                secureStorage: osDestructiveUnreadable,
+              );
+          await storeDestructiveUnreadable.init();
+          expect(storeDestructiveUnreadable.isUsingFallback, isTrue);
+          expect(
+            storeDestructiveUnreadable.isUsingNonAuthoritativeFallback,
+            isTrue,
+          );
+          // Zero plaintext exposure of OS-only survivors.
+          expect(
+            fallbackDestructiveUnreadable.get('0.3//keychain'),
+            equals(<String, dynamic>{}),
+          );
+          expect(
+            fallbackDestructiveUnreadable.get(
+              StickyFallbackSecureStore.fallbackFlagKey,
+            )?['authoritative'],
+            isFalse,
+          );
+          expect(
+            storeDestructiveUnreadable.get('0.3//keychain'),
+            equals(<String, dynamic>{
+              'surviving': 'os-only-secret',
+              'deleted-later': 'later-secret',
+            }),
+          );
+
+          // Explicitly tombstoning 'deleted-later' while in fallback MUST NOT
+          // be resurrected when Retry heals OS from the in-memory snapshot!
+          await storeDestructiveUnreadable.recordTransientSubKeyDeletions(
+            '0.3//keychain',
+            <String>['deleted-later'],
+          );
+
+          // Once OS I/O recovers, Retry MUST heal OS storage with the
+          // remaining surviving key rather than writing an empty replacement
+          // bucket or resurrecting 'deleted-later'!
+          osDestructiveUnreadable
+            ..onBeforeWrite = null
+            ..onBeforeRead = null;
+          expect(await storeDestructiveUnreadable.retrySecureStorage(), isTrue);
+          expect(storeDestructiveUnreadable.isUsingFallback, isFalse);
+          expect(
+            jsonDecode(
+              osDestructiveUnreadable.data['${prefix}0.3//keychain']!,
+            ),
+            equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+          );
+        }
       },
     );
   });
