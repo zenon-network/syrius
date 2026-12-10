@@ -1,9 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show protected, visibleForTesting;
 import 'package:hex/hex.dart';
 import 'package:mutex/mutex.dart';
 import 'package:path/path.dart' as path;
@@ -18,6 +19,15 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// `EncryptedFile.metadata` (ignored by Desktop Syrius). Used as a fail-closed
 /// fallback when SharedPrefs backup status records are missing or cleared.
 const String mobileDeferredBackupKey = 'mobileDeferredBackup';
+
+/// Keystore metadata key storing an Argon2id + AES-256-GCM [EncryptedFile]
+/// envelope wrapping a cryptographically random 32-byte SQLCipher key for the
+/// wallet's P2P HTLC swap database.
+///
+/// Decoupling the SQLCipher key from unsalted `SHA3(password)` prevents a
+/// stolen swap database from acting as a fast offline password oracle while
+/// preserving full backwards compatibility with `znn_sdk_dart` keystores.
+const String htlcDbKeyMetadataKey = 'htlcDbKey';
 
 /// Classifies failures raised while reading or validating a wallet file.
 enum WalletFileReadFailureReason {
@@ -589,6 +599,62 @@ abstract class WalletFile {
     }
   }
 
+  /// Generates a cryptographically random 32-byte SQLCipher key for HTLC swap
+  /// storage.
+  static List<int> generateRandomHtlcDbKey() {
+    final Random rng = Random.secure();
+    return List<int>.generate(32, (_) => rng.nextInt(256), growable: false);
+  }
+
+  static void _validateHtlcDbKey(List<int> dbKey) {
+    if (dbKey.length != 32 ||
+        dbKey.any((int byte) => byte < 0 || byte > 255)) {
+      throw ArgumentError.value(
+        dbKey,
+        'dbKey',
+        'HTLC database key must contain exactly 32 bytes',
+      );
+    }
+  }
+
+  /// Wraps a 32-byte [dbKey] with [password] using Argon2id + AES-256-GCM
+  /// (`EncryptedFile.encrypt`) in a background isolate for storage inside
+  /// `EncryptedFile.metadata[htlcDbKeyMetadataKey]`.
+  static Future<Map<String, dynamic>> wrapHtlcDbKey(
+    List<int> dbKey,
+    String password,
+  ) async {
+    _validateHtlcDbKey(dbKey);
+    final List<int> keyCopy = List<int>.of(dbKey);
+    final EncryptedFile wrapped = await Isolate.run<EncryptedFile>(
+      () => EncryptedFile.encrypt(keyCopy, password),
+    );
+    return wrapped.toJson();
+  }
+
+  /// Unwraps the 32-byte HTLC database key from [metadata] using [password],
+  /// returning `null` for legacy keystores that do not carry a wrapped key yet.
+  static Future<List<int>?> unwrapHtlcDbKeyFromMetadata(
+    Map<String, dynamic>? metadata,
+    String password,
+  ) async {
+    final Object? raw = metadata?[htlcDbKeyMetadataKey];
+    if (raw == null) {
+      return null;
+    }
+    if (raw is! Map<dynamic, dynamic>) {
+      throw const FormatException('Invalid wrapped HTLC database key format');
+    }
+    final Map<String, dynamic> wrappedJson = Map<String, dynamic>.from(raw);
+    _validateEncryptedFileJson(wrappedJson);
+    final EncryptedFile wrappedFile = EncryptedFile.fromJson(wrappedJson);
+    final List<int> unwrapped = await Isolate.run<List<int>>(
+      () => wrappedFile.decrypt(password),
+    );
+    _validateHtlcDbKey(unwrapped);
+    return List<int>.unmodifiable(unwrapped);
+  }
+
   /// Filesystem path of this wallet file.
   String get walletPath => _path;
 
@@ -604,6 +670,16 @@ abstract class WalletFile {
   /// Whether this wallet is backed by a hardware device.
   bool get isHardwareWallet;
 
+  /// The unwrapped 32-byte random HTLC swap database key stored in this
+  /// keystore's encrypted metadata envelope, or `null` if this is a legacy
+  /// keystore awaiting upgrade or the handle has been closed.
+  List<int>? get htlcDbKey => null;
+
+  /// Updates the in-memory cached HTLC database key after key creation,
+  /// migration, or password rotation.
+  @protected
+  void updateCachedHtlcDbKey(List<int>? key) {}
+
   /// Runs [accessSection] while holding exclusive access to this wallet.
   Future<T> access<T>(Future<T> Function(Wallet) accessSection);
 
@@ -611,19 +687,62 @@ abstract class WalletFile {
   /// active access lock.
   Future<void> close();
 
-  /// Re-encrypts this wallet file from [currentPassword] to [newPassword].
+  /// Atomically wraps and persists [dbKey] into this keystore's metadata under
+  /// [password], preserving the encrypted wallet payload and existing metadata.
+  Future<void> persistHtlcDbKey(String password, List<int> dbKey) async {
+    _validateHtlcDbKey(dbKey);
+    final EncryptedFile file = await WalletFile.read(walletPath);
+    final List<int> decrypted = await file.decrypt(password);
+    final Map<String, dynamic> updatedMetadata = <String, dynamic>{
+      ...?file.metadata,
+      htlcDbKeyMetadataKey: await WalletFile.wrapHtlcDbKey(dbKey, password),
+    };
+    await WalletFile.write(
+      walletPath,
+      password,
+      decrypted,
+      metadata: updatedMetadata,
+    );
+    updateCachedHtlcDbKey(List<int>.unmodifiable(dbKey));
+  }
+
+  /// Re-encrypts this wallet file from [currentPassword] to [newPassword],
+  /// rotating or re-wrapping the keystore-wrapped HTLC database key atomically
+  /// in the same write.
   Future<void> changePassword(
     String currentPassword,
-    String newPassword,
-  ) async {
+    String newPassword, {
+    List<int>? newHtlcDbKey,
+  }) async {
     final EncryptedFile file = await WalletFile.read(walletPath);
     final List<int> decrypted = await file.decrypt(currentPassword);
+    final Map<String, dynamic>? updatedMetadata = file.metadata != null
+        ? Map<String, dynamic>.of(file.metadata!)
+        : (newHtlcDbKey != null ? <String, dynamic>{} : null);
+    List<int>? effectiveDbKey = newHtlcDbKey;
+    if (effectiveDbKey == null &&
+        updatedMetadata != null &&
+        updatedMetadata.containsKey(htlcDbKeyMetadataKey)) {
+      effectiveDbKey = await WalletFile.unwrapHtlcDbKeyFromMetadata(
+        updatedMetadata,
+        currentPassword,
+      );
+    }
+    if (effectiveDbKey != null) {
+      updatedMetadata![htlcDbKeyMetadataKey] = await WalletFile.wrapHtlcDbKey(
+        effectiveDbKey,
+        newPassword,
+      );
+    }
     await WalletFile.write(
       walletPath,
       newPassword,
       decrypted,
-      metadata: file.metadata,
+      metadata: updatedMetadata,
     );
+    if (effectiveDbKey != null) {
+      updateCachedHtlcDbKey(List<int>.unmodifiable(effectiveDbKey));
+    }
   }
 }
 
@@ -674,10 +793,17 @@ class _WalletFileLifecycle {
 
 /// Software keystore-backed [WalletFile] implementation.
 class KeyStoreWalletFile extends WalletFile {
-  KeyStoreWalletFile._internal(super._path, String walletSeed)
-    : _walletSeed = walletSeed;
+  KeyStoreWalletFile._internal(
+    super._path,
+    String walletSeed, {
+    List<int>? htlcDbKey,
+  }) : _walletSeed = walletSeed,
+       _htlcDbKey = htlcDbKey != null
+           ? List<int>.unmodifiable(htlcDbKey)
+           : null;
   final _WalletFileLifecycle _lifecycle = _WalletFileLifecycle();
   String? _walletSeed;
+  List<int>? _htlcDbKey;
   KeyStore? _keyStore;
 
   /// Shared SDK manager for persisting keystore files in the currently
@@ -735,6 +861,9 @@ class KeyStoreWalletFile extends WalletFile {
     }
     final String resolvedName = effectiveName ?? baseAddr.toString();
     final String walletPath = path.join(targetDir.path, resolvedName);
+    final List<int> htlcDbKey = WalletFile.generateRandomHtlcDbKey();
+    final Map<String, dynamic> wrappedHtlcDbKey =
+        await WalletFile.wrapHtlcDbKey(htlcDbKey, password);
     await WalletFile.write(
       walletPath,
       password,
@@ -743,10 +872,15 @@ class KeyStoreWalletFile extends WalletFile {
         ...?extraMetadata,
         baseAddressKey: baseAddr.toString(),
         walletTypeKey: keyStoreWalletType,
+        htlcDbKeyMetadataKey: wrappedHtlcDbKey,
         if (mobileDeferredBackup) mobileDeferredBackupKey: true,
       },
     );
-    return KeyStoreWalletFile._internal(walletPath, wallet.entropy);
+    return KeyStoreWalletFile._internal(
+      walletPath,
+      wallet.entropy,
+      htlcDbKey: htlcDbKey,
+    );
   }
 
   /// Decrypts an existing keystore wallet at [walletPath] using [password].
@@ -766,7 +900,15 @@ class KeyStoreWalletFile extends WalletFile {
       );
     }
     final List<int> decrypted = await encrypted.decrypt(password);
-    return KeyStoreWalletFile._internal(walletPath, HEX.encode(decrypted));
+    final List<int>? htlcDbKey = await WalletFile.unwrapHtlcDbKeyFromMetadata(
+      encrypted.metadata,
+      password,
+    );
+    return KeyStoreWalletFile._internal(
+      walletPath,
+      HEX.encode(decrypted),
+      htlcDbKey: htlcDbKey,
+    );
   }
 
   @override
@@ -780,6 +922,14 @@ class KeyStoreWalletFile extends WalletFile {
 
   @override
   bool get isHardwareWallet => false;
+
+  @override
+  List<int>? get htlcDbKey => _htlcDbKey;
+
+  @override
+  void updateCachedHtlcDbKey(List<int>? key) {
+    _htlcDbKey = key != null ? List<int>.unmodifiable(key) : null;
+  }
 
   @override
   Future<T> access<T>(Future<T> Function(Wallet) accessSection) {
@@ -808,6 +958,7 @@ class KeyStoreWalletFile extends WalletFile {
   void _clearMemory() {
     _keyStore = null;
     _walletSeed = null;
+    _htlcDbKey = null;
   }
 
   @override
@@ -822,16 +973,30 @@ class KeyStoreWalletFile extends WalletFile {
 
 /// Ledger hardware-backed [WalletFile] implementation.
 class LedgerWalletFile extends WalletFile {
-  LedgerWalletFile._internal(super._path, this._walletName)
-    : _connector = _connect;
+  LedgerWalletFile._internal(
+    super._path,
+    this._walletName, {
+    List<int>? htlcDbKey,
+  }) : _connector = _connect,
+       _htlcDbKey = htlcDbKey != null
+           ? List<int>.unmodifiable(htlcDbKey)
+           : null;
 
   /// Creates a [LedgerWalletFile] with a custom device connector for tests.
   @visibleForTesting
-  LedgerWalletFile.forTesting(super._path, this._walletName, this._connector);
+  LedgerWalletFile.forTesting(
+    super._path,
+    this._walletName,
+    this._connector, {
+    List<int>? htlcDbKey,
+  }) : _htlcDbKey = htlcDbKey != null
+           ? List<int>.unmodifiable(htlcDbKey)
+           : null;
 
   final _WalletFileLifecycle _lifecycle = _WalletFileLifecycle();
   final String _walletName;
   final Future<LedgerWallet> Function(String walletIdOrName) _connector;
+  List<int>? _htlcDbKey;
   LedgerWallet? _wallet;
 
   /// Shared SDK manager for discovering and opening Ledger devices.
@@ -911,16 +1076,24 @@ class LedgerWalletFile extends WalletFile {
 
       final String resolvedName = effectiveName ?? baseAddress.toString();
       final String walletPath = path.join(targetDir.path, resolvedName);
+      final List<int> htlcDbKey = WalletFile.generateRandomHtlcDbKey();
+      final Map<String, dynamic> wrappedHtlcDbKey =
+          await WalletFile.wrapHtlcDbKey(htlcDbKey, password);
       await WalletFile.write(
         walletPath,
         password,
         utf8.encode(resolvedName),
-        metadata: <String, String>{
+        metadata: <String, dynamic>{
           baseAddressKey: baseAddress.toString(),
           walletTypeKey: ledgerWalletType,
+          htlcDbKeyMetadataKey: wrappedHtlcDbKey,
         },
       );
-      return LedgerWalletFile._internal(walletPath, resolvedName);
+      return LedgerWalletFile._internal(
+        walletPath,
+        resolvedName,
+        htlcDbKey: htlcDbKey,
+      );
     } finally {
       await wallet.disconnect();
     }
@@ -952,7 +1125,15 @@ class LedgerWalletFile extends WalletFile {
       );
     }
     final List<int> decrypted = await encrypted.decrypt(password);
-    return LedgerWalletFile._internal(walletPath, utf8.decode(decrypted));
+    final List<int>? htlcDbKey = await WalletFile.unwrapHtlcDbKeyFromMetadata(
+      encrypted.metadata,
+      password,
+    );
+    return LedgerWalletFile._internal(
+      walletPath,
+      utf8.decode(decrypted),
+      htlcDbKey: htlcDbKey,
+    );
   }
 
   @override
@@ -966,6 +1147,14 @@ class LedgerWalletFile extends WalletFile {
 
   @override
   bool get isHardwareWallet => true;
+
+  @override
+  List<int>? get htlcDbKey => _htlcDbKey;
+
+  @override
+  void updateCachedHtlcDbKey(List<int>? key) {
+    _htlcDbKey = key != null ? List<int>.unmodifiable(key) : null;
+  }
 
   @override
   Future<T> access<T>(Future<T> Function(Wallet) accessSection) {
@@ -993,6 +1182,11 @@ class LedgerWalletFile extends WalletFile {
 
   @override
   Future<void> close() {
-    return _lifecycle.close(dispose: _disconnectWallet);
+    return _lifecycle.close(
+      dispose: () async {
+        _htlcDbKey = null;
+        await _disconnectWallet();
+      },
+    );
   }
 }

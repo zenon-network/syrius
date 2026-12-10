@@ -33,6 +33,7 @@ final class WalletUnlockState extends Equatable {
     this.autoEraseEnabled = true,
     this.nonce = 0,
     this.isIncorrectPassword = false,
+    this.lastAttemptUnfinished = false,
     this.selectedWalletPath,
   });
 
@@ -53,6 +54,11 @@ final class WalletUnlockState extends Equatable {
   /// incorrect password (as opposed to a hardware/file error).
   final bool isIncorrectPassword;
 
+  /// Whether the previous manual unlock attempt for the selected wallet was
+  /// interrupted before completing (e.g. process kill or crash during key
+  /// derivation) without producing a confirmed wrong-password failure.
+  final bool lastAttemptUnfinished;
+
   /// Authoritative wallet path currently selected in [WalletUnlockBloc].
   final String? selectedWalletPath;
 
@@ -69,6 +75,7 @@ final class WalletUnlockState extends Equatable {
     autoEraseEnabled,
     nonce,
     isIncorrectPassword,
+    lastAttemptUnfinished,
     selectedWalletPath,
   ];
 }

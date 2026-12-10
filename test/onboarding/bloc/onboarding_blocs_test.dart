@@ -641,5 +641,101 @@ void main() {
         ),
       ],
     );
+
+    test(
+      'KeyStoreFileBloc passes random htlcDbKey as SQLCipher key and password '
+      'digest as legacyHiveEncryptionKey',
+      () async {
+        final List<int> randomDbKey = List<int>.generate(
+          32,
+          (int i) => i + 10,
+        );
+        final _MockKeyStoreWalletFile mockFile = _MockKeyStoreWalletFile();
+        when(() => mockFile.htlcDbKey).thenReturn(randomDbKey);
+        List<int>? capturedCipherKey;
+        List<int>? capturedLegacyKey;
+
+        final KeyStoreFileBloc bloc = KeyStoreFileBloc(
+          createKeyStoreWalletFile: (_, _) async {},
+          clearCachedAddresses: () async {},
+          initWalletAfterDecryptionWithLegacyKey:
+              (
+                List<int> cipherKey, {
+                List<int>? legacyHiveEncryptionKey,
+              }) async {
+                capturedCipherKey = cipherKey;
+                capturedLegacyKey = legacyHiveEncryptionKey;
+              },
+          getWalletFile: () => mockFile,
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(
+          const KeyStoreFileCreateRequested(
+            mnemonic: 'abandon abandon abandon',
+            password: 'StrongPassword1!',
+          ),
+        );
+        await expectLater(
+          bloc.stream,
+          emitsThrough(KeyStoreFileSuccess(walletFile: mockFile)),
+        );
+
+        expect(capturedCipherKey, randomDbKey);
+        expect(
+          capturedLegacyKey,
+          Crypto.digest(utf8.encode('StrongPassword1!')),
+        );
+        expect(capturedLegacyKey, isNot(equals(randomDbKey)));
+      },
+    );
+
+    test(
+      'LedgerWalletFileBloc passes random htlcDbKey as SQLCipher key and '
+      'password digest as legacyHiveEncryptionKey',
+      () async {
+        final List<int> randomDbKey = List<int>.generate(
+          32,
+          (int i) => i + 50,
+        );
+        final _MockLedgerWalletFile mockFile = _MockLedgerWalletFile();
+        when(() => mockFile.htlcDbKey).thenReturn(randomDbKey);
+        List<int>? capturedCipherKey;
+        List<int>? capturedLegacyKey;
+
+        final LedgerWalletFileBloc bloc = LedgerWalletFileBloc(
+          createLedgerWalletFile: (_, _, {String? walletName}) async {},
+          clearCachedAddresses: () async {},
+          initWalletAfterDecryptionWithLegacyKey:
+              (
+                List<int> cipherKey, {
+                List<int>? legacyHiveEncryptionKey,
+              }) async {
+                capturedCipherKey = cipherKey;
+                capturedLegacyKey = legacyHiveEncryptionKey;
+              },
+          getWalletFile: () => mockFile,
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(
+          const LedgerWalletFileCreateRequested(
+            walletId: 'ledger-1',
+            password: 'LedgerPassword1!',
+          ),
+        );
+        await expectLater(
+          bloc.stream,
+          emitsThrough(LedgerWalletFileSuccess(walletFile: mockFile)),
+        );
+
+        expect(capturedCipherKey, randomDbKey);
+        expect(
+          capturedLegacyKey,
+          Crypto.digest(utf8.encode('LedgerPassword1!')),
+        );
+        expect(capturedLegacyKey, isNot(equals(randomDbKey)));
+      },
+    );
   });
 }

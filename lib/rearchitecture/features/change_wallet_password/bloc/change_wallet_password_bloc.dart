@@ -33,6 +33,7 @@ class ChangeWalletPasswordBloc
     this._legacyMigrator,
     this._reportError,
     Future<void> Function()? clearBiometricCredential,
+    List<int> Function()? generateHtlcDbKey,
   }) : _decryptWalletFile = decryptWalletFile ?? WalletUtils.decryptWalletFile,
        _walletPathProvider = walletPathProvider ?? _defaultWalletPath,
        _walletFileProvider = walletFileProvider ?? _defaultWalletFile,
@@ -40,6 +41,8 @@ class ChangeWalletPasswordBloc
            walletBaseAddressProvider ?? _defaultWalletBaseAddress,
        _clearBiometricCredential =
            clearBiometricCredential ?? _defaultClearBiometricCredential,
+       _generateHtlcDbKey =
+           generateHtlcDbKey ?? WalletFile.generateRandomHtlcDbKey,
        super(const ChangeWalletPasswordInitial()) {
     on<ChangeWalletPasswordSubmitted>(_onSubmitted, transformer: droppable());
     on<ChangeWalletPasswordErrorCleared>(_onErrorCleared);
@@ -55,6 +58,7 @@ class ChangeWalletPasswordBloc
   final LegacyHtlcSwapsMigrator? _legacyMigrator;
   final Future<void> Function(Object error, String title)? _reportError;
   final Future<void> Function() _clearBiometricCredential;
+  final List<int> Function() _generateHtlcDbKey;
 
   static Future<void> _defaultClearBiometricCredential() async {
     if (sl.isRegistered<MobileAuthService>()) {
@@ -176,10 +180,10 @@ class ChangeWalletPasswordBloc
     final LegacyHtlcSwapsMigrator migrator =
         _legacyMigrator ?? sl<LegacyHtlcSwapsMigrator>();
 
-    final List<int> oldEncryptionKey = Crypto.digest(
-      utf8.encode(currentPassword),
-    );
-    final List<int> newEncryptionKey = Crypto.digest(utf8.encode(newPassword));
+    final WalletFile walletFile = _walletFileProvider()!;
+    final List<int> legacyHiveKey = Crypto.digest(utf8.encode(currentPassword));
+    final List<int> oldEncryptionKey = walletFile.htlcDbKey ?? legacyHiveKey;
+    final List<int> newEncryptionKey = _generateHtlcDbKey();
 
     await handler.stop();
     try {
@@ -187,7 +191,7 @@ class ChangeWalletPasswordBloc
       if (baseAddress != null) {
         await migrator.migrateIfNeeded(
           walletBaseAddress: baseAddress,
-          encryptionKey: oldEncryptionKey,
+          encryptionKey: legacyHiveKey,
         );
       }
       await dataProvider.beginRekey(
@@ -195,9 +199,10 @@ class ChangeWalletPasswordBloc
         newEncryptionKey: newEncryptionKey,
       );
       try {
-        await _walletFileProvider()!.changePassword(
+        await walletFile.changePassword(
           currentPassword,
           newPassword,
+          newHtlcDbKey: newEncryptionKey,
         );
       } on Object {
         await dataProvider.rollbackRekey(oldEncryptionKey);

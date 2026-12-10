@@ -47,74 +47,22 @@ void main() {
       unawaited(receiveTransactionCubit.close());
     });
 
-    test('initial state is correct', () {
+    test(
+      'initial state is correct and non-hydrated across instances',
+      () async {
       expect(
         receiveTransactionCubit.state.status,
         ReceiveTransactionStatus.initial,
       );
-    });
-
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        const ReceiveTransactionState initialState = ReceiveTransactionState();
-
-        final Map<String, dynamic>? serialized = receiveTransactionCubit.toJson(
-          initialState,
-        );
-        final ReceiveTransactionState? deserialized = receiveTransactionCubit
-            .fromJson(serialized!);
-
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize loading state', () {
-        const ReceiveTransactionState loadingState = ReceiveTransactionState(
-          status: ReceiveTransactionStatus.loading,
-        );
-
-        final Map<String, dynamic>? serialized = receiveTransactionCubit.toJson(
-          loadingState,
-        );
-        final ReceiveTransactionState? deserialized = receiveTransactionCubit
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(loadingState));
-      });
-
-      test('can (de)serialize success state', () {
-        final ReceiveTransactionState successState = ReceiveTransactionState(
-          status: ReceiveTransactionStatus.success,
-          data: testAccBlockTemplate,
-        );
-
-        final Map<String, dynamic>? serialized = receiveTransactionCubit.toJson(
-          successState,
-        );
-        final ReceiveTransactionState? deserialized = receiveTransactionCubit
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, isA<ReceiveTransactionState>());
-        expect(deserialized!.status, equals(ReceiveTransactionStatus.success));
-        expect(deserialized.data, isA<AccountBlockTemplate?>());
-      });
-
-      test('can (de)serialize failure state', () {
-        final ReceiveTransactionState failureState = ReceiveTransactionState(
-          status: ReceiveTransactionStatus.failure,
-          error: exception,
-        );
-
-        final Map<String, dynamic>? serialized = receiveTransactionCubit.toJson(
-          failureState,
-        );
-        final ReceiveTransactionState? deserialized = receiveTransactionCubit
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(failureState));
-      });
+      await receiveTransactionCubit.receiveTransaction(
+        emptyHash.toString(),
+        MockContext(),
+      );
+      final ReceiveTransactionCubit second = ReceiveTransactionCubit(
+        mockAutoReceiveTxWorker,
+      );
+      addTearDown(second.close);
+      expect(second.state, const ReceiveTransactionState());
     });
 
     blocTest<ReceiveTransactionCubit, ReceiveTransactionState>(

@@ -132,57 +132,111 @@ type UnlockAttemptResult is Data:
   AttemptIncorrectPassword{}
   AttemptLedgerError{}
   AttemptIoError{}
+  AttemptInterrupted{}
 
 type UnlockState is Data:
-  UnlockState{status: UnlockStatus, failed_attempts: Nat, remaining_attempts: Nat, init_completed: Bool, last_needed_init: Bool}
+  UnlockState{status: UnlockStatus, failed_attempts: Nat, remaining_attempts: Nat, init_completed: Bool, last_needed_init: Bool, last_attempt_unfinished: Bool}
 
 def compute_remaining(+limit: Nat, +failed: Nat) -> Nat:
   Nat.sub(limit, failed)
 
 def unlock_status(s: UnlockState) -> UnlockStatus:
   match s:
-    case UnlockState{st, _, _, _, _}:
+    case UnlockState{st, _, _, _, _, _}:
       st
 
 def unlock_failed(s: UnlockState) -> Nat:
   match s:
-    case UnlockState{_, f, _, _, _}:
+    case UnlockState{_, f, _, _, _, _}:
       f
 
 def unlock_remaining(s: UnlockState) -> Nat:
   match s:
-    case UnlockState{_, _, r, _, _}:
+    case UnlockState{_, _, r, _, _, _}:
       r
 
 def unlock_init_completed(s: UnlockState) -> Bool:
   match s:
-    case UnlockState{_, _, _, ic, _}:
+    case UnlockState{_, _, _, ic, _, _}:
       ic
 
 def unlock_last_needed_init(s: UnlockState) -> Bool:
   match s:
-    case UnlockState{_, _, _, _, lni}:
+    case UnlockState{_, _, _, _, lni, _}:
       lni
+
+def unlock_unfinished(s: UnlockState) -> Bool:
+  match s:
+    case UnlockState{_, _, _, _, _, unf}:
+      unf
+
+def unlock_status_is_auto_erase(st: UnlockStatus) -> Bool:
+  match st:
+    case UnlockAutoErase{}:
+      True{}
+    case _:
+      False{}
+
+def unlock_attempt_is_empty(res: UnlockAttemptResult) -> Bool:
+  match res:
+    case AttemptEmptyPassword{}:
+      True{}
+    case _:
+      False{}
+
+def unlock_attempt_is_interrupted(res: UnlockAttemptResult) -> Bool:
+  match res:
+    case AttemptInterrupted{}:
+      True{}
+    case _:
+      False{}
+
+def unlock_is_exhausted(st: UnlockStatus, +failed: Nat, +limit: Nat) -> Bool:
+  Bool.or(unlock_status_is_auto_erase(st), Bool.and(Nat.is_gt(limit, 0n), Nat.is_ge(failed, limit)))
 
 def unlock_incorrect_branch(+next_failed: Nat, +limit: Nat, init_done: Bool, reached_limit: Bool) -> UnlockState:
   match reached_limit:
     case True{}:
-      UnlockState{UnlockAutoErase{}, next_failed, 0n, init_done, False{}}
+      UnlockState{UnlockAutoErase{}, next_failed, 0n, init_done, False{}, False{}}
     case False{}:
-      UnlockState{UnlockFailure{}, next_failed, compute_remaining(limit, next_failed), init_done, False{}}
+      UnlockState{UnlockFailure{}, next_failed, compute_remaining(limit, next_failed), init_done, False{}, False{}}
+
+def unlock_step_active(+failed: Nat, +init_done: Bool, +limit: Nat, res: UnlockAttemptResult) -> UnlockState:
+  match res:
+    case AttemptEmptyPassword{}:
+      UnlockState{UnlockInitial{}, failed, compute_remaining(limit, failed), init_done, False{}, False{}}
+    case AttemptOk{}:
+      UnlockState{UnlockSuccess{}, 0n, limit, True{}, Bool.not(init_done), False{}}
+    case AttemptIncorrectPassword{}:
+      unlock_incorrect_branch(1n+failed, limit, init_done, Bool.and(Nat.is_gt(limit, 0n), Nat.is_ge(1n+failed, limit)))
+    case AttemptLedgerError{}:
+      UnlockState{UnlockFailure{}, failed, compute_remaining(limit, failed), init_done, False{}, False{}}
+    case AttemptIoError{}:
+      UnlockState{UnlockFailure{}, failed, compute_remaining(limit, failed), init_done, False{}, False{}}
+    case AttemptInterrupted{}:
+      UnlockState{UnlockInitial{}, failed, compute_remaining(limit, failed), init_done, False{}, True{}}
+
+def unlock_step_guarded(exhausted: Bool, +failed: Nat, +init_done: Bool, +limit: Nat, res: UnlockAttemptResult) -> UnlockState:
+  match exhausted:
+    case True{}:
+      UnlockState{UnlockAutoErase{}, failed, 0n, init_done, False{}, False{}}
+    case False{}:
+      unlock_step_active(failed, init_done, limit, res)
 
 def unlock_step(s: UnlockState, +limit: Nat, res: UnlockAttemptResult) -> UnlockState:
   match s res:
-    case UnlockState{st, f, r, ic, lni} AttemptEmptyPassword{}:
-      UnlockState{st, f, r, ic, lni}
-    case UnlockState{_, _, _, +init_done, _} AttemptOk{}:
-      UnlockState{UnlockSuccess{}, 0n, limit, True{}, Bool.not(init_done)}
-    case UnlockState{_, +failed, _, init_done, _} AttemptIncorrectPassword{}:
-      unlock_incorrect_branch(1n+failed, limit, init_done, Nat.is_ge(1n+failed, limit))
-    case UnlockState{_, +failed, _, init_done, _} AttemptLedgerError{}:
-      UnlockState{UnlockFailure{}, failed, compute_remaining(limit, failed), init_done, False{}}
-    case UnlockState{_, +failed, _, init_done, _} AttemptIoError{}:
-      UnlockState{UnlockFailure{}, failed, compute_remaining(limit, failed), init_done, False{}}
+    case UnlockState{st, f, r, ic, lni, unf} AttemptEmptyPassword{}:
+      UnlockState{st, f, r, ic, lni, unf}
+    case UnlockState{st, +failed, _, +init_done, _, _} AttemptOk{}:
+      unlock_step_guarded(unlock_is_exhausted(st, failed, limit), failed, init_done, limit, AttemptOk{})
+    case UnlockState{st, +failed, _, +init_done, _, _} AttemptIncorrectPassword{}:
+      unlock_step_guarded(unlock_is_exhausted(st, failed, limit), failed, init_done, limit, AttemptIncorrectPassword{})
+    case UnlockState{st, +failed, _, +init_done, _, _} AttemptLedgerError{}:
+      unlock_step_guarded(unlock_is_exhausted(st, failed, limit), failed, init_done, limit, AttemptLedgerError{})
+    case UnlockState{st, +failed, _, +init_done, _, _} AttemptIoError{}:
+      unlock_step_guarded(unlock_is_exhausted(st, failed, limit), failed, init_done, limit, AttemptIoError{})
+    case UnlockState{st, +failed, _, +init_done, _, _} AttemptInterrupted{}:
+      unlock_step_guarded(unlock_is_exhausted(st, failed, limit), failed, init_done, limit, AttemptInterrupted{})
 
 # 4. LockBloc + auto-lock state machine
 # -------------------------------------

@@ -26,14 +26,13 @@ class LedgerWalletFileBloc
     })?
     createLedgerWalletFile,
     Future<void> Function()? clearCachedAddresses,
-    Future<void> Function(List<int> cipherKey)? initWalletAfterDecryption,
+    this._initWalletAfterDecryption,
+    this._initWalletAfterDecryptionWithLegacyKey,
     WalletFile? Function()? getWalletFile,
   }) : _createLedgerWalletFile =
            createLedgerWalletFile ?? WalletUtils.createLedgerWalletFile,
        _clearCachedAddresses =
            clearCachedAddresses ?? WalletUtils.clearCachedWalletAddresses,
-       _initWalletAfterDecryption =
-           initWalletAfterDecryption ?? InitUtils.initWalletAfterDecryption,
        _getWalletFile = getWalletFile ?? _defaultGetWalletFile,
        super(const LedgerWalletFileInitial()) {
     on<LedgerWalletFileCreateRequested>(
@@ -49,7 +48,12 @@ class LedgerWalletFileBloc
   })
   _createLedgerWalletFile;
   final Future<void> Function() _clearCachedAddresses;
-  final Future<void> Function(List<int> cipherKey) _initWalletAfterDecryption;
+  final Future<void> Function(List<int> cipherKey)? _initWalletAfterDecryption;
+  final Future<void> Function(
+    List<int> cipherKey, {
+    List<int>? legacyHiveEncryptionKey,
+  })?
+  _initWalletAfterDecryptionWithLegacyKey;
   final WalletFile? Function() _getWalletFile;
 
   Future<void> _onCreateRequested(
@@ -64,9 +68,33 @@ class LedgerWalletFileBloc
         walletName: event.walletName,
       );
       await _clearCachedAddresses();
-      await _initWalletAfterDecryption(
-        Crypto.digest(utf8.encode(event.password)),
+      final WalletFile? createdWalletFile = _getWalletFile();
+      final List<int> legacyPasswordKey = Crypto.digest(
+        utf8.encode(event.password),
       );
+      final List<int> dbCipherKey =
+          createdWalletFile?.htlcDbKey ?? legacyPasswordKey;
+      final Future<void> Function(
+        List<int> cipherKey, {
+        List<int>? legacyHiveEncryptionKey,
+      })?
+      customInitWithLegacyKey = _initWalletAfterDecryptionWithLegacyKey;
+      final Future<void> Function(List<int> cipherKey)? customInit =
+          _initWalletAfterDecryption;
+      if (customInitWithLegacyKey != null) {
+        await customInitWithLegacyKey(
+          dbCipherKey,
+          legacyHiveEncryptionKey: legacyPasswordKey,
+        );
+      } else if (customInit != null) {
+        await customInit(dbCipherKey);
+      } else {
+        await InitUtils.initWalletAfterDecryption(
+          dbCipherKey,
+          walletPassword: event.password,
+          legacyHiveEncryptionKey: legacyPasswordKey,
+        );
+      }
       final WalletFile? walletFile = _getWalletFile();
       if (walletFile is! LedgerWalletFile) {
         throw StateError('Created wallet file is not a LedgerWalletFile');

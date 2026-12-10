@@ -19,6 +19,7 @@ class _MockWalletFile extends Mock implements WalletFile {}
 
 class _FakeSharedPrefsService extends SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
+  bool failPut = false;
 
   @override
   dynamic get(String key, {dynamic defaultValue}) {
@@ -27,6 +28,9 @@ class _FakeSharedPrefsService extends SharedPrefsService {
 
   @override
   Future<void> put(String key, dynamic value) async {
+    if (failPut) {
+      throw StateError('simulated prefs write failure');
+    }
     store[key] = value;
   }
 }
@@ -61,7 +65,7 @@ class _PerWalletMobileAuthService implements MobileAuthService {
   Future<void> disableBiometricUnlock() async {}
 
   @override
-  Future<void> clearStoredCredential() async {}
+  Future<void> clearStoredCredential({String? walletPath}) async {}
 
   @override
   Future<BiometricAuthResult> authenticateAndRetrievePassword({
@@ -108,6 +112,7 @@ void main() {
   });
 
   tearDown(() async {
+    WalletUnlockBloc.resetUnpersistedFailedAttemptsForTesting();
     kWalletPath = originalWalletPath;
     kSelectedAddress = originalSelectedAddress;
     kWalletInitCompleted = originalInitCompleted;
@@ -464,5 +469,280 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'shows unfinished-attempt notice without auto-erasing when previous '
+      'unlock did not finish',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1440, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        sl.registerSingleton<PlatformCapabilities>(
+          const RuntimePlatformCapabilities.macOS(),
+        );
+        final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+        await WalletUnlockBloc.saveUnfinishedAttemptForWallet(
+          walletA.path,
+          unfinished: true,
+          prefsService: fakePrefs,
+        );
+
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => walletA.path,
+          getAutoEraseWalletLimit: () => 3,
+          prefsService: fakePrefs,
+        );
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                listWalletFiles: () async => <WalletFileEntry>[walletA],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.byType(SplashScreen), findsNothing);
+          expect(
+            find.byKey(const Key('lock_unfinished_attempt_notice')),
+            findsOneWidget,
+          );
+          expect(
+            find.text(
+              'The previous unlock attempt did not finish. Please try again.',
+            ),
+            findsOneWidget,
+          );
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'honors pending authenticated reset on mount without auto-erasing when '
+      'auto-erase is enabled after a failed zero-write',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1440, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        sl.registerSingleton<PlatformCapabilities>(
+          const RuntimePlatformCapabilities.macOS(),
+        );
+        final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+        final _MockWalletFile walletFile = _MockWalletFile();
+
+        // Stored failures at limit=3, auto-erase initially disabled (limit=0).
+        await WalletUnlockBloc.saveFailedAttemptsForWallet(
+          walletA.path,
+          3,
+          prefsService: fakePrefs,
+        );
+
+        int afterInitCalls = 0;
+        final WalletUnlockBloc initialBloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () => afterInitCalls += 1,
+          decryptWallet: (_, _) async {
+            fakePrefs.failPut = true;
+            return walletFile;
+          },
+          initWalletAfterDecryption: (_) async {},
+          getWalletPath: () => walletA.path,
+          setWalletFile: (_) {},
+          isWalletInitCompleted: () => false,
+          getAutoEraseWalletLimit: () => 0,
+          onFetchBalances: () {},
+          sendErrorNotification: (_, _) async {},
+          clearBiometricCredential: () async {},
+          clearWalletBackupStatus: () async {},
+          prefsService: fakePrefs,
+        );
+        try {
+          initialBloc.add(
+            WalletUnlockSubmitted(
+              password: 'CorrectPassword1!',
+              walletPath: walletA.path,
+              incorrectPasswordTitle: 'Incorrect password',
+              unlockFailedTitle: 'Unlock failed',
+              ledgerErrorTitleBuilder: (String d) => d,
+            ),
+          );
+          await tester.runAsync(
+            () => initialBloc.stream.firstWhere(
+              (WalletUnlockState s) => s.status == WalletUnlockStatus.failure,
+            ),
+          );
+        } finally {
+          await initialBloc.close();
+        }
+
+        // Dashboard was NOT opened while stale count=3 remained on disk.
+        expect(afterInitCalls, 0);
+        // Stored count on disk is still 3, but pending post-auth count is 0.
+        expect(fakePrefs.get('unlock_failed_attempts_v1_Main'), 3);
+
+        // User enables auto-erase (limit=3), storage recovers, and wallet locks
+        // into a fresh LockTabChild + WalletUnlockBloc.
+        fakePrefs.failPut = false;
+        final WalletUnlockBloc relockedBloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => walletA.path,
+          getAutoEraseWalletLimit: () => 3,
+          clearBiometricCredential: () async {},
+          clearWalletBackupStatus: () async {},
+          prefsService: fakePrefs,
+        );
+        try {
+          expect(relockedBloc.state.remainingAttempts, 3);
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: relockedBloc,
+                listWalletFiles: () async => <WalletFileEntry>[walletA],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.byType(SplashScreen), findsNothing);
+          expect(relockedBloc.state.status, WalletUnlockStatus.initial);
+          expect(relockedBloc.state.remainingAttempts, 3);
+          expect(fakePrefs.get('unlock_failed_attempts_v1_Main'), 0);
+        } finally {
+          await relockedBloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'navigates to SplashScreen reset flow immediately when switching from a '
+      'healthy wallet to an already-exhausted wallet',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1440, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        sl.registerSingleton<PlatformCapabilities>(
+          const RuntimePlatformCapabilities.macOS(),
+        );
+        final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+        await WalletUnlockBloc.saveFailedAttemptsForWallet(
+          walletB.path,
+          3,
+          prefsService: fakePrefs,
+        );
+
+        String activePath = walletA.path;
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () {},
+          getWalletPath: () => activePath,
+          selectWalletPath: (String p) async {
+            activePath = p;
+            kWalletPath = p;
+          },
+          getAutoEraseWalletLimit: () => 3,
+          clearBiometricCredential: () async {},
+          clearWalletBackupStatus: () async {},
+          prefsService: fakePrefs,
+        );
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                listWalletFiles: () async => <WalletFileEntry>[
+                  walletA,
+                  walletB,
+                ],
+                selectWalletPath: (String p) async {
+                  activePath = p;
+                  kWalletPath = p;
+                },
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.byType(SplashScreen), findsNothing);
+
+          // Switch from healthy Wallet A ("Main") to exhausted Wallet B
+          // ("Savings") -> must enter SplashScreen reset flow immediately.
+          await tester.tap(find.byKey(const Key('lock_wallet_picker_trigger')));
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const Key('lock_wallet_picker_item_Savings')),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          expect(bloc.state.status, WalletUnlockStatus.autoEraseTriggered);
+          expect(find.byType(SplashScreen), findsOneWidget);
+        } finally {
+          await bloc.close();
+        }
+      },
+    );
+
+    testWidgets('navigates to SplashScreen reset flow on mount for a genuinely '
+        'exhausted wallet with no pending authenticated reset', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(1440, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      sl.registerSingleton<PlatformCapabilities>(
+        const RuntimePlatformCapabilities.macOS(),
+      );
+      final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+      await WalletUnlockBloc.saveFailedAttemptsForWallet(
+        walletA.path,
+        3,
+        prefsService: fakePrefs,
+      );
+
+      final WalletUnlockBloc bloc = WalletUnlockBloc(
+        afterUnlockCallback: (_) async {},
+        afterInitCallback: () {},
+        getWalletPath: () => walletA.path,
+        getAutoEraseWalletLimit: () => 3,
+        clearBiometricCredential: () async {},
+        clearWalletBackupStatus: () async {},
+        prefsService: fakePrefs,
+      );
+      try {
+        await tester.pumpWidget(
+          _buildTestApp(
+            LockTabChild(
+              (_) async {},
+              () {},
+              unlockBloc: bloc,
+              listWalletFiles: () async => <WalletFileEntry>[walletA],
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(bloc.state.status, WalletUnlockStatus.autoEraseTriggered);
+        expect(find.byType(SplashScreen), findsOneWidget);
+      } finally {
+        await bloc.close();
+      }
+    });
   });
 }

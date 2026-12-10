@@ -1,19 +1,16 @@
+import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/cupertino.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
-import 'package:json_annotation/json_annotation.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/auto_receive_tx.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-part 'receive_transaction_cubit.g.dart';
-
 part 'receive_transaction_state.dart';
 
-/// A bloc responsible for handling the reception of transactions.
+/// A non-hydrated cubit responsible for handling the reception of transactions.
 ///
-/// This bloc uses an [AutoReceiveTxWorker] to automatically receive a
-/// transaction given its [id].
-class ReceiveTransactionCubit extends HydratedCubit<ReceiveTransactionState> {
+/// This cubit uses an [AutoReceiveTxWorker] to automatically receive a
+/// transaction given its block hash ID.
+class ReceiveTransactionCubit extends Cubit<ReceiveTransactionState> {
   /// Creates a new [ReceiveTransactionCubit] instance.
   ///
   /// Requires an [AutoReceiveTxWorker] to process the transactions.
@@ -48,13 +45,4 @@ class ReceiveTransactionCubit extends HydratedCubit<ReceiveTransactionState> {
       );
     }
   }
-
-  /// Deserializes the [ReceiveTransactionState] from the provided JSON [Map].
-  @override
-  ReceiveTransactionState? fromJson(Map<String, dynamic> json) =>
-      ReceiveTransactionState.fromJson(json);
-
-  /// Serializes the current [ReceiveTransactionState] into a JSON [Map].
-  @override
-  Map<String, dynamic>? toJson(ReceiveTransactionState state) => state.toJson();
 }

@@ -60,19 +60,19 @@
   "totals": {
     "domains": 11,
     "root_laws": 17,
-    "domain_laws": 387,
+    "domain_laws": 390,
     "common_lemmas": 47,
-    "all_verified_laws": 451,
+    "all_verified_laws": 454,
     "maintained_bend_files": 36,
     "oracle_ops": 107,
-    "oracle_vectors_default": 850,
-    "oracle_exercised_domain_laws": 297,
+    "oracle_vectors_default": 860,
+    "oracle_exercised_domain_laws": 300,
     "model_only_domain_laws": 90,
     "model_only_root_laws": 17,
     "model_only_laws_total": 107,
     "normative_target_laws": 8,
-    "model_faults": 22,
-    "dart_faults": 35
+    "model_faults": 23,
+    "dart_faults": 36
   },
   "areas": [
     {
@@ -292,6 +292,7 @@
         "wallet_lifecycle.backup_blocked_when_locked_or_hardware",
         "wallet_lifecycle.backup_allowed_for_unlocked_software",
         "wallet_lifecycle.unlock_empty_password_noop",
+        "wallet_lifecycle.unlock_exhausted_refuses_and_erases",
         "wallet_lifecycle.unlock_incorrect_increments_failed",
         "wallet_lifecycle.unlock_auto_erase_at_limit",
         "wallet_lifecycle.unlock_below_limit_stays_failure",
@@ -300,6 +301,8 @@
         "wallet_lifecycle.unlock_success_resets_and_marks_init",
         "wallet_lifecycle.unlock_first_vs_subsequent_init",
         "wallet_lifecycle.unlock_remaining_conservation",
+        "wallet_lifecycle.unlock_interrupted_marks_unfinished_without_erase",
+        "wallet_lifecycle.unlock_confirmed_outcome_clears_unfinished",
         "wallet_lifecycle.lock_sequence_monotone",
         "wallet_lifecycle.lock_activity_suppressed_when_locked",
         "wallet_lifecycle.lock_autolock_suppressed_by_htlc",
@@ -320,7 +323,7 @@
         "wallet_lifecycle.window_geometry_idempotent",
         "wallet_lifecycle.lifecycle_par_eq_seq"
       ],
-      "law_count": 39,
+      "law_count": 42,
       "checks": [
         "inventory",
         "proof",
@@ -398,7 +401,7 @@
         "wallet_file_lifecycle"
       ],
       "oracle_op_count": 9,
-      "oracle_vectors_default": 95,
+      "oracle_vectors_default": 100,
       "model_only_laws": {
         "wallet_lifecycle.wallet_file_closed_permanent_run": "inductive multi-step closure over wallet_file_run (single-step fold exercised via wallet_file_lifecycle op)",
         "wallet_lifecycle.seed_drop_conserves_multiset": "widget-bound NewWalletConfirmSeedScreen drag-drop state (model-only in Bend conformance)",

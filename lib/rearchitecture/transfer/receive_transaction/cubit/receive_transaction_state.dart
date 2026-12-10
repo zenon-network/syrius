@@ -17,7 +17,6 @@ enum ReceiveTransactionStatus {
 
 /// Holds the state for receiving a transaction, including status, data,
 /// and error information.
-@JsonSerializable(explicitToJson: true)
 class ReceiveTransactionState extends Equatable {
   /// Creates a new instance of [ReceiveTransactionState].
   ///
@@ -27,10 +26,6 @@ class ReceiveTransactionState extends Equatable {
     this.data,
     this.error,
   });
-
-  /// Creates a new instance from a JSON map.
-  factory ReceiveTransactionState.fromJson(Map<String, dynamic> json) =>
-      _$ReceiveTransactionStateFromJson(json);
 
   /// The current status of the receive transaction operation.
   final ReceiveTransactionStatus status;
@@ -57,9 +52,6 @@ class ReceiveTransactionState extends Equatable {
       error: error ?? this.error,
     );
   }
-
-  /// {@macro state_to_json}
-  Map<String, dynamic> toJson() => _$ReceiveTransactionStateToJson(this);
 
   @override
   List<Object?> get props => <Object?>[status, data, error];

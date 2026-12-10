@@ -445,31 +445,47 @@ void main() {
             }
 
           case 'unlock_step':
-            int failedAttempts = requireInt(args, 'failed');
+            final int initialFailed = requireInt(args, 'failed');
+            int failedAttempts = initialFailed;
+            bool unfinishedAttempt = requireBool(args, 'unfinished');
             final int limit = requireInt(args, 'limit');
             bool initCompleted = requireBool(args, 'init_completed');
             final String attempt = requireString(args, 'attempt');
             bool neededInit = false;
+            int decryptCalls = 0;
             final _MockWalletFile unlockedHandle = _MockWalletFile();
+            final Completer<void> interruptedDecryptEntered = Completer<void>();
+            final Completer<WalletFile> neverCompletingDecrypt =
+                Completer<WalletFile>();
 
-            final WalletUnlockBloc bloc = WalletUnlockBloc(
+            WalletUnlockBloc createUnlockBloc() => WalletUnlockBloc(
               afterUnlockCallback: (String _) async {},
               afterInitCallback: () {},
               decryptWallet: (String _, String _) async {
-                return switch (attempt) {
-                  'ok' => unlockedHandle,
-                  'incorrect_password' => throw IncorrectPasswordException(),
-                  'ledger_error' =>
+                decryptCalls += 1;
+                switch (attempt) {
+                  case 'ok':
+                  case 'empty':
+                    return unlockedHandle;
+                  case 'incorrect_password':
+                    throw IncorrectPasswordException();
+                  case 'ledger_error':
                     // LedgerError is an external freezed union caught by
                     // WalletUnlockBloc via `on LedgerError`.
                     // ignore: only_throw_errors
                     throw const LedgerError.connectionError(
                       origMessage: 'Ledger disconnected',
-                    ),
-                  'io_error' => throw const FileSystemException('IO error'),
-                  'empty' => unlockedHandle,
-                  _ => fail('Unknown unlock attempt "$attempt"'),
-                };
+                    );
+                  case 'io_error':
+                    throw const FileSystemException('IO error');
+                  case 'interrupted':
+                    if (!interruptedDecryptEntered.isCompleted) {
+                      interruptedDecryptEntered.complete();
+                    }
+                    return await neverCompletingDecrypt.future;
+                  default:
+                    fail('Unknown unlock attempt "$attempt"');
+                }
               },
               initWalletAfterDecryption: (List<int> _) async {
                 neededInit = true;
@@ -482,11 +498,16 @@ void main() {
               saveNumFailedAttempts: (int value) async {
                 failedAttempts = value;
               },
+              getUnfinishedAttempt: () => unfinishedAttempt,
+              saveUnfinishedAttempt: ({required bool unfinished}) async {
+                unfinishedAttempt = unfinished;
+              },
               getAutoEraseWalletLimit: () => limit,
               onFetchBalances: () {},
               sendErrorNotification: (Object _, String _) async {},
             );
 
+            final WalletUnlockBloc bloc = createUnlockBloc();
             final WalletUnlockSubmitted submitted = WalletUnlockSubmitted(
               password: attempt == 'empty' ? '' : _kTestPassword,
               incorrectPasswordTitle: 'Incorrect password',
@@ -494,9 +515,23 @@ void main() {
               ledgerErrorTitleBuilder: (String details) => 'Ledger: $details',
             );
 
+            WalletUnlockState finalState;
             if (attempt == 'empty') {
               bloc.add(submitted);
               await Future<void>.delayed(Duration.zero);
+              finalState = bloc.state;
+              await bloc.close();
+            } else if (attempt == 'interrupted' &&
+                !(limit > 0 && initialFailed >= limit)) {
+              // Simulate a crash/kill during key derivation after the
+              // unfinished-attempt marker has been persisted, then observe the
+              // fresh BLoC state on next launch.
+              bloc.add(submitted);
+              await interruptedDecryptEntered.future;
+              unawaited(bloc.close());
+              final WalletUnlockBloc restarted = createUnlockBloc();
+              finalState = restarted.state;
+              await restarted.close();
             } else {
               final Future<WalletUnlockState> done = bloc.stream.firstWhere(
                 (WalletUnlockState s) =>
@@ -506,10 +541,19 @@ void main() {
               );
               bloc.add(submitted);
               await done;
+              finalState = bloc.state;
+              await bloc.close();
             }
 
-            final WalletUnlockState finalState = bloc.state;
-            await bloc.close();
+            if (attempt == 'empty' || (limit > 0 && initialFailed >= limit)) {
+              expect(
+                decryptCalls,
+                0,
+                reason:
+                    'BEND_MISMATCH: decryptWallet must not be called for '
+                    '$caseId',
+              );
+            }
 
             expectBendMatch(
               domain: _kDomain,
@@ -520,6 +564,7 @@ void main() {
                 'remaining': finalState.remainingAttempts,
                 'init_completed': initCompleted,
                 'last_needed_init': neededInit,
+                'unfinished': finalState.lastAttemptUnfinished,
               },
               expected: expected,
             );

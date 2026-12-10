@@ -87,7 +87,19 @@ class _ViewState extends State<_View> {
     _composition =
         widget._compositionFuture ??
         AssetLottie('assets/lottie/ic_anim_splash.json').load();
-    unawaited(_scheduleInitializationOnLoad());
+    if (widget._flow == SplashFlow.resetWallet) {
+      // Do not delay wallet reset / auto-erase behind the splash animation
+      // timer: begin erasing local wallet files immediately on mount.
+      _initScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        _startSplashFlow();
+      });
+    } else {
+      unawaited(_scheduleInitializationOnLoad());
+    }
   }
 
   Future<void> _scheduleInitializationOnLoad() async {

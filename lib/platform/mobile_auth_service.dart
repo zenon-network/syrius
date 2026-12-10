@@ -179,7 +179,11 @@ abstract interface class MobileAuthService {
 
   /// Wipes any stored biometric credential (e.g. on password change, wallet
   /// reset, auto-erase trigger, or enrollment invalidation).
-  Future<void> clearStoredCredential();
+  ///
+  /// When [walletPath] is provided, clears the credential scoped to that
+  /// specific wallet filename even if the active wallet path has already been
+  /// cleared (e.g. after keystore-first deletion during wallet reset).
+  Future<void> clearStoredCredential({String? walletPath});
 
   /// Prompts OS biometrics and retrieves the wrapped wallet password.
   Future<BiometricAuthResult> authenticateAndRetrievePassword({
@@ -358,12 +362,12 @@ final class DefaultMobileAuthService implements MobileAuthService {
   Future<void> disableBiometricUnlock() => clearStoredCredential();
 
   @override
-  Future<void> clearStoredCredential() async {
+  Future<void> clearStoredCredential({String? walletPath}) async {
     if (!_caps.supportsBiometricUnlock) {
       return;
     }
     final Set<String> keysToDelete = <String>{
-      _resolvedStorageKey(),
+      _resolvedStorageKey(walletPath),
       _storageKey,
     };
     Object? firstError;

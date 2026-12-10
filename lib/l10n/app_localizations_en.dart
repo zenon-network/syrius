@@ -3278,6 +3278,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get preview => 'Preview';
 
   @override
+  String get previousUnlockAttemptDidNotFinish =>
+      'The previous unlock attempt did not finish. Please try again.';
+
+  @override
   String get privacyScreen => 'Privacy screen';
 
   @override

@@ -55,7 +55,7 @@ actually detect regressions.
    `oracle_<domain>_<offset>.bend` files inside `.bend-work/run-<id>/oracles/`
    (explicitly `0755`/`0644` for non-root Linux container UID `10001`), using
    Bend parallel-let (`c0 c1 c2 c3 = _chunk_0() _chunk_1() _chunk_2() _chunk_3()`)
-   over balanced binary `++` trees, and runs all 40 chunks concurrently via
+   over balanced binary `++` trees, and runs all 41 chunks concurrently via
    `ThreadPoolExecutor` through real Bend to emit
    `.bend-work/run-<id>/vectors.json`. No Python or Dart substitute model
    supplies expected values.
@@ -80,7 +80,7 @@ actually detect regressions.
    `.dart_tool/{package_config.json,package_graph.json,version}`, symlinking
    `assets/`, `test/`, `drift_schemas/`, and all untouched `lib/` siblings so
    large embedded node binaries are never copied), mutates only the single
-   copied target `lib/.../*.dart` file across all **34** deliberate Dart faults,
+   copied target `lib/.../*.dart` file across all **36** deliberate Dart faults,
    and asserts the matching conformance test fails with `BEND_MISMATCH`.
    Compile/load/timeout errors are classified as `ERROR`, never `caught`. Live
    working tree files are never modified.
@@ -89,8 +89,8 @@ actually detect regressions.
 
 - **Actual wall-clock parallelism**: comes from Python's `ThreadPoolExecutor`
   in `test/bend/run.py`, running containerized Bend processes and isolated
-  Flutter test overlays concurrently across 13 proof/verdict targets, 40 oracle
-  chunks, 22 Bend model mutations, and 34 real Dart source mutations (~3x
+  Flutter test overlays concurrently across 13 proof/verdict targets, 41 oracle
+  chunks, 23 Bend model mutations, and 36 real Dart source mutations (~3x
   wall-clock speedup over serial execution).
 - **Bend parallel-let (`a b = f(x) g(y)`)**: Oracle `main() -> String` modules
   are normalized by the Bend checker rather than compiled to native/GPU
@@ -140,22 +140,22 @@ Reviewers and maintainers must keep these boundaries explicit:
   exact `seenOps` coverage, and emits `BEND_MISMATCH` strictly on Bend oracle
   mismatches (never on hardcoded Dart literals).
 - Sensitivity of both Bend laws and Dart conformance suites to realistic
-  semantic bugs via **22** deliberate Bend model mutations (`Stage 5`) and
-  **35** deliberate real Dart source mutations (`Stage 6`, **57** total).
+  semantic bugs via **23** deliberate Bend model mutations (`Stage 5`) and
+  **36** deliberate real Dart source mutations (`Stage 6`, **59** total).
 
 ### Differential Oracle Surface vs. Model-Only & Normative Laws
 
-All **451** laws (root `17` + domain `387` + `test/bend/common/nat.bend` `47`)
+All **452** laws (root `17` + domain `388` + `test/bend/common/nat.bend` `47`)
 are mechanically proved in Bend and rechecked by the Lean `--verdict` kernel.
 The differential Dart <-> Bend conformance surface is **exact 107 oracle ops
-across 11 suites** (**850** Bend oracle vectors at default `depth=3, seed=1`),
+across 11 suites** (**855** Bend oracle vectors at default `depth=3, seed=1`),
 mechanically cross-checked 1:1 between `test/bend/coverage.json` (`oracle_ops`),
 `test/bend/specs.py` (`ORACLE_SPECS`), and Dart `seenOps`.
 
 Every law outside those 107 oracle ops is proved strictly at the Bend/Lean model
 level and enumerated explicitly in `test/bend/coverage.json`:
 
-- **297 oracle-exercised domain laws**: laws whose subject model functions are
+- **298 oracle-exercised domain laws**: laws whose subject model functions are
   directly or transitively evaluated against real `lib/` production code through
   the 107 oracle ops.
 - **107 model-only laws (`model_only_laws` in `coverage.json`: 90 domain + 17
@@ -388,9 +388,12 @@ The following audit findings were intentionally **not** changed silently in this
 verification PR due to protocol/compatibility/UI-scope boundaries and are
 tracked for dedicated follow-up fixes:
 
-- **`SettingsSecurityBloc` legacy signing format**: Message/file signing format
-  was preserved unchanged to maintain external signature verification
-  compatibility.
+- **`SettingsSecurityBloc` signing & legacy verification compatibility**:
+  `SettingsSecurityBloc` signs messages with the canonical domain-separated
+  `NoMService.encodeSignedMessagePayload` format (see
+  `docs/walletconnect-znn-sign-spec.md`), while `_onVerifyMessageRequested`
+  verifies the canonical prefixed format first and retains fallback verification
+  for legacy unprefixed v0.2.5 signatures.
 - **Sync-lag threshold differences across call sites**: Syrius currently uses
   three distinct sync-lag checks: `< 3` momentums in `SyncInfoExtension.isSynced`,
   `< 20` in `AccountBlockUtils` transaction preconditions, and `> 20` in
@@ -491,13 +494,13 @@ flutter test --no-pub --exclude-tags chain,bend
 
 ## 5. Domain Law Catalog
 
-### Summary Table (451 Total Lean-Verified Laws, 107 Oracle Ops / 850 Real Bend Oracle Vectors at Default `depth=3, seed=1`, 57 Fault Injections)
+### Summary Table (454 Total Lean-Verified Laws, 107 Oracle Ops / 860 Real Bend Oracle Vectors at Default `depth=3, seed=1`, 59 Fault Injections)
 
-Stage 1 audits **404 laws across 12 proof suites** (root `LAWS.bend` + 11 domain
-`LAWS.bend` files across **36 audited `.bend` files** — **297** oracle-exercised
+Stage 1 audits **407 laws across 12 proof suites** (root `LAWS.bend` + 11 domain
+`LAWS.bend` files across **36 audited `.bend` files** — **300** oracle-exercised
 domain laws and **107** model-only laws, of which **8** are normative targets),
 and Stage 2 also checks and Lean-verifies the **47 shared lemmas** in
-`test/bend/common/nat.bend`, for a grand total of **451 Lean-verified laws**.
+`test/bend/common/nat.bend`, for a grand total of **454 Lean-verified laws**.
 Vector counts below reflect the default `--depth 3 --seed 1` run (exhaustive
 short sequences + deterministic seeded histories scale with `--depth` and
 `--seed`).
@@ -507,7 +510,7 @@ short sequences + deterministic seeded histories scale with `--depth` and
 | Root `LAWS.bend` / `PROOF.bend` | 17 | 17 (0) | Pass | — | — | All 11 suites + `test/bend/test_harness.py` | — | Cross-cutting invariants composing all 11 domains |
 | `test/bend/common/nat.bend` | 47 | — | Pass | — | — | Imported by all 11 domain `PROOF.bend` suites | — | Shared constructive `Bool`/`Nat` algebra, order & refutation lemmas |
 | `test/bend/amounts/` | 39 | 3 (0) | Pass | 11 | 85 | `amounts_conformance_test.dart` | 2 / 2 | `math_utils`, `extensions`, `input_validators`, `format_utils`, `plasma_tier_utils`, `password_strength_utils`, `amount_max_utils`, `tokens` (`compareAssets`/`sortAssets`), `url_protocol`, `exchange_rate` |
-| `test/bend/wallet_lifecycle/` | 39 | 8 (0) | Pass | 9 | 95 | `wallet_lifecycle_conformance_test.dart` | 2 / 3 | `wallet_file`, `wallet_service`, `wallet_unlock_bloc`, `lock`, `auto_lock_utils`, `splash`, `hide_widget_cubit`, `onboarding` seed verification, `window_geometry` |
+| `test/bend/wallet_lifecycle/` | 42 | 8 (0) | Pass | 9 | 105 | `wallet_lifecycle_conformance_test.dart` | 3 / 4 | `wallet_file`, `wallet_service`, `wallet_unlock_bloc`, `lock`, `auto_lock_utils`, `splash`, `hide_widget_cubit`, `onboarding` seed verification, `window_geometry` |
 | `test/bend/tx_pipeline/` | 43 | 11 (0) | Pass | 10 | 84 | `tx_pipeline_conformance_test.dart` | 2 / 2 | `account_block_utils`, `pow_generating_status`, `auto_receive_tx`, `poll_until_confirmed`, `infinite_list_bloc`, `fetch_bloc`, `timer_cubit`, `balance`, `account_chain_stats` |
 | `test/bend/node_sync/` | 48 | 12 (0) | Pass | 8 | 76 | `node_sync_conformance_test.dart` | 2 / 2 | `node_management`, `sync_info_extension`, `node_sync_status_cubit`, `node_utils`, `about`, `notifications`, `settings_wallet_options` |
 | `test/bend/wallet_connect/` | 38 | 1 (0) | Pass | 14 | 91 | `wallet_connect_conformance_test.dart` | 2 / 3 | `wallet_connect_uri_utils`, `wallet_connect_request_utils`, `wallet_connect_metadata_utils`, `web3wallet_service` namespaces/revalidation, `nom_service` lock/send/signer/sign-payload guards |
@@ -517,7 +520,7 @@ short sequences + deterministic seeded histories scale with `--depth` and
 | `test/bend/tokens_zts/` | 28 | 5 (0) | Pass | 8 | 78 | `tokens_zts_conformance_test.dart` | 2 / 3 | `tokens`, `create_token*`, `token_validation_utils`, `mint_token`, `burn_token`, `transfer_token`, `token_favorite`, `search_token`, `token_capabilities`, `zts_utils` |
 | `test/bend/p2p_htlc/` | 35 | 10 (1) | Pass | 9 | 61 | `p2p_htlc_conformance_test.dart` | 2 / 3 | `p2p_swap`, `initial_htlc_validation`, `htlc_window_utils`, `reclaim_deposit`, `htlc_swaps_dao`, 2-phase SQLCipher rekey, legacy migrator, `swap_storage_error_sanitizer` |
 | `test/bend/accelerator/` | 28 | 6 (0) | Pass | 7 | 57 | `accelerator_conformance_test.dart` | 2 / 4 | `accelerator_pillar`, `accelerator_projects`, `accelerator_lifecycle_utils`, `accelerator_project_details`, `accelerator_vote_summary`, `accelerator_donation_stepper`, `create_project_stepper`, `create_phase_stepper`, `update_phase_stepper` |
-| **Total** | **451** | **107 (8)** | **13/13 Pass** | **107** | **850** | **11 suites** | **22 / 35** | **All 11 wallet domains + root + shared Nat library** |
+| **Total** | **454** | **107 (8)** | **13/13 Pass** | **107** | **860** | **11 suites** | **23 / 36** | **All 11 wallet domains + root + shared Nat library** |
 
 ---
 
@@ -770,13 +773,15 @@ Provides constructive proofs unavailable in Bend's `Base` library:
 
 ---
 
-### Verified Domain: `wallet_lifecycle` (39 laws)
+### Verified Domain: `wallet_lifecycle` (42 laws)
 
 - **Scope**: `_WalletFileLifecycle` mutual exclusion, permanent close & draining
   on end-access, keystore JSON schema minimum lengths (`salt >= 8B`,
   `cipher >= 16B`, `nonce >= 12B`), wallet-type dispatch, software-only unlocked
   backup gating, `WalletUnlockBloc` empty-password noop, single-wallet
-  failed-attempt accounting, auto-erase at limit, Ledger/IO error preservation,
+  confirmed failed-attempt accounting, unfinished-attempt crash safety without
+  false auto-erase, fail-closed refusal & auto-erase at or above limit,
+  Ledger/IO error preservation,
   remaining attempt conservation & first-unlock init tracking (multi-wallet
   per-wallet counter scoping, `WalletUnlockWalletChanged` reload, and legacy
   counter migration are verified in `wallet_unlock_bloc_test.dart`), `LockBloc`
@@ -789,16 +794,19 @@ Provides constructive proofs unavailable in Bend's `Base` library:
   seed-confirmation multiset conservation & mismatch reset, window geometry
   minimum-size/non-negative coordinate clamping & idempotency, and parallel-let
   lifecycle equivalence (`eval_lifecycle_par`).
-- **Laws (39)**: `wallet_file_mutual_exclusion`, `wallet_file_idle_grants_access`,
+- **Laws (42)**: `wallet_file_mutual_exclusion`, `wallet_file_idle_grants_access`,
   `wallet_file_closed_permanent_step`, `wallet_file_closed_permanent_run`,
   `wallet_file_close_idempotent`, `wallet_file_closing_completes_on_end_access`,
   `keystore_schema_requires_min_lengths`, `keystore_schema_rejects_short_salt`,
   `wallet_type_dispatch_sound`, `backup_blocked_when_locked_or_hardware`,
   `backup_allowed_for_unlocked_software`, `unlock_empty_password_noop`,
+  `unlock_exhausted_refuses_and_erases`,
   `unlock_incorrect_increments_failed`, `unlock_auto_erase_at_limit`,
   `unlock_below_limit_stays_failure`, `unlock_ledger_error_preserves_failed`,
   `unlock_io_error_preserves_failed`, `unlock_success_resets_and_marks_init`,
   `unlock_first_vs_subsequent_init`, `unlock_remaining_conservation`,
+  `unlock_interrupted_marks_unfinished_without_erase`,
+  `unlock_confirmed_outcome_clears_unfinished`,
   `lock_sequence_monotone`, `lock_activity_suppressed_when_locked`,
   `lock_autolock_suppressed_by_htlc`, `lock_manual_clears_handle_and_locks`,
   `splash_delete_cache_exits_app`, `splash_no_wallet_routes_access`,

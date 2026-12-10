@@ -12,6 +12,7 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/in_memory_hydrated_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -39,6 +40,8 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function()? deleteKeyStoreBox,
     Future<void> Function()? closeAndDeleteWalletFile,
     Future<void> Function()? clearBiometricCredential,
+    this._clearBiometricCredentialForWallet,
+    Future<void> Function()? clearHydratedStorage,
     this._readWalletFileEntry,
     this._clearWalletBackupStatus,
     Future<List<WalletFileMetadata>> Function(String deletingWalletPath)?
@@ -73,8 +76,8 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _deleteKeyStoreBox = deleteKeyStoreBox ?? _defaultDeleteKeyStoreBox,
        _closeAndDeleteWalletFile =
            closeAndDeleteWalletFile ?? _defaultCloseAndDeleteWalletFile,
-       _clearBiometricCredential =
-           clearBiometricCredential ?? _defaultClearBiometricCredential,
+       _clearBiometricCredentialOverride = clearBiometricCredential,
+       _clearHydratedStorage = clearHydratedStorage ?? clearHydratedBlocStorage,
        _discoverRemainingWallets =
            discoverRemainingWallets ??
            (closeAndDeleteWalletFile == null && deleteCacheBox == null
@@ -114,7 +117,10 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _deleteLegacyHtlcBoxes;
   final Future<void> Function() _deleteKeyStoreBox;
   final Future<void> Function() _closeAndDeleteWalletFile;
-  final Future<void> Function() _clearBiometricCredential;
+  final Future<void> Function()? _clearBiometricCredentialOverride;
+  final Future<void> Function(String? walletPath)?
+  _clearBiometricCredentialForWallet;
+  final Future<void> Function() _clearHydratedStorage;
   final Future<WalletFileEntry?> Function(String walletPath)?
   _readWalletFileEntry;
   final Future<void> Function()? _clearWalletBackupStatus;
@@ -133,6 +139,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final PlatformCapabilities? _capabilities;
   final bool Function(String walletPath)? _walletFileExists;
   _PendingSingleWalletReset? _pendingSingleWalletReset;
+  _PendingFullWalletReset? _pendingFullWalletReset;
 
   bool _hasUsableWallet() {
     final String? walletPath = _getWalletPath();
@@ -212,9 +219,13 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
 
     final _PendingSingleWalletReset? inFlightSingleReset =
         _pendingSingleWalletReset;
+    final _PendingFullWalletReset? inFlightFullReset = _pendingFullWalletReset;
     if (inFlightSingleReset != null) {
       await _deleteSingleWalletOnly(inFlightSingleReset);
       _pendingSingleWalletReset = null;
+    } else if (inFlightFullReset != null) {
+      await _runFullWalletReset(inFlightFullReset);
+      _pendingFullWalletReset = null;
     } else {
       final String? deletingPath = _getWalletPath();
       final List<WalletFileMetadata> remainingWallets = deletingPath != null
@@ -233,29 +244,22 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         final String? targetBaseAddress = await _resolveResetTargetBaseAddress(
           deletingPath,
         );
-        // Snapshot surviving wallets' per-wallet metadata, surviving
-        // kAddressLabelsBox labels, AND the target wallet's backup status
-        // before _deleteCache() closes Hive and deletes kSharedPrefsBox and
-        // kAddressLabelsBox from disk. Keeping the target wallet's backup
-        // status in the snapshot guarantees an unbacked wallet remains
-        // unbacked if deleteWeb3Cache, cache deletion, or wallet file deletion
-        // fails.
+        // Snapshot surviving wallets' per-wallet metadata and address labels
+        // BEFORE deleting the keystore file and wiping kSharedPrefsBox.
         final _SurvivingWalletResetSnapshot survivingSnapshot =
             await _safeSnapshotSurvivingWalletData(
               deletingWalletPath: deletingPath,
               deletedBaseAddress: targetBaseAddress,
             );
-        try {
-          await _deleteCache();
-        } finally {
-          await _restoreSurvivingWalletData(survivingSnapshot);
-        }
-        await _deleteHtlcSwapsData(walletBaseAddress: targetBaseAddress);
-        await _deleteWalletFile();
-        // Only clear the target wallet's backup status AFTER wallet file
-        // deletion succeeds so an aborted reset never drops an unbacked
-        // wallet's backup warning.
-        await _safeClearWalletBackupStatus(walletPath: deletingPath);
+        final _PendingFullWalletReset pending = _PendingFullWalletReset(
+          deletingPath: deletingPath,
+          targetBaseAddress: targetBaseAddress,
+          survivingSnapshot: survivingSnapshot,
+          verifiedNoRemainingWallets: deletingPath != null,
+        );
+        _pendingFullWalletReset = pending;
+        await _runFullWalletReset(pending);
+        _pendingFullWalletReset = null;
       }
     }
 
@@ -263,24 +267,113 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     await initApp();
   }
 
-  Future<void> _deleteSingleWalletOnly(
-    _PendingSingleWalletReset pending,
-  ) async {
-    await _stopHtlcSwapSync();
-    await _closeHtlcSwapStorage();
-    if (!pending.baseAddressPeeked) {
-      pending.peekedBaseAddress = await _peekWalletBaseAddress(
-        pending.deletingPath,
-      );
-      pending.baseAddressPeeked = true;
-    }
-    if (!pending.biometricCleared) {
-      await _clearBiometricCredential();
-      pending.biometricCleared = true;
-    }
+  Future<void> _runFullWalletReset(_PendingFullWalletReset pending) async {
+    // Fail closed: destroy the wallet keystore FIRST so any failure in
+    // Web3 disconnect, biometric cleanup, or cache deletion can never
+    // leave the keystore intact on disk after auto-erase or wallet reset.
     if (!pending.fileDeleted) {
       await _closeAndDeleteWalletFile();
       pending.fileDeleted = true;
+    }
+    if (!pending.keyStoreBoxDeleted) {
+      await _deleteKeyStoreBox();
+      pending.keyStoreBoxDeleted = true;
+    }
+    if (!pending.hydratedStorageCleared) {
+      await _clearHydratedStorage();
+      pending.hydratedStorageCleared = true;
+    }
+    if (!pending.backupStatusCleared) {
+      await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
+      pending.backupStatusCleared = true;
+    }
+    if (!pending.cacheDeleted) {
+      try {
+        await _deleteCache();
+      } finally {
+        await _restoreSurvivingWalletData(pending.survivingSnapshot);
+      }
+      pending.cacheDeleted = true;
+    }
+    if (!pending.htlcDataDeleted) {
+      final bool allowPurgeOrphaned =
+          await _shouldAllowPurgeOrphanedHtlcDatabases(pending);
+      await _deleteHtlcSwapsData(
+        walletBaseAddress: pending.targetBaseAddress,
+        allowPurgeOrphanedPerWalletDatabases: allowPurgeOrphaned,
+      );
+      pending.htlcDataDeleted = true;
+    }
+    if (!pending.biometricCleared) {
+      await _clearBiometricCredentialForWalletPath(pending.deletingPath);
+      pending.biometricCleared = true;
+    }
+    if (!pending.web3CacheDeleted) {
+      await _deleteWeb3Cache();
+      pending.web3CacheDeleted = true;
+    }
+  }
+
+  Future<bool> _shouldAllowPurgeOrphanedHtlcDatabases(
+    _PendingFullWalletReset pending,
+  ) async {
+    if (pending.targetBaseAddress != null &&
+        pending.targetBaseAddress!.trim().isNotEmpty) {
+      return false;
+    }
+    if (!pending.survivingSnapshot.isEmpty) {
+      return false;
+    }
+    if (pending.verifiedNoRemainingWallets) {
+      return true;
+    }
+    try {
+      final List<WalletFileMetadata> remaining =
+          await _discoverRemainingWallets(pending.deletingPath ?? '');
+      return remaining.isEmpty;
+    } on Object catch (error, stackTrace) {
+      Logger('SplashScreen').log(
+        Level.WARNING,
+        'Failed to verify whether any wallets remain before purging orphaned '
+        'HTLC swap databases',
+        error,
+        stackTrace,
+      );
+      return false;
+    }
+  }
+
+  Future<void> _deleteSingleWalletOnly(
+    _PendingSingleWalletReset pending,
+  ) async {
+    if (!pending.baseAddressPeeked) {
+      try {
+        pending.peekedBaseAddress = await _peekWalletBaseAddress(
+          pending.deletingPath,
+        );
+      } on Object catch (error, stackTrace) {
+        Logger('SplashScreen').log(
+          Level.WARNING,
+          'Failed to peek wallet base address before single-wallet reset',
+          error,
+          stackTrace,
+        );
+      }
+      pending.baseAddressPeeked = true;
+    }
+    // Fail closed: delete the target keystore file FIRST before secondary
+    // teardown steps so an error during HTLC or biometric cleanup never leaves
+    // the erased wallet intact on disk.
+    if (!pending.fileDeleted) {
+      await _closeAndDeleteWalletFile();
+      pending.fileDeleted = true;
+    }
+    await _clearHydratedStorage();
+    await _stopHtlcSwapSync();
+    await _closeHtlcSwapStorage();
+    if (!pending.biometricCleared) {
+      await _clearBiometricCredentialForWalletPath(pending.deletingPath);
+      pending.biometricCleared = true;
     }
     if (!pending.backupStatusCleared) {
       await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
@@ -363,6 +456,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   static bool _isPerWalletSharedPrefsKey(String key) {
     return key.startsWith(kWalletBackupStatusStorageKeyPrefix) ||
         key.startsWith(kUnlockFailedAttemptsStorageKeyPrefix) ||
+        key.startsWith(kUnlockUnfinishedAttemptStorageKeyPrefix) ||
         key.startsWith(ZenonAddressUtils.walletAddressesKeyPrefix) ||
         key.startsWith(ZenonAddressUtils.walletDefaultAddressKeyPrefix) ||
         key.startsWith(ZenonAddressUtils.walletAddressLabelsKeyPrefix);
@@ -430,10 +524,12 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       }
       if (prefsBox != null) {
         final Set<String> excludedKeys = <String>{
-          // NOTE: Intentionally do NOT exclude deletingBackupKey here!
-          // Keep Wallet A's backup-status record in the snapshot until BOTH
-          // deleteWeb3Cache and _deleteWalletFile succeed, then clear it.
+          // Exclude the deleted target wallet's backup status and failed
+          // attempts counter: _deleteCache() only runs AFTER the target
+          // keystore file has already been deleted.
+          ?deletingBackupKey,
           ?unlockFailedAttemptsStorageKey(deletingWalletPath),
+          ?unlockUnfinishedAttemptStorageKey(deletingWalletPath),
           if (normalizedDeletedBase != null &&
               normalizedDeletedBase.isNotEmpty) ...<String>[
             ZenonAddressUtils.walletAddressesStorageKey(normalizedDeletedBase),
@@ -620,7 +716,24 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
-  Future<void> _deleteHtlcSwapsData({String? walletBaseAddress}) async {
+  Future<void> _clearBiometricCredentialForWalletPath(
+    String? walletPath,
+  ) async {
+    final Future<void> Function(String? walletPath)? forWallet =
+        _clearBiometricCredentialForWallet;
+    if (forWallet != null) {
+      await forWallet(walletPath);
+    } else if (_clearBiometricCredentialOverride != null) {
+      await _clearBiometricCredentialOverride();
+    } else {
+      await _defaultClearBiometricCredential(walletPath: walletPath);
+    }
+  }
+
+  Future<void> _deleteHtlcSwapsData({
+    required bool allowPurgeOrphanedPerWalletDatabases,
+    String? walletBaseAddress,
+  }) async {
     final Future<void> Function(String? walletBaseAddress)? forWallet =
         _deleteHtlcDatabaseForWallet;
     if (forWallet != null) {
@@ -628,12 +741,16 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     } else if (_deleteHtlcDatabaseOverride != null) {
       await _deleteHtlcDatabaseOverride();
     } else {
-      await _defaultDeleteHtlcDatabase(walletBaseAddress: walletBaseAddress);
+      await _defaultDeleteHtlcDatabase(
+        walletBaseAddress: walletBaseAddress,
+        purgeOrphanedPerWalletDatabases: allowPurgeOrphanedPerWalletDatabases,
+      );
     }
     await _deleteLegacyHtlcBoxes();
   }
 
   Future<void> _deleteCacheOnly() async {
+    await _clearHydratedStorage();
     await _stopHtlcSwapSync();
     await _closeHtlcSwapStorage();
     await _closeHive();
@@ -643,7 +760,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   Future<void> _deleteCache() async {
-    await _deleteWeb3Cache();
     await _stopHtlcSwapSync();
     await _closeHtlcSwapStorage();
     await _closeHive();
@@ -652,21 +768,20 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
-  Future<void> _deleteWalletFile() async {
-    await _clearBiometricCredential();
-    await _deleteKeyStoreBox();
-    await _closeAndDeleteWalletFile();
-  }
-
   static void _defaultSetWalletInitIncomplete() {
     kWalletInitCompleted = false;
   }
 
   static Future<void> _defaultClearLastNotification() async {
-    await sl.get<NotificationsBloc>().addNotification(null);
+    if (sl.isRegistered<NotificationsBloc>()) {
+      await sl.get<NotificationsBloc>().addNotification(null);
+    }
   }
 
   static void _defaultClearAutoReceivePool() {
+    if (!sl.isRegistered<AutoReceiveTxWorker>()) {
+      return;
+    }
     final AutoReceiveTxWorker worker = sl<AutoReceiveTxWorker>();
     if (worker.pool.isNotEmpty) {
       worker.clearPool();
@@ -674,11 +789,15 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   static Future<void> _defaultStopHtlcSwapSync() async {
-    await sl<HtlcSwapSyncService>().stop();
+    if (sl.isRegistered<HtlcSwapSyncService>()) {
+      await sl<HtlcSwapSyncService>().stop();
+    }
   }
 
   static Future<void> _defaultCloseHtlcSwapStorage() async {
-    await sl<HtlcSwapLocalStorageApi>().close(clearActiveFile: true);
+    if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+      await sl<HtlcSwapLocalStorageApi>().close(clearActiveFile: true);
+    }
   }
 
   static Future<void> _defaultDeleteWeb3Cache() async {
@@ -698,14 +817,21 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
 
   static Future<void> _defaultDeleteHtlcDatabase({
     String? walletBaseAddress,
+    bool purgeOrphanedPerWalletDatabases = false,
   }) async {
+    if (!sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+      return;
+    }
     await sl<HtlcSwapLocalStorageApi>().deleteDatabase(
       walletBaseAddress: walletBaseAddress,
-      purgeOrphanedPerWalletDatabases: walletBaseAddress == null,
+      purgeOrphanedPerWalletDatabases: purgeOrphanedPerWalletDatabases,
     );
   }
 
   static Future<void> _defaultDeleteLegacyHtlcBoxes() async {
+    if (!sl.isRegistered<LegacyHtlcSwapsMigrator>()) {
+      return;
+    }
     await sl<LegacyHtlcSwapsMigrator>().deleteLegacyBoxesOnReset();
   }
 
@@ -725,9 +851,13 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
-  static Future<void> _defaultClearBiometricCredential() async {
+  static Future<void> _defaultClearBiometricCredential({
+    String? walletPath,
+  }) async {
     if (sl.isRegistered<MobileAuthService>()) {
-      await sl<MobileAuthService>().clearStoredCredential();
+      await sl<MobileAuthService>().clearStoredCredential(
+        walletPath: walletPath,
+      );
     }
   }
 
@@ -788,6 +918,28 @@ class _SurvivingWalletResetSnapshot {
   final Map<String, String> addressLabels;
 
   bool get isEmpty => sharedPrefs.isEmpty && addressLabels.isEmpty;
+}
+
+class _PendingFullWalletReset {
+  _PendingFullWalletReset({
+    required this.deletingPath,
+    required this.targetBaseAddress,
+    required this.survivingSnapshot,
+    required this.verifiedNoRemainingWallets,
+  });
+
+  final String? deletingPath;
+  final String? targetBaseAddress;
+  final _SurvivingWalletResetSnapshot survivingSnapshot;
+  final bool verifiedNoRemainingWallets;
+  bool fileDeleted = false;
+  bool keyStoreBoxDeleted = false;
+  bool hydratedStorageCleared = false;
+  bool backupStatusCleared = false;
+  bool cacheDeleted = false;
+  bool htlcDataDeleted = false;
+  bool biometricCleared = false;
+  bool web3CacheDeleted = false;
 }
 
 class _PendingSingleWalletReset {

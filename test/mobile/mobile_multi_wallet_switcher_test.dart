@@ -64,7 +64,7 @@ class _FakeMobileAuthService implements MobileAuthService {
   }) async => const BiometricAuthCancelled();
 
   @override
-  Future<void> clearStoredCredential() async {}
+  Future<void> clearStoredCredential({String? walletPath}) async {}
 
   @override
   Future<void> disableBiometricUnlock() async {}

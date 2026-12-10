@@ -14,12 +14,14 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/da
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/legacy_htlc_swaps_migrator.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/in_memory_hydrated_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/widget_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -256,11 +258,23 @@ class InitUtils {
             (() => WalletUtils.setWalletFile(null)))();
       } on Object catch (_) {}
     }
+
+    await clearHydratedBlocStorage();
   }
 
   /// Initializes addresses, WebSocket connectivity, and per-wallet encrypted
   /// swap storage after the wallet has been decrypted with [cipherKey].
-  static Future<void> initWalletAfterDecryption(List<int> cipherKey) async {
+  ///
+  /// When unlocking a legacy keystore that does not yet contain a keystore-
+  /// wrapped random HTLC database key (`kWalletFile?.htlcDbKey == null`) and
+  /// [walletPassword] is supplied, transparently upgrades the SQLCipher swap
+  /// database from the legacy `SHA3(password)` key to a fresh random 32-byte
+  /// key using the crash-safe 2-phase rekey protocol.
+  static Future<void> initWalletAfterDecryption(
+    List<int> cipherKey, {
+    String? walletPassword,
+    List<int>? legacyHiveEncryptionKey,
+  }) async {
     final bool canReuseWebSocketBefore =
         NodeUtils.isWebSocketConnectedToCurrentNode();
     await teardownWalletSession(
@@ -277,7 +291,8 @@ class InitUtils {
     await initializeWebSocketForActiveWallet();
     final String walletBaseAddress = WalletUtils.baseAddress.toString();
     final bool allowLegacyMigration = shouldAllowLegacyHtlcMigration();
-    await sl<HtlcSwapLocalStorageApi>().open(
+    final HtlcSwapLocalStorageApi swapStorage = sl<HtlcSwapLocalStorageApi>();
+    await swapStorage.open(
       cipherKey,
       walletId: walletBaseAddress,
       allowLegacyMigration: allowLegacyMigration,
@@ -288,8 +303,26 @@ class InitUtils {
     }
     await sl<LegacyHtlcSwapsMigrator>().migrateIfNeeded(
       walletBaseAddress: walletBaseAddress,
-      encryptionKey: cipherKey,
+      encryptionKey: legacyHiveEncryptionKey ?? cipherKey,
     );
+    final WalletFile? activeWallet = kWalletFile;
+    if (activeWallet != null &&
+        activeWallet.htlcDbKey == null &&
+        walletPassword != null &&
+        File(activeWallet.walletPath).existsSync()) {
+      final List<int> newDbKey = WalletFile.generateRandomHtlcDbKey();
+      await swapStorage.beginRekey(
+        oldEncryptionKey: cipherKey,
+        newEncryptionKey: newDbKey,
+      );
+      try {
+        await activeWallet.persistHtlcDbKey(walletPassword, newDbKey);
+      } on Object {
+        await swapStorage.rollbackRekey(cipherKey);
+        rethrow;
+      }
+      await swapStorage.commitRekey();
+    }
     await _setWalletVersion();
     sl<HtlcSwapSyncService>().start();
     kWalletInitCompleted = true;
