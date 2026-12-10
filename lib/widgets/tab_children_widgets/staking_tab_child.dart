@@ -562,11 +562,37 @@ class _StakingTabChildState extends State<StakingTabChild> {
                 children: <Widget>[
                   InkWell(
                     onTap: availableZnn > BigInt.zero
-                        ? () => setState(() {
-                            _amountController.text = availableZnn.addDecimals(
-                              kZnnCoin.decimals,
+                        ? () {
+                            final String currentText =
+                                _amountController.text.trim();
+                            BigInt? currentAmount;
+                            if (currentText.isNotEmpty) {
+                              final List<String> parts = currentText.split('.');
+                              final bool validFormat =
+                                  parts.length <= 2 &&
+                                  (parts.length == 1 ||
+                                      parts[1].length <= kZnnCoin.decimals);
+                              if (validFormat) {
+                                try {
+                                  currentAmount = currentText.extractDecimals(
+                                    kZnnCoin.decimals,
+                                  );
+                                } on Object {
+                                  currentAmount = null;
+                                }
+                              }
+                            }
+                            final String? nextText = resolveMaxAmountText(
+                              maxBalance: availableZnn,
+                              decimals: kZnnCoin.decimals,
+                              currentAmount: currentAmount,
                             );
-                          })
+                            if (nextText != null) {
+                              setState(() {
+                                _amountController.text = nextText;
+                              });
+                            }
+                          }
                         : null,
                     child: Text(
                       context.l10n.max,

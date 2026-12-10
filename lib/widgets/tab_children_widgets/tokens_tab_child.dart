@@ -1449,6 +1449,15 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
 
   bool get _isOwnedByWallet => widget.walletAddresses.contains(_ownerStr);
 
+  TokenCapabilities get _capabilities => evaluateTokenCapabilities(
+    isMintable: widget.token.isMintable,
+    isBurnable: widget.token.isBurnable,
+    totalSupply: widget.token.totalSupply,
+    maxSupply: widget.token.maxSupply,
+    isSelectedOwner: _isOwnerOnSelectedAddress,
+    isWalletOwner: _isOwnedByWallet,
+  );
+
   @override
   void initState() {
     super.initState();
@@ -1536,10 +1545,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
   }
 
   _OwnerActionTab _pickDefaultOwnerTab() {
-    final bool canMintMore =
-        widget.token.isMintable &&
-        widget.token.totalSupply < widget.token.maxSupply;
-    if (canMintMore) {
+    if (_capabilities.showMintButton) {
       return _OwnerActionTab.mint;
     }
     if (widget.held > BigInt.zero) {
@@ -1565,7 +1571,8 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final BigInt held = widget.held;
-    final bool ownedByWallet = _isOwnedByWallet;
+    final TokenCapabilities capabilities = _capabilities;
+    final bool ownedByWallet = capabilities.showOwnBadge;
     final String ownerLabel = ownedByWallet
         ? (kAddressLabelMap[_ownerStr] ?? widget.token.owner.toShortString())
         : widget.token.owner.toShortString();
@@ -1741,7 +1748,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
             curve: Curves.easeOutCubic,
             alignment: Alignment.topCenter,
             child: _expanded
-                ? _buildExpandedDetails(context, tokens, held)
+                ? _buildExpandedDetails(context, tokens, held, capabilities)
                 : const SizedBox.shrink(),
           ),
         ],
@@ -1753,6 +1760,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
     BuildContext context,
     SyriusThemeTokens tokens,
     BigInt held,
+    TokenCapabilities capabilities,
   ) {
     void openExplorer() {
       final String explorerBaseUrl = context
@@ -1854,7 +1862,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                         ),
                       ),
                     ),
-                    if (_isOwnerOnSelectedAddress)
+                    if (capabilities.canTransferOwnership)
                       _buildMetaItem(
                         tokens,
                         context.l10n.utility,
@@ -1872,7 +1880,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                 ),
               ),
               const SizedBox(width: 16),
-              if (_isOwnerOnSelectedAddress)
+              if (capabilities.canTransferOwnership)
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: <Widget>[
@@ -1925,8 +1933,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    if (widget.token.isBurnable &&
-                        held > BigInt.zero) ...<Widget>[
+                    if (capabilities.canBurn && held > BigInt.zero) ...<Widget>[
                       SyriusPillButton(
                         label: context.l10n.burn,
                         compact: true,
@@ -1951,15 +1958,16 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                 ),
             ],
           ),
-          if (_isOwnerOnSelectedAddress) ...<Widget>[
+          if (capabilities.canTransferOwnership) ...<Widget>[
             const SizedBox(height: 14),
-            _buildOwnerActionPanel(context, tokens),
+            _buildOwnerActionPanel(context, tokens, capabilities),
           ] else if ((_showHolderBurn || widget.isBurning) &&
               widget.accountInfo != null) ...<Widget>[
             const SizedBox(height: 14),
             _InlineBurnForm(
               token: widget.token,
               accountInfo: widget.accountInfo!,
+              isSelectedOwner: false,
               isLoading: widget.isBurning,
               successNonce: widget.burnSuccessNonce,
               onSubmit: widget.onBurn,
@@ -1994,10 +2002,12 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
   Widget _buildOwnerActionPanel(
     BuildContext context,
     SyriusThemeTokens tokens,
+    TokenCapabilities capabilities,
   ) {
     return switch (_ownerTab) {
       _OwnerActionTab.mint => _InlineMintForm(
         token: widget.token,
+        capabilities: capabilities,
         isLoading: widget.isMinting,
         successNonce: widget.mintSuccessNonce,
         onSubmit: widget.onMint,
@@ -2008,6 +2018,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
             : _InlineBurnForm(
                 token: widget.token,
                 accountInfo: widget.accountInfo!,
+                isSelectedOwner: capabilities.canTransferOwnership,
                 isLoading: widget.isBurning,
                 successNonce: widget.burnSuccessNonce,
                 onSubmit: widget.onBurn,
@@ -2031,12 +2042,14 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
 class _InlineMintForm extends StatefulWidget {
   const _InlineMintForm({
     required this.token,
+    required this.capabilities,
     required this.isLoading,
     required this.successNonce,
     required this.onSubmit,
   });
 
   final Token token;
+  final TokenCapabilities capabilities;
   final bool isLoading;
   final int successNonce;
   final void Function(BigInt amount, Address beneficiary) onSubmit;
@@ -2079,7 +2092,7 @@ class _InlineMintFormState extends State<_InlineMintForm> {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final BigInt remaining = widget.token.maxSupply - widget.token.totalSupply;
-    final bool mintEnabled = widget.token.isMintable && remaining > BigInt.zero;
+    final bool mintEnabled = widget.capabilities.canMint;
     final String? amountErr = InputValidators.correctValue(
       _amountController.text,
       remaining,
@@ -2096,7 +2109,14 @@ class _InlineMintFormState extends State<_InlineMintForm> {
         mintEnabled &&
         _amountController.text.isNotEmpty &&
         amountErr == null &&
-        addrErr == null;
+        addrErr == null &&
+        canMintTokenAmount(
+          amount: _amountController.text.extractDecimals(widget.token.decimals),
+          totalSupply: widget.token.totalSupply,
+          maxSupply: widget.token.maxSupply,
+          isMintable: widget.token.isMintable,
+          isSelectedOwner: widget.capabilities.canTransferOwnership,
+        );
 
     return Align(
       alignment: Alignment.centerLeft,
@@ -2299,6 +2319,7 @@ class _InlineBurnForm extends StatefulWidget {
   const _InlineBurnForm({
     required this.token,
     required this.accountInfo,
+    required this.isSelectedOwner,
     required this.isLoading,
     required this.successNonce,
     required this.onSubmit,
@@ -2306,6 +2327,7 @@ class _InlineBurnForm extends StatefulWidget {
 
   final Token token;
   final AccountInfo accountInfo;
+  final bool isSelectedOwner;
   final bool isLoading;
   final int successNonce;
   final ValueChanged<BigInt> onSubmit;
@@ -2346,7 +2368,16 @@ class _InlineBurnFormState extends State<_InlineBurnForm> {
     );
     final bool isBurning = widget.isLoading;
     final bool canSubmit =
-        !isBurning && _amountController.text.isNotEmpty && err == null;
+        !isBurning &&
+        _amountController.text.isNotEmpty &&
+        err == null &&
+        canBurnTokenAmount(
+          amount: _amountController.text.extractDecimals(widget.token.decimals),
+          balance: maxBurn,
+          totalSupply: widget.token.totalSupply,
+          isBurnable: widget.token.isBurnable,
+          isSelectedOwner: widget.isSelectedOwner,
+        );
 
     return Align(
       alignment: Alignment.centerLeft,
@@ -2389,10 +2420,25 @@ class _InlineBurnFormState extends State<_InlineBurnForm> {
                             onTap: isBurning || maxBurn <= BigInt.zero
                                 ? null
                                 : () {
-                                    setState(() {
-                                      _amountController.text = maxBurn
-                                          .addDecimals(widget.token.decimals);
-                                    });
+                                    final BigInt? currentAmount =
+                                        err == null &&
+                                            _amountController.text.isNotEmpty
+                                        ? _amountController.text
+                                              .extractDecimals(
+                                                widget.token.decimals,
+                                              )
+                                        : null;
+                                    final String? nextText =
+                                        resolveMaxAmountText(
+                                          maxBalance: maxBurn,
+                                          decimals: widget.token.decimals,
+                                          currentAmount: currentAmount,
+                                        );
+                                    if (nextText != null) {
+                                      setState(() {
+                                        _amountController.text = nextText;
+                                      });
+                                    }
                                   },
                             child: Padding(
                               padding: const EdgeInsets.symmetric(

@@ -7,9 +7,12 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+/// Table cell providing a button to receive a pending transaction by [Hash].
 class ReceiveCell extends StatelessWidget {
+  /// Creates a [ReceiveCell].
   const ReceiveCell({required this.hash, super.key});
 
+  /// The transaction hash to receive when pressed.
   final Hash hash;
 
   @override

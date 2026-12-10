@@ -1791,7 +1791,7 @@ class _MainAppContainerState extends State<MainAppContainer>
         AcceleratorTabChild(
           onStepperNotificationSeeMorePressed: _openNotificationsDrawer,
         ),
-        const HelpTabChild(),
+        const SizedBox(),
         const SizedBox(),
         SettingsTabChild(
           _onChangeAutoLockTime,

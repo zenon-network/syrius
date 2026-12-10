@@ -2191,9 +2191,10 @@ class _OwnedPillarSection extends StatelessWidget {
 
     onEnsureQsrInfoLoaded();
     final PillarInfo p = ownedPillar;
-    final double uptime = p.expectedMomentums > 0
-        ? (p.producedMomentums / p.expectedMomentums) * 100
-        : 0;
+    final int uptime = computeMomentumUptimePercentage(
+      p.producedMomentums,
+      p.expectedMomentums,
+    );
     final String formattedPillarWeight = _kCompactFormat.format(
       double.tryParse(p.weight.addDecimals(kZnnCoin.decimals)) ?? 0,
     );
@@ -2303,7 +2304,7 @@ class _OwnedPillarSection extends StatelessWidget {
                       context.l10n.producedOfExpectedMomentums(
                         _kIntFormat.format(p.producedMomentums),
                         _kIntFormat.format(p.expectedMomentums),
-                        uptime.toStringAsFixed(1),
+                        '$uptime',
                       ),
                       style: tokens.monoStyle(fontSize: 12.5),
                     ),
@@ -3115,7 +3116,7 @@ class _PreparedPillarEntry {
   final String lowerName;
   final String lowerProducer;
   final double uptimeRatio;
-  final double uptimePercent;
+  final int uptimePercent;
   final String uptimeLabel;
   final String weightLabel;
   final String sharesLabel;
@@ -3318,10 +3319,14 @@ class _PillarsTableViewState extends State<_PillarsTableView> {
       widget.pillars.length,
       (int i) {
         final PillarInfo p = widget.pillars[i];
-        final double uptimeRatio = p.expectedMomentums > 0
+        final double uptimeRatio =
+            p.expectedMomentums > 0 && p.producedMomentums >= 0
             ? p.producedMomentums / p.expectedMomentums
             : 0;
-        final double uptimePercent = uptimeRatio * 100;
+        final int uptimePercent = computeMomentumUptimePercentage(
+          p.producedMomentums,
+          p.expectedMomentums,
+        );
         final double? apr = hasCompleteNetworkTotals
             ? estimatePillarDelegationApr(
                 pillar: p,
@@ -3346,7 +3351,7 @@ class _PillarsTableViewState extends State<_PillarsTableView> {
           lowerProducer: producerAddress.toLowerCase(),
           uptimeRatio: uptimeRatio,
           uptimePercent: uptimePercent,
-          uptimeLabel: '${uptimePercent.toStringAsFixed(1)}%',
+          uptimeLabel: '$uptimePercent%',
           weightLabel: '${_kCompactFormat.format(weightVal)} ZNN',
           sharesLabel:
               '${p.giveMomentumRewardPercentage}% / '
@@ -3843,7 +3848,7 @@ class _PillarRowState extends State<_PillarRow> {
                                   context.l10n.producedOfExpectedMomentums(
                                     _kIntFormat.format(p.producedMomentums),
                                     _kIntFormat.format(p.expectedMomentums),
-                                    entry.uptimePercent.toStringAsFixed(1),
+                                    '${entry.uptimePercent}',
                                   ),
                                   style: tokens.monoStyle(fontSize: 12.5),
                                 ),

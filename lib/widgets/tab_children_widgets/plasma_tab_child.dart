@@ -628,25 +628,31 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
         BigInt.zero;
     final String amountText = _amountController.text.trim();
     final String beneficiary = _beneficiaryController.text.trim();
+    final BigInt wholeMaxQsr = truncateToWholeQsr(availableQsr);
 
     final String? amountError = amountText.isNotEmpty
-        ? InputValidators.correctValue(
-            amountText,
-            availableQsr,
-            kQsrCoin.decimals,
-            fuseMinQsrAmount,
-            canBeEqualToMin: true,
-            l10n: context.l10n,
-          )
+        ? (!isIntegerQsrAmount(amountText)
+              ? context.l10n.enterWholeNumberAmount
+              : InputValidators.correctValue(
+                  amountText,
+                  availableQsr,
+                  kQsrCoin.decimals,
+                  fuseMinQsrAmount,
+                  canBeEqualToMin: true,
+                  l10n: context.l10n,
+                ))
         : null;
     final String? addrError = beneficiary.isNotEmpty
         ? InputValidators.checkAddress(beneficiary, l10n: context.l10n)
         : null;
     final bool valid =
-        amountText.isNotEmpty &&
-        beneficiary.isNotEmpty &&
         amountError == null &&
-        addrError == null;
+        addrError == null &&
+        canFusePlasma(
+          amountText: amountText,
+          maxQsrBalance: availableQsr,
+          beneficiaryAddress: beneficiary,
+        );
 
     final String? knownLabel =
         uiPrefs.contactLabelFor(beneficiary) ??
@@ -697,11 +703,26 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                             children: <Widget>[
                               InkWell(
                                 borderRadius: BorderRadius.circular(4),
-                                onTap: availableQsr > BigInt.zero
-                                    ? () => setState(() {
-                                        _amountController.text = availableQsr
-                                            .addDecimals(kQsrCoin.decimals);
-                                      })
+                                onTap: wholeMaxQsr > BigInt.zero
+                                    ? () {
+                                        final BigInt? currentAmount =
+                                            isIntegerQsrAmount(amountText)
+                                            ? amountText.extractDecimals(
+                                                kQsrCoin.decimals,
+                                              )
+                                            : null;
+                                        final String? nextText =
+                                            resolveMaxAmountText(
+                                              maxBalance: wholeMaxQsr,
+                                              decimals: kQsrCoin.decimals,
+                                              currentAmount: currentAmount,
+                                            );
+                                        if (nextText != null) {
+                                          setState(() {
+                                            _amountController.text = nextText;
+                                          });
+                                        }
+                                      }
                                     : null,
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(

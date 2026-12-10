@@ -3247,10 +3247,35 @@ class _SendFormViewState extends State<_SendFormView> {
                           ),
                           onPressed: available > BigInt.zero
                               ? () {
-                                  widget.amountController.text = available
-                                      .addDecimals(
-                                        widget.selectedToken.decimals,
-                                      );
+                                  final int decimals =
+                                      widget.selectedToken.decimals;
+                                  final String currentText =
+                                      widget.amountController.text.trim();
+                                  BigInt? currentAmount;
+                                  if (currentText.isNotEmpty) {
+                                    final List<String> parts =
+                                        currentText.split('.');
+                                    final bool validFormat =
+                                        parts.length <= 2 &&
+                                        (parts.length == 1 ||
+                                            parts[1].length <= decimals);
+                                    if (validFormat) {
+                                      try {
+                                        currentAmount = currentText
+                                            .extractDecimals(decimals);
+                                      } on Object {
+                                        currentAmount = null;
+                                      }
+                                    }
+                                  }
+                                  final String? nextText = resolveMaxAmountText(
+                                    maxBalance: available,
+                                    decimals: decimals,
+                                    currentAmount: currentAmount,
+                                  );
+                                  if (nextText != null) {
+                                    widget.amountController.text = nextText;
+                                  }
                                 }
                               : null,
                           child: Text(

@@ -20,8 +20,8 @@ part 'node_sync_status_state.dart';
 /// [SyncState] is not related to [NodeSyncStatusState], doesn't handle UI
 /// updates.
 ///
-/// [NodeSyncStatusState] along with [TimerStatus] updates the UI of the
-/// [NodeSyncStatusIcon] widget
+/// [NodeSyncStatusState] along with [TimerStatus] updates the node sync status
+/// UI.
 class NodeSyncStatusCubit
     extends TimerCubit<Pair<SyncState, SyncInfo>, NodeSyncStatusState> {
   /// Creates a NodeSyncStatusCubit using the super-initializer parameters

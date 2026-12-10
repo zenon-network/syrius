@@ -4,9 +4,12 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/formatted_amount_with_tooltip.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+/// Table cell displaying a formatted token amount for an [AccountBlock].
 class AmountCell extends StatelessWidget {
+  /// Creates an [AmountCell].
   const AmountCell({required this.block, super.key});
 
+  /// The account block whose amount is rendered.
   final AccountBlock block;
 
   @override

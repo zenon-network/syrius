@@ -3,9 +3,12 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/infinit
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+/// Table cell displaying the token symbol and color for an [AccountBlock].
 class AssetCell extends StatelessWidget {
+  /// Creates an [AssetCell].
   const AssetCell({required this.block, super.key});
 
+  /// The account block whose token asset is rendered.
   final AccountBlock block;
 
   @override
