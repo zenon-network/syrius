@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:ui' show Rect;
 
@@ -97,15 +98,15 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
     required String password,
     required String filePath,
   }) async {
-    final KeyStoreManager keyStoreManager = KeyStoreManager(
-      walletPath: Directory(path.dirname(filePath)),
-    );
-    final KeyStore keyStore = KeyStore.fromMnemonic(seed);
-    await keyStoreManager.saveKeyStore(
-      keyStore,
-      password,
-      name: path.basename(filePath),
-    );
+    final String dirPath = path.dirname(filePath);
+    final String fileName = path.basename(filePath);
+    await Isolate.run<void>(() async {
+      final KeyStoreManager keyStoreManager = KeyStoreManager(
+        walletPath: Directory(dirPath),
+      );
+      final KeyStore keyStore = KeyStore.fromMnemonic(seed);
+      await keyStoreManager.saveKeyStore(keyStore, password, name: fileName);
+    });
   }
 
   static Future<ShareResult> _defaultShareKeyStore({

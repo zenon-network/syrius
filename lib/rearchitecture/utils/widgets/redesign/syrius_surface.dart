@@ -293,18 +293,22 @@ class _SyriusHeroBannerState extends State<SyriusHeroBanner>
         child: Stack(
           children: <Widget>[
             Positioned.fill(
-              child: IgnorePointer(
-                child: _controller != null
-                    ? AnimatedBuilder(
-                        animation: _controller!,
-                        builder: (_, _) => buildLightField(
-                          Curves.easeInOut.transform(_controller!.value),
-                        ),
-                      )
-                    : buildLightField(0.35),
+              child: RepaintBoundary(
+                child: IgnorePointer(
+                  child: _controller != null
+                      ? AnimatedBuilder(
+                          animation: _controller!,
+                          builder: (_, _) => buildLightField(
+                            Curves.easeInOut.transform(_controller!.value),
+                          ),
+                        )
+                      : buildLightField(0.35),
+                ),
               ),
             ),
-            Padding(padding: widget.padding, child: widget.child),
+            RepaintBoundary(
+              child: Padding(padding: widget.padding, child: widget.child),
+            ),
           ],
         ),
       ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:flutter/material.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -374,10 +375,13 @@ class _ViewState extends State<_View> {
     setState(() => _isCheckingDuplicate = true);
     WalletFileMetadata? existing;
     try {
-      final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);
-      final Address baseAddress = await (await keyStore.getAccount())
-          .getAddress();
-      existing = await _findExistingWallet(baseAddress.toString());
+      final String baseAddress =
+          WidgetsBinding.instance is WidgetsFlutterBinding
+          ? await Isolate.run<String>(
+              () => _deriveSeedChoiceBaseAddress(mnemonic),
+            )
+          : await _deriveSeedChoiceBaseAddress(mnemonic);
+      existing = await _findExistingWallet(baseAddress);
     } on Object catch (_) {
       existing = null;
     }
@@ -395,4 +399,9 @@ class _ViewState extends State<_View> {
     setState(() => _isCheckingDuplicate = false);
     NavigationUtils.push(context, ImportWalletPasswordScreen(mnemonic));
   }
+}
+
+Future<String> _deriveSeedChoiceBaseAddress(String mnemonic) async {
+  final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);
+  return (await (await keyStore.getAccount()).getAddress()).toString();
 }

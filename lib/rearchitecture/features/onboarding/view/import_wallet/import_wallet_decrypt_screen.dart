@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -347,16 +348,20 @@ class _ViewState extends State<_View> {
 
     WalletFileMetadata? existingWallet;
     try {
-      final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic.trim());
-      final Address baseAddress = await (await keyStore.getAccount())
-          .getAddress();
+      final String trimmedMnemonic = mnemonic.trim();
+      final String baseAddress =
+          WidgetsBinding.instance is WidgetsFlutterBinding
+          ? await Isolate.run<String>(
+              () => _deriveDecryptBaseAddress(trimmedMnemonic),
+            )
+          : await _deriveDecryptBaseAddress(trimmedMnemonic);
       final Future<WalletFileMetadata?> Function(String)? injected =
           widget._findExistingWalletByAddress;
       if (injected != null) {
-        existingWallet = await injected(baseAddress.toString());
+        existingWallet = await injected(baseAddress);
       } else if (WidgetsBinding.instance is WidgetsFlutterBinding) {
         existingWallet = await WalletFile.findExistingWalletWithBaseAddress(
-          baseAddress.toString(),
+          baseAddress,
         );
       }
     } on Object catch (_) {
@@ -388,4 +393,9 @@ class _ViewState extends State<_View> {
     _passwordController.dispose();
     super.dispose();
   }
+}
+
+Future<String> _deriveDecryptBaseAddress(String mnemonic) async {
+  final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);
+  return (await (await keyStore.getAccount()).getAddress()).toString();
 }

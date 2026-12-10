@@ -367,13 +367,16 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
             children: <Widget>[
               SizedBox.square(
                 dimension: 18,
-                child: Lottie.asset(
-                  'assets/lottie/ic_anim_plasma_generation.json',
-                  animate:
-                      !MediaQuery.disableAnimationsOf(context) &&
-                      WidgetsBinding.instance is WidgetsFlutterBinding,
-                  errorBuilder: (_, _, _) =>
-                      Icon(Icons.bolt, size: 15, color: tokens.znnInk),
+                child: RepaintBoundary(
+                  child: Lottie.asset(
+                    'assets/lottie/ic_anim_plasma_generation.json',
+                    backgroundLoading: true,
+                    animate:
+                        !MediaQuery.disableAnimationsOf(context) &&
+                        WidgetsBinding.instance is WidgetsFlutterBinding,
+                    errorBuilder: (_, _, _) =>
+                        Icon(Icons.bolt, size: 15, color: tokens.znnInk),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -390,9 +393,7 @@ class _SyriusStatusStripState extends State<SyriusStatusStrip> {
                       ),
                       TextSpan(
                         text:
-                            ' · ${context.l10n.usuallyAboutSeconds(
-                              _kTypicalPowSeconds,
-                            )}',
+                            ' · ${context.l10n.usuallyAboutSeconds(_kTypicalPowSeconds)}',
                         style: TextStyle(color: tokens.textMuted),
                       ),
                     ],
@@ -514,31 +515,33 @@ class _PulsingStatusDotState extends State<_PulsingStatusDot>
       );
     }
 
-    return AnimatedBuilder(
-      animation: _controller!,
-      builder: (_, _) {
-        final double t = Curves.easeOut.transform(
-          (_controller!.value / 0.7).clamp(0.0, 1.0),
-        );
-        final double spread = 6 * t;
-        final double alpha = (1 - t) * 0.55;
-        return Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(
-            color: widget.color,
-            shape: BoxShape.circle,
-            boxShadow: alpha > 0.01
-                ? <BoxShadow>[
-                    BoxShadow(
-                      color: widget.color.withValues(alpha: alpha),
-                      spreadRadius: spread,
-                    ),
-                  ]
-                : null,
-          ),
-        );
-      },
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller!,
+        builder: (_, _) {
+          final double t = Curves.easeOut.transform(
+            (_controller!.value / 0.7).clamp(0.0, 1.0),
+          );
+          final double spread = 6 * t;
+          final double alpha = (1 - t) * 0.55;
+          return Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: widget.color,
+              shape: BoxShape.circle,
+              boxShadow: alpha > 0.01
+                  ? <BoxShadow>[
+                      BoxShadow(
+                        color: widget.color.withValues(alpha: alpha),
+                        spreadRadius: spread,
+                      ),
+                    ]
+                  : null,
+            ),
+          );
+        },
+      ),
     );
   }
 }

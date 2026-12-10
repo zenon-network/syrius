@@ -991,10 +991,18 @@ List<SingleChildWidget> buildMainAppContainerBlocProviders() =>
 /// Primary application shell hosting desktop tab navigation and global BLoCs.
 class MainAppContainer extends StatefulWidget {
   /// Creates a [MainAppContainer].
-  const MainAppContainer({super.key, this.redirectedFromWalletSuccess = false});
+  const MainAppContainer({
+    super.key,
+    this.redirectedFromWalletSuccess = false,
+    @visibleForTesting this.autoLockNow,
+  });
 
   /// Whether navigation arrived immediately after wallet onboarding succeeded.
   final bool redirectedFromWalletSuccess;
+
+  /// Optional clock override for deterministic auto-lock deadline testing.
+  @visibleForTesting
+  final DateTime Function()? autoLockNow;
 
   /// Named route identifier for [MainAppContainer].
   static const String route = 'main-app-container';
@@ -1021,19 +1029,30 @@ class _MainAppContainerState extends State<MainAppContainer>
       resolveMobilePrivacyScreenService(capabilities: _capabilities);
 
   Timer? _navigateToLockTimer;
+  DateTime? _lastActivityAt;
+  Duration? _autoLockInterval;
+  bool _hadActivitySinceSchedule = false;
   DateTime? _backgroundedAt;
   bool _hasBackgroundResumeHold = false;
   TabController? _tabController;
   AppUiPreferencesNotifier? _uiPrefsNotifier;
   bool _initialUriIsHandled = false;
-  bool _notificationsDrawerOpen = false;
+  final ValueNotifier<bool> _notificationsDrawerOpen = ValueNotifier<bool>(
+    false,
+  );
+  final ValueNotifier<bool> _hasUnreadNotifications = ValueNotifier<bool>(
+    false,
+  );
+  late final ValueNotifier<Tabs> _currentTabNotifier;
+  late final ValueNotifier<bool> _isOnLockScreenNotifier;
+  late final Listenable _railListenable;
+  Map<ShortcutActivator, VoidCallback>? _cachedUnlockedShortcuts;
   String? _lastHandledDeepLinkUri;
   DateTime? _lastHandledDeepLinkAt;
   String? _lastInitializedWalletPath;
   int _walletSessionVersion = 0;
   int _deepLinkSessionEpoch = 0;
   final List<BlocBase<dynamic>> _transientDeepLinkBlocs = <BlocBase<dynamic>>[];
-  bool _hasUnreadNotifications = false;
   int _lastReadNotificationRevision = 0;
 
   final AppLinks _appLinks = AppLinks();
@@ -1287,22 +1306,56 @@ class _MainAppContainerState extends State<MainAppContainer>
     final int currentRev = sl.isRegistered<NotificationsBloc>()
         ? sl<NotificationsBloc>().state.revision
         : _lastReadNotificationRevision;
-    setState(() {
-      _notificationsDrawerOpen = true;
-      _hasUnreadNotifications = false;
-      _lastReadNotificationRevision = currentRev;
-    });
+    _lastReadNotificationRevision = currentRev;
+    _hasUnreadNotifications.value = false;
+    _notificationsDrawerOpen.value = true;
   }
 
   void _closeNotificationsDrawer() {
-    if (!mounted || !_notificationsDrawerOpen) {
+    if (!mounted || !_notificationsDrawerOpen.value) {
       return;
     }
-    setState(() => _notificationsDrawerOpen = false);
+    _notificationsDrawerOpen.value = false;
   }
 
   @override
   Widget build(BuildContext context) {
+    final Widget shellTree = ValueListenableBuilder<bool>(
+      valueListenable: _isOnLockScreenNotifier,
+      builder: (BuildContext innerContext, bool isOnLockScreen, _) {
+        if (isOnLockScreen) {
+          // Render Lock screen full-window without the navigation rail or an
+          // eager SendTransactionBloc listener (Screens 40–42).
+          return Scaffold(
+            backgroundColor: innerContext.syriusTheme.shellBackground,
+            body: LockTabChild(_mainLockCallback, _afterAppInitCallback),
+          );
+        }
+        return BlocListener<SendTransactionBloc, SendTransactionState>(
+          listenWhen: (SendTransactionState prev, SendTransactionState curr) =>
+              prev.status != curr.status ||
+              prev.requestId != curr.requestId ||
+              prev.data?.hash != curr.data?.hash,
+          listener: (BuildContext ctx, SendTransactionState sendState) =>
+              _onRootSendStateChanged(
+                ctx,
+                ctx.read<AppUiPreferencesNotifier>(),
+                sendState,
+              ),
+          child: CallbackShortcuts(
+            bindings: _getUnlockedKeyboardShortcuts(),
+            child: Focus(
+              autofocus: true,
+              child: Scaffold(
+                backgroundColor: innerContext.syriusTheme.shellBackground,
+                body: _buildUnlockedShellBody(innerContext),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
     return MultiBlocProvider(
       key: ValueKey<int>(_walletSessionVersion),
       providers: <SingleChildWidget>[
@@ -1310,49 +1363,33 @@ class _MainAppContainerState extends State<MainAppContainer>
         BlocProvider<NodeSyncStatusCubit>.value(value: _nodeSyncStatusCubit),
         Provider<ShellNavigationController>.value(value: _shellNavigation),
       ],
-      child: Consumer2<TextScalingNotifier, AppUiPreferencesNotifier>(
-        builder:
-            (
-              BuildContext context,
-              TextScalingNotifier textScalingNotifier,
-              AppUiPreferencesNotifier uiPrefs,
-              Widget? child,
-            ) => MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                textScaler: TextScaler.linear(
-                  textScalingNotifier.getTextScaleFactor(context),
-                ),
-              ),
-              child: BlocListener<SendTransactionBloc, SendTransactionState>(
-                listenWhen:
-                    (SendTransactionState prev, SendTransactionState curr) =>
-                        prev.status != curr.status ||
-                        prev.requestId != curr.requestId ||
-                        prev.data?.hash != curr.data?.hash,
-                listener: (BuildContext ctx, SendTransactionState sendState) =>
-                    _onRootSendStateChanged(ctx, uiPrefs, sendState),
-                child: CallbackShortcuts(
-                  bindings: _buildKeyboardShortcuts(context, uiPrefs),
-                  child: Focus(
-                    autofocus: true,
-                    child: Scaffold(
-                      backgroundColor: context.syriusTheme.shellBackground,
-                      body: _buildShellBody(context, uiPrefs),
-                    ),
-                  ),
-                ),
-              ),
+      child: Selector<TextScalingNotifier, double>(
+        selector: (BuildContext ctx, TextScalingNotifier notifier) =>
+            notifier.getTextScaleFactor(ctx),
+        child: shellTree,
+        builder: (BuildContext ctx, double textScaleFactor, Widget? child) =>
+            MediaQuery(
+              data: MediaQuery.of(
+                ctx,
+              ).copyWith(textScaler: TextScaler.linear(textScaleFactor)),
+              child: child!,
             ),
       ),
     );
   }
 
-  Map<ShortcutActivator, VoidCallback> _buildKeyboardShortcuts(
-    BuildContext context,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
-    if (_isOnLockScreen()) {
-      return const <ShortcutActivator, VoidCallback>{};
+  void _toggleHideBalancesFromShortcut() {
+    if (!mounted || _isWalletLocked()) {
+      return;
+    }
+    context.read<AppUiPreferencesNotifier>().toggleHideBalances();
+  }
+
+  Map<ShortcutActivator, VoidCallback> _getUnlockedKeyboardShortcuts() {
+    final Map<ShortcutActivator, VoidCallback>? cached =
+        _cachedUnlockedShortcuts;
+    if (cached != null) {
+      return cached;
     }
     final Map<ShortcutActivator, VoidCallback> bindings =
         <ShortcutActivator, VoidCallback>{
@@ -1365,10 +1402,11 @@ class _MainAppContainerState extends State<MainAppContainer>
       bindings[SingleActivator(key, meta: true)] = action;
     }
 
-    bindCtrlAndCmd(
-      LogicalKeyboardKey.keyK,
-      () => unawaited(_openQuickNav(context)),
-    );
+    bindCtrlAndCmd(LogicalKeyboardKey.keyK, () {
+      if (mounted) {
+        unawaited(_openQuickNav(context));
+      }
+    });
     bindCtrlAndCmd(
       LogicalKeyboardKey.digit1,
       () => _navigateFromShortcut(Tabs.dashboard),
@@ -1405,10 +1443,11 @@ class _MainAppContainerState extends State<MainAppContainer>
       LogicalKeyboardKey.comma,
       () => _navigateFromShortcut(Tabs.settings),
     );
-    bindings[hideBalancesShortcutActivator()] = uiPrefs.toggleHideBalances;
+    bindings[hideBalancesShortcutActivator()] = _toggleHideBalancesFromShortcut;
     bindCtrlAndCmd(LogicalKeyboardKey.keyL, _lockNow);
     bindCtrlAndCmd(LogicalKeyboardKey.keyR, _refreshCurrentData);
 
+    _cachedUnlockedShortcuts = bindings;
     return bindings;
   }
 
@@ -1427,31 +1466,23 @@ class _MainAppContainerState extends State<MainAppContainer>
     return kTabs[_tabController!.index] == Tabs.lock;
   }
 
-  Widget _buildShellBody(
-    BuildContext context,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
-    final Tabs currentTab = kTabs[_tabController!.index];
-
-    // Render Lock screen full-window without the navigation rail
-    // (Screens 40–42).
-    if (currentTab == Tabs.lock) {
-      return LockTabChild(_mainLockCallback, _afterAppInitCallback);
-    }
-
+  Widget _buildUnlockedShellBody(BuildContext context) {
     if (_capabilities.isMobile) {
-      return MobileAppShell(
-        network: WalletNetwork.zenon(
-          rpcUrl: kCurrentNode ?? '',
-          chainIdentifier: kNodeChainId ?? getChainIdentifier(),
-          explorerUrl: uiPrefs.selectedExplorer,
+      return Selector<AppUiPreferencesNotifier, String>(
+        selector: (_, AppUiPreferencesNotifier prefs) => prefs.selectedExplorer,
+        builder: (_, String selectedExplorer, _) => MobileAppShell(
+          network: WalletNetwork.zenon(
+            rpcUrl: kCurrentNode ?? '',
+            chainIdentifier: kNodeChainId ?? getChainIdentifier(),
+            explorerUrl: selectedExplorer,
+          ),
+          onLockPressed: _lockNow,
+          onRefreshRequested: _refreshCurrentDataAsync,
+          onNodeChanged: () =>
+              unawaited(_nodeSyncStatusCubit.resetForNodeSwitch()),
+          onChangeAutoLockTime: _onChangeAutoLockTime,
+          mobilePrivacyScreenService: _privacyScreenService,
         ),
-        onLockPressed: _lockNow,
-        onRefreshRequested: _refreshCurrentDataAsync,
-        onNodeChanged: () =>
-            unawaited(_nodeSyncStatusCubit.resetForNodeSwitch()),
-        onChangeAutoLockTime: _onChangeAutoLockTime,
-        mobilePrivacyScreenService: _privacyScreenService,
       );
     }
 
@@ -1464,36 +1495,50 @@ class _MainAppContainerState extends State<MainAppContainer>
             listenWhen: (NotificationsState prev, NotificationsState curr) =>
                 curr.revision > prev.revision && curr.hasActiveNotification,
             listener: (_, NotificationsState state) {
-              if (!_notificationsDrawerOpen &&
+              if (!_notificationsDrawerOpen.value &&
                   state.revision > _lastReadNotificationRevision &&
-                  !_hasUnreadNotifications) {
-                setState(() => _hasUnreadNotifications = true);
+                  !_hasUnreadNotifications.value) {
+                _hasUnreadNotifications.value = true;
               }
             },
             builder: (_, NotificationsState nState) {
-              final bool showDot =
-                  !_notificationsDrawerOpen &&
-                  (_hasUnreadNotifications ||
-                      nState.revision > _lastReadNotificationRevision ||
-                      _hasPendingApprovals());
-              return SyriusNavigationRail(
-                activeTab: currentTab,
-                isExpanded: uiPrefs.sidebarExpanded,
-                hasUnreadNotifications: showDot,
-                isNotificationsOpen: _notificationsDrawerOpen,
-                onToggleExpanded: uiPrefs.toggleSidebarExpanded,
-                onTabSelected: (Tabs target) {
-                  _closeNotificationsDrawer();
-                  _navigateTo(target);
+              return Selector<AppUiPreferencesNotifier, bool>(
+                selector: (_, AppUiPreferencesNotifier prefs) =>
+                    prefs.sidebarExpanded,
+                builder: (BuildContext ctx, bool sidebarExpanded, _) {
+                  return AnimatedBuilder(
+                    animation: _railListenable,
+                    builder: (_, _) {
+                      final bool drawerOpen = _notificationsDrawerOpen.value;
+                      final bool showDot =
+                          !drawerOpen &&
+                          (_hasUnreadNotifications.value ||
+                              nState.revision > _lastReadNotificationRevision ||
+                              _hasPendingApprovals());
+                      return SyriusNavigationRail(
+                        activeTab: _currentTabNotifier.value,
+                        isExpanded: sidebarExpanded,
+                        hasUnreadNotifications: showDot,
+                        isNotificationsOpen: drawerOpen,
+                        onToggleExpanded: ctx
+                            .read<AppUiPreferencesNotifier>()
+                            .toggleSidebarExpanded,
+                        onTabSelected: (Tabs target) {
+                          _closeNotificationsDrawer();
+                          _navigateTo(target);
+                        },
+                        onNotificationsPressed: () {
+                          if (_notificationsDrawerOpen.value) {
+                            _closeNotificationsDrawer();
+                          } else {
+                            _openNotificationsDrawer();
+                          }
+                        },
+                        onLockPressed: _lockNow,
+                      );
+                    },
+                  );
                 },
-                onNotificationsPressed: () {
-                  if (_notificationsDrawerOpen) {
-                    _closeNotificationsDrawer();
-                  } else {
-                    _openNotificationsDrawer();
-                  }
-                },
-                onLockPressed: _lockNow,
               );
             },
           ),
@@ -1532,39 +1577,50 @@ class _MainAppContainerState extends State<MainAppContainer>
                     ),
                   ],
                 ),
-                if (_notificationsDrawerOpen) ...<Widget>[
-                  Positioned.fill(
-                    child: GestureDetector(
-                      onTap: _closeNotificationsDrawer,
-                      child: ColoredBox(
-                        color: Colors.black.withValues(alpha: 0.25),
-                      ),
+                Positioned.fill(
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: _notificationsDrawerOpen,
+                    child: NotificationWidget(
+                      floating: true,
+                      onSeeMorePressed: _openNotificationsDrawer,
+                      popBeforeSeeMoreIsPressed: false,
                     ),
-                  ),
-                  Positioned(
-                    top: 0,
-                    bottom: 0,
-                    right: 0,
-                    child: SyriusNotificationDrawer(
-                      onClose: _closeNotificationsDrawer,
-                      onOpenAppsSettings: () {
-                        _shellNavigation.requestSettingsSection(
-                          SettingsSection.apps,
-                        );
-                        _navigateTo(Tabs.settings);
-                      },
-                    ),
-                  ),
-                ],
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 220),
-                  curve: const Cubic(0.2, 0.8, 0.2, 1),
-                  top: 12,
-                  right: _notificationsDrawerOpen ? 404 : 24,
-                  child: NotificationWidget(
-                    floating: true,
-                    onSeeMorePressed: _openNotificationsDrawer,
-                    popBeforeSeeMoreIsPressed: false,
+                    builder: (_, bool drawerOpen, Widget? floatingNotif) =>
+                        Stack(
+                          children: <Widget>[
+                            if (drawerOpen) ...<Widget>[
+                              Positioned.fill(
+                                child: GestureDetector(
+                                  onTap: _closeNotificationsDrawer,
+                                  child: ColoredBox(
+                                    color: Colors.black.withValues(alpha: 0.25),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                top: 0,
+                                bottom: 0,
+                                right: 0,
+                                child: SyriusNotificationDrawer(
+                                  onClose: _closeNotificationsDrawer,
+                                  onOpenAppsSettings: () {
+                                    _shellNavigation.requestSettingsSection(
+                                      SettingsSection.apps,
+                                    );
+                                    _navigateTo(Tabs.settings);
+                                  },
+                                ),
+                              ),
+                            ],
+                            AnimatedPositioned(
+                              duration: const Duration(milliseconds: 220),
+                              curve: const Cubic(0.2, 0.8, 0.2, 1),
+                              top: 12,
+                              right: drawerOpen ? 404 : 24,
+                              child: floatingNotif!,
+                            ),
+                          ],
+                        ),
                   ),
                 ),
               ],
@@ -1684,7 +1740,7 @@ class _MainAppContainerState extends State<MainAppContainer>
     }
     final WalletFile? walletFile = kWalletFile;
     kWalletFile = null;
-    _navigateToLockTimer?.cancel();
+    _cancelAutoLockTimer();
     if (walletFile != null) {
       await walletFile.close();
     }
@@ -1733,8 +1789,7 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _mainLockCallback(String password) async {
-    _navigateToLockTimer?.cancel();
-    _navigateToLockTimer = _createAutoLockTimer();
+    _startAutoLockTimer(forceActive: true);
     if (kLastWalletConnectUriNotifier.value != null) {
       _navigateTo(Tabs.walletConnect);
     } else {
@@ -1767,9 +1822,13 @@ class _MainAppContainerState extends State<MainAppContainer>
     }
     _transientDeepLinkBlocs.clear();
     _shellNavigation.dispose();
-    _navigateToLockTimer?.cancel();
+    _cancelAutoLockTimer();
     unawaited(_lockBlockStreamSubscription.cancel());
     unawaited(_incomingLinkSubscription?.cancel());
+    _notificationsDrawerOpen.dispose();
+    _hasUnreadNotifications.dispose();
+    _currentTabNotifier.dispose();
+    _isOnLockScreenNotifier.dispose();
     _tabController?.dispose();
     super.dispose();
   }
@@ -1838,8 +1897,7 @@ class _MainAppContainerState extends State<MainAppContainer>
       kSelectedAddress,
       reset: walletChanged,
     );
-    _navigateToLockTimer?.cancel();
-    _navigateToLockTimer = _createAutoLockTimer();
+    _startAutoLockTimer(forceActive: true);
     if (kLastWalletConnectUriNotifier.value != null) {
       _navigateTo(Tabs.walletConnect);
     } else {
@@ -1858,6 +1916,19 @@ class _MainAppContainerState extends State<MainAppContainer>
 
   int _getTabChildIndex(Tabs page) => kTabs.indexOf(page);
 
+  void _syncTabNotifiers(Tabs tab) {
+    if (kCurrentPage != tab) {
+      kCurrentPage = tab;
+    }
+    if (_currentTabNotifier.value != tab) {
+      _currentTabNotifier.value = tab;
+    }
+    final bool isLock = tab == Tabs.lock;
+    if (_isOnLockScreenNotifier.value != isLock) {
+      _isOnLockScreenNotifier.value = isLock;
+    }
+  }
+
   void _navigateTo(Tabs page) {
     if (page == Tabs.notifications) {
       _openNotificationsDrawer();
@@ -1872,33 +1943,34 @@ class _MainAppContainerState extends State<MainAppContainer>
       target = Tabs.settings;
     }
     if (kCurrentPage != target) {
-      kCurrentPage = target;
-      setState(() {
-        _tabController!.animateTo(kTabs.indexOf(target));
-      });
+      _syncTabNotifiers(target);
+      _tabController!.animateTo(kTabs.indexOf(target));
     }
   }
 
   void _initTabController() {
+    final int initialIndex = kWalletInitCompleted ? 0 : kTabs.length - 1;
     _tabController = TabController(
-      initialIndex: kWalletInitCompleted ? 0 : kTabs.length - 1,
+      initialIndex: initialIndex,
       length: kTabs.length,
       vsync: this,
     );
+    final Tabs initialTab = kTabs[initialIndex];
+    _currentTabNotifier = ValueNotifier<Tabs>(initialTab);
+    _isOnLockScreenNotifier = ValueNotifier<bool>(initialTab == Tabs.lock);
+    _railListenable = Listenable.merge(<Listenable>[
+      _currentTabNotifier,
+      _notificationsDrawerOpen,
+      _hasUnreadNotifications,
+    ]);
 
     _tabController!.addListener(() {
       if (kDisabledTabs.contains(kTabs[_tabController!.index])) {
         final int index = _tabController!.previousIndex;
-        setState(() {
-          _tabController!.index = index;
-        });
+        _tabController!.index = index;
+        _syncTabNotifiers(kTabs[index]);
       } else {
-        final Tabs next = kTabs[_tabController!.index];
-        if (kCurrentPage != next) {
-          setState(() {
-            kCurrentPage = next;
-          });
-        }
+        _syncTabNotifiers(kTabs[_tabController!.index]);
       }
     });
   }
@@ -1913,7 +1985,7 @@ class _MainAppContainerState extends State<MainAppContainer>
           break;
         case LockAction.countDown:
           if (kCurrentPage != Tabs.lock) {
-            _navigateToLockTimer = _createAutoLockTimer();
+            _startAutoLockTimer();
           }
         case LockAction.navigateToDashboard:
           _tabController!.animateTo(_getTabChildIndex(Tabs.dashboard));
@@ -1927,10 +1999,7 @@ class _MainAppContainerState extends State<MainAppContainer>
           unawaited(_onNavigateToLock());
           _tabController!.animateTo(_getTabChildIndex(Tabs.lock));
         case LockAction.resetTimer:
-          _navigateToLockTimer?.cancel();
-          _navigateToLockTimer = _isOnLockScreen()
-              ? null
-              : _createAutoLockTimer();
+          _resetAutoLockTimerOnActivity();
         case LockAction.navigateToPreviousTab:
           _tabController!.animateTo(_tabController!.previousIndex);
       }
@@ -1940,26 +2009,134 @@ class _MainAppContainerState extends State<MainAppContainer>
     }
   }
 
-  Timer? _createAutoLockTimer() {
+  Duration? _resolveAutoLockDuration() {
     final int minutes = _capabilities.isMobile
         ? effectiveMobileAutoLockMinutes(kAutoLockWalletMinutes)
         : (kAutoLockWalletMinutes ?? kAutoLockWalletDefaultIntervalMinutes);
     if (minutes <= 0) {
       return null;
     }
-    return Timer.periodic(Duration(minutes: minutes), (Timer timer) async {
-      final bool hasActiveIncomingSwaps = await sl<HtlcSwapSyncService>()
-          .hasActiveIncomingSwaps();
-      if (mounted &&
-          identical(_navigateToLockTimer, timer) &&
-          shouldAutoLockOnTimer(
-            hasActiveIncomingSwaps: hasActiveIncomingSwaps,
-            isLocked: kCurrentPage == Tabs.lock,
-            timerActive: timer.isActive,
-          )) {
-        _lockBloc.add(const LockNavigateToLockRequested());
-      }
+    return Duration(minutes: minutes);
+  }
+
+  void _cancelAutoLockTimer() {
+    _navigateToLockTimer?.cancel();
+    _navigateToLockTimer = null;
+    _autoLockInterval = null;
+    _lastActivityAt = null;
+    _hadActivitySinceSchedule = false;
+  }
+
+  DateTime _now() => widget.autoLockNow?.call() ?? DateTime.now();
+
+  void _startAutoLockTimer({bool forceActive = false}) {
+    _cancelAutoLockTimer();
+    if (!forceActive && _isOnLockScreen()) {
+      return;
+    }
+    final Duration? interval = _resolveAutoLockDuration();
+    if (interval == null) {
+      return;
+    }
+    _lastActivityAt = _now();
+    _hadActivitySinceSchedule = false;
+    _scheduleAutoLockOneShot(interval, interval: interval);
+  }
+
+  void _resetAutoLockTimerOnActivity() {
+    if (_isOnLockScreen()) {
+      _cancelAutoLockTimer();
+      return;
+    }
+    final Duration? interval = _resolveAutoLockDuration();
+    if (interval == null) {
+      _cancelAutoLockTimer();
+      return;
+    }
+    _lastActivityAt = _now();
+    final Timer? existing = _navigateToLockTimer;
+    if (existing != null &&
+        existing.isActive &&
+        _autoLockInterval == interval) {
+      _hadActivitySinceSchedule = true;
+      return;
+    }
+    existing?.cancel();
+    _hadActivitySinceSchedule = false;
+    _scheduleAutoLockOneShot(interval, interval: interval);
+  }
+
+  void _scheduleAutoLockOneShot(Duration delay, {required Duration interval}) {
+    _autoLockInterval = interval;
+    _hadActivitySinceSchedule = false;
+    late final Timer timer;
+    timer = Timer(delay, () {
+      unawaited(_onAutoLockDeadlineReached(timer));
     });
+    _navigateToLockTimer = timer;
+  }
+
+  Future<void> _onAutoLockDeadlineReached(Timer firedTimer) async {
+    if (!mounted || !identical(_navigateToLockTimer, firedTimer)) {
+      return;
+    }
+    if (kCurrentPage == Tabs.lock) {
+      _cancelAutoLockTimer();
+      return;
+    }
+    final Duration? interval = _resolveAutoLockDuration();
+    if (interval == null) {
+      _cancelAutoLockTimer();
+      return;
+    }
+    if (_hadActivitySinceSchedule) {
+      final DateTime now = _now();
+      final DateTime lastActivity = _lastActivityAt ?? now;
+      final Duration elapsed = now.difference(lastActivity);
+      if (elapsed < interval) {
+        final Duration remaining = elapsed.isNegative
+            ? interval
+            : interval - elapsed;
+        _scheduleAutoLockOneShot(remaining, interval: interval);
+        return;
+      }
+    }
+    final bool hasActiveIncomingSwaps =
+        sl.isRegistered<HtlcSwapSyncService>() &&
+        await sl<HtlcSwapSyncService>().hasActiveIncomingSwaps();
+    final bool timerStillCurrent =
+        mounted && identical(_navigateToLockTimer, firedTimer);
+    if (!timerStillCurrent) {
+      return;
+    }
+    final Duration? latestInterval = _resolveAutoLockDuration();
+    if (latestInterval == null) {
+      _cancelAutoLockTimer();
+      return;
+    }
+    if (_hadActivitySinceSchedule) {
+      final DateTime postAwaitNow = _now();
+      final Duration postAwaitElapsed = postAwaitNow.difference(
+        _lastActivityAt ?? postAwaitNow,
+      );
+      if (postAwaitElapsed < latestInterval) {
+        final Duration remaining = postAwaitElapsed.isNegative
+            ? latestInterval
+            : latestInterval - postAwaitElapsed;
+        _scheduleAutoLockOneShot(remaining, interval: latestInterval);
+        return;
+      }
+    }
+    if (shouldAutoLockOnTimer(
+      hasActiveIncomingSwaps: hasActiveIncomingSwaps,
+      isLocked: kCurrentPage == Tabs.lock,
+      timerActive: timerStillCurrent,
+    )) {
+      _cancelAutoLockTimer();
+      _lockBloc.add(const LockNavigateToLockRequested());
+    } else if (hasActiveIncomingSwaps && kCurrentPage != Tabs.lock) {
+      _scheduleAutoLockOneShot(latestInterval, interval: latestInterval);
+    }
   }
 
   void _handleIncomingLinks() {

@@ -64,16 +64,8 @@ class SyriusStatusBadge extends StatelessWidget {
         null,
       ),
       SyriusBadgeTone.info => (tokens.infoSurface, tokens.infoForeground, null),
-      SyriusBadgeTone.warning => (
-        tokens.warningSurface,
-        tokens.warning,
-        null,
-      ),
-      SyriusBadgeTone.error => (
-        tokens.errorSurface,
-        tokens.error,
-        null,
-      ),
+      SyriusBadgeTone.warning => (tokens.warningSurface, tokens.warning, null),
+      SyriusBadgeTone.error => (tokens.errorSurface, tokens.error, null),
       SyriusBadgeTone.release => (
         tokens.releaseSurface,
         tokens.releaseForeground,
@@ -624,6 +616,7 @@ class SyriusEmptyState extends StatelessWidget {
               dimension: compact ? 28 : 44,
               child: Lottie.asset(
                 'assets/lottie/ic_anim_no_data.json',
+                backgroundLoading: true,
                 animate:
                     !MediaQuery.disableAnimationsOf(context) &&
                     WidgetsBinding.instance is WidgetsFlutterBinding,
@@ -703,6 +696,7 @@ class SyriusInlineEmptyStrip extends StatelessWidget {
             dimension: 16,
             child: Lottie.asset(
               'assets/lottie/ic_anim_no_data.json',
+              backgroundLoading: true,
               animate:
                   !MediaQuery.disableAnimationsOf(context) &&
                   WidgetsBinding.instance is WidgetsFlutterBinding,
@@ -817,9 +811,7 @@ class SyriusHorizontalStepper extends StatelessWidget {
                 shape: BoxShape.circle,
                 color: completed ? tokens.znnBrand : Colors.transparent,
                 border: Border.all(
-                  color: completed || active
-                      ? tokens.znnBrand
-                      : tokens.border,
+                  color: completed || active ? tokens.znnBrand : tokens.border,
                   width: 1.5,
                 ),
               ),
@@ -1042,10 +1034,7 @@ class SyriusSplitStepperScaffold extends StatelessWidget {
                         ).animate(animation);
                         return FadeTransition(
                           opacity: animation,
-                          child: SlideTransition(
-                            position: slide,
-                            child: child,
-                          ),
+                          child: SlideTransition(position: slide, child: child),
                         );
                       },
                   child: KeyedSubtree(
@@ -1190,16 +1179,19 @@ class _SyriusHoverLottieState extends State<SyriusHoverLottie>
       child: SizedBox(
         width: widget.width,
         height: widget.height,
-        child: Lottie.asset(
-          widget.assetPath,
-          controller: _controller,
-          fit: widget.fit,
-          onLoaded: _onLoaded,
-          errorBuilder: (_, _, _) => Center(
-            child: Icon(
-              widget.fallbackIcon ?? Icons.auto_awesome_outlined,
-              size: (widget.width ?? widget.height ?? 32) * 0.55,
-              color: widget.fallbackColor ?? tokens.znnInk,
+        child: RepaintBoundary(
+          child: Lottie.asset(
+            widget.assetPath,
+            controller: _controller,
+            fit: widget.fit,
+            backgroundLoading: true,
+            onLoaded: _onLoaded,
+            errorBuilder: (_, _, _) => Center(
+              child: Icon(
+                widget.fallbackIcon ?? Icons.auto_awesome_outlined,
+                size: (widget.width ?? widget.height ?? 32) * 0.55,
+                color: widget.fallbackColor ?? tokens.znnInk,
+              ),
             ),
           ),
         ),
@@ -1448,9 +1440,7 @@ class SyriusCheckControl extends StatelessWidget {
       child: Opacity(
         opacity: enabled ? 1.0 : 0.45,
         child: MouseRegion(
-          cursor: enabled
-              ? SystemMouseCursors.click
-              : SystemMouseCursors.basic,
+          cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: enabled ? () => onChanged!(!value) : null,
