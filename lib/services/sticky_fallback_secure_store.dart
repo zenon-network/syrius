@@ -3686,8 +3686,13 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
 
     bool secureReadSucceeded = false;
+    ({Map<String, String> rawOsEntries, Set<String> undecodableOsKeys})
+    initOsSnapshot = (
+      rawOsEntries: const <String, String>{},
+      undecodableOsKeys: const <String>{},
+    );
     try {
-      await _restoreFromSecureStorage();
+      initOsSnapshot = await _restoreFromSecureStorage();
       secureReadSucceeded = true;
     } on Object catch (e) {
       // Do not mark fallback authoritative on a startup read failure: even if
@@ -3732,7 +3737,8 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       );
       final bool clearedAll =
           (existingFlag[_fallbackClearedAllField] as bool?) ?? false;
-      final bool keychainHadEntries = _map.isNotEmpty;
+      final bool keychainHadEntries =
+          _map.isNotEmpty || initOsSnapshot.undecodableOsKeys.isNotEmpty;
 
       if (keychainHadEntries ||
           clearedAll ||
@@ -3747,6 +3753,8 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           retryWrittenSubKeys: retryWrittenSubKeys,
           deletedSubKeys: deletedSubKeys,
           clearedAll: clearedAll,
+          rawOsEntries: initOsSnapshot.rawOsEntries,
+          undecodableOsKeys: initOsSnapshot.undecodableOsKeys,
         );
         reconciledTransientOnInit = true;
       } else if (transientKeys.isNotEmpty) {
@@ -4431,27 +4439,46 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     return true;
   }
 
-  Future<void> _restoreFromSecureStorage() async {
-    if (_useFallbackStorage) return;
+  Future<({Map<String, String> rawOsEntries, Set<String> undecodableOsKeys})>
+  _restoreFromSecureStorage() async {
+    if (_useFallbackStorage) {
+      return (
+        rawOsEntries: const <String, String>{},
+        undecodableOsKeys: const <String>{},
+      );
+    }
 
     final Map<String, String> allKeys = await _secureStorage.readAll().timeout(
       _secureStorageIoTimeout,
     );
-    if (_useFallbackStorage) return;
+    if (_useFallbackStorage) {
+      return (
+        rawOsEntries: const <String, String>{},
+        undecodableOsKeys: const <String>{},
+      );
+    }
     final Map<String, Map<String, dynamic>> restored =
         <String, Map<String, dynamic>>{};
+    final Map<String, String> rawOsEntries = <String, String>{};
+    final Set<String> undecodableOsKeys = <String>{};
+    final String probePrefixedKey = '${storagePrefix}secure_store_probe';
     for (final MapEntry<String, String> entry in allKeys.entries) {
-      if (!entry.key.startsWith(storagePrefix)) {
+      if (!entry.key.startsWith(storagePrefix) ||
+          entry.key == probePrefixedKey) {
         continue;
       }
+      rawOsEntries[entry.key] = entry.value;
       try {
         final dynamic decodedValue = jsonDecode(entry.value);
         if (decodedValue is Map<String, dynamic>) {
           restored[entry.key] = decodedValue;
+        } else {
+          undecodableOsKeys.add(entry.key);
         }
       } on Object catch (e) {
         // Omit the exception object/source text so decrypted key material
         // inside malformed JSON cannot be written to application logs.
+        undecodableOsKeys.add(entry.key);
         _logger.warning(
           'Failed to decode secure storage value for key '
           '${entry.key} (${e.runtimeType})',
@@ -4461,6 +4488,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     _map
       ..clear()
       ..addAll(restored);
+    return (rawOsEntries: rawOsEntries, undecodableOsKeys: undecodableOsKeys);
   }
 
   List<String> _extractStringListField(
@@ -4638,6 +4666,79 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
   }
 
+  Future<bool> _verifyOrRestoreOsSurvivorsLocked({
+    required List<String> attemptedKeys,
+    required Map<String, Map<String, dynamic>> expectedEntries,
+    required Map<String, String> rawOsEntries,
+  }) async {
+    bool containsAllSurvivors(
+      String? currentRaw,
+      Map<String, dynamic> expected,
+    ) {
+      if (currentRaw == null) {
+        return false;
+      }
+      try {
+        final dynamic decoded = jsonDecode(currentRaw);
+        if (decoded is! Map<String, dynamic>) {
+          return false;
+        }
+        for (final MapEntry<String, dynamic> sub in expected.entries) {
+          if (!decoded.containsKey(sub.key) ||
+              jsonEncode(decoded[sub.key]) != jsonEncode(sub.value)) {
+            return false;
+          }
+        }
+        return true;
+      } on Object {
+        return false;
+      }
+    }
+
+    for (final String key in attemptedKeys) {
+      final Map<String, dynamic>? expected = expectedEntries[key];
+      if (expected == null || expected.isEmpty) {
+        continue;
+      }
+      late final String? currentRaw;
+      try {
+        currentRaw = await _secureStorage
+            .read(key: key)
+            .timeout(_secureStorageIoTimeout);
+      } on Object {
+        // An unreadable or timed-out verification read (e.g. macOS Keychain
+        // ACL denial/prompt timeout) does not prove the OS bucket was damaged;
+        // avoid copying OS-only keys to plaintext without confirmed damage.
+        continue;
+      }
+      if (containsAllSurvivors(currentRaw, expected)) {
+        continue;
+      }
+      // Verification read succeeded and proved survivors are missing or
+      // corrupted (e.g. Windows std::ios::trunc wiped the entry): attempt a
+      // verified restore of the original OS bucket before deciding whether
+      // survivors remain recoverable in OS.
+      final String? originalRaw = rawOsEntries[key];
+      if (originalRaw == null) {
+        return false;
+      }
+      try {
+        await _runBoundedOsMutation<void>(
+          () => _secureStorage.write(key: key, value: originalRaw),
+        );
+        final String? restoredRaw = await _secureStorage
+            .read(key: key)
+            .timeout(_secureStorageIoTimeout);
+        if (restoredRaw != originalRaw) {
+          return false;
+        }
+      } on Object {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> _reconcileTransientFallbackIntoSecureStorage({
     required Map<String, dynamic> existingFlag,
     required List<String> transientKeys,
@@ -4647,12 +4748,17 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     Map<String, Set<String>> retryWrittenSubKeys =
         const <String, Set<String>>{},
     Map<String, Set<String>> deletedSubKeys = const <String, Set<String>>{},
+    Map<String, String> rawOsEntries = const <String, String>{},
+    Set<String> undecodableOsKeys = const <String>{},
   }) async {
     // 1. Compute the fully reconciled state in memory first so both fallback
     // read-view recovery (when cleanup metadata or write-ahead barriers fail)
     // and authoritative fallback promotion have the complete view respecting
     // OS entries, transient writes, tombstones, and resets.
-    final Set<String> existingOsKeys = Set<String>.from(_map.keys);
+    final Set<String> existingOsKeys = <String>{
+      ..._map.keys,
+      ...rawOsEntries.keys,
+    };
     final Map<String, Map<String, dynamic>> reconciledMap =
         <String, Map<String, dynamic>>{
           for (final MapEntry<String, Map<String, dynamic>> entry
@@ -4667,14 +4773,16 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     final Map<String, Set<String>> nextRetrySubKeys = _cloneSubKeyMap(
       retryWrittenSubKeys,
     );
+    bool hasBlockedUndecodableTarget = false;
 
     if (clearedAll) {
-      osKeysToDelete.addAll(reconciledMap.keys);
+      osKeysToDelete.addAll(existingOsKeys);
       reconciledMap.clear();
     } else {
       for (final String deletedKey in deletedKeys) {
         final String prefixedKey = _addPrefix(deletedKey);
-        if (reconciledMap.containsKey(prefixedKey)) {
+        if (reconciledMap.containsKey(prefixedKey) ||
+            undecodableOsKeys.contains(prefixedKey)) {
           osKeysToDelete.add(prefixedKey);
           reconciledMap.remove(prefixedKey);
         }
@@ -4687,6 +4795,15 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           continue;
         }
         final String prefixedKey = _addPrefix(bucketKey);
+        if (undecodableOsKeys.contains(prefixedKey)) {
+          _logger.warning(
+            'Cannot safely prune deleted sub-keys from undecodable OS entry '
+            '$bucketKey during startup reconciliation; keeping tombstone '
+            'pending',
+          );
+          hasBlockedUndecodableTarget = true;
+          continue;
+        }
         final Map<String, dynamic>? existingValue = reconciledMap[prefixedKey];
         if (existingValue == null) {
           continue;
@@ -4704,6 +4821,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       }
     }
 
+    bool hasNonSubKeyDeletionOsWork = clearedAll || osKeysToDelete.isNotEmpty;
     final Map<String, Map<String, dynamic>> plaintextFallbackBuckets =
         <String, Map<String, dynamic>>{};
     for (final String transientKey in transientKeys) {
@@ -4732,6 +4850,20 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       );
       plaintextFallbackBuckets[transientKey] = filteredTransientValue;
       final String prefixedKey = _addPrefix(transientKey);
+      if (undecodableOsKeys.contains(prefixedKey) &&
+          !clearedAll &&
+          !deletedKeys.contains(transientKey) &&
+          !nextReplacedKeys.contains(transientKey)) {
+        _logger.warning(
+          'Cannot safely merge fallback entry $transientKey with undecodable '
+          'OS entry during startup reconciliation; keeping fallback active',
+        );
+        reconciledMap[prefixedKey] = Map<String, dynamic>.from(
+          filteredTransientValue,
+        );
+        hasBlockedUndecodableTarget = true;
+        continue;
+      }
       final Map<String, dynamic>? existingValue = reconciledMap[prefixedKey];
       if (existingValue == null || nextReplacedKeys.contains(transientKey)) {
         final Map<String, dynamic> copy = Map<String, dynamic>.from(
@@ -4740,6 +4872,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         reconciledMap[prefixedKey] = copy;
         osEntriesToWrite[prefixedKey] = copy;
         osKeysToDelete.remove(prefixedKey);
+        hasNonSubKeyDeletionOsWork = true;
         if (!existingOsKeys.contains(prefixedKey)) {
           nextReplacedKeys.add(transientKey);
         }
@@ -4779,10 +4912,21 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           reconciledMap[prefixedKey] = merged;
           osEntriesToWrite[prefixedKey] = merged;
           osKeysToDelete.remove(prefixedKey);
+          hasNonSubKeyDeletionOsWork = true;
         }
       }
     }
     osKeysToDelete.removeAll(osEntriesToWrite.keys);
+
+    if (hasBlockedUndecodableTarget) {
+      _enterReconciledFallbackReadView(
+        existingFlag: existingFlag,
+        reconciledMap: reconciledMap,
+        plaintextFallbackBuckets: plaintextFallbackBuckets,
+        hasPendingCleanup: _fallbackStorage.has(pendingFallbackCleanupKey),
+      );
+      return;
+    }
 
     // 1b. Read & strictly validate any existing pending cleanup manifest BEFORE
     // mutating OS storage. If unreadable or malformed, keep the full reconciled
@@ -4868,9 +5012,11 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     // 2. Write & read-back verify reconciled entries FIRST, then apply &
     // verify OS deletes (matching explicit retry verification so silent
     // backend write/close drops on Windows never retire fallback copies).
+    final List<String> attemptedOsWriteKeys = <String>[];
     try {
       for (final MapEntry<String, Map<String, dynamic>> entry
           in osEntriesToWrite.entries) {
+        attemptedOsWriteKeys.add(entry.key);
         final String encoded = jsonEncode(entry.value);
         await _runBoundedOsMutation<void>(
           () => _secureStorage.write(key: entry.key, value: encoded),
@@ -4928,30 +5074,36 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       );
       return;
     } on Object catch (writeError) {
-      final bool isSubKeyDeletionOnly =
-          deletedSubKeys.isNotEmpty &&
-          !clearedAll &&
-          transientKeys.isEmpty &&
-          deletedKeys.isEmpty &&
-          replacedKeys.isEmpty &&
-          retryWrittenSubKeys.isEmpty;
-      if (isSubKeyDeletionOnly) {
-        // Keep a deferred sub-key erasure pending without promoting untouched
-        // OS-only keys into authoritative plaintext merely because the OS write
-        // or verification failed.
-        _logger.warning(
-          'Startup OS keychain sub-key deletion failed '
-          '(${writeError.runtimeType}); keeping non-authoritative reconciled '
-          'read view with erasure pending',
-        );
-        _enterReconciledFallbackReadView(
-          existingFlag: existingFlag,
-          reconciledMap: reconciledMap,
-          plaintextFallbackBuckets: plaintextFallbackBuckets,
-          hasPendingCleanup:
-              existingCleanupKeys.isNotEmpty || _hasPendingCleanupMarker,
-        );
-        return;
+      final bool isSubKeyDeletionOnlyWork =
+          deletedSubKeys.isNotEmpty && !hasNonSubKeyDeletionOsWork;
+      if (isSubKeyDeletionOnlyWork) {
+        // Only keep the reconciled read view when OS storage still durably
+        // preserves every surviving key (or restores the original OS bucket
+        // cleanly). If a destructive backend failure (e.g. Windows
+        // std::ios::trunc) wiped or corrupted the OS bucket and restore failed,
+        // fall through to authoritative fallback so survivors remain
+        // recoverable across retry and restart.
+        final bool osStillPreservesSurvivors =
+            await _verifyOrRestoreOsSurvivorsLocked(
+              attemptedKeys: attemptedOsWriteKeys,
+              expectedEntries: osEntriesToWrite,
+              rawOsEntries: rawOsEntries,
+            );
+        if (osStillPreservesSurvivors) {
+          _logger.warning(
+            'Startup OS keychain sub-key deletion failed '
+            '(${writeError.runtimeType}); keeping non-authoritative reconciled '
+            'read view with erasure pending',
+          );
+          _enterReconciledFallbackReadView(
+            existingFlag: existingFlag,
+            reconciledMap: reconciledMap,
+            plaintextFallbackBuckets: plaintextFallbackBuckets,
+            hasPendingCleanup:
+                existingCleanupKeys.isNotEmpty || _hasPendingCleanupMarker,
+          );
+          return;
+        }
       }
       // OS keychain reads worked, but writes/deletes or read-back verification
       // failed: commit the complete reconciled state into authoritative

@@ -6050,10 +6050,91 @@ void main() {
 
     test(
       'startup sub-key-deletion-only OS write failure keeps erasure pending '
-      'without promoting surviving OS-only keys to authoritative plaintext',
+      'when OS preserves survivors (even with nonempty no-op manifest), '
+      'restores or migrates survivors on destructive failure, and retains '
+      'tombstones for undecodable OS buckets',
       () async {
         const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
-        final _FakeSecureStorage os = _FakeSecureStorage(
+
+        // Subcase (a): nonempty fallback manifest whose entries schedule NO
+        // independent OS write (identical version bucket + empty keychain
+        // bucket) + rejected OS write leaving OS bucket intact -> stays in
+        // non-authoritative reconciled read view without copying surviving
+        // OS-only keys to plaintext!
+        final _FakeSecureStorage osRejected = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}keychain': jsonEncode(<String, dynamic>{
+              'version': StoreVersions.VERSION_KEYCHAIN,
+            }),
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'doomed': 'del-secret',
+              'surviving': 'os-only-secret',
+            }),
+          },
+        );
+        final _MemoryStore fallbackRejected = _MemoryStore();
+        await fallbackRejected.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['keychain', '0.3//keychain'],
+            'deletedSubKeys': <String, List<String>>{
+              '0.3//keychain': <String>['doomed'],
+            },
+          },
+        );
+        await fallbackRejected.set('keychain', <String, dynamic>{
+          'version': StoreVersions.VERSION_KEYCHAIN,
+        });
+        await fallbackRejected.set('0.3//keychain', <String, dynamic>{});
+
+        osRejected.onBeforeWrite = (String key) async {
+          if (key == '${prefix}0.3//keychain') {
+            throw StateError('OS keychain write denied');
+          }
+        };
+
+        final StickyFallbackSecureStore storeRejected =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackRejected,
+              secureStorage: osRejected,
+            );
+        await storeRejected.init();
+
+        expect(storeRejected.isUsingFallback, isTrue);
+        expect(
+          fallbackRejected.get('0.3//keychain'),
+          equals(<String, dynamic>{}),
+        );
+        expect(
+          fallbackRejected.get(
+            StickyFallbackSecureStore.fallbackFlagKey,
+          )?['authoritative'],
+          isFalse,
+        );
+        expect(
+          storeRejected.get('0.3//keychain'),
+          equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+        );
+
+        osRejected.onBeforeWrite = null;
+        expect(await storeRejected.retrySecureStorage(), isTrue);
+        expect(storeRejected.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(osRejected.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+        );
+        expect(
+          fallbackRejected.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isFalse,
+        );
+
+        // Subcase (b): destructive OS write failure (e.g. Windows
+        // std::ios::trunc removing/corrupting the OS bucket) where restore
+        // also fails -> MUST preserve surviving keys in authoritative fallback
+        // so restart/retry does not permanently lose them!
+        final _FakeSecureStorage osTruncated = _FakeSecureStorage(
           initialData: <String, String>{
             '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
               'doomed': 'del-secret',
@@ -6061,8 +6142,8 @@ void main() {
             }),
           },
         );
-        final _MemoryStore fallback = _MemoryStore();
-        await fallback.set(
+        final _MemoryStore fallbackTruncated = _MemoryStore();
+        await fallbackTruncated.set(
           StickyFallbackSecureStore.fallbackFlagKey,
           <String, dynamic>{
             'enabled': true,
@@ -6073,47 +6154,317 @@ void main() {
             },
           },
         );
-
-        // Non-timeout OS write failure during startup sub-key deletion.
-        os.onBeforeWrite = (String key) async {
+        osTruncated.onBeforeWrite = (String key) async {
           if (key == '${prefix}0.3//keychain') {
-            throw StateError('OS keychain write denied');
+            osTruncated.data.remove(key);
+            throw StateError('destructive trunc write error');
           }
         };
 
-        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
-          fallbackStorage: fallback,
-          secureStorage: os,
-        );
-        await store.init();
+        final StickyFallbackSecureStore storeTruncated =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackTruncated,
+              secureStorage: osTruncated,
+            );
+        await storeTruncated.init();
 
-        // Store stays in non-authoritative fallback with erasure pending and
-        // NEVER copies surviving OS-only secrets into plaintext fallback!
-        expect(store.isUsingFallback, isTrue);
-        expect(fallback.has('0.3//keychain'), isFalse);
+        expect(storeTruncated.isUsingFallback, isTrue);
         expect(
-          fallback.get(
+          fallbackTruncated.get(
             StickyFallbackSecureStore.fallbackFlagKey,
           )?['authoritative'],
-          isFalse,
+          isTrue,
         );
         expect(
-          store.get('0.3//keychain'),
+          fallbackTruncated.get('0.3//keychain'),
+          equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+        );
+        // Restart + retry recovers surviving key cleanly into OS storage.
+        osTruncated.onBeforeWrite = null;
+        final StickyFallbackSecureStore relaunchedTruncated =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackTruncated,
+              secureStorage: osTruncated,
+            );
+        await relaunchedTruncated.init();
+        expect(
+          relaunchedTruncated.get('0.3//keychain'),
+          equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+        );
+        expect(await relaunchedTruncated.retrySecureStorage(), isTrue);
+        expect(
+          jsonDecode(osTruncated.data['${prefix}0.3//keychain']!),
           equals(<String, dynamic>{'surviving': 'os-only-secret'}),
         );
 
-        // Once OS writes work again, Retry applies the pending erasure and
-        // retires the marker cleanly!
-        os.onBeforeWrite = null;
-        expect(await store.retrySecureStorage(), isTrue);
-        expect(store.isUsingFallback, isFalse);
+        // Subcase (c): destructive write failure where restoring the original
+        // OS bucket succeeds -> original OS bucket is restored intact and
+        // surviving keys are NOT exposed to plaintext!
+        final _FakeSecureStorage osRestored = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'doomed': 'del-secret',
+              'surviving': 'os-only-secret',
+            }),
+          },
+        );
+        final _MemoryStore fallbackRestored = _MemoryStore();
+        await fallbackRestored.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>[],
+            'deletedSubKeys': <String, List<String>>{
+              '0.3//keychain': <String>['doomed'],
+            },
+          },
+        );
+        bool failFirstWrite = true;
+        osRestored.onBeforeWrite = (String key) async {
+          if (key == '${prefix}0.3//keychain' && failFirstWrite) {
+            failFirstWrite = false;
+            osRestored.data.remove(key);
+            throw StateError('transient trunc error');
+          }
+        };
+
+        final StickyFallbackSecureStore storeRestored =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackRestored,
+              secureStorage: osRestored,
+            );
+        await storeRestored.init();
+        expect(storeRestored.isUsingFallback, isTrue);
+        expect(fallbackRestored.has('0.3//keychain'), isFalse);
         expect(
-          jsonDecode(os.data['${prefix}0.3//keychain']!),
+          fallbackRestored.get(
+            StickyFallbackSecureStore.fallbackFlagKey,
+          )?['deletedSubKeys'],
+          equals(<String, dynamic>{
+            '0.3//keychain': <String>['doomed'],
+          }),
+        );
+        expect(
+          storeRestored.get('0.3//keychain'),
           equals(<String, dynamic>{'surviving': 'os-only-secret'}),
         );
         expect(
-          fallback.has(StickyFallbackSecureStore.fallbackFlagKey),
+          jsonDecode(osRestored.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'doomed': 'del-secret',
+            'surviving': 'os-only-secret',
+          }),
+        );
+        // A follow-up retry succeeds and prunes 'doomed' from OS storage.
+        expect(await storeRestored.retrySecureStorage(), isTrue);
+        expect(storeRestored.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(osRestored.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+        );
+
+        // Subcase (d): undecodable target OS bucket (JSON `[]` or malformed
+        // JSON) alongside a decodable OS bucket MUST keep the sub-key tombstone
+        // and fallback update pending on startup, expose the filtered fallback
+        // entry in getAll()/keys/get(), leave sibling buckets untouched, return
+        // false on retry, and retire cleanly when superseded by deletedKeys.
+        final _FakeSecureStorage osUndecodable = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': '[]',
+            '${prefix}0.3//corrupt': '{not-valid-json',
+            '${prefix}0.3//other': jsonEncode(<String, dynamic>{'k': 'v'}),
+          },
+        );
+        final _MemoryStore fallbackUndecodable = _MemoryStore();
+        await fallbackUndecodable.set('0.3//corrupt', <String, dynamic>{
+          'doomed-corrupt': 'gone',
+          'kept-corrupt': 'visible',
+        });
+        await fallbackUndecodable.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//corrupt'],
+            'deletedSubKeys': <String, List<String>>{
+              '0.3//keychain': <String>['doomed'],
+              '0.3//corrupt': <String>['doomed-corrupt'],
+            },
+          },
+        );
+        final StickyFallbackSecureStore storeUndecodable =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackUndecodable,
+              secureStorage: osUndecodable,
+            );
+        await storeUndecodable.init();
+        expect(storeUndecodable.isUsingFallback, isTrue);
+        expect(
+          fallbackUndecodable.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isTrue,
+        );
+        expect(osUndecodable.data['${prefix}0.3//keychain'], equals('[]'));
+        expect(
+          osUndecodable.data['${prefix}0.3//corrupt'],
+          equals('{not-valid-json'),
+        );
+        expect(
+          jsonDecode(osUndecodable.data['${prefix}0.3//other']!),
+          equals(<String, dynamic>{'k': 'v'}),
+        );
+        expect(storeUndecodable.keys, contains('${prefix}0.3//corrupt'));
+        expect(storeUndecodable.keys, contains('${prefix}0.3//other'));
+        expect(
+          storeUndecodable.get('0.3//corrupt'),
+          equals(<String, dynamic>{'kept-corrupt': 'visible'}),
+        );
+        expect(
+          storeUndecodable.getAll(),
+          contains(equals(<String, dynamic>{'kept-corrupt': 'visible'})),
+        );
+        expect(await storeUndecodable.retrySecureStorage(), isFalse);
+
+        // Superseding whole-bucket deletes remove both undecodable OS entries
+        // and retire fallbackFlagKey cleanly while keeping 0.3//other intact.
+        await fallbackUndecodable.delete('0.3//corrupt');
+        await fallbackUndecodable.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>[],
+            'deletedKeys': <String>['0.3//keychain', '0.3//corrupt'],
+            'deletedSubKeys': <String, List<String>>{
+              '0.3//keychain': <String>['doomed'],
+              '0.3//corrupt': <String>['doomed-corrupt'],
+            },
+          },
+        );
+        final StickyFallbackSecureStore storeSupersede =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackUndecodable,
+              secureStorage: osUndecodable,
+            );
+        await storeSupersede.init();
+        expect(storeSupersede.isUsingFallback, isFalse);
+        expect(
+          osUndecodable.data.containsKey('${prefix}0.3//keychain'),
           isFalse,
+        );
+        expect(
+          osUndecodable.data.containsKey('${prefix}0.3//corrupt'),
+          isFalse,
+        );
+        expect(
+          jsonDecode(osUndecodable.data['${prefix}0.3//other']!),
+          equals(<String, dynamic>{'k': 'v'}),
+        );
+        expect(
+          fallbackUndecodable.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isFalse,
+        );
+
+        // Subcase (e): sub-key-deletion-only startup where the write is denied
+        // AND the subsequent verification read also throws or times out (e.g.
+        // macOS Keychain ACL denial) MUST stay in non-authoritative read view
+        // without copying OS-only keys to plaintext (CWE-312).
+        for (final bool timeoutVerificationRead in <bool>[false, true]) {
+          final _FakeSecureStorage osReadDenied = _FakeSecureStorage(
+            initialData: <String, String>{
+              '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+                'doomed': 'del-secret',
+                'surviving': 'os-only-secret',
+              }),
+            },
+          );
+          final _MemoryStore fallbackReadDenied = _MemoryStore();
+          await fallbackReadDenied.set(
+            StickyFallbackSecureStore.fallbackFlagKey,
+            <String, dynamic>{
+              'enabled': true,
+              'authoritative': false,
+              'keys': <String>[],
+              'deletedSubKeys': <String, List<String>>{
+                '0.3//keychain': <String>['doomed'],
+              },
+            },
+          );
+          osReadDenied
+            ..shouldFailOnWrite =
+                ((String key) => key == '${prefix}0.3//keychain')
+            ..onBeforeRead = ((String key) async {
+              if (key == '${prefix}0.3//keychain') {
+                if (timeoutVerificationRead) {
+                  await Future<void>.delayed(const Duration(milliseconds: 200));
+                } else {
+                  throw StateError('keychain ACL read denied');
+                }
+              }
+            });
+          final StickyFallbackSecureStore storeReadDenied =
+              StickyFallbackSecureStore(
+                fallbackStorage: fallbackReadDenied,
+                secureStorage: osReadDenied,
+                secureStorageIoTimeout: const Duration(milliseconds: 40),
+              );
+          await storeReadDenied.init();
+          expect(storeReadDenied.isUsingFallback, isTrue);
+          expect(storeReadDenied.isUsingNonAuthoritativeFallback, isTrue);
+          expect(fallbackReadDenied.has('0.3//keychain'), isFalse);
+          expect(
+            fallbackReadDenied.get(
+              StickyFallbackSecureStore.fallbackFlagKey,
+            )?['authoritative'],
+            isFalse,
+          );
+          expect(
+            storeReadDenied.get('0.3//keychain'),
+            equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+          );
+          osReadDenied
+            ..shouldFailOnWrite = null
+            ..onBeforeRead = null;
+          expect(await storeReadDenied.retrySecureStorage(), isTrue);
+          expect(
+            jsonDecode(osReadDenied.data['${prefix}0.3//keychain']!),
+            equals(<String, dynamic>{'surviving': 'os-only-secret'}),
+          );
+        }
+
+        // Subcase (f): a leftover probe entry (`<prefix>secure_store_probe`) on
+        // an otherwise empty OS keychain MUST NOT count as an undecodable OS
+        // entry or prevent restoring an empty/non-authoritative fallback flag.
+        final _FakeSecureStorage osProbeOnly = _FakeSecureStorage(
+          initialData: <String, String>{'${prefix}secure_store_probe': 'ok'},
+        );
+        final _MemoryStore fallbackProbeOnly = _MemoryStore();
+        await fallbackProbeOnly.set('0.3//keychain', <String, dynamic>{
+          'fresh': 'secret',
+        });
+        await fallbackProbeOnly.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        final StickyFallbackSecureStore storeProbeOnly =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackProbeOnly,
+              secureStorage: osProbeOnly,
+            );
+        await storeProbeOnly.init();
+        expect(storeProbeOnly.isUsingFallback, isTrue);
+        expect(
+          storeProbeOnly.get('0.3//keychain'),
+          equals(<String, dynamic>{'fresh': 'secret'}),
+        );
+        expect(await storeProbeOnly.retrySecureStorage(), isTrue);
+        expect(
+          jsonDecode(osProbeOnly.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'fresh': 'secret'}),
         );
       },
     );
