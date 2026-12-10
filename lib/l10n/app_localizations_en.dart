@@ -36,9 +36,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get acknowledged => 'Acknowledged';
-
-  @override
   String get actionCannotBeUndoneConfirmOnceMore =>
       'This action cannot be undone. Confirm once more to proceed.';
 
@@ -847,9 +844,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get data => 'Data';
 
   @override
-  String get date => 'Date';
-
-  @override
   String daysAgo(int count) {
     return '$count d ago';
   }
@@ -896,9 +890,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get delegation => 'Delegation';
-
-  @override
-  String get delegationReward => 'Delegation reward';
 
   @override
   String delegators(Object number) {
@@ -1100,9 +1091,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get docsExplorersCommunity => 'Docs, explorers, community';
-
-  @override
-  String get documentation => 'Documentation';
 
   @override
   String get dollarValues => 'Dollar values';
@@ -1492,9 +1480,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Experimental. Funds can be lost; split a large swap. The wallet does not auto-lock during a swap.';
 
   @override
-  String get expiration => 'Expiration';
-
-  @override
   String get expired => 'Expired';
 
   @override
@@ -1505,9 +1490,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get explorer => 'Explorer';
-
-  @override
-  String get explorers => 'Explorers';
 
   @override
   String get export => 'Export';
@@ -2092,9 +2074,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mintable => 'Mintable';
 
   @override
-  String get mintableToken => 'Mintable token';
-
-  @override
   String get mintingDisabledCannotBeReEnabled =>
       'Minting is disabled and cannot be re-enabled.';
 
@@ -2125,9 +2104,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get momentum => 'momentum';
-
-  @override
-  String get momentumReward => 'Momentum reward';
 
   @override
   String get momentums => 'Momentums';
@@ -2230,9 +2206,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get no => 'no';
-
-  @override
-  String get noAccountBlocksAvailable => 'No account blocks available';
 
   @override
   String get noActivePairings => 'No active pairings';
@@ -2364,9 +2337,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get notConnectedToNetwork => 'Not connected to the network';
-
-  @override
-  String get notEnoughMomentums => 'Not enough momentums';
 
   @override
   String get notifications => 'Notifications';
@@ -2735,9 +2705,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String receivedInLastSevenDaysFound(int count) {
     return 'Received something in the last 7 days · $count found';
   }
-
-  @override
-  String get receiver => 'Receiver';
 
   @override
   String get receiving => 'Receiving';
@@ -3110,9 +3077,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sentinel => 'Sentinel';
 
   @override
-  String get sentinelAddress => 'Sentinel Address';
-
-  @override
   String get sentinelRegistered => 'Sentinel registered';
 
   @override
@@ -3120,9 +3084,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sentinels => 'Sentinels';
-
-  @override
-  String get sessionTopic => 'Session Topic';
 
   @override
   String sessionsAndPairingsCount(int sessions, int pairings) {

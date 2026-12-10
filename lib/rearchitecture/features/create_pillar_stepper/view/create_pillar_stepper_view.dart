@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pillars/widgets/node_creation_steps.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
@@ -38,14 +39,6 @@ class _MainPillarState extends State<CreatePillarStepperView> {
   bool _navigatingForward = true;
   String? _registeredPillarName;
   String? _registeredBlockHash;
-
-  bool _isHideBalancesEnabled(BuildContext context) {
-    try {
-      return context.watch<AppUiPreferencesNotifier>().hideBalances;
-    } on ProviderNotFoundException {
-      return false;
-    }
-  }
 
   String _selectedExplorer(BuildContext context) {
     try {
@@ -91,7 +84,6 @@ class _MainPillarState extends State<CreatePillarStepperView> {
 
   Widget _buildBody(BuildContext context, AccountInfo accountInfo) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-
     return ValueListenableBuilder<_Step?>(
       valueListenable: _currentStep,
       builder: (_, _Step? currentStep, _) {
@@ -99,298 +91,64 @@ class _MainPillarState extends State<CreatePillarStepperView> {
         final int stepIndex = completed
             ? _Step.values.length
             : currentStep.index;
-        final bool hideBalances = _isHideBalancesEnabled(context);
-        final BigInt znnHave = accountInfo.getBalance(kZnnCoin.tokenStandard);
-        final String haveValue = hideBalances
-            ? '•••••• ${kZnnCoin.symbol}'
-            : '${znnHave.addDecimals(coinDecimals)} ${kZnnCoin.symbol}';
-        final String lockedZnn = pillarRegisterZnnAmount.addDecimals(
-          coinDecimals,
-        );
-        final List<String> steps = <String>[
-          context.l10n.plasmaCheck,
-          context.l10n.depositQsr,
-          context.l10n.management(kZnnCoin.symbol),
-          context.l10n.register,
-        ];
-
-        return LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints constraints) {
-            final bool isCompact = constraints.maxWidth < 900;
-            final Widget activeContent = completed
-                ? PillarRegisteredSuccess(
-                    pillarName: _registeredPillarName,
-                    onViewPillarsPressed: () => Navigator.of(
-                      context,
-                    ).pop<String>(_registeredPillarName),
-                    onDonePressed: () => Navigator.of(context).pop<String>(),
-                    onRegisterAnotherPressed: _onRegisterAnotherPressed,
-                  )
-                : Align(
-                    alignment: Alignment.topLeft,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: isCompact ? double.infinity : 620,
-                      ),
-                      child: _buildActiveStep(currentStep, accountInfo),
-                    ),
-                  );
-
-            if (isCompact) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  _buildCompactStepBar(tokens, steps, stepIndex),
-                  Expanded(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 260),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder:
-                          (Widget child, Animation<double> animation) {
-                            final double beginX = _navigatingForward
-                                ? 0.04
-                                : -0.04;
-                            return FadeTransition(
-                              opacity: animation,
-                              child: SlideTransition(
-                                position: Tween<Offset>(
-                                  begin: Offset(beginX, 0),
-                                  end: Offset.zero,
-                                ).animate(animation),
-                                child: child,
-                              ),
-                            );
-                          },
-                      child: KeyedSubtree(
-                        key: ValueKey<int>(stepIndex),
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 16,
-                          ),
-                          child: activeContent,
-                        ),
-                      ),
+        final Widget? blockSummaryRow =
+            completed &&
+                _registeredBlockHash != null &&
+                _registeredBlockHash!.isNotEmpty
+            ? CreateNodeStepperShell.buildSummaryRow(
+                tokens,
+                context.l10n.block,
+                InkWell(
+                  onTap: () => unawaited(
+                    NavigationUtils.openUrl(
+                      '${_selectedExplorer(context)}/transaction/'
+                      '$_registeredBlockHash',
                     ),
                   ),
-                ],
-              );
-            }
-
-            return SyriusSplitStepperScaffold(
-              steps: steps,
-              currentStep: stepIndex,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 28,
-                vertical: 24,
-              ),
-              summaryRows: <Widget>[
-                BlocBuilder<
-                  CreatePillarQsrInfoBloc,
-                  FetchState<CreatePillarQsrInfoData>
-                >(
-                  builder: (_, FetchState<CreatePillarQsrInfoData> qsrState) {
-                    final (String slotFeeValue, bool isDeposited) =
-                        switch (qsrState) {
-                          FetchPopulated<CreatePillarQsrInfoData>(
-                            :final CreatePillarQsrInfoData data,
-                          ) =>
-                            (
-                              '${data.cost.addDecimals(coinDecimals)} '
-                                  '${kQsrCoin.symbol}',
-                              data.deposit >= data.cost &&
-                                  data.cost > BigInt.zero,
-                            ),
-                          _ => ('— ${kQsrCoin.symbol}', false),
-                        };
-                    return _summaryRow(
-                      tokens,
-                      context.l10n.slotFee,
-                      Text.rich(
-                        TextSpan(
-                          children: <InlineSpan>[
-                            TextSpan(
-                              text: slotFeeValue,
-                              style: tokens.monoStyle(
-                                fontSize: 12.5,
-                                color: tokens.textPrimary,
-                              ),
-                            ),
-                            if (isDeposited && !completed)
-                              TextSpan(
-                                text: ' ${context.l10n.depositedLowercase}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w500,
-                                  color: tokens.znnInk,
-                                ),
-                              ),
-                          ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        _shortenHash(_registeredBlockHash!),
+                        style: tokens.monoStyle(
+                          fontSize: 12.5,
+                          color: tokens.textSecondary,
                         ),
                       ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 8),
-                _summaryRow(
-                  tokens,
-                  completed ? context.l10n.lockedText : context.l10n.locks,
-                  Text(
-                    '$lockedZnn ${kZnnCoin.symbol}',
-                    style: tokens.monoStyle(
-                      fontSize: 12.5,
-                      color: tokens.textPrimary,
-                    ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.open_in_new_rounded,
+                        size: 12,
+                        color: tokens.textMuted,
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 8),
-                if (completed &&
-                    _registeredBlockHash != null &&
-                    _registeredBlockHash!.isNotEmpty)
-                  _summaryRow(
-                    tokens,
-                    context.l10n.block,
-                    InkWell(
-                      onTap: () => unawaited(
-                        NavigationUtils.openUrl(
-                          '${_selectedExplorer(context)}/transaction/'
-                          '$_registeredBlockHash',
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text(
-                            _shortenHash(_registeredBlockHash!),
-                            style: tokens.monoStyle(
-                              fontSize: 12.5,
-                              color: tokens.textSecondary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            Icons.open_in_new_rounded,
-                            size: 12,
-                            color: tokens.textMuted,
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  _summaryRow(
-                    tokens,
-                    context.l10n.have,
-                    Text(
-                      haveValue,
-                      style: tokens.monoStyle(
-                        fontSize: 12.5,
-                        color: tokens.textPrimary,
-                      ),
-                    ),
-                  ),
-              ],
-              stepContent: activeContent,
-            );
-          },
+              )
+            : null;
+
+        return CreateNodeStepperShell<
+          CreatePillarQsrInfoBloc,
+          CreatePillarQsrInfoData
+        >(
+          accountInfo: accountInfo,
+          stepIndex: stepIndex,
+          completed: completed,
+          navigatingForward: _navigatingForward,
+          requiredZnn: pillarRegisterZnnAmount,
+          fallbackSlotFeeText: '— ${kQsrCoin.symbol}',
+          completedTrailingSummaryRow: blockSummaryRow,
+          activeContent: completed
+              ? PillarRegisteredSuccess(
+                  pillarName: _registeredPillarName,
+                  onViewPillarsPressed: () =>
+                      Navigator.of(context).pop<String>(_registeredPillarName),
+                  onDonePressed: () => Navigator.of(context).pop<String>(),
+                  onRegisterAnotherPressed: _onRegisterAnotherPressed,
+                )
+              : _buildActiveStep(currentStep, accountInfo),
         );
       },
-    );
-  }
-
-  Widget _buildCompactStepBar(
-    SyriusThemeTokens tokens,
-    List<String> steps,
-    int currentStep,
-  ) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: tokens.border)),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: <Widget>[
-            for (int i = 0; i < steps.length; i++) ...<Widget>[
-              if (i > 0)
-                Container(
-                  width: 20,
-                  height: 1,
-                  margin: const EdgeInsets.symmetric(horizontal: 8),
-                  color: i <= currentStep
-                      ? tokens.znnGreen.withValues(alpha: 0.45)
-                      : tokens.border,
-                ),
-              _buildCompactStepChip(tokens, i, steps[i], currentStep),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCompactStepChip(
-    SyriusThemeTokens tokens,
-    int index,
-    String label,
-    int currentStep,
-  ) {
-    final bool completed = index < currentStep;
-    final bool active = index == currentStep;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Container(
-          width: 20,
-          height: 20,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: completed ? tokens.znnGreen : Colors.transparent,
-            border: Border.all(
-              color: completed || active ? tokens.znnGreen : tokens.border,
-              width: 1.4,
-            ),
-          ),
-          child: completed
-              ? Icon(
-                  Icons.check,
-                  size: 12,
-                  color: tokens.gradientButtonForeground,
-                )
-              : Text(
-                  '${index + 1}',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    color: active ? tokens.znnGreen : tokens.textMuted,
-                  ),
-                ),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            color: active ? tokens.textPrimary : tokens.textMuted,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _summaryRow(SyriusThemeTokens tokens, String label, Widget value) {
-    return Row(
-      children: <Widget>[
-        SizedBox(
-          width: 76,
-          child: Text(label.toUpperCase(), style: tokens.microLabelStyle()),
-        ),
-        Expanded(child: value),
-      ],
     );
   }
 

@@ -1,5 +1,5 @@
 import 'package:flutter/cupertino.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/functions/misc.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform_capabilities.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
@@ -83,7 +83,7 @@ final List<Tabs> kTabsWithIconTitles = <Tabs>[
 final List<Tabs> kDisabledTabs = <Tabs>[Tabs.generation, Tabs.sync];
 
 /// Built-in default node options available before user customization.
-List<String> kDefaultNodes = isDesktopPlatform()
+List<String> kDefaultNodes = platformCapabilities.isDesktop
     ? <String>[kEmbeddedNode]
     : <String>[];
 

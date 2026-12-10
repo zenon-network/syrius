@@ -579,3 +579,106 @@ class SyriusSplitStepperScaffold extends StatelessWidget {
     );
   }
 }
+
+/// Compact horizontal step progress bar displayed above step content on narrow
+/// viewports where [SyriusSplitStepperScaffold]'s left rail is collapsed.
+class SyriusCompactStepBar extends StatelessWidget {
+  /// Creates a [SyriusCompactStepBar].
+  const SyriusCompactStepBar({
+    required this.steps,
+    required this.currentStep,
+    this.connectorWidth = 20,
+    this.connectorHorizontalMargin = 8,
+    super.key,
+  });
+
+  /// Ordered step labels.
+  final List<String> steps;
+
+  /// Zero-based active step index (or `steps.length` when completed).
+  final int currentStep;
+
+  /// Width of the hairline connector between step chips.
+  final double connectorWidth;
+
+  /// Horizontal margin on each side of the connector line.
+  final double connectorHorizontalMargin;
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: tokens.border)),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: <Widget>[
+            for (int i = 0; i < steps.length; i++) ...<Widget>[
+              if (i > 0)
+                Container(
+                  width: connectorWidth,
+                  height: 1,
+                  margin: EdgeInsets.symmetric(
+                    horizontal: connectorHorizontalMargin,
+                  ),
+                  color: i <= currentStep
+                      ? tokens.znnGreen.withValues(alpha: 0.45)
+                      : tokens.border,
+                ),
+              _buildChip(tokens, i, steps[i]),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChip(SyriusThemeTokens tokens, int index, String label) {
+    final bool completed = index < currentStep;
+    final bool active = index == currentStep;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          width: 20,
+          height: 20,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: completed ? tokens.znnGreen : Colors.transparent,
+            border: Border.all(
+              color: completed || active ? tokens.znnGreen : tokens.border,
+              width: 1.4,
+            ),
+          ),
+          child: completed
+              ? Icon(
+                  Icons.check,
+                  size: 12,
+                  color: tokens.gradientButtonForeground,
+                )
+              : Text(
+                  '${index + 1}',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: active ? tokens.znnGreen : tokens.textMuted,
+                  ),
+                ),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+            color: active ? tokens.textPrimary : tokens.textMuted,
+          ),
+        ),
+      ],
+    );
+  }
+}

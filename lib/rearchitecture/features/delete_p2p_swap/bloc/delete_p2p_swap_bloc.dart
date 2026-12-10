@@ -9,7 +9,20 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 
 part 'delete_p2p_swap_event.dart';
 
-part 'delete_p2p_swap_state.dart';
+/// Base state for [DeleteP2pSwapBloc].
+typedef DeleteP2pSwapState = ActionState<DeleteP2pSwapBloc>;
+
+/// Initial state before deleting a P2P swap.
+typedef DeleteP2pSwapInitial = ActionInitial<DeleteP2pSwapBloc>;
+
+/// Loading state while deleting a P2P swap.
+typedef DeleteP2pSwapLoading = ActionLoading<DeleteP2pSwapBloc>;
+
+/// Success state emitted when a P2P swap is deleted.
+typedef DeleteP2pSwapDone = ActionDone<DeleteP2pSwapBloc>;
+
+/// Failure state emitted when deleting a P2P swap fails.
+typedef DeleteP2pSwapFailure = ActionFailure<DeleteP2pSwapBloc>;
 
 /// Deletes a persisted P2P swap.
 class DeleteP2pSwapBloc extends Bloc<DeleteP2pSwapEvent, DeleteP2pSwapState> {
@@ -21,20 +34,14 @@ class DeleteP2pSwapBloc extends Bloc<DeleteP2pSwapEvent, DeleteP2pSwapState> {
 
   final P2pSwapRepository<HtlcSwap> _swapRepository;
 
-  FutureOr<void> _onDeleteP2pSwapRequested(
+  Future<void> _onDeleteP2pSwapRequested(
     DeleteP2pSwapRequested event,
     Emitter<DeleteP2pSwapState> emit,
-  ) async {
-    try {
-      emit(const DeleteP2pSwapLoading());
-      await _swapRepository.deleteSwap(event.swapId);
-      emit(const DeleteP2pSwapDone());
-    } on SyriusException catch (error, stackTrace) {
-      addError(error, stackTrace);
-      emit(DeleteP2pSwapFailure(exception: error));
-    } on Object catch (error, stackTrace) {
-      addError(sanitizeSwapErrorForLogging(error), stackTrace);
-      emit(DeleteP2pSwapFailure(exception: FailureException()));
-    }
-  }
+  ) => runAction<DeleteP2pSwapBloc>(
+    emit: emit,
+    onError: addError,
+    catchAllObjects: true,
+    sanitizeUnexpectedError: sanitizeSwapErrorForLogging,
+    action: () => _swapRepository.deleteSwap(event.swapId),
+  );
 }

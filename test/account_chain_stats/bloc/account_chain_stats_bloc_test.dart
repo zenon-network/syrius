@@ -196,7 +196,8 @@ void main() {
 
         final EmptyAccountChainException exception =
             EmptyAccountChainException();
-        expect(SyriusException.fromJson(exception.toJson()), exception);
+        expect(exception, equals(EmptyAccountChainException()));
+        expect(exception.hashCode, EmptyAccountChainException().hashCode);
       },
     );
 

@@ -1,34 +1,21 @@
 import 'package:equatable/equatable.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pillars/widgets/node_creation_steps.dart';
 
 /// QSR deposit and cost data required for sentinel creation.
-class CreateSentinelQsrInfoData extends Equatable {
+class CreateSentinelQsrInfoData extends Equatable implements QsrSlotInfoData {
   /// Creates a new [CreateSentinelQsrInfoData].
   const CreateSentinelQsrInfoData({
     required this.cost,
     required this.deposit,
   });
 
-  /// Creates a new [CreateSentinelQsrInfoData] from JSON.
-  factory CreateSentinelQsrInfoData.fromJson(Map<String, dynamic> json) {
-    return CreateSentinelQsrInfoData(
-      cost: BigInt.parse(json['cost'] as String),
-      deposit: BigInt.parse(json['deposit'] as String),
-    );
-  }
-
   /// The QSR cost required to register a sentinel.
+  @override
   final BigInt cost;
 
   /// The QSR already deposited by the address.
+  @override
   final BigInt deposit;
-
-  /// Converts this data to JSON.
-  Map<String, dynamic> toJson() {
-    return <String, dynamic>{
-      'cost': cost.toString(),
-      'deposit': deposit.toString(),
-    };
-  }
 
   @override
   List<Object?> get props => <Object?>[cost, deposit];

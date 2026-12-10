@@ -8,10 +8,45 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-enum _PhaseCreationStep { phaseDetails, submitPhase }
+enum _PhaseStep { phaseDetails, submitPhase }
+
+/// Input payload captured by [AcceleratorPhaseStepperView] on submission.
+class AcceleratorPhaseFormSubmission {
+  /// Creates an [AcceleratorPhaseFormSubmission].
+  const AcceleratorPhaseFormSubmission({
+    required this.address,
+    required this.projectId,
+    required this.name,
+    required this.description,
+    required this.url,
+    required this.znnFundsNeeded,
+    required this.qsrFundsNeeded,
+  });
+
+  /// Selected owner address submitting the transaction.
+  final Address address;
+
+  /// Parent Accelerator-Z project hash.
+  final Hash projectId;
+
+  /// Phase title.
+  final String name;
+
+  /// Phase description.
+  final String description;
+
+  /// Phase showcase URL.
+  final String url;
+
+  /// ZNN budget requested for the phase.
+  final BigInt znnFundsNeeded;
+
+  /// QSR budget requested for the phase.
+  final BigInt qsrFundsNeeded;
+}
 
 /// Guides the project owner through creating a new Accelerator phase.
-class CreatePhaseStepperView extends StatefulWidget {
+class CreatePhaseStepperView extends StatelessWidget {
   /// Creates a [CreatePhaseStepperView].
   const CreatePhaseStepperView({
     required this._project,
@@ -23,12 +58,112 @@ class CreatePhaseStepperView extends StatefulWidget {
   final VoidCallback? _onPhaseCreated;
 
   @override
-  State<CreatePhaseStepperView> createState() => _CreatePhaseStepperViewState();
+  Widget build(BuildContext context) {
+    return AcceleratorPhaseStepperView<CreatePhaseBloc, CreatePhaseState>(
+      project: _project,
+      onCompleted: _onPhaseCreated,
+      isLoading: (CreatePhaseState state) => state is CreatePhaseLoading,
+      isDone: (CreatePhaseState state) => state is CreatePhaseDone,
+      failureException: (CreatePhaseState state) =>
+          state is CreatePhaseFailure ? state.exception : null,
+      secondStepLabel: context.l10n.submitPhase,
+      submitButtonLabel: context.l10n.submit,
+      errorTitle: context.l10n.errorCreatingPhase,
+      urlHelperText: context.l10n.showcaseProgressOfProject,
+      showUrlAndRemainingBudgetInSummary: true,
+      allowCreateAnother: true,
+      onSubmit: (BuildContext context, AcceleratorPhaseFormSubmission data) {
+        context.read<CreatePhaseBloc>().add(
+          CreatePhaseRequested(
+            address: data.address,
+            projectId: data.projectId,
+            name: data.name,
+            description: data.description,
+            url: data.url,
+            znnFundsNeeded: data.znnFundsNeeded,
+            qsrFundsNeeded: data.qsrFundsNeeded,
+          ),
+        );
+      },
+    );
+  }
 }
 
-class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
-  _PhaseCreationStep? _lastCompletedStep;
-  _PhaseCreationStep _currentStep = _PhaseCreationStep.values.first;
+/// Shared two-step Accelerator phase form used by both create and update phase
+/// steppers.
+class AcceleratorPhaseStepperView<B extends StateStreamable<S>, S>
+    extends StatefulWidget {
+  /// Creates an [AcceleratorPhaseStepperView].
+  const AcceleratorPhaseStepperView({
+    required this.project,
+    required this.isLoading,
+    required this.isDone,
+    required this.failureException,
+    required this.secondStepLabel,
+    required this.submitButtonLabel,
+    required this.errorTitle,
+    required this.onSubmit,
+    this.initialPhase,
+    this.onCompleted,
+    this.urlHelperText,
+    this.warningText,
+    this.showUrlAndRemainingBudgetInSummary = false,
+    this.allowCreateAnother = false,
+    super.key,
+  });
+
+  /// Parent Accelerator-Z project.
+  final Project project;
+
+  /// Optional existing phase used to prefill form fields when updating.
+  final Phase? initialPhase;
+
+  /// Optional callback invoked once the phase transaction completes.
+  final VoidCallback? onCompleted;
+
+  /// Returns whether a state represents an in-flight submission.
+  final bool Function(S state) isLoading;
+
+  /// Returns whether a state represents a completed submission.
+  final bool Function(S state) isDone;
+
+  /// Extracts the failure exception from a state, or `null` if not failed.
+  final SyriusException? Function(S state) failureException;
+
+  /// Localized label for the confirmation step and completion title.
+  final String secondStepLabel;
+
+  /// Localized label for the primary submit button.
+  final String submitButtonLabel;
+
+  /// Localized error notification title on submission failure.
+  final String errorTitle;
+
+  /// Optional helper text shown under the phase URL field.
+  final String? urlHelperText;
+
+  /// Optional warning callout shown on the confirmation step.
+  final String? warningText;
+
+  /// Whether the confirmation step displays the phase URL and remaining budget.
+  final bool showUrlAndRemainingBudgetInSummary;
+
+  /// Whether the completion view offers a "Create another phase" reset button.
+  final bool allowCreateAnother;
+
+  /// Dispatches the create or update event to [B].
+  final void Function(BuildContext context, AcceleratorPhaseFormSubmission data)
+  onSubmit;
+
+  @override
+  State<AcceleratorPhaseStepperView<B, S>> createState() =>
+      _AcceleratorPhaseStepperViewState<B, S>();
+}
+
+class _AcceleratorPhaseStepperViewState<B extends StateStreamable<S>, S>
+    extends State<AcceleratorPhaseStepperView<B, S>> {
+  _PhaseStep? _lastCompletedStep;
+  _PhaseStep _currentStep = _PhaseStep.phaseDetails;
 
   final TextEditingController _addressController = TextEditingController();
   final TextEditingController _phaseNameController = TextEditingController();
@@ -50,44 +185,55 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
   void initState() {
     super.initState();
     _addressController.text = kSelectedAddress!;
+    final Phase? phase = widget.initialPhase;
+    if (phase != null) {
+      _phaseNameController.text = phase.name;
+      _phaseDescriptionController.text = phase.description;
+      _phaseUrlController.text = phase.url;
+      _phaseZnnAmountController.text = phase.znnFundsNeeded.addDecimals(
+        coinDecimals,
+      );
+      _phaseQsrAmountController.text = phase.qsrFundsNeeded.addDecimals(
+        coinDecimals,
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final bool isCompleted =
-        _lastCompletedStep == _PhaseCreationStep.values.last;
-    final BigInt remZnn = widget._project.getRemainingZnnFunds();
-    final BigInt remQsr = widget._project.getRemainingQsrFunds();
+    final bool isCompleted = _lastCompletedStep == _PhaseStep.submitPhase;
+    final BigInt remZnn = widget.project.getRemainingZnnFunds();
+    final BigInt remQsr = widget.project.getRemainingQsrFunds();
 
-    return BlocListener<CreatePhaseBloc, CreatePhaseState>(
-      listener: (BuildContext context, CreatePhaseState state) {
-        switch (state) {
-          case CreatePhaseInitial() || CreatePhaseLoading():
-            break;
-          case CreatePhaseDone():
-            widget._onPhaseCreated?.call();
-            setState(() {
-              _lastCompletedStep = _PhaseCreationStep.values.last;
-            });
-          case CreatePhaseFailure(:final SyriusException exception):
-            unawaited(
-              NotificationUtils.sendNotificationError(
-                exception,
-                context.l10n.errorCreatingPhase,
-              ),
-            );
+    return BlocListener<B, S>(
+      listener: (BuildContext context, S state) {
+        if (widget.isDone(state)) {
+          widget.onCompleted?.call();
+          setState(() {
+            _lastCompletedStep = _PhaseStep.submitPhase;
+          });
+          return;
+        }
+        final SyriusException? exception = widget.failureException(state);
+        if (exception != null) {
+          unawaited(
+            NotificationUtils.sendNotificationError(
+              exception,
+              widget.errorTitle,
+            ),
+          );
         }
       },
       child: SyriusSplitStepperScaffold(
-        steps: <String>[context.l10n.phaseDetails, context.l10n.submitPhase],
+        steps: <String>[context.l10n.phaseDetails, widget.secondStepLabel],
         currentStep: isCompleted ? 2 : _currentStep.index,
         summaryRows: <Widget>[
           SyriusKeyValueRow(
             label: context.l10n.name,
             labelWidth: 82,
             value: Text(
-              widget._project.name,
+              widget.project.name,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 13, color: tokens.textPrimary),
             ),
@@ -110,10 +256,14 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
           child: isCompleted
               ? _buildCompletedView(context, tokens)
               : switch (_currentStep) {
-                  _PhaseCreationStep.phaseDetails =>
-                    _buildPhaseDetailsStepContent(context, tokens),
-                  _PhaseCreationStep.submitPhase =>
-                    _buildSubmitPhaseStepContent(context, tokens),
+                  _PhaseStep.phaseDetails => _buildPhaseDetailsStepContent(
+                    context,
+                    tokens,
+                  ),
+                  _PhaseStep.submitPhase => _buildSubmitStepContent(
+                    context,
+                    tokens,
+                  ),
                 },
         ),
       ),
@@ -136,7 +286,7 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
           ),
           const SizedBox(height: 16),
           Text(
-            context.l10n.submitPhase,
+            widget.secondStepLabel,
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.w600,
@@ -144,28 +294,35 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
             ),
           ),
           const SizedBox(height: 22),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              SyriusPillButton(
-                label: context.l10n.createAnotherPhase,
-                icon: Icons.refresh_rounded,
-                onPressed: () {
-                  _clearInput();
-                  setState(() {
-                    _currentStep = _PhaseCreationStep.values.first;
-                    _lastCompletedStep = null;
-                  });
-                },
-              ),
-              const SizedBox(width: 12),
-              SyriusGradientButton(
-                label: context.l10n.viewPhases,
-                height: 38,
-                onPressed: () => Navigator.pop(context),
-              ),
-            ],
-          ),
+          if (widget.allowCreateAnother)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                SyriusPillButton(
+                  label: context.l10n.createAnotherPhase,
+                  icon: Icons.refresh_rounded,
+                  onPressed: () {
+                    _clearInput();
+                    setState(() {
+                      _currentStep = _PhaseStep.phaseDetails;
+                      _lastCompletedStep = null;
+                    });
+                  },
+                ),
+                const SizedBox(width: 12),
+                SyriusGradientButton(
+                  label: context.l10n.viewPhases,
+                  height: 38,
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            )
+          else
+            SyriusGradientButton(
+              label: context.l10n.viewPhases,
+              height: 38,
+              onPressed: () => Navigator.pop(context),
+            ),
         ],
       ),
     );
@@ -180,7 +337,7 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
       children: <Widget>[
         Text(
           context.l10n.phaseBelongsToProject(
-            widget._project.id.toShortString(),
+            widget.project.id.toShortString(),
           ),
           style: TextStyle(fontSize: 13, color: tokens.textSecondary),
         ),
@@ -244,8 +401,10 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
               filled: true,
               fillColor: tokens.surfaceElevated,
               hintText: context.l10n.phaseUrl,
-              helperText: context.l10n.showcaseProgressOfProject,
-              helperStyle: TextStyle(fontSize: 11.5, color: tokens.textMuted),
+              helperText: widget.urlHelperText,
+              helperStyle: widget.urlHelperText == null
+                  ? null
+                  : TextStyle(fontSize: 11.5, color: tokens.textMuted),
             ),
             onChanged: (_) => setState(() {}),
             validator: (String? value) =>
@@ -284,7 +443,7 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
                       symbolColor: tokens.znnInk,
                       onMax: () {
                         setState(() {
-                          _phaseZnnAmountController.text = widget._project
+                          _phaseZnnAmountController.text = widget.project
                               .getRemainingZnnFunds()
                               .addDecimals(coinDecimals);
                         });
@@ -293,7 +452,7 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
                   ),
                   validator: (String? value) => validateAcceleratorAmount(
                     value: value,
-                    maxValue: widget._project.getRemainingZnnFunds(),
+                    maxValue: widget.project.getRemainingZnnFunds(),
                     decimals: coinDecimals,
                     minValue: BigInt.zero,
                     l10n: context.l10n,
@@ -326,7 +485,7 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
                       symbolColor: tokens.qsrBlue,
                       onMax: () {
                         setState(() {
-                          _phaseQsrAmountController.text = widget._project
+                          _phaseQsrAmountController.text = widget.project
                               .getRemainingQsrFunds()
                               .addDecimals(coinDecimals);
                         });
@@ -335,7 +494,7 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
                   ),
                   validator: (String? value) => validateAcceleratorAmount(
                     value: value,
-                    maxValue: widget._project.getRemainingQsrFunds(),
+                    maxValue: widget.project.getRemainingQsrFunds(),
                     decimals: coinDecimals,
                     minValue: BigInt.zero,
                     l10n: context.l10n,
@@ -360,8 +519,8 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
               onPressed: _areInputDetailsValid()
                   ? () {
                       setState(() {
-                        _lastCompletedStep = _PhaseCreationStep.phaseDetails;
-                        _currentStep = _PhaseCreationStep.submitPhase;
+                        _lastCompletedStep = _PhaseStep.phaseDetails;
+                        _currentStep = _PhaseStep.submitPhase;
                       });
                     }
                   : null,
@@ -372,23 +531,57 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
     );
   }
 
-  Widget _buildSubmitPhaseStepContent(
+  Widget _buildSubmitStepContent(
     BuildContext context,
     SyriusThemeTokens tokens,
   ) {
     final BigInt remainingZnnBudget =
-        widget._project.getRemainingZnnFunds() -
+        widget.project.getRemainingZnnFunds() -
         _tryExtractAmount(_phaseZnnAmountController.text);
     final BigInt remainingQsrBudget =
-        widget._project.getRemainingQsrFunds() -
+        widget.project.getRemainingQsrFunds() -
         _tryExtractAmount(_phaseQsrAmountController.text);
 
-    return BlocBuilder<CreatePhaseBloc, CreatePhaseState>(
-      builder: (BuildContext context, CreatePhaseState state) {
-        final bool isLoading = state is CreatePhaseLoading;
+    return BlocBuilder<B, S>(
+      builder: (BuildContext context, S state) {
+        final bool isLoading = widget.isLoading(state);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            if (widget.warningText != null) ...<Widget>[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: tokens.warningSurface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: tokens.warning.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: tokens.warning,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        widget.warningText!,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: tokens.textPrimary,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -407,17 +600,18 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
                       style: TextStyle(fontSize: 13, color: tokens.textPrimary),
                     ),
                   ),
-                  SyriusKeyValueRow(
-                    label: context.l10n.phaseUrl,
-                    labelWidth: 100,
-                    value: Text(
-                      _phaseUrlController.text,
-                      style: tokens.monoStyle(
-                        fontSize: 12.5,
-                        color: tokens.textSecondary,
+                  if (widget.showUrlAndRemainingBudgetInSummary)
+                    SyriusKeyValueRow(
+                      label: context.l10n.phaseUrl,
+                      labelWidth: 100,
+                      value: Text(
+                        _phaseUrlController.text,
+                        style: tokens.monoStyle(
+                          fontSize: 12.5,
+                          color: tokens.textSecondary,
+                        ),
                       ),
                     ),
-                  ),
                   SyriusKeyValueRow(
                     label: context.l10n.budget,
                     labelWidth: 100,
@@ -430,20 +624,22 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
                 ],
               ),
             ),
-            const SizedBox(height: 14),
-            Text(
-              context.l10n.remainingBudgetForNextPhases(
-                remainingZnnBudget.addDecimals(coinDecimals),
-                kZnnCoin.symbol,
-                remainingQsrBudget.addDecimals(coinDecimals),
-                kQsrCoin.symbol,
+            if (widget.showUrlAndRemainingBudgetInSummary) ...<Widget>[
+              const SizedBox(height: 14),
+              Text(
+                context.l10n.remainingBudgetForNextPhases(
+                  remainingZnnBudget.addDecimals(coinDecimals),
+                  kZnnCoin.symbol,
+                  remainingQsrBudget.addDecimals(coinDecimals),
+                  kQsrCoin.symbol,
+                ),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: tokens.textSecondary,
+                  height: 1.4,
+                ),
               ),
-              style: TextStyle(
-                fontSize: 12.5,
-                color: tokens.textSecondary,
-                height: 1.4,
-              ),
-            ),
+            ],
             const SizedBox(height: 22),
             Row(
               children: <Widget>[
@@ -453,33 +649,32 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
                       ? null
                       : () {
                           setState(() {
-                            _currentStep = _PhaseCreationStep.phaseDetails;
+                            _currentStep = _PhaseStep.phaseDetails;
                             _lastCompletedStep = null;
                           });
                         },
                 ),
                 const SizedBox(width: 10),
                 SyriusGradientButton(
-                  label: context.l10n.submit,
+                  label: widget.submitButtonLabel,
                   height: 38,
                   isLoading: isLoading,
                   onPressed: isLoading
                       ? null
-                      : () {
-                          context.read<CreatePhaseBloc>().add(
-                            CreatePhaseRequested(
-                              address: Address.parse(_addressController.text),
-                              projectId: widget._project.id,
-                              name: _phaseNameController.text,
-                              description: _phaseDescriptionController.text,
-                              url: _phaseUrlController.text,
-                              znnFundsNeeded: _phaseZnnAmountController.text
-                                  .extractDecimals(coinDecimals),
-                              qsrFundsNeeded: _phaseQsrAmountController.text
-                                  .extractDecimals(coinDecimals),
-                            ),
-                          );
-                        },
+                      : () => widget.onSubmit(
+                          context,
+                          AcceleratorPhaseFormSubmission(
+                            address: Address.parse(_addressController.text),
+                            projectId: widget.project.id,
+                            name: _phaseNameController.text,
+                            description: _phaseDescriptionController.text,
+                            url: _phaseUrlController.text,
+                            znnFundsNeeded: _phaseZnnAmountController.text
+                                .extractDecimals(coinDecimals),
+                            qsrFundsNeeded: _phaseQsrAmountController.text
+                                .extractDecimals(coinDecimals),
+                          ),
+                        ),
                 ),
               ],
             ),
@@ -547,14 +742,14 @@ class _CreatePhaseStepperViewState extends State<CreatePhaseStepperView> {
       InputValidators.checkUrl(_phaseUrlController.text) == null &&
       validateAcceleratorAmount(
             value: _phaseZnnAmountController.text,
-            maxValue: widget._project.getRemainingZnnFunds(),
+            maxValue: widget.project.getRemainingZnnFunds(),
             decimals: coinDecimals,
             minValue: BigInt.zero,
           ) ==
           null &&
       validateAcceleratorAmount(
             value: _phaseQsrAmountController.text,
-            maxValue: widget._project.getRemainingQsrFunds(),
+            maxValue: widget.project.getRemainingQsrFunds(),
             decimals: coinDecimals,
             minValue: BigInt.zero,
           ) ==

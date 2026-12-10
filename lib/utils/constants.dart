@@ -23,9 +23,6 @@ const double kPasswordInputFieldWidth = 360;
 /// Standard vertical spacer between form sections.
 const SizedBox kVerticalSpacing = SizedBox(height: 15);
 
-/// Size of Accelerator-Z project voting progress bars.
-const Size kAcceleratorProgressBarSize = Size(300, 10);
-
 // Wallet version
 /// Syrius wallet version displayed in About and saved under
 /// [kWalletVersionKey].

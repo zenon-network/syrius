@@ -86,59 +86,6 @@ void main() {
       expect(excludedPaths, <String>[paths.main.path]);
     });
 
-    test(
-      'uses persistent cache directory for HydratedBloc on mobile',
-      () async {
-        final ZnnPaths mobilePaths = ZnnPaths(
-          main: Directory(path.join(tempRoot.path, 'znn')),
-          wallet: Directory(path.join(tempRoot.path, 'znn', 'wallet')),
-          cache: Directory(path.join(tempRoot.path, 'znn', 'syrius')),
-        );
-        bool tempDirRequested = false;
-
-        final Directory hydratedDir = await resolveHydratedStorageDirectory(
-          capabilities: const RuntimePlatformCapabilities.ios(),
-          paths: mobilePaths,
-          customDirectoryName: '',
-          getTempDirectory: () async {
-            tempDirRequested = true;
-            return tempRoot;
-          },
-        );
-
-        expect(tempDirRequested, isFalse);
-        expect(
-          hydratedDir.path,
-          path.join(mobilePaths.cache.path, 'hydrated_bloc'),
-        );
-        expect(hydratedDir.existsSync(), isTrue);
-      },
-    );
-
-    test(
-      'preserves desktop temp directory for HydratedBloc when no custom dir',
-      () async {
-        final ZnnPaths desktopPaths = ZnnPaths(
-          main: Directory(path.join(tempRoot.path, 'znn')),
-          wallet: Directory(path.join(tempRoot.path, 'znn', 'wallet')),
-          cache: Directory(path.join(tempRoot.path, 'znn', 'syrius')),
-        );
-        final Directory fakeTemp = Directory(
-          path.join(tempRoot.path, 'desktop_tmp'),
-        );
-
-        final Directory hydratedDir = await resolveHydratedStorageDirectory(
-          capabilities: const RuntimePlatformCapabilities.macOS(),
-          paths: desktopPaths,
-          customDirectoryName: '',
-          getTempDirectory: () async => fakeTemp,
-        );
-
-        expect(hydratedDir.path, fakeTemp.path);
-        expect(hydratedDir.existsSync(), isTrue);
-      },
-    );
-
     test('collapses wallet filename only inside znnDefaultWalletDirectory and '
         'preserves full paths outside it while migrating legacy iOS container '
         'UUID paths', () {

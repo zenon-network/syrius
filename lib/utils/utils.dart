@@ -1,8 +1,8 @@
+export 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/new_app_themes.dart';
 export 'account_block_utils.dart';
 export 'address_lookalike_utils.dart';
 export 'address_utils.dart';
 export 'app_colors.dart';
-export 'app_theme.dart';
 export 'clipboard_utils.dart';
 export 'coalescing_rpc_client.dart';
 export 'color_utils.dart';
@@ -26,7 +26,6 @@ export 'plasma_tier_utils.dart';
 export 'release_update_service.dart';
 export 'syrius_log_writer.dart';
 export 'toast_utils.dart';
-export 'utils.dart';
 export 'wallet_connect_request_utils.dart';
 export 'wallet_connect_uri_utils.dart';
 export 'wallet_utils.dart';

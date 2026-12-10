@@ -79,27 +79,6 @@ Future<ZnnPaths> configureAppZnnDataDirectories({
   return znnDefaultPaths;
 }
 
-/// Resolves the storage directory for `HydratedBloc`.
-///
-/// On mobile (and whenever a custom data directory is configured), this uses
-/// `<cache>/hydrated_bloc` inside application support storage instead of the
-/// OS temporary directory (which iOS can purge under storage pressure).
-Future<Directory> resolveHydratedStorageDirectory({
-  required PlatformCapabilities capabilities,
-  required ZnnPaths paths,
-  required String customDirectoryName,
-  Future<Directory> Function()? getTempDirectory,
-}) async {
-  final Directory directory =
-      capabilities.isMobile || customDirectoryName.isNotEmpty
-      ? Directory(path.join(paths.cache.path, 'hydrated_bloc'))
-      : await (getTempDirectory ?? getTemporaryDirectory)();
-  if (!directory.existsSync()) {
-    directory.createSync(recursive: true);
-  }
-  return directory;
-}
-
 /// Encodes [walletPath] for persistent storage.
 ///
 /// On mobile (especially iOS, where the sandbox container UUID changes across

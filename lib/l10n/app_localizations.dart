@@ -142,12 +142,6 @@ abstract class AppLocalizations {
   /// **'Account chain of {label}'**
   String accountChainOf(String label);
 
-  /// No description provided for @acknowledged.
-  ///
-  /// In en, this message translates to:
-  /// **'Acknowledged'**
-  String get acknowledged;
-
   /// No description provided for @actionCannotBeUndoneConfirmOnceMore.
   ///
   /// In en, this message translates to:
@@ -1468,12 +1462,6 @@ abstract class AppLocalizations {
   /// **'Data'**
   String get data;
 
-  /// No description provided for @date.
-  ///
-  /// In en, this message translates to:
-  /// **'Date'**
-  String get date;
-
   /// No description provided for @daysAgo.
   ///
   /// In en, this message translates to:
@@ -1551,12 +1539,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Delegation'**
   String get delegation;
-
-  /// No description provided for @delegationReward.
-  ///
-  /// In en, this message translates to:
-  /// **'Delegation reward'**
-  String get delegationReward;
 
   /// No description provided for @delegators.
   ///
@@ -1881,12 +1863,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Docs, explorers, community'**
   String get docsExplorersCommunity;
-
-  /// No description provided for @documentation.
-  ///
-  /// In en, this message translates to:
-  /// **'Documentation'**
-  String get documentation;
 
   /// No description provided for @dollarValues.
   ///
@@ -2554,12 +2530,6 @@ abstract class AppLocalizations {
   /// **'Experimental. Funds can be lost; split a large swap. The wallet does not auto-lock during a swap.'**
   String get experimentalSwapWarning;
 
-  /// No description provided for @expiration.
-  ///
-  /// In en, this message translates to:
-  /// **'Expiration'**
-  String get expiration;
-
   /// No description provided for @expired.
   ///
   /// In en, this message translates to:
@@ -2583,12 +2553,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Explorer'**
   String get explorer;
-
-  /// No description provided for @explorers.
-  ///
-  /// In en, this message translates to:
-  /// **'Explorers'**
-  String get explorers;
 
   /// No description provided for @export.
   ///
@@ -3515,12 +3479,6 @@ abstract class AppLocalizations {
   /// **'Mintable'**
   String get mintable;
 
-  /// No description provided for @mintableToken.
-  ///
-  /// In en, this message translates to:
-  /// **'Mintable token'**
-  String get mintableToken;
-
   /// No description provided for @mintingDisabledCannotBeReEnabled.
   ///
   /// In en, this message translates to:
@@ -3568,12 +3526,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'momentum'**
   String get momentum;
-
-  /// No description provided for @momentumReward.
-  ///
-  /// In en, this message translates to:
-  /// **'Momentum reward'**
-  String get momentumReward;
 
   /// No description provided for @momentums.
   ///
@@ -3736,12 +3688,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'no'**
   String get no;
-
-  /// No description provided for @noAccountBlocksAvailable.
-  ///
-  /// In en, this message translates to:
-  /// **'No account blocks available'**
-  String get noAccountBlocksAvailable;
 
   /// No description provided for @noActivePairings.
   ///
@@ -3980,12 +3926,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not connected to the network'**
   String get notConnectedToNetwork;
-
-  /// No description provided for @notEnoughMomentums.
-  ///
-  /// In en, this message translates to:
-  /// **'Not enough momentums'**
-  String get notEnoughMomentums;
 
   /// No description provided for @notifications.
   ///
@@ -4663,12 +4603,6 @@ abstract class AppLocalizations {
   /// **'Received something in the last 7 days · {count} found'**
   String receivedInLastSevenDaysFound(int count);
 
-  /// No description provided for @receiver.
-  ///
-  /// In en, this message translates to:
-  /// **'Receiver'**
-  String get receiver;
-
   /// No description provided for @receiving.
   ///
   /// In en, this message translates to:
@@ -5291,12 +5225,6 @@ abstract class AppLocalizations {
   /// **'Sentinel'**
   String get sentinel;
 
-  /// No description provided for @sentinelAddress.
-  ///
-  /// In en, this message translates to:
-  /// **'Sentinel Address'**
-  String get sentinelAddress;
-
   /// No description provided for @sentinelRegistered.
   ///
   /// In en, this message translates to:
@@ -5314,12 +5242,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Sentinels'**
   String get sentinels;
-
-  /// No description provided for @sessionTopic.
-  ///
-  /// In en, this message translates to:
-  /// **'Session Topic'**
-  String get sessionTopic;
 
   /// No description provided for @sessionsAndPairingsCount.
   ///

@@ -8,7 +8,20 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'undelegate_event.dart';
 
-part 'undelegate_state.dart';
+/// Base state for [UndelegateBloc].
+typedef UndelegateState = ActionState<UndelegateBloc>;
+
+/// Initial state before undelegation starts.
+typedef UndelegateInitial = ActionInitial<UndelegateBloc>;
+
+/// Loading state while undelegation is in progress.
+typedef UndelegateLoading = ActionLoading<UndelegateBloc>;
+
+/// Success state emitted when undelegation completes.
+typedef UndelegateDone = ActionDone<UndelegateBloc>;
+
+/// Failure state emitted when undelegation fails.
+typedef UndelegateFailure = ActionFailure<UndelegateBloc>;
 
 /// A bloc that removes an address delegation from its current pillar.
 class UndelegateBloc extends Bloc<UndelegateEvent, UndelegateState> {
@@ -28,12 +41,13 @@ class UndelegateBloc extends Bloc<UndelegateEvent, UndelegateState> {
   final AccountBlockUtils _accountBlockUtils;
   final Duration _postTransactionDelay;
 
-  FutureOr<void> _onUndelegateRequested(
+  Future<void> _onUndelegateRequested(
     UndelegateRequested event,
     Emitter<UndelegateState> emit,
-  ) async {
-    try {
-      emit(const UndelegateLoading());
+  ) => runAction<UndelegateBloc>(
+    emit: emit,
+    onError: addError,
+    action: () async {
       final AccountBlockTemplate transactionParams = _zenon.embedded.pillar
           .undelegate();
       await _accountBlockUtils.createAccountBlock(
@@ -42,17 +56,8 @@ class UndelegateBloc extends Bloc<UndelegateEvent, UndelegateState> {
         address: event.address,
         waitForRequiredPlasma: true,
       );
-
       // Needed delay to make sure that the blockchain synced
       await Future<void>.delayed(_postTransactionDelay);
-
-      emit(const UndelegateDone());
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(UndelegateFailure(exception: e));
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(UndelegateFailure(exception: FailureException()));
-    }
-  }
+    },
+  );
 }

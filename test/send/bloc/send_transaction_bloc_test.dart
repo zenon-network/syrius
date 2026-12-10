@@ -67,10 +67,9 @@ void main() {
     unawaited(sendTransactionBloc.close());
   });
 
-  group('non-hydrated isolation', () {
+  group('instance isolation', () {
     test(
-      'separate instances start fresh without hydrating prior state or '
-      'writing to HydratedBloc.storage',
+      'separate instances start fresh without sharing prior send state',
       () async {
         final SendTransactionBloc first = SendTransactionBloc(
           accountBlockUtilsHelper: mockAccountBlockUtils,

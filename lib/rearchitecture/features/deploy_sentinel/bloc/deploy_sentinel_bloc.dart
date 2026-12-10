@@ -8,7 +8,20 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'deploy_sentinel_event.dart';
 
-part 'deploy_sentinel_state.dart';
+/// Base state for [DeploySentinelBloc].
+typedef DeploySentinelState = ActionState<DeploySentinelBloc>;
+
+/// Initial state before sentinel deployment starts.
+typedef DeploySentinelInitial = ActionInitial<DeploySentinelBloc>;
+
+/// Loading state while sentinel deployment is in progress.
+typedef DeploySentinelLoading = ActionLoading<DeploySentinelBloc>;
+
+/// Success state emitted when sentinel deployment finishes.
+typedef DeploySentinelDone = ActionDone<DeploySentinelBloc>;
+
+/// Failure state emitted when sentinel deployment fails.
+typedef DeploySentinelFailure = ActionFailure<DeploySentinelBloc>;
 
 /// A bloc that registers a new sentinel on-chain.
 class DeploySentinelBloc
@@ -26,30 +39,21 @@ class DeploySentinelBloc
   final AccountBlockUtils _accountBlockUtils;
   final ZenonAddressUtils _zenonAddressUtils;
 
-  FutureOr<void> _onDeploySentinelRequested(
+  Future<void> _onDeploySentinelRequested(
     DeploySentinelRequested event,
     Emitter<DeploySentinelState> emit,
-  ) async {
-    try {
-      emit(const DeploySentinelLoading());
+  ) => runAction<DeploySentinelBloc>(
+    emit: emit,
+    onError: addError,
+    action: () async {
       final AccountBlockTemplate transactionParams = _zenon.embedded.sentinel
           .register();
-
       await _accountBlockUtils.createAccountBlock(
         transactionParams,
         'register Sentinel',
         waitForRequiredPlasma: true,
       );
-
       _zenonAddressUtils.refreshBalance();
-
-      emit(const DeploySentinelDone());
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(DeploySentinelFailure(exception: e));
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(DeploySentinelFailure(exception: FailureException()));
-    }
-  }
+    },
+  );
 }

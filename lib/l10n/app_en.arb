@@ -15,7 +15,6 @@
       }
     }
   },
-  "acknowledged": "Acknowledged",
   "actionCannotBeUndoneConfirmOnceMore": "This action cannot be undone. Confirm once more to proceed.",
   "actionsLabel": "Actions",
   "activate": "Activate",
@@ -607,7 +606,6 @@
   },
   "dark": "Dark",
   "data": "Data",
-  "date": "Date",
   "daysAgo": "{count} d ago",
   "@daysAgo": {
     "placeholders": {
@@ -642,7 +640,6 @@
   "delegated": "Delegated",
   "delegatedTo": "Delegated to",
   "delegation": "Delegation",
-  "delegationReward": "Delegation reward",
   "delegators": "Delegators: {number}",
   "delete": "Delete",
   "deleteAllNotificationsCannotBeUndone": "Are you sure you want to delete all notifications? This action cannot be undone.",
@@ -756,7 +753,6 @@
   "dismiss": "Dismiss",
   "display": "Display",
   "docsExplorersCommunity": "Docs, explorers, community",
-  "documentation": "Documentation",
   "dollarValues": "Dollar values",
   "domain": "Domain",
   "donate": "Donate",
@@ -905,12 +901,10 @@
   "estimate": "Estimate",
   "exchangeRate": "Exchange Rate",
   "experimentalSwapWarning": "Experimental. Funds can be lost; split a large swap. The wallet does not auto-lock during a swap.",
-  "expiration": "Expiration",
   "expired": "Expired",
   "expires": "Expires",
   "expiresIn": "Expires in",
   "explorer": "Explorer",
-  "explorers": "Explorers",
   "export": "Export",
   "exportEncryptedSeedVault": "Export Encrypted Seed Vault",
   "exportSeed": "Export Seed",
@@ -1351,7 +1345,6 @@
   "mine": "Mine",
   "mint": "Mint",
   "mintable": "Mintable",
-  "mintableToken": "Mintable token",
   "mintingDisabledCannotBeReEnabled": "Minting is disabled and cannot be re-enabled.",
   "mintingDisabledForThisToken": "Minting is disabled for this token.",
   "minutesAgo": "{count} min ago",
@@ -1383,7 +1376,6 @@
   "mnemonicIsNotValid": "Mnemonic is not valid",
   "modes": "Modes",
   "momentum": "momentum",
-  "momentumReward": "Momentum reward",
   "momentums": "Momentums",
   "monthsAgo": "{count} mo ago",
   "@monthsAgo": {
@@ -1449,7 +1441,6 @@
   "next": "Next",
   "nice": "Nice",
   "no": "no",
-  "noAccountBlocksAvailable": "No account blocks available",
   "noActivePairings": "No active pairings",
   "noActiveSessions": "No active sessions",
   "noActiveStakingEntries": "No active staking entries",
@@ -1523,7 +1514,6 @@
   "notAValidKeystoreFile": "Not a valid keystore file",
   "notConfigured": "Not configured",
   "notConnectedToNetwork": "Not connected to the network",
-  "notEnoughMomentums": "Not enough momentums",
   "notifications": "Notifications",
   "now": "now",
   "numberRequired": "Number required",
@@ -1687,7 +1677,6 @@
       }
     }
   },
-  "receiver": "Receiver",
   "receiving": "Receiving",
   "receivingWrongTokenOrAmount": "I'm receiving the wrong token or amount.",
   "recent": "Recent",
@@ -1881,11 +1870,9 @@
   "sent": "Sent",
   "sentDetails": "Sent {amount} {symbol} from {sender} to {recipient}",
   "sentinel": "Sentinel",
-  "sentinelAddress": "Sentinel Address",
   "sentinelRegistered": "Sentinel registered",
   "sentinelRewardsTitle": "Sentinel Rewards",
   "sentinels": "Sentinels",
-  "sessionTopic": "Session Topic",
   "sessionsAndPairingsCount": "{sessions, plural, =1{1 session} other{{sessions} sessions}} · {pairings, plural, =1{1 pairing} other{{pairings} pairings}}",
   "@sessionsAndPairingsCount": {
     "placeholders": {

@@ -3,12 +3,26 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/action_state.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'update_phase_event.dart';
-part 'update_phase_state.dart';
+
+/// Base state for [UpdatePhaseBloc].
+typedef UpdatePhaseState = AccountBlockActionState<UpdatePhaseBloc>;
+
+/// Initial state before updating an Accelerator phase.
+typedef UpdatePhaseInitial = AccountBlockActionInitial<UpdatePhaseBloc>;
+
+/// Loading state while updating an Accelerator phase.
+typedef UpdatePhaseLoading = AccountBlockActionLoading<UpdatePhaseBloc>;
+
+/// Success state carrying the published phase update block.
+typedef UpdatePhaseDone = AccountBlockActionDone<UpdatePhaseBloc>;
+
+/// Failure state emitted when updating an Accelerator phase fails.
+typedef UpdatePhaseFailure = AccountBlockActionFailure<UpdatePhaseBloc>;
 
 /// Updates an Accelerator project's current voting phase on-chain.
 class UpdatePhaseBloc extends Bloc<UpdatePhaseEvent, UpdatePhaseState> {
@@ -24,10 +38,11 @@ class UpdatePhaseBloc extends Bloc<UpdatePhaseEvent, UpdatePhaseState> {
   Future<void> _onUpdatePhaseRequested(
     UpdatePhaseRequested event,
     Emitter<UpdatePhaseState> emit,
-  ) async {
-    emit(const UpdatePhaseLoading());
-
-    try {
+  ) => runAccountBlockAction<UpdatePhaseBloc>(
+    emit: emit,
+    onError: addError,
+    catchAllObjects: true,
+    action: () {
       final AccountBlockTemplate transactionParams = _zenon.embedded.accelerator
           .updatePhase(
             event.projectId,
@@ -37,19 +52,11 @@ class UpdatePhaseBloc extends Bloc<UpdatePhaseEvent, UpdatePhaseState> {
             event.znnFundsNeeded,
             event.qsrFundsNeeded,
           );
-      final AccountBlockTemplate block = await _accountBlockUtils
-          .createAccountBlock(
-            transactionParams,
-            'update phase',
-            address: event.address,
-          );
-      emit(UpdatePhaseDone(accountBlock: block));
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(UpdatePhaseFailure(exception: e));
-    } on Object catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(UpdatePhaseFailure(exception: FailureException()));
-    }
-  }
+      return _accountBlockUtils.createAccountBlock(
+        transactionParams,
+        'update phase',
+        address: event.address,
+      );
+    },
+  );
 }

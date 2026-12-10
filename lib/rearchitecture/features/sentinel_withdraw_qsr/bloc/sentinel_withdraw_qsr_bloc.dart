@@ -8,7 +8,20 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'sentinel_withdraw_qsr_event.dart';
 
-part 'sentinel_withdraw_qsr_state.dart';
+/// Base state for [SentinelWithdrawQsrBloc].
+typedef SentinelWithdrawQsrState = ActionState<SentinelWithdrawQsrBloc>;
+
+/// Initial state before withdrawing deposited Sentinel QSR.
+typedef SentinelWithdrawQsrInitial = ActionInitial<SentinelWithdrawQsrBloc>;
+
+/// Loading state while Sentinel QSR withdrawal is in progress.
+typedef SentinelWithdrawQsrLoading = ActionLoading<SentinelWithdrawQsrBloc>;
+
+/// Success state emitted once the Sentinel QSR withdrawal is confirmed.
+typedef SentinelWithdrawQsrPopulated = ActionDone<SentinelWithdrawQsrBloc>;
+
+/// Failure state emitted when Sentinel QSR withdrawal fails.
+typedef SentinelWithdrawQsrFailure = ActionFailure<SentinelWithdrawQsrBloc>;
 
 /// A bloc that withdraws QSR deposited for sentinel creation.
 class SentinelWithdrawQsrBloc
@@ -37,70 +50,21 @@ class SentinelWithdrawQsrBloc
   final Duration _confirmationTimeout;
   final Duration _snapshotReadTimeout;
 
-  FutureOr<void> _onWithdrawQsrRequested(
+  Future<void> _onWithdrawQsrRequested(
     SentinelWithdrawQsrRequested event,
     Emitter<SentinelWithdrawQsrState> emit,
-  ) async {
-    try {
-      emit(const SentinelWithdrawQsrLoading());
-      final AccountBlockTemplate transactionParams = _zenon.embedded.sentinel
-          .withdrawQsr();
-      final BigInt? initialDepositedQsr = await _readDepositedQsr(
-        event.address,
-      );
-      if (isClosed) {
-        return;
-      }
-
-      await _accountBlockUtils.createAccountBlock(
-        transactionParams,
-        'withdraw ${kQsrCoin.symbol} from Sentinel Slot',
-        address: event.address,
-        waitForRequiredPlasma: true,
-      );
-      if (isClosed) {
-        return;
-      }
-
-      if (initialDepositedQsr == null || initialDepositedQsr > BigInt.zero) {
-        await pollUntilConfirmed<BigInt>(
-          fetch: () => _zenon.embedded.sentinel.getDepositedQsr(event.address),
-          isConfirmed: (BigInt deposited) => initialDepositedQsr != null
-              ? deposited < initialDepositedQsr
-              : deposited == BigInt.zero,
-          pollInterval: _pollInterval,
-          timeout: _confirmationTimeout,
-          isCancelled: () => isClosed,
-        );
-      }
-
-      if (isClosed) {
-        return;
-      }
-
-      emit(const SentinelWithdrawQsrPopulated());
-
-      _zenonAddressUtils.refreshBalance();
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      if (!isClosed) {
-        emit(SentinelWithdrawQsrFailure(exception: e));
-      }
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      if (!isClosed) {
-        emit(SentinelWithdrawQsrFailure(exception: FailureException()));
-      }
-    }
-  }
-
-  Future<BigInt?> _readDepositedQsr(Address address) async {
-    try {
-      return await _zenon.embedded.sentinel
-          .getDepositedQsr(address)
-          .timeout(_snapshotReadTimeout);
-    } on Object {
-      return null;
-    }
-  }
+  ) => runNodeWithdrawQsr<SentinelWithdrawQsrBloc>(
+    address: event.address,
+    accountBlockUtils: _accountBlockUtils,
+    zenonAddressUtils: _zenonAddressUtils,
+    buildWithdrawBlock: _zenon.embedded.sentinel.withdrawQsr,
+    getDepositedQsr: _zenon.embedded.sentinel.getDepositedQsr,
+    plasmaReason: 'withdraw ${kQsrCoin.symbol} from Sentinel Slot',
+    pollInterval: _pollInterval,
+    confirmationTimeout: _confirmationTimeout,
+    snapshotReadTimeout: _snapshotReadTimeout,
+    isClosed: () => isClosed,
+    emit: emit,
+    onError: addError,
+  );
 }

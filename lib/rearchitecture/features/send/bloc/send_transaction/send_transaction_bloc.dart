@@ -12,8 +12,8 @@ part 'send_transaction_event.dart';
 
 part 'send_transaction_state.dart';
 
-/// A non-hydrated bloc that handles sending payments without persisting
-/// transaction blocks or cross-contaminating concurrent send instances.
+/// Handles sending payments without persisting transaction blocks or
+/// cross-contaminating concurrent send instances.
 class SendTransactionBloc
     extends Bloc<SendTransactionEvent, SendTransactionState> {
   /// Creates a new instance of [SendTransactionBloc].

@@ -5,6 +5,7 @@ import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform_capabilities.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/data/notifications_repository.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
@@ -28,7 +29,8 @@ class NotificationsBloc extends Bloc<NotificationsEvent, NotificationsState> {
     DesktopNotificationPresenter? showDesktopNotification,
     DateTime Function()? now,
   }) : _repository = repository ?? const HiveNotificationsRepository(),
-       _isDesktopPlatformCheck = isDesktopPlatformCheck ?? isDesktopPlatform,
+       _isDesktopPlatformCheck =
+           isDesktopPlatformCheck ?? (() => platformCapabilities.isDesktop),
        _isDesktopNotificationsEnabled =
            isDesktopNotificationsEnabled ??
            _defaultIsDesktopNotificationsEnabled,
