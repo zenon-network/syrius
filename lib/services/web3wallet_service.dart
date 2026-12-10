@@ -204,7 +204,22 @@ class Web3WalletService extends IWeb3WalletService {
     if (store == null) {
       return true;
     }
-    final bool restored = await store.retrySecureStorage();
+    if (_isDisposed ||
+        _wcClient == null ||
+        _hasActiveOrPendingReset ||
+        _resetInFlight != null) {
+      return false;
+    }
+    final int capturedResetGeneration = _resetGeneration;
+    final bool restored = await store.retrySecureStorage(
+      preflightOutsideQueue: store.isInitialized,
+      shouldAbort: () =>
+          _isDisposed ||
+          _wcClient == null ||
+          _hasActiveOrPendingReset ||
+          _resetInFlight != null ||
+          _resetGeneration != capturedResetGeneration,
+    );
     _startupRecoveryGraceTimer?.cancel();
     _startupRecoveryGraceTimer = null;
     _suppressFallbackWarningNotification = false;

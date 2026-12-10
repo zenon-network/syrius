@@ -895,6 +895,139 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     WindowsOptions? wOptions,
   }) async {
+    // On the macOS file-based login Keychain, flutter_secure_storage_darwin
+    // updates existing items by attempting SecItemUpdate and, on failure,
+    // deleting the existing item (ignoring the delete result) before calling
+    // SecItemAdd. That means ANY failed overwrite — whether -25299 or another
+    // OSStatus after native delete succeeds — could lose the committed value.
+    // Persist and read-back verify a durable backup BEFORE touching the primary
+    // entry on every legacy overwrite so the prior value stays recoverable.
+    String? previousValue;
+    String? backupKey;
+    if (_isLegacyLoginTarget(effectiveMOptions) &&
+        !key.startsWith(legacyBackupKeyPrefix)) {
+      final String candidateBackupKey = _backupKeyFor(key);
+      final String? primary = await _delegate.read(
+        key: key,
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: effectiveMOptions,
+        wOptions: wOptions,
+      );
+      if (primary != null) {
+        previousValue = primary;
+        backupKey = candidateBackupKey;
+        final String? existingBackup = await _delegate.read(
+          key: candidateBackupKey,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        if (existingBackup != primary) {
+          // Primary is still committed; replace any stale backup and verify.
+          await _deleteRawLegacyGuarded(
+            key: candidateBackupKey,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            effectiveMOptions: effectiveMOptions,
+            wOptions: wOptions,
+          );
+          await _delegate.write(
+            key: candidateBackupKey,
+            value: primary,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            mOptions: effectiveMOptions,
+            wOptions: wOptions,
+          );
+          final String? verifiedBackup = await _delegate.read(
+            key: candidateBackupKey,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            mOptions: effectiveMOptions,
+            wOptions: wOptions,
+          );
+          if (verifiedBackup != primary) {
+            throw StateError(
+              'Failed verifying durable macOS Keychain backup before overwrite',
+            );
+          }
+        }
+      } else {
+        // Primary is absent; if a durable backup from a prior failed overwrite
+        // already exists, preserve it untouched until the new write commits.
+        final String? existingBackup = await _delegate.read(
+          key: candidateBackupKey,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        if (existingBackup != null) {
+          previousValue = existingBackup;
+          backupKey = candidateBackupKey;
+        }
+      }
+    }
+
+    Future<void> restorePrevious() async {
+      final String? resolvedBackupKey = backupKey;
+      final String? resolvedPreviousValue = previousValue;
+      if (resolvedBackupKey == null || resolvedPreviousValue == null) {
+        return;
+      }
+      // Restore the committed prior value into the primary slot if possible;
+      // if restoration also fails, keep the durable backup intact so future
+      // reads and fresh adapters recover the prior committed value.
+      try {
+        await _delegate.write(
+          key: key,
+          value: resolvedPreviousValue,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        final String? restored = await _delegate.read(
+          key: key,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        if (restored == resolvedPreviousValue) {
+          await _deleteRawLegacyGuarded(
+            key: resolvedBackupKey,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            effectiveMOptions: effectiveMOptions,
+            wOptions: wOptions,
+          );
+        }
+      } on Object {
+        // Leave backupKey persisted for recovery on subsequent reads.
+      }
+    }
+
     try {
       await _delegate.write(
         key: key,
@@ -907,95 +1040,23 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
         wOptions: wOptions,
       );
     } on Object catch (error) {
-      // On older macOS versions where flutter_secure_storage_darwin's internal
-      // synchronizable containsKey() fails with -34018, write() falls through
-      // to SecItemAdd and raises errSecDuplicateItem (-25299) when updating an
-      // existing legacy login Keychain item. Persist a durable, verified backup
-      // of the existing committed value BEFORE deleting the primary entry so a
-      // failed re-add or crash never loses the prior index or payload.
-      if (!_isLegacyLoginTarget(effectiveMOptions) ||
-          !isDuplicateItemError(error) ||
-          key.startsWith(legacyBackupKeyPrefix)) {
+      if (backupKey == null || previousValue == null) {
         rethrow;
       }
-      final String? previousValue = await _delegate.read(
-        key: key,
-        iOptions: iOptions,
-        aOptions: aOptions,
-        lOptions: lOptions,
-        webOptions: webOptions,
-        mOptions: effectiveMOptions,
-        wOptions: wOptions,
-      );
-      if (previousValue == null) {
-        rethrow;
-      }
-
-      final String backupKey = _backupKeyFor(key);
-      // Clear any stale backup while primary is still committed, then write
-      // and verify the durable backup copy.
-      await _deleteRawLegacyGuarded(
-        key: backupKey,
-        iOptions: iOptions,
-        aOptions: aOptions,
-        lOptions: lOptions,
-        webOptions: webOptions,
-        effectiveMOptions: effectiveMOptions,
-        wOptions: wOptions,
-      );
-      await _delegate.write(
-        key: backupKey,
-        value: previousValue,
-        iOptions: iOptions,
-        aOptions: aOptions,
-        lOptions: lOptions,
-        webOptions: webOptions,
-        mOptions: effectiveMOptions,
-        wOptions: wOptions,
-      );
-      final String? verifiedBackup = await _delegate.read(
-        key: backupKey,
-        iOptions: iOptions,
-        aOptions: aOptions,
-        lOptions: lOptions,
-        webOptions: webOptions,
-        mOptions: effectiveMOptions,
-        wOptions: wOptions,
-      );
-      if (verifiedBackup != previousValue) {
-        throw StateError(
-          'Failed verifying durable macOS Keychain backup before overwrite',
-        );
-      }
-
-      await _deleteRawLegacyGuarded(
-        key: key,
-        iOptions: iOptions,
-        aOptions: aOptions,
-        lOptions: lOptions,
-        webOptions: webOptions,
-        effectiveMOptions: effectiveMOptions,
-        wOptions: wOptions,
-      );
-      try {
-        await _delegate.write(
+      if (isDuplicateItemError(error)) {
+        await _deleteRawLegacyGuarded(
           key: key,
-          value: value,
           iOptions: iOptions,
           aOptions: aOptions,
           lOptions: lOptions,
           webOptions: webOptions,
-          mOptions: effectiveMOptions,
+          effectiveMOptions: effectiveMOptions,
           wOptions: wOptions,
         );
-      } on Object {
-        // Restore the committed prior value into the primary slot if possible;
-        // if restoration also fails, keep the durable backup intact so future
-        // reads and fresh adapters recover the prior committed value.
         try {
           await _delegate.write(
             key: key,
-            value: previousValue,
+            value: value,
             iOptions: iOptions,
             aOptions: aOptions,
             lOptions: lOptions,
@@ -1003,7 +1064,16 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
             mOptions: effectiveMOptions,
             wOptions: wOptions,
           );
-          final String? restored = await _delegate.read(
+        } on Object {
+          await restorePrevious();
+          rethrow;
+        }
+      } else {
+        // Native write failed with a non-duplicate error; if the native layer
+        // deleted the primary entry before failing add, restore from backup
+        // (leaving the durable backup intact if restore also fails).
+        try {
+          final String? current = await _delegate.read(
             key: key,
             iOptions: iOptions,
             aOptions: aOptions,
@@ -1012,7 +1082,9 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
             mOptions: effectiveMOptions,
             wOptions: wOptions,
           );
-          if (restored == previousValue) {
+          if (current == null) {
+            await restorePrevious();
+          } else if (current == previousValue) {
             await _deleteRawLegacyGuarded(
               key: backupKey,
               iOptions: iOptions,
@@ -1024,12 +1096,14 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
             );
           }
         } on Object {
-          // Leave backupKey persisted for recovery on subsequent reads.
+          // Leave backupKey persisted so subsequent reads can recover.
         }
         rethrow;
       }
+    }
 
-      // New value is committed; best-effort cleanup of recovery backup.
+    // New value is committed; best-effort cleanup of recovery backup.
+    if (backupKey != null) {
       try {
         await _deleteRawLegacyGuarded(
           key: backupKey,
@@ -1696,6 +1770,15 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   );
   Future<void> _mutationQueue = Future<void>.value();
   int _osMutationEpoch = 0;
+  int _activeOsMutations = 0;
+  Future<
+    ({
+      Map<String, String>? entries,
+      int osMutationEpoch,
+      bool osMutationActiveAtStart,
+    })
+  >?
+  _inFlightPreflight;
   bool _initialized = false;
   bool _useFallbackStorage = false;
   bool _fallbackPersisted = false;
@@ -1844,6 +1927,19 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     return <String, Set<String>>{
       for (final MapEntry<String, Set<String>> entry in source.entries)
         if (entry.value.isNotEmpty) entry.key: Set<String>.from(entry.value),
+    };
+  }
+
+  static Map<String, dynamic> _filterDeletedSubKeys(
+    Map<String, dynamic> source,
+    Set<String>? deletedSubKeys,
+  ) {
+    if (deletedSubKeys == null || deletedSubKeys.isEmpty) {
+      return Map<String, dynamic>.from(source);
+    }
+    return <String, dynamic>{
+      for (final MapEntry<String, dynamic> entry in source.entries)
+        if (!deletedSubKeys.contains(entry.key)) entry.key: entry.value,
     };
   }
 
@@ -1998,12 +2094,89 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       ..clear()
       ..addAll(nextRetrySubKeys);
 
+    final String prefixedKey = _addPrefix(bucketKey);
     if (_osOnlyReadOnlyKeys.contains(bucketKey)) {
-      final Map<String, dynamic>? readOnlyBucket = _map[_addPrefix(bucketKey)];
+      final Map<String, dynamic>? readOnlyBucket = _map[prefixedKey];
       if (readOnlyBucket != null) {
         normalizedSubKeys.forEach(readOnlyBucket.remove);
       }
+    } else if (_ownedFallbackKeys.contains(bucketKey) ||
+        _map.containsKey(prefixedKey)) {
+      Map<String, dynamic>? currentFallbackBucket = _map[prefixedKey];
+      if (currentFallbackBucket == null && _fallbackStorage.has(bucketKey)) {
+        try {
+          currentFallbackBucket = _fallbackStorage.get(bucketKey);
+        } on Object {
+          currentFallbackBucket = null;
+        }
+      }
+      if (currentFallbackBucket != null) {
+        final Map<String, dynamic> pruned = Map<String, dynamic>.from(
+          currentFallbackBucket,
+        );
+        bool removedAny = false;
+        for (final String subKey in normalizedSubKeys) {
+          if (pruned.remove(subKey) != null) {
+            removedAny = true;
+          }
+        }
+        if (removedAny) {
+          await _setFallbackEntryPersistently(bucketKey, pruned);
+          _map[prefixedKey] = pruned;
+        }
+      }
     }
+
+    final GenericStore<String>? keyChain = attachedKeyChain;
+    if (keyChain != null && keyChain.storageKey == bucketKey) {
+      normalizedSubKeys.forEach(keyChain.data.remove);
+    }
+  }
+
+  Future<
+    ({
+      Map<String, String>? entries,
+      int osMutationEpoch,
+      bool osMutationActiveAtStart,
+    })
+  >
+  _runCoalescedPreflight() {
+    final Future<
+      ({
+        Map<String, String>? entries,
+        int osMutationEpoch,
+        bool osMutationActiveAtStart,
+      })
+    >?
+    existing = _inFlightPreflight;
+    if (existing != null) {
+      return existing;
+    }
+    final int capturedEpoch = _osMutationEpoch;
+    final bool mutationActiveAtStart = _activeOsMutations > 0;
+    late final Future<
+      ({
+        Map<String, String>? entries,
+        int osMutationEpoch,
+        bool osMutationActiveAtStart,
+      })
+    >
+    flight;
+    flight = _preflightProbeAndSnapshotOsStorage()
+        .then(
+          (Map<String, String>? entries) => (
+            entries: entries,
+            osMutationEpoch: capturedEpoch,
+            osMutationActiveAtStart: mutationActiveAtStart,
+          ),
+        )
+        .whenComplete(() {
+          if (identical(_inFlightPreflight, flight)) {
+            _inFlightPreflight = null;
+          }
+        });
+    _inFlightPreflight = flight;
+    return flight;
   }
 
   Future<Map<String, String>?> _preflightProbeAndSnapshotOsStorage() async {
@@ -2038,10 +2211,11 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   /// plaintext fallback copies are also removed.
   ///
   /// When [preflightOutsideQueue] is `true`, the initial OS keychain probe and
-  /// `readAll()` snapshot execute outside [_mutationQueue] so an unanswered OS
-  /// keychain ACL prompt never blocks live fallback reads, writes, or wallet
-  /// resets. [shouldAbort] is checked before entering the mutation queue and
-  /// before mutating OS storage so concurrent wallet resets abort stale
+  /// `readAll()` snapshot execute outside [_mutationQueue] (coalescing with
+  /// any in-flight preflight) so an unanswered OS keychain ACL prompt never
+  /// blocks live fallback reads, writes, or wallet resets. [shouldAbort] is
+  /// checked before entering the mutation queue, between OS operations, and
+  /// before retiring [fallbackFlagKey] so concurrent wallet resets abort stale
   /// background recovery cleanly.
   ///
   /// [init] remains strictly sticky-forever on authoritative markers to
@@ -2057,6 +2231,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
     Map<String, String>? prefetchedRawOsEntries;
     int? preflightOsMutationEpoch;
+    bool preflightOsMutationActiveAtStart = false;
 
     if (preflightOutsideQueue) {
       if (!_initialized) {
@@ -2074,8 +2249,15 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           );
           return false;
         }
-        preflightOsMutationEpoch = _osMutationEpoch;
-        prefetchedRawOsEntries = await _preflightProbeAndSnapshotOsStorage();
+        final ({
+          Map<String, String>? entries,
+          int osMutationEpoch,
+          bool osMutationActiveAtStart,
+        })
+        preflight = await _runCoalescedPreflight();
+        prefetchedRawOsEntries = preflight.entries;
+        preflightOsMutationEpoch = preflight.osMutationEpoch;
+        preflightOsMutationActiveAtStart = preflight.osMutationActiveAtStart;
         if (prefetchedRawOsEntries == null || (shouldAbort?.call() ?? false)) {
           return false;
         }
@@ -2117,6 +2299,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           shouldAbort: shouldAbort,
           prefetchedRawOsEntries: prefetchedRawOsEntries,
           preflightOsMutationEpoch: preflightOsMutationEpoch,
+          preflightOsMutationActiveAtStart: preflightOsMutationActiveAtStart,
         ),
       );
     } finally {
@@ -2133,6 +2316,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     bool Function()? shouldAbort,
     Map<String, String>? prefetchedRawOsEntries,
     int? preflightOsMutationEpoch,
+    bool preflightOsMutationActiveAtStart = false,
   }) async {
     if (shouldAbort?.call() ?? false) {
       return false;
@@ -2228,6 +2412,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     const String probeValue = 'ok';
     final Map<String, String> rawOsEntries;
     if (prefetchedRawOsEntries != null &&
+        !preflightOsMutationActiveAtStart &&
         preflightOsMutationEpoch == _osMutationEpoch) {
       rawOsEntries = prefetchedRawOsEntries;
     } else {
@@ -2364,7 +2549,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           in resolvedFallbackEntries.entries) {
         final String prefixedKey = entry.key;
         final String unprefixedKey = _removePrefix(prefixedKey);
-        final Map<String, dynamic> fallbackValue = entry.value;
+        final Map<String, dynamic> fallbackValue = _filterDeletedSubKeys(
+          entry.value,
+          _transientDeletedSubKeys[unprefixedKey],
+        );
         if (undecodableOsKeys.contains(prefixedKey) &&
             !_transientClearedAll &&
             !_transientDeletedKeys.contains(unprefixedKey) &&
@@ -2483,10 +2671,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
 
     // 4. Write & verify all reconciled OS entries FIRST, then apply & verify
-    // OS deletes. On any failure, roll back partial OS changes to the
+    // OS deletes. On any failure or concurrent reset cancellation, stop
+    // starting further OS operations and roll back partial OS changes to the
     // pre-retry snapshot so earlier OS buckets are never left destructively
     // overwritten.
-    _osMutationEpoch++;
     final List<String> writtenOsKeys = <String>[];
     final List<String> deletedOsKeys = <String>[];
 
@@ -2513,42 +2701,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           // Best-effort OS rollback.
         }
       }
+      _osMutationEpoch++;
     }
 
-    try {
-      for (final MapEntry<String, Map<String, dynamic>> entry
-          in osEntriesToWrite.entries) {
-        final String encoded = jsonEncode(entry.value);
-        await _secureStorage.write(key: entry.key, value: encoded);
-        writtenOsKeys.add(entry.key);
-        final String? verified = await _secureStorage.read(key: entry.key);
-        if (verified != encoded) {
-          await rollbackOsChanges();
-          return false;
-        }
-      }
-      for (final String prefixedKey in osKeysToDelete) {
-        await _secureStorage.delete(key: prefixedKey);
-        deletedOsKeys.add(prefixedKey);
-        if (await _secureStorage.read(key: prefixedKey) != null) {
-          await rollbackOsChanges();
-          return false;
-        }
-      }
-    } on Object catch (e, s) {
-      await rollbackOsChanges();
-      _logger.warning(
-        'User-initiated OS keychain retry failed; remaining on fallback store',
-        e,
-        s,
-      );
-      return false;
-    }
-
-    // 5. Persist the cleanup manifest BEFORE retiring fallbackFlagKey so a
-    // crash before plaintext deletion completes never orphans plaintext copies.
-    // If persisting the manifest or deleting fallbackFlagKey fails, roll back
-    // provisional OS changes and remain on fallback storage.
     final Set<String> keysToClean =
         <String>{
             ...ownedKeys,
@@ -2559,67 +2714,85 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           ..remove(pendingFallbackCleanupKey);
 
     bool persistedCleanupMarker = false;
-    if (keysToClean.isNotEmpty) {
+    _activeOsMutations++;
+    _osMutationEpoch++;
+    try {
       try {
-        await _persistPendingFallbackCleanup(keysToClean);
-        persistedCleanupMarker = true;
+        for (final MapEntry<String, Map<String, dynamic>> entry
+            in osEntriesToWrite.entries) {
+          if (shouldAbort?.call() ?? false) {
+            await rollbackOsChanges();
+            return false;
+          }
+          final String encoded = jsonEncode(entry.value);
+          await _secureStorage.write(key: entry.key, value: encoded);
+          writtenOsKeys.add(entry.key);
+          if (shouldAbort?.call() ?? false) {
+            await rollbackOsChanges();
+            return false;
+          }
+          final String? verified = await _secureStorage.read(key: entry.key);
+          if (verified != encoded || (shouldAbort?.call() ?? false)) {
+            await rollbackOsChanges();
+            return false;
+          }
+        }
+        for (final String prefixedKey in osKeysToDelete) {
+          if (shouldAbort?.call() ?? false) {
+            await rollbackOsChanges();
+            return false;
+          }
+          await _secureStorage.delete(key: prefixedKey);
+          deletedOsKeys.add(prefixedKey);
+          if (shouldAbort?.call() ?? false) {
+            await rollbackOsChanges();
+            return false;
+          }
+          if (await _secureStorage.read(key: prefixedKey) != null ||
+              (shouldAbort?.call() ?? false)) {
+            await rollbackOsChanges();
+            return false;
+          }
+        }
       } on Object catch (e, s) {
         await rollbackOsChanges();
         _logger.warning(
-          'Failed to persist pending fallback cleanup manifest before '
-          'retiring fallback marker; rolled back OS migration',
+          'User-initiated OS keychain retry failed; '
+          'remaining on fallback store',
           e,
           s,
         );
         return false;
       }
-    }
+      _osMutationEpoch++;
 
-    try {
-      if (_fallbackPersisted ||
-          _fallbackAuthorityUncertain ||
-          _pendingFlagRetirement ||
-          _fallbackStorage.has(fallbackFlagKey)) {
-        await _deleteFallbackEntryPersistently(fallbackFlagKey);
-        _fallbackAuthorityUncertain = false;
-        _pendingFlagRetirement = false;
+      // 5. Persist the cleanup manifest BEFORE retiring fallbackFlagKey so a
+      // crash before plaintext deletion completes never orphans plaintext
+      // copies. If cancelled, or if persisting the manifest or deleting
+      // fallbackFlagKey fails, roll back provisional OS changes and remain on
+      // fallback storage.
+      if (shouldAbort?.call() ?? false) {
+        await rollbackOsChanges();
+        return false;
       }
-    } on Object catch (e, s) {
-      // Removing fallbackFlagKey failed. On Linux/Windows SharedPreferences,
-      // remove() can evict fallbackFlagKey from its in-memory cache even when
-      // returning false, and a subsequent preference write would flush that
-      // missing flag to disk. Preserve the verified OS copy and do NOT touch
-      // pendingFallbackCleanupKey until fallback authority is durably
-      // restored on disk.
-      bool fallbackAuthorityRestored = false;
-      try {
-        await _persistFallbackFlag(
-          ownedKeys,
-          authoritative: _fallbackAuthoritative,
-          deletedKeys: _transientDeletedKeys,
-          replacedKeys: _transientReplacedKeys,
-          retryWrittenSubKeys: _transientRetryWrittenSubKeys,
-          deletedSubKeys: _transientDeletedSubKeys,
-          clearedAll: _transientClearedAll,
-        );
-        _fallbackPersisted = true;
-        _fallbackAuthorityUncertain = false;
-        fallbackAuthorityRestored = true;
-      } on Object catch (restoreError) {
-        _fallbackAuthorityUncertain = true;
-        if (persistedCleanupMarker) {
-          _hasPendingCleanupMarker = true;
-          _pendingFallbackCleanupKeys
-            ..clear()
-            ..addAll(keysToClean);
+
+      if (keysToClean.isNotEmpty) {
+        try {
+          await _persistPendingFallbackCleanup(keysToClean);
+          persistedCleanupMarker = true;
+        } on Object catch (e, s) {
+          await rollbackOsChanges();
+          _logger.warning(
+            'Failed to persist pending fallback cleanup manifest before '
+            'retiring fallback marker; rolled back OS migration',
+            e,
+            s,
+          );
+          return false;
         }
-        _logger.warning(
-          'Failed to restore fallback marker after marker removal failed '
-          '(${restoreError.runtimeType}); preserving verified OS keychain copy',
-        );
       }
 
-      if (fallbackAuthorityRestored) {
+      if (shouldAbort?.call() ?? false) {
         await rollbackOsChanges();
         if (persistedCleanupMarker) {
           try {
@@ -2632,14 +2805,80 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             // Best-effort restore of previous cleanup manifest state.
           }
         }
+        return false;
       }
-      _logger.warning(
-        'Migrated entries to OS keychain but failed clearing fallback marker',
-        e,
-        s,
-      );
-      _syncFallbackNotifier();
-      return false;
+
+      try {
+        if (_fallbackPersisted ||
+            _fallbackAuthorityUncertain ||
+            _pendingFlagRetirement ||
+            _fallbackStorage.has(fallbackFlagKey)) {
+          await _deleteFallbackEntryPersistently(fallbackFlagKey);
+          _fallbackAuthorityUncertain = false;
+          _pendingFlagRetirement = false;
+        }
+      } on Object catch (e, s) {
+        // Removing fallbackFlagKey failed. On Linux/Windows SharedPreferences,
+        // remove() can evict fallbackFlagKey from its in-memory cache even when
+        // returning false, and a subsequent preference write would flush that
+        // missing flag to disk. Preserve the verified OS copy and do NOT touch
+        // pendingFallbackCleanupKey until fallback authority is durably
+        // restored on disk.
+        bool fallbackAuthorityRestored = false;
+        try {
+          await _persistFallbackFlag(
+            ownedKeys,
+            authoritative: _fallbackAuthoritative,
+            deletedKeys: _transientDeletedKeys,
+            replacedKeys: _transientReplacedKeys,
+            retryWrittenSubKeys: _transientRetryWrittenSubKeys,
+            deletedSubKeys: _transientDeletedSubKeys,
+            clearedAll: _transientClearedAll,
+          );
+          _fallbackPersisted = true;
+          _fallbackAuthorityUncertain = false;
+          fallbackAuthorityRestored = true;
+        } on Object catch (restoreError) {
+          _fallbackAuthorityUncertain = true;
+          if (persistedCleanupMarker) {
+            _hasPendingCleanupMarker = true;
+            _pendingFallbackCleanupKeys
+              ..clear()
+              ..addAll(keysToClean);
+          }
+          _logger.warning(
+            'Failed to restore fallback marker after marker removal failed '
+            '(${restoreError.runtimeType}); preserving verified OS keychain '
+            'copy',
+          );
+        }
+
+        if (fallbackAuthorityRestored) {
+          await rollbackOsChanges();
+          if (persistedCleanupMarker) {
+            try {
+              if (existingCleanupKeys.isEmpty) {
+                await _deleteFallbackEntryPersistently(
+                  pendingFallbackCleanupKey,
+                );
+              } else {
+                await _persistPendingFallbackCleanup(existingCleanupKeys);
+              }
+            } on Object {
+              // Best-effort restore of previous cleanup manifest state.
+            }
+          }
+        }
+        _logger.warning(
+          'Migrated entries to OS keychain but failed clearing fallback marker',
+          e,
+          s,
+        );
+        _syncFallbackNotifier();
+        return false;
+      }
+    } finally {
+      _activeOsMutations--;
     }
 
     // OS keychain is now authoritative. Update in-memory state and refresh any
@@ -2995,8 +3234,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           clearedAll ||
           deletedKeys.isNotEmpty ||
           replacedKeys.isNotEmpty ||
-          retryWrittenSubKeys.isNotEmpty ||
-          deletedSubKeys.isNotEmpty) {
+          retryWrittenSubKeys.isNotEmpty) {
         await _reconcileTransientFallbackIntoSecureStorage(
           existingFlag: existingFlag,
           transientKeys: transientKeys,
@@ -3694,11 +3932,15 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       if (transientValue == null) {
         continue;
       }
+      final Map<String, dynamic> filteredTransientValue = _filterDeletedSubKeys(
+        transientValue,
+        deletedSubKeys[transientKey],
+      );
       final String prefixedKey = _addPrefix(transientKey);
       final Map<String, dynamic>? existingValue = reconciledMap[prefixedKey];
       if (existingValue == null || nextReplacedKeys.contains(transientKey)) {
         final Map<String, dynamic> copy = Map<String, dynamic>.from(
-          transientValue,
+          filteredTransientValue,
         );
         reconciledMap[prefixedKey] = copy;
         osEntriesToWrite[prefixedKey] = copy;
@@ -3717,7 +3959,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         );
         bool changedEntries = false;
         for (final MapEntry<String, dynamic> subEntry
-            in transientValue.entries) {
+            in filteredTransientValue.entries) {
           if (!merged.containsKey(subEntry.key)) {
             merged[subEntry.key] = subEntry.value;
             updatedRetrySubKeys.add(subEntry.key);
@@ -3729,7 +3971,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           }
         }
         for (final String staleSubKey in List<String>.from(priorRetrySubKeys)) {
-          if (!transientValue.containsKey(staleSubKey) &&
+          if (!filteredTransientValue.containsKey(staleSubKey) &&
               merged.containsKey(staleSubKey)) {
             merged.remove(staleSubKey);
             changedEntries = true;
@@ -4065,7 +4307,10 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           if (_fallbackStorage.has(key)) {
             final Map<String, dynamic>? value = _fallbackStorage.get(key);
             if (value != null) {
-              _map[_addPrefix(key)] = value;
+              _map[_addPrefix(key)] = _filterDeletedSubKeys(
+                value,
+                _transientDeletedSubKeys[key],
+              );
             }
           }
         } on Object catch (e) {

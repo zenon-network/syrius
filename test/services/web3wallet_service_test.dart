@@ -11371,10 +11371,12 @@ void main() {
         });
 
         final Completer<void> promptGate = Completer<void>();
+        final Completer<void> reachedBlockedRead = Completer<void>();
         final _MacOsServiceFakeSecureStorage darwinFake =
             _MacOsServiceFakeSecureStorage(
               dpkEntitled: false,
               legacyReadGate: promptGate,
+              onLegacyReadBlocked: reachedBlockedRead,
             );
         final StickyFallbackSecureStore stickyStore = StickyFallbackSecureStore(
           fallbackStorage: fallbackStorage,
@@ -11432,6 +11434,7 @@ void main() {
         final Future<void>? inFlightRecovery =
             service.startupSecureStorageRecoveryInFlight;
         expect(inFlightRecovery, isNotNull);
+        await reachedBlockedRead.future.timeout(const Duration(seconds: 2));
         expect(
           service.sessions.value.map((SessionData s) => s.topic),
           equals(<String>['prompt-topic']),
@@ -11467,9 +11470,15 @@ void main() {
         );
 
         // 5. Once the user finally answers the prompt, stale startup recovery
-        //    aborts without writing any doomed key to the OS Keychain.
+        //    MUST abort without retiring the fallback marker and without
+        //    writing any doomed key to the OS Keychain.
         promptGate.complete();
         await inFlightRecovery;
+        expect(
+          fallbackStorage.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isTrue,
+        );
+        expect(stickyStore.isUsingFallback, isTrue);
         expect(
           darwinFake.recordedLegacyWrites.any(
             (({String key, String value}) w) =>
@@ -11623,6 +11632,251 @@ void main() {
         expect(liveKeyChain.get('keep-topic'), equals('keep-sym-key'));
       },
     );
+
+    test(
+      'defers empty-keychain transient fallback reconciliation until pending '
+      'reset runs even when deletedSubKeys tombstones exist',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final SharedPrefsStores fallbackStorage = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await fallbackStorage.init();
+        await fallbackStorage.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain', 'keychain'],
+            'deletedSubKeys': <String, dynamic>{
+              '0.3//keychain': <String>['unrelated-deleted-topic'],
+            },
+          },
+        );
+        await fallbackStorage.set('0.3//keychain', <String, dynamic>{
+          'doomed-session-a': 'secret-a',
+        });
+        await fallbackStorage.set('keychain', <String, dynamic>{
+          'version': StoreVersions.VERSION_KEYCHAIN,
+        });
+
+        final Map<String, Map<String, dynamic>> coreData =
+            <String, Map<String, dynamic>>{
+              Web3WalletService.pendingResetStorageKey: <String, dynamic>{
+                'pending': true,
+                'fullReset': true,
+              },
+            };
+        when(() => coreStorage.has(any())).thenAnswer(
+          (Invocation i) => coreData.containsKey(i.positionalArguments[0]),
+        );
+        when(
+          () => coreStorage.get(any()),
+        ).thenAnswer((Invocation i) => coreData[i.positionalArguments[0]]);
+        when(() => coreStorage.set(any(), any())).thenAnswer((
+          Invocation i,
+        ) async {
+          coreData[i.positionalArguments[0] as String] =
+              Map<String, dynamic>.from(
+                i.positionalArguments[1] as Map<String, dynamic>,
+              );
+        });
+        when(() => coreStorage.delete(any())).thenAnswer((Invocation i) async {
+          coreData.remove(i.positionalArguments[0] as String);
+        });
+
+        // Empty readable OS Keychain (no existing keys on macOS login tier).
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(dpkEntitled: false);
+        final StickyFallbackSecureStore stickyStore = StickyFallbackSecureStore(
+          fallbackStorage: fallbackStorage,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+        );
+        final GenericStore<String> liveKeyChain = GenericStore<String>(
+          storage: stickyStore,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        stickyStore.attachedKeyChain = liveKeyChain;
+
+        final SessionData doomedSession = _buildSession(
+          topic: 'doomed-session-a',
+        );
+        activeSessions['doomed-session-a'] = doomedSession;
+
+        when(() => core.secureStorage).thenReturn(stickyStore);
+        when(() => crypto.keyChain).thenReturn(liveKeyChain);
+        when(() => walletKit.init()).thenAnswer((_) async {
+          await stickyStore.init();
+          await liveKeyChain.init();
+        });
+        when(
+          () => sessionStore.get('doomed-session-a'),
+        ).thenAnswer((_) => activeSessions['doomed-session-a']);
+        when(
+          () => sessionStore.delete('doomed-session-a'),
+        ).thenAnswer((_) async {
+          activeSessions.remove('doomed-session-a');
+        });
+        when(
+          () => crypto.deleteSymKey('doomed-session-a'),
+        ).thenAnswer((_) async {
+          await liveKeyChain.delete('doomed-session-a');
+        });
+        when(
+          () => walletKit.disconnectSession(
+            topic: 'doomed-session-a',
+            reason: any(named: 'reason'),
+          ),
+        ).thenAnswer((_) async {
+          activeSessions.remove('doomed-session-a');
+          await liveKeyChain.delete('doomed-session-a');
+        });
+
+        final Web3WalletService service = buildService();
+        addTearDown(service.onDispose);
+        service.create();
+        await service.init();
+        await service.startupSecureStorageRecoveryInFlight;
+
+        expect(service.isUsingInsecureFallbackStorage.value, isFalse);
+        expect(
+          coreData.containsKey(Web3WalletService.pendingResetStorageKey),
+          isFalse,
+        );
+        expect(
+          fallbackStorage.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isFalse,
+        );
+        // Session A MUST NEVER have been written to the OS Keychain during
+        // init() before the pending reset wiped it.
+        expect(
+          darwinFake.recordedLegacyWrites.any(
+            (({String key, String value}) w) =>
+                w.value.contains('doomed-session-a'),
+          ),
+          isFalse,
+        );
+        final String? storedBucket =
+            darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]?['${prefix}0.3//keychain'];
+        expect(
+          storedBucket == null ||
+              !(jsonDecode(storedBucket) as Map<String, dynamic>).containsKey(
+                'doomed-session-a',
+              ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'manual Retry OS Keychain does not block fallback writes behind a '
+      'pending startup preflight and allows a fresh retry after settlement',
+      () async {
+        final SharedPrefsStores fallbackStorage = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await fallbackStorage.init();
+        await fallbackStorage.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': true,
+            'keys': <String>['0.3//keychain', 'keychain'],
+          },
+        );
+        await fallbackStorage.set('0.3//keychain', <String, dynamic>{
+          'sess-1': 'secret-1',
+        });
+        await fallbackStorage.set('keychain', <String, dynamic>{
+          'version': StoreVersions.VERSION_KEYCHAIN,
+        });
+
+        final Completer<void> promptGate = Completer<void>();
+        final Completer<void> reachedBlockedRead = Completer<void>();
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(
+              dpkEntitled: false,
+              legacyReadGate: promptGate,
+              onLegacyReadBlocked: reachedBlockedRead,
+            );
+        final StickyFallbackSecureStore stickyStore = StickyFallbackSecureStore(
+          fallbackStorage: fallbackStorage,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+        );
+        final GenericStore<String> liveKeyChain = GenericStore<String>(
+          storage: stickyStore,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        stickyStore.attachedKeyChain = liveKeyChain;
+
+        when(() => core.secureStorage).thenReturn(stickyStore);
+        when(() => crypto.keyChain).thenReturn(liveKeyChain);
+        when(() => walletKit.init()).thenAnswer((_) async {
+          await stickyStore.init();
+          await liveKeyChain.init();
+        });
+
+        final Web3WalletService service = buildService();
+        addTearDown(service.onDispose);
+        service.create();
+        await service.init();
+        final Future<void>? inFlightStartup =
+            service.startupSecureStorageRecoveryInFlight;
+        expect(inFlightStartup, isNotNull);
+        await reachedBlockedRead.future.timeout(const Duration(seconds: 2));
+
+        // Click manual Retry OS Keychain while startup preflight is blocked.
+        final Future<bool> manualRetryWhileBlocked =
+            service.retrySecureStorage();
+        await Future<void>.delayed(Duration.zero);
+
+        // Subsequent fallback writes MUST still succeed immediately (manual
+        // Retry must NOT have acquired _mutationQueue while waiting on the
+        // Keychain prompt).
+        await stickyStore
+            .set('0.3//keychain', <String, dynamic>{
+              'sess-1': 'secret-1',
+              'sess-2': 'secret-2',
+            })
+            .timeout(const Duration(seconds: 2));
+
+        // Simulate user denying the prompt so both pending attempts settle as
+        // failed.
+        darwinFake.failLegacyLogin = true;
+        promptGate.completeError(
+          PlatformException(
+            code: 'Unexpected security result code',
+            message: 'Code: -128, Message: User canceled.',
+            details: -128,
+          ),
+        );
+        await inFlightStartup;
+        expect(await manualRetryWhileBlocked, isFalse);
+        expect(service.isUsingInsecureFallbackStorage.value, isTrue);
+
+        // Once the Keychain unlocks, a fresh manual Retry OS Keychain starts a
+        // new preflight and migrates both sessions cleanly.
+        darwinFake
+          ..legacyReadGate = null
+          ..onLegacyReadBlocked = null
+          ..failLegacyLogin = false;
+        expect(await service.retrySecureStorage(), isTrue);
+        expect(service.isUsingInsecureFallbackStorage.value, isFalse);
+        expect(liveKeyChain.get('sess-1'), equals('secret-1'));
+        expect(liveKeyChain.get('sess-2'), equals('secret-2'));
+      },
+    );
   });
 }
 
@@ -11631,11 +11885,13 @@ class _MacOsServiceFakeSecureStorage extends FlutterSecureStorage {
     required this.dpkEntitled,
     this.failLegacyLogin = false,
     this.legacyReadGate,
+    this.onLegacyReadBlocked,
   });
 
   bool dpkEntitled;
   bool failLegacyLogin;
   Completer<void>? legacyReadGate;
+  Completer<void>? onLegacyReadBlocked;
 
   final List<({String key, String value})> recordedLegacyWrites =
       <({String key, String value})>[];
@@ -11715,8 +11971,10 @@ class _MacOsServiceFakeSecureStorage extends FlutterSecureStorage {
         message: 'Code: -25308, Message: User interaction is not allowed.',
         details: -25308,
       );
-    } else if (legacyReadGate != null &&
-        key != '${ReownConstants.CORE_STORAGE_PREFIX}secure_store_probe') {
+    } else if (legacyReadGate != null && !key.contains('secure_store_probe')) {
+      if (onLegacyReadBlocked != null && !onLegacyReadBlocked!.isCompleted) {
+        onLegacyReadBlocked!.complete();
+      }
       await legacyReadGate!.future;
     }
     return _bucket(mOptions)[key];

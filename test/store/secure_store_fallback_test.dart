@@ -187,6 +187,7 @@ class _FakeSecureStorage extends FlutterSecureStorage {
   bool Function(String key)? shouldSilentlyIgnoreDelete;
   bool Function(String key)? shouldSilentlyIgnoreWrite;
   Future<void> Function(String key)? onBeforeWrite;
+  Future<void> Function(String key)? onAfterDelete;
 
   @override
   Future<void> write({
@@ -263,6 +264,9 @@ class _FakeSecureStorage extends FlutterSecureStorage {
       return;
     }
     data.remove(key);
+    if (onAfterDelete != null) {
+      await onAfterDelete!(key);
+    }
   }
 }
 
@@ -3668,13 +3672,15 @@ void main() {
           equals(<String, String>{'wc@2:core:a': '{"scope":"default"}'}),
         );
 
-        // Verify via a fresh adapter that scopeB is truly empty and default
-        // scope still resolves its entry via its own index.
+        // Verify via a fresh adapter that scopeB is truly empty (both payload
+        // and index deleted) and default scope still resolves its entry via
+        // its own index.
         final MacOsKeychainFallbackSecureStorage fresh =
             MacOsKeychainFallbackSecureStorage(
               delegate: darwinFake,
               isMacOsOverride: true,
             );
+        expect(await fresh.read(key: 'wc@2:core:b', mOptions: scopeB), isNull);
         expect(await fresh.readAll(mOptions: scopeB), isEmpty);
         expect(
           await fresh.readAll(),
@@ -3790,6 +3796,315 @@ void main() {
           launch2.get('0.3//keychain'),
           equals(<String, dynamic>{'keep-topic': 'keep-sym'}),
         );
+      },
+    );
+
+    test(
+      'preserves committed legacy index and payload across a fresh adapter '
+      'when native overwrite deletes the item then fails with a non-25299 '
+      'error',
+      () async {
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        final MacOsKeychainFallbackSecureStorage writer =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+
+        await writer.write(key: 'wc@2:core:k1', value: '{"v":1}');
+        await writer.write(key: 'wc@2:core:k2', value: '{"v":2}');
+
+        // 1. Simulate flutter_secure_storage_darwin deleting legacyKeyIndexKey
+        //    and then failing SecItemAdd with a non-duplicate error (-25308)
+        //    (and failing restore as well).
+        darwinFake.onLegacyWrite =
+            (String key, String value, AppleOptions? _) {
+              if (key == MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey) {
+                darwinFake
+                    .legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                        .macOsServiceName]!
+                    .remove(key);
+                throw PlatformException(
+                  code: 'Unexpected security result code',
+                  message: 'Code: -25308, Message: Keychain write failed.',
+                  details: -25308,
+                );
+              }
+            };
+
+        await expectLater(
+          writer.write(key: 'wc@2:core:k3', value: '{"v":3}'),
+          throwsA(isA<PlatformException>()),
+        );
+        expect(
+          darwinFake
+              .legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                  .macOsServiceName]!
+              .containsKey(
+                MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey,
+              ),
+          isFalse,
+        );
+
+        // Fresh adapter recovers the prior index via durable backup even on a
+        // non-25299 overwrite failure.
+        darwinFake.onLegacyWrite = null;
+        final MacOsKeychainFallbackSecureStorage freshAfterIndexFail =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+        expect(
+          await freshAfterIndexFail.readAll(),
+          equals(<String, String>{
+            'wc@2:core:k1': '{"v":1}',
+            'wc@2:core:k2': '{"v":2}',
+          }),
+        );
+
+        // 2. Same non-25299 delete-then-fail on a payload key overwrite.
+        darwinFake.onLegacyWrite =
+            (String key, String value, AppleOptions? _) {
+              if (key == 'wc@2:core:k1') {
+                darwinFake
+                    .legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                        .macOsServiceName]!
+                    .remove(key);
+                throw PlatformException(
+                  code: 'Unexpected security result code',
+                  message: 'Code: -25308, Message: Keychain write failed.',
+                  details: -25308,
+                );
+              }
+            };
+
+        await expectLater(
+          freshAfterIndexFail.write(key: 'wc@2:core:k1', value: '{"v":999}'),
+          throwsA(isA<PlatformException>()),
+        );
+        expect(
+          darwinFake
+              .legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                  .macOsServiceName]!
+              .containsKey('wc@2:core:k1'),
+          isFalse,
+        );
+
+        // Fresh adapter still recovers prior payload '{"v":1}'.
+        final MacOsKeychainFallbackSecureStorage freshAfterPayloadFail =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+        expect(
+          await freshAfterPayloadFail.read(key: 'wc@2:core:k1'),
+          equals('{"v":1}'),
+        );
+        expect(
+          await freshAfterPayloadFail.readAll(),
+          equals(<String, String>{
+            'wc@2:core:k1': '{"v":1}',
+            'wc@2:core:k2': '{"v":2}',
+          }),
+        );
+      },
+    );
+
+    test(
+      'recordTransientSubKeyDeletions prunes tombstoned sub-keys from owned '
+      'fallback buckets too and filters stale fallback copies in both '
+      'recovery paths',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+
+        // Part 1: owned fallback bucket already contains topic when
+        // recordTransientSubKeyDeletions runs; retrySecureStorage must not
+        // re-add topic even when replacing an empty OS bucket.
+        final _MemoryStore fallback1 = _MemoryStore();
+        final _FakeSecureStorage os1 = _FakeSecureStorage(failReads: true);
+        final StickyFallbackSecureStore store1 = StickyFallbackSecureStore(
+          fallbackStorage: fallback1,
+          secureStorage: os1,
+        );
+        await store1.init();
+        await store1.set('0.3//keychain', <String, dynamic>{
+          'doomed-topic': 'doomed-sym',
+          'keep-topic': 'keep-sym',
+        });
+        await store1.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+          'doomed-topic',
+        ]);
+        expect(
+          store1.get('0.3//keychain'),
+          equals(<String, dynamic>{'keep-topic': 'keep-sym'}),
+        );
+
+        os1.failReads = false;
+        expect(await store1.retrySecureStorage(), isTrue);
+        expect(
+          jsonDecode(os1.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'keep-topic': 'keep-sym'}),
+        );
+
+        // Part 2: simulate crash after persisting deletedSubKeys in
+        // fallbackFlagKey while the fallback bucket on disk still contains
+        // doomed-topic; cold-restart reconciliation must filter doomed-topic
+        // out even when merging with OS entries.
+        final _MemoryStore fallback2 = _MemoryStore();
+        await fallback2.set('0.3//keychain', <String, dynamic>{
+          'doomed-topic': 'stale-fallback-sym',
+          'new-topic': 'new-sym',
+        });
+        await fallback2.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+            'deletedSubKeys': <String, dynamic>{
+              '0.3//keychain': <String>['doomed-topic'],
+            },
+          },
+        );
+        final _FakeSecureStorage os2 = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'doomed-topic': 'stale-os-sym',
+              'os-keep': 'os-keep-sym',
+            }),
+          },
+        );
+        final StickyFallbackSecureStore relaunched = StickyFallbackSecureStore(
+          fallbackStorage: fallback2,
+          secureStorage: os2,
+        );
+        await relaunched.init();
+        expect(relaunched.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(os2.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'os-keep': 'os-keep-sym',
+            'new-topic': 'new-sym',
+          }),
+        );
+      },
+    );
+
+    test(
+      'rolled-back retry invalidates concurrent preflight snapshots so a '
+      'restored tombstoned OS entry is still deleted on the next retry',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _MemoryStore fallback = _MemoryStore();
+        final _FakeSecureStorage os = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}obsolete_bucket': jsonEncode(<String, dynamic>{
+              'k': 'secret',
+            }),
+          },
+          failReads: true,
+        );
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: os,
+        );
+        await store.init();
+        await store.delete('obsolete_bucket');
+        await store.set('0.3//keychain', <String, dynamic>{'a': 'b'});
+
+        // Re-enable OS storage, but fail cleanup manifest persistence on the
+        // first retry so it deletes obsolete_bucket and then rolls back.
+        os.failReads = false;
+        fallback.shouldFailOnSet = (String key) =>
+            key == StickyFallbackSecureStore.pendingFallbackCleanupKey;
+
+        Future<bool>? secondRetry;
+        os.onAfterDelete = (String key) async {
+          if (key == '${prefix}obsolete_bucket' && secondRetry == null) {
+            // While the first retry has temporarily deleted obsolete_bucket
+            // (before rolling back), start a concurrent preflighted retry.
+            // It captures the OS snapshot while obsolete_bucket is absent,
+            // then waits on _mutationQueue until the first retry rolls back.
+            secondRetry = store.retrySecureStorage(preflightOutsideQueue: true);
+            await Future<void>.delayed(Duration.zero);
+          }
+        };
+
+        final bool firstResult = await store.retrySecureStorage();
+        expect(firstResult, isFalse);
+        // Rollback restored obsolete_bucket in OS storage.
+        expect(os.data.containsKey('${prefix}obsolete_bucket'), isTrue);
+
+        // Allow cleanup manifest persistence to succeed for the second retry.
+        fallback.shouldFailOnSet = null;
+        os.onAfterDelete = null;
+        expect(secondRetry, isNotNull);
+        expect(await secondRetry, isTrue);
+        expect(store.isUsingFallback, isFalse);
+        // Second retry MUST have rejected the stale preflight snapshot and
+        // deleted the restored obsolete_bucket from OS storage.
+        expect(os.data.containsKey('${prefix}obsolete_bucket'), isFalse);
+        expect(
+          jsonDecode(os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'a': 'b'}),
+        );
+      },
+    );
+
+    test(
+      'retrySecureStorage stops starting Keychain writes and rolls back when '
+      'shouldAbort flips true mid-migration',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': true,
+            'keys': <String>['bucket_a', 'bucket_b'],
+          },
+        );
+        await fallback.set('bucket_a', <String, dynamic>{'a': 1});
+        await fallback.set('bucket_b', <String, dynamic>{'b': 2});
+
+        final List<String> writtenKeys = <String>[];
+        bool aborted = false;
+        final _FakeSecureStorage os = _FakeSecureStorage()
+          ..onBeforeWrite = (String key) async {
+            if (key != '${prefix}secure_store_probe') {
+              writtenKeys.add(key);
+              if (key == '${prefix}bucket_a') {
+                // Simulate a reset invalidating recovery while the first OS
+                // migration write is in flight.
+                aborted = true;
+              }
+            }
+          };
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: os,
+        );
+        await store.init();
+
+        final bool migrated = await store.retrySecureStorage(
+          preflightOutsideQueue: true,
+          shouldAbort: () => aborted,
+        );
+        expect(migrated, isFalse);
+        expect(store.isUsingFallback, isTrue);
+        expect(
+          fallback.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isTrue,
+        );
+        // Must NOT have started writing bucket_b after abort fired during
+        // bucket_a, and bucket_a must have been rolled back from OS storage.
+        expect(writtenKeys, equals(<String>['${prefix}bucket_a']));
+        expect(os.data.containsKey('${prefix}bucket_a'), isFalse);
+        expect(os.data.containsKey('${prefix}bucket_b'), isFalse);
       },
     );
   });
