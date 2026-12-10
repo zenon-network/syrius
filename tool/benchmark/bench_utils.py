@@ -304,21 +304,20 @@ def parse_syrius_perf_lines(text: str) -> Dict[str, Any]:
             milestones_ms["lock_ready"] - milestones_ms["first_frame"], 3
         )
 
-    intro_wait_ms = spans_ms.get("splash_intro_wait")
-    if intro_wait_ms is not None:
-        if "main_to_access_ready" in derived_ms:
-            net_access = round(
-                max(0.0, derived_ms["main_to_access_ready"] - intro_wait_ms), 3
-            )
-            derived_ms["net_main_to_access_ready"] = net_access
-            derived_ms["net_cold_start_ms"] = net_access
-        if "main_to_lock_ready" in derived_ms:
-            net_lock = round(
-                max(0.0, derived_ms["main_to_lock_ready"] - intro_wait_ms), 3
-            )
-            derived_ms["net_main_to_lock_ready"] = net_lock
-            if "net_cold_start_ms" not in derived_ms:
-                derived_ms["net_cold_start_ms"] = net_lock
+    intro_wait_ms = spans_ms.get("splash_intro_wait", 0.0)
+    if "main_to_access_ready" in derived_ms:
+        net_access = round(
+            max(0.0, derived_ms["main_to_access_ready"] - intro_wait_ms), 3
+        )
+        derived_ms["net_main_to_access_ready"] = net_access
+        derived_ms["net_cold_start_ms"] = net_access
+    if "main_to_lock_ready" in derived_ms:
+        net_lock = round(
+            max(0.0, derived_ms["main_to_lock_ready"] - intro_wait_ms), 3
+        )
+        derived_ms["net_main_to_lock_ready"] = net_lock
+        if "net_cold_start_ms" not in derived_ms:
+            derived_ms["net_cold_start_ms"] = net_lock
 
     return {
         "events": events,

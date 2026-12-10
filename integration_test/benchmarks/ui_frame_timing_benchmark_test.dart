@@ -226,9 +226,12 @@ void main() {
       }
       await _flushTimings(tester);
 
-      // (a) 2-second real-time idle window on Dashboard without forcing
-      //     synthetic tester.pump() calls so spontaneous idle repaint churn
-      //     (e.g. persistent ambient/dot animations) is genuinely detected.
+      // (a) 2-second real-time idle window on Dashboard without manual
+      //     tester.pump() calls. Note: production ambient animations are gated
+      //     on `WidgetsBinding.instance is WidgetsFlutterBinding` (disabled
+      //     under IntegrationTestWidgetsFlutterBinding) and `fullyLive` latches
+      //     vsync frames after any scheduled frame, so this scenario is tracked
+      //     for regression awareness rather than as a proportional goal metric.
       recorder.clear();
       const Duration idleWindow = Duration(seconds: 2);
       final Stopwatch idleSw = Stopwatch()..start();

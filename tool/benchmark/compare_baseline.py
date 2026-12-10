@@ -181,11 +181,11 @@ def _extract_cold_net(
     gross = _extract_cold_milestone(
         snap, milestone, stat, section_key=section_key
     )
-    intro = _extract_cold_span(
-        snap, "splash_intro_wait", stat, section_key=section_key
-    )
-    if gross is not None and intro is not None:
-        return round(max(0.0, gross - intro), 3)
+    if gross is not None:
+        intro = _extract_cold_span(
+            snap, "splash_intro_wait", stat, section_key=section_key
+        )
+        return round(max(0.0, gross - (intro or 0.0)), 3)
     return None
 
 
@@ -913,7 +913,7 @@ def _build_performance_delta_rows(
             True,
         ),
         (
-            "UI Profile (`--profile`): Idle Dashboard Spontaneous Frames (2s)",
+            "UI Profile (`--profile`): Idle Dashboard Frames (2s, test binding)",
             lambda s: _extract_profile_frame(
                 s,
                 ("dashboard_idle_2s", "dashboard_idle_120", "idle_dashboard", "dashboard_idle"),
@@ -923,7 +923,7 @@ def _build_performance_delta_rows(
             "int",
             0,
             False,
-            True,
+            False,
         ),
         (
             "UI Profile (`--profile`): Idle Dashboard Frame Build p95",
@@ -1699,9 +1699,12 @@ def _render_profile_frame_breakdown(
             rows,
         )
     note = (
-        "_Dropped frames use the 60 Hz reference frame budget (`16.67 ms`); "
-        "`dashboard_idle_2s` observes spontaneous frames over a real-time 2s window "
-        "without synthetic `tester.pump()` calls._"
+        "_Dropped frames use the 60 Hz reference frame budget (`16.67 ms`). "
+        "`dashboard_idle_2s` observes a 2s real-time window under "
+        "`IntegrationTestWidgetsFlutterBinding` (`fullyLive`) without manual "
+        "`tester.pump()` calls; tracked only because production ambient "
+        "animations are gated off under test bindings and `fullyLive` latches "
+        "vsync frames after any scheduled frame._"
     )
     return f"### Profile UI Frame Timings (`--profile` macOS)\n\n{note}\n\n{table}"
 
@@ -2069,6 +2072,7 @@ def render_report(
             "- **macOS isolation limits (`HOME` + `CFFIXED_USER_HOME`)**: Each cold-start run sets both `HOME` and `CFFIXED_USER_HOME` to a fresh `tempfile.mkdtemp` directory (isolating `~/Library/znn`, `NSHomeDirectory()`, and Application Support). macOS Keychain items, `NSUserDefaults` (`cfprefsd`), and host `TMPDIR` are not sandboxed per run.",
             "- **Returning-user unlock boundary**: The returning-user cold-start suite (`--exit-after lock_ready`) generates a synthetic non-secret dummy keystore and Hive preferences at benchmark time inside each isolated temp `HOME` to measure startup through `LockTabChild` wallet discovery and first paint. Interactive Argon2id password entry and live node unlock are not automated in the cold-start binary runner (post-unlock RPC fan-out is measured in `rpc_benchmark_test.dart` S1).",
             "- **Frame budget & binary units**: `--profile` dropped-frame counts use the **60 Hz reference frame budget (`16.67 ms`)** (120 Hz ProMotion displays have an `8.33 ms` refresh interval). Memory, `.app` bundle, and asset tables use binary **MiB** (`1,048,576` bytes); SI **MB** (`1,000,000` bytes) is explicitly labeled `MB (SI)` where shown.",
+            "- **Test-binding ambient animation gating**: Production ambient animations (`SyriusHeroBanner`, `_PulsingStatusDot`, `_HiddenBalanceEye`, plasma animations) are gated on `WidgetsBinding.instance is WidgetsFlutterBinding`, so `flutter test` and `IntegrationTestWidgetsFlutterBinding` (`flutter drive`) run with ambient animations disabled, and `fullyLive` latches vsync frames after any scheduled frame. `dashboard_idle_2s` is therefore tracked for regression awareness rather than as a `-50%` goal row.",
             "",
             "## How to Reproduce",
             "",

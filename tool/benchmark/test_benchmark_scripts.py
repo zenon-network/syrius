@@ -894,8 +894,9 @@ class TestCompareBaseline(unittest.TestCase):
         # HTLC sync repo reads relabel
         self.assertIn("Idle HTLC Sync Repo Reads/min (Unlocked, 0 swaps)", md)
         self.assertNotIn("SQLCipher Queries/min", md)
-        # Spontaneous idle frames goal
-        self.assertIn("Idle Dashboard Spontaneous Frames (2s) | 120 | Target <= 60", md)
+        # Idle frames tracked (not a -50% goal under test binding)
+        self.assertIn("Idle Dashboard Frames (2s, test binding) | 120 | Track (no reg.)", md)
+        self.assertIn("Test-binding ambient animation gating", md)
         # Pre-PR develop reference & Methodology section
         self.assertIn("153,809", md)
         self.assertIn("develop@6f8a7d227", md)
@@ -914,6 +915,31 @@ class TestCompareBaseline(unittest.TestCase):
         self.assertIn("flutter drive -d macos --profile", md)
         self.assertNotIn("| — |", md)
         self.assertNotIn("N/A", md)
+
+    def test_missing_splash_intro_wait_defaults_net_cold_start_to_gross(self) -> None:
+        raw = "\n".join(
+            [
+                '[SYRIUS_PERF] {"type":"milestone","name":"main_start","t_us":0}',
+                '[SYRIUS_PERF] {"type":"milestone","name":"access_ready","t_us":220000}',
+            ]
+        )
+        parsed = bench_utils.parse_syrius_perf_lines(raw)
+        self.assertAlmostEqual(parsed["derived_ms"]["main_to_access_ready"], 220.0)
+        self.assertAlmostEqual(parsed["derived_ms"]["net_main_to_access_ready"], 220.0)
+        self.assertAlmostEqual(parsed["derived_ms"]["net_cold_start_ms"], 220.0)
+
+        baseline = _make_sample_snapshot(commit="6f8a7d227")
+        head = _make_sample_snapshot(commit="333333333", access_ready_med=220.0)
+        # Simulate Stage 2+ where splash_intro_wait is removed completely.
+        head["cold_start"]["summary"]["spans_ms"].pop("splash_intro_wait", None)
+        head["cold_start"]["summary"]["derived_ms"].pop("net_main_to_access_ready", None)
+        head["cold_start"]["summary"]["derived_ms"].pop("net_cold_start_ms", None)
+        head["cold_start"]["summary"].pop("net_cold_start_ms", None)
+        md = compare_baseline.render_report(baseline, base=baseline, head=head)
+        self.assertIn(
+            "Net `main_start` → `access_ready` excl. intro wait (median) | 733.0 ms | 733.0 ms | 220.0 ms |",
+            md,
+        )
 
     def test_three_way_comparison_deltas_and_goal_status(self) -> None:
         baseline = _make_sample_snapshot(commit="6f8a7d227")

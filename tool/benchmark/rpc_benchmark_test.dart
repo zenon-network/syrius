@@ -228,7 +228,15 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 250));
 
-          // Reset counters so S2 measures only address switch + tab hops.
+          // Assert the initial shell load had zero unhandled RPC methods before
+          // resetting counters so S2 measures only address switch + tab hops.
+          expect(
+            harness.fakeWs.unhandledMethods,
+            isEmpty,
+            reason:
+                'Unexpected unhandled RPC methods during S2 initial load: '
+                '${harness.fakeWs.unhandledMethods}',
+          );
           harness.fakeWs.resetMetrics();
 
           // Step 1: Dashboard address switch (Address 1 -> Address 2).
