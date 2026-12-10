@@ -237,6 +237,139 @@ void main() {
       expect(bounded.cacheSize, 1);
     });
 
+    test('targeted invalidation does not pin unrelated in-flight requests or '
+        'errors', () async {
+      final Completer<dynamic> okCompleter = Completer<dynamic>();
+      final Completer<dynamic> errCompleter = Completer<dynamic>();
+      int netCalls = 0;
+      int procCalls = 0;
+      inner.handlers['stats.networkInfo'] = (_) {
+        netCalls += 1;
+        return netCalls == 1
+            ? okCompleter.future
+            : Future<dynamic>.value(<String, dynamic>{'fresh': true});
+      };
+      inner.handlers['stats.processInfo'] = (_) {
+        procCalls += 1;
+        return procCalls == 1
+            ? errCompleter.future
+            : Future<dynamic>.value(<String, dynamic>{'recovered': true});
+      };
+
+      final Future<dynamic> netFuture = client.sendRequest(
+        'stats.networkInfo',
+        const <dynamic>[],
+      );
+      final Future<dynamic> procFuture = client.sendRequest(
+        'stats.processInfo',
+        const <dynamic>[],
+      );
+      expect(client.inFlightCount, 2);
+
+      // Invalidate unrelated method & substring (bumps global cache epoch).
+      client
+        ..invalidateMethod('embedded.token.getAll')
+        ..invalidateContaining('z1qq_unrelated');
+      expect(client.inFlightCount, 2);
+
+      okCompleter.complete(<String, dynamic>{'fresh': false});
+      errCompleter.completeError(StateError('boom'));
+
+      expect(await netFuture, <String, dynamic>{'fresh': false});
+      await expectLater(procFuture, throwsStateError);
+
+      // Both unrelated entries MUST be cleaned out of `_inFlight` (never
+      // pinned).
+      expect(client.inFlightCount, 0);
+
+      // Subsequent calls must execute fresh RPCs rather than returning pinned
+      // futures or replaying the pinned error.
+      expect(
+        await client.sendRequest('stats.networkInfo', const <dynamic>[]),
+        <String, dynamic>{'fresh': true},
+      );
+      expect(
+        await client.sendRequest('stats.processInfo', const <dynamic>[]),
+        <String, dynamic>{'recovered': true},
+      );
+      expect(netCalls, 2);
+      expect(procCalls, 2);
+    });
+
+    test(
+      'ledger.getFrontierMomentum is in-flight coalesced only (0 TTL)',
+      () async {
+        expect(
+          CoalescingRpcClient.isCacheableReadOnlyMethod(
+            'ledger.getFrontierMomentum',
+          ),
+          isFalse,
+        );
+        expect(
+          CoalescingRpcClient.isCoalesceableMethod(
+            'ledger.getFrontierMomentum',
+          ),
+          isTrue,
+        );
+
+        final Completer<dynamic> first = Completer<dynamic>();
+        int calls = 0;
+        inner.handlers['ledger.getFrontierMomentum'] = (_) {
+          calls += 1;
+          return calls == 1
+              ? first.future
+              : Future<dynamic>.value(<String, dynamic>{'height': 101});
+        };
+
+        final Future<dynamic> f1 = client.sendRequest(
+          'ledger.getFrontierMomentum',
+          const <dynamic>[],
+        );
+        final Future<dynamic> f2 = client.sendRequest(
+          'ledger.getFrontierMomentum',
+          const <dynamic>[],
+        );
+        expect(calls, 1);
+        first.complete(<String, dynamic>{'height': 100});
+        expect(await f1, <String, dynamic>{'height': 100});
+        expect(await f2, <String, dynamic>{'height': 100});
+        expect(client.cacheSize, 0);
+
+        // Immediate next call must hit inner client live (never cached).
+        final dynamic next = await client.sendRequest(
+          'ledger.getFrontierMomentum',
+          const <dynamic>[],
+        );
+        expect(next, <String, dynamic>{'height': 101});
+        expect(calls, 2);
+      },
+    );
+
+    test('bypasses cache on non-canonicalizable parameters and canonicalizes '
+        'map key ordering', () async {
+      final Object customA = Object();
+      final Object customB = Object();
+
+      await client.sendRequest('embedded.token.getAll', <dynamic>[customA]);
+      await client.sendRequest('embedded.token.getAll', <dynamic>[customB]);
+      await client.sendRequest('embedded.token.getAll', <dynamic>[double.nan]);
+      await client.sendRequest('embedded.token.getAll', <dynamic>[
+        <int, String>{1: 'a'},
+      ]);
+      expect(inner.callCount, 4);
+      expect(client.cacheSize, 0);
+
+      // Canonical map key ordering deduplicates equivalent maps.
+      await client.sendRequest('embedded.token.getAll', <dynamic>[
+        <String, dynamic>{'b': 2, 'a': 1},
+      ]);
+      await client.sendRequest('embedded.token.getAll', <dynamic>[
+        <String, dynamic>{'a': 1, 'b': 2},
+      ]);
+      expect(inner.callCount, 5);
+      expect(client.cacheSize, 1);
+    });
+
     test('installCoalescingRpcClient wraps read-only APIs idempotently and '
         'safely ignores mocked Zenon instances', () {
       final _MockZenon mockZenon = _MockZenon();

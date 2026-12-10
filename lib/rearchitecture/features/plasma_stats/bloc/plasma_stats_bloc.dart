@@ -4,8 +4,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/blocs.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/constants/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart'
-    show Tabs;
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Bloc that loads Plasma stats for wallet addresses.
@@ -18,39 +16,12 @@ class PlasmaStatsBloc extends InfiniteListBloc<PlasmaInfoWrapper> {
         toJsonT: (PlasmaInfoWrapper info) => info.toJson(),
       );
 
-  bool _didInitialDashboardScope = false;
-
   @override
   Future<List<PlasmaInfoWrapper>> paginationFetch({
     required Address? address,
     required int pageIndex,
     required int pageSize,
   }) {
-    // When a specific address is requested, only query that address.
-    if (address != null) {
-      if (pageIndex > 0) {
-        return Future<List<PlasmaInfoWrapper>>.value(
-          const <PlasmaInfoWrapper>[],
-        );
-      }
-      return _getPlasmas(addresses: <String?>[address.toString()]);
-    }
-
-    // On initial Dashboard unlock, scope the first fetch to `kSelectedAddress`
-    // (1 RPC instead of up to 10) since Dashboard only renders the selected
-    // address's Plasma summary. Subsequent refreshes / Plasma-tab fetches use
-    // full clamped pagination across `kDefaultAddressList`.
-    final String? selectedAddress = kSelectedAddress;
-    if (!_didInitialDashboardScope &&
-        pageIndex == 0 &&
-        kCurrentPage == Tabs.dashboard &&
-        selectedAddress != null &&
-        selectedAddress.isNotEmpty) {
-      _didInitialDashboardScope = true;
-      return _getPlasmas(addresses: <String?>[selectedAddress]);
-    }
-    _didInitialDashboardScope = true;
-
     final int length = kDefaultAddressList.length;
     final int rawStart = pageIndex * pageSize;
     final int start = rawStart < 0

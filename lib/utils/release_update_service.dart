@@ -228,17 +228,24 @@ class ReleaseUpdateService extends ChangeNotifier {
   /// Starts the automatic 6-hour background release check timer.
   ///
   /// When invoked pre-unlock on the Lock screen (`isLockedProvider() == true`),
-  /// the initial GitHub REST check is deferred until [onWalletUnlocked] fires
-  /// after unlock so the Lock screen never performs unsolicited background HTTP
-  /// traffic.
+  /// the initial periodic GitHub REST check is deferred until the wallet
+  /// unlocks (via [onWalletUnlocked] or a subsequent [startPeriodicChecks]
+  /// call once unlocked). When invoked after unlock, the initial check runs
+  /// after a short idle delay (`_deferredCheckDelay`) regardless of WebSocket
+  /// connectivity.
   void startPeriodicChecks() {
-    if (_disposed || _periodicTimer != null) {
+    if (_disposed) {
       return;
     }
-    if (_isLockedProvider()) {
-      _pendingDeferredCheck = true;
-    } else {
-      unawaited(checkNow());
+    if (_periodicTimer != null) {
+      if (_pendingDeferredCheck && !_isLockedProvider()) {
+        onWalletUnlocked();
+      }
+      return;
+    }
+    _pendingDeferredCheck = true;
+    if (!_isLockedProvider()) {
+      _scheduleDeferredCheck();
     }
     _periodicTimer = Timer.periodic(_cacheTtl, (_) {
       if (_isLockedProvider()) {
@@ -249,17 +256,34 @@ class ReleaseUpdateService extends ChangeNotifier {
     });
   }
 
-  /// Schedules any deferred automatic release check once the wallet is
-  /// unlocked and idle.
+  /// Schedules any deferred automatic release check once the wallet unlocks.
+  ///
+  /// Safe to invoke during the unlock transition (even if `isLockedProvider`
+  /// flips from locked to unlocked on the next UI frame or the node WebSocket
+  /// is unreachable): the delayed timer verifies `!_isLockedProvider()` when it
+  /// fires.
   void onWalletUnlocked() {
-    if (_disposed || !_pendingDeferredCheck || _isLockedProvider()) {
+    if (_disposed || !_pendingDeferredCheck) {
       return;
     }
-    _deferredCheckTimer?.cancel();
-    _deferredCheckTimer = null;
+    _scheduleDeferredCheck();
+  }
+
+  void _scheduleDeferredCheck() {
+    if (_disposed || !_pendingDeferredCheck) {
+      return;
+    }
     if (_deferredCheckDelay <= Duration.zero) {
+      if (_isLockedProvider()) {
+        return;
+      }
+      _deferredCheckTimer?.cancel();
+      _deferredCheckTimer = null;
       _pendingDeferredCheck = false;
       unawaited(checkNow());
+      return;
+    }
+    if (_deferredCheckTimer?.isActive ?? false) {
       return;
     }
     _deferredCheckTimer = Timer(_deferredCheckDelay, () {
@@ -284,16 +308,14 @@ class ReleaseUpdateService extends ChangeNotifier {
   /// Checks both Syrius and `go-zenon` latest releases if the cache TTL has
   /// elapsed or [force] is true. Never throws on offline/network failures.
   ///
-  /// Non-forced automatic checks invoked while on the Lock screen are deferred
-  /// until the wallet is unlocked.
+  /// Explicit calls to [checkNow] are never blocked by the Lock screen so
+  /// user-initiated or opted-in Lock-screen update checks always work cleanly.
   Future<void> checkNow({bool force = false}) async {
     if (_disposed || _isChecking) {
       return;
     }
-    if (!force && _isLockedProvider()) {
-      _pendingDeferredCheck = true;
-      return;
-    }
+    _deferredCheckTimer?.cancel();
+    _deferredCheckTimer = null;
     _pendingDeferredCheck = false;
     if (!force && _lastCheckedAt != null) {
       if (_now().difference(_lastCheckedAt!) < _cacheTtl) {

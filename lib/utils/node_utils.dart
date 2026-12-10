@@ -1629,6 +1629,9 @@ class NodeUtils {
       return;
     }
     installCoalescingRpcClient(client);
+    if (kWalletFile != null && sl.isRegistered<ReleaseUpdateService>()) {
+      sl<ReleaseUpdateService>().onWalletUnlocked();
+    }
     final bool hadCallback =
         _wsConnectedCallbackRegistered &&
         identical(_wsCallbackClientIdentity, client.wsClient);
@@ -1681,6 +1684,13 @@ class NodeUtils {
         activeUrl != expectedUrl) {
       return;
     }
+    // Always invalidate cached RPC / sync snapshots on every WS connect or
+    // SDK auto-reconnect so stale pre-disconnect data is never served.
+    invalidateCoalescingRpcCache(zenon);
+    if (sl.isRegistered<NodeSyncMonitor>()) {
+      sl<NodeSyncMonitor>().invalidate();
+    }
+    _kHeight = 0;
     try {
       final int? chainId = await tryGetNodeChainIdentifier();
       if (sessionGeneration != _wsSessionGeneration) {
@@ -1712,8 +1722,22 @@ class NodeUtils {
         stopWebSocketClient();
         return;
       }
+      final int revisionBeforeChainUpdate = _connectionSnapshotRevision;
       if (chainId != null) {
         setConnectedNodeChainId(chainId);
+      }
+      if (_connectionSnapshotRevision == revisionBeforeChainUpdate &&
+          sl.isRegistered<HtlcSwapSyncService>()) {
+        sl<HtlcSwapSyncService>().notifySwapsChanged();
+      }
+      // Attach momentum & account-block invalidation/auto-receive listener
+      // BEFORE subscribing and sweeping so no live events during the sweep
+      // are missed.
+      if (allResponseBroadcaster != null) {
+        _initListenForUnreceivedAccountBlocks(
+          allResponseBroadcaster,
+          sessionGeneration: sessionGeneration,
+        );
       }
       await Future.wait<void>(<Future<void>>[
         _getSubscriptionForMomentums(),
@@ -1722,10 +1746,6 @@ class NodeUtils {
       ]);
       if (sessionGeneration != _wsSessionGeneration) {
         return;
-      }
-
-      if (allResponseBroadcaster != null) {
-        _initListenForUnreceivedAccountBlocks(allResponseBroadcaster);
       }
 
       if (kWalletFile != null) {
@@ -1764,6 +1784,9 @@ class NodeUtils {
   static Future<void> catchUpAutoReceiveAfterUnlock() async {
     if (kWalletFile == null) {
       return;
+    }
+    if (sl.isRegistered<ReleaseUpdateService>()) {
+      sl<ReleaseUpdateService>().onWalletUnlocked();
     }
     final int sessionGeneration = _wsSessionGeneration;
     try {
@@ -1882,13 +1905,15 @@ class NodeUtils {
   }
 
   static void _initListenForUnreceivedAccountBlocks(
-    Stream<Map<String, dynamic>?> broadcaster,
-  ) {
+    Stream<Map<String, dynamic>?> broadcaster, {
+    required int sessionGeneration,
+  }) {
     unawaited(_unreceivedBlocksSubscription?.cancel());
     _unreceivedBlocksSubscription = broadcaster.listen((
       Map<String, dynamic>? event,
     ) {
-      if (event == null ||
+      if (sessionGeneration != _wsSessionGeneration ||
+          event == null ||
           !event.containsKey('method') ||
           event['method'] != 'ledger.subscription') {
         return;
@@ -1913,7 +1938,9 @@ class NodeUtils {
         if (isWalletRecipient || isWalletSender) {
           walletAddressTouched = true;
         }
-        if (autoReceiveEnabled && isWalletRecipient) {
+        if (autoReceiveEnabled &&
+            isWalletRecipient &&
+            sl.isRegistered<AutoReceiveTxWorker>()) {
           final Hash hash = Hash.parse(tx['hash'] as String);
           unawaited(sl<AutoReceiveTxWorker>().addHash(hash));
         }
@@ -1928,12 +1955,10 @@ class NodeUtils {
       if (!result.containsKey('blockType') &&
           height is int &&
           (_kHeight == 0 || height >= _kHeight + 1)) {
-        final bool momentumAdvanced = _kHeight > 0 && height > _kHeight;
         _kHeight = height;
-        if (momentumAdvanced) {
-          invalidateCoalescingRpcCache(zenon);
-        }
+        invalidateCoalescingRpcCache(zenon);
         if (autoReceiveEnabled &&
+            sl.isRegistered<AutoReceiveTxWorker>() &&
             sl<AutoReceiveTxWorker>().pool.isNotEmpty &&
             kWalletFile != null) {
           unawaited(sl<AutoReceiveTxWorker>().autoReceive());

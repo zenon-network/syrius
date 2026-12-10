@@ -44,16 +44,18 @@ class CoalescingRpcClient implements Client {
   };
 
   /// Methods eligible for in-flight coalescing only (no cross-request TTL
-  /// caching), e.g. block confirmation lookups polled on short intervals.
+  /// caching), including block confirmation lookups and
+  /// `ledger.getFrontierMomentum` (which `go-zenon` verifies via
+  /// `momentumAcknowledged` when publishing transactions).
   static const Set<String> inFlightOnlyMethods = <String>{
     'ledger.getAccountBlockByHash',
+    'ledger.getFrontierMomentum',
   };
 
   /// Explicit allowlist of pure read-only JSON-RPC methods eligible for
   /// in-flight coalescing and short-TTL response caching.
   static const Set<String> cacheableReadOnlyMethods = <String>{
     // Ledger read-only queries
-    'ledger.getFrontierMomentum',
     'ledger.getAccountInfoByAddress',
     'ledger.getAccountBlocksByPage',
     'ledger.getAccountBlocksByHeight',
@@ -146,7 +148,8 @@ class CoalescingRpcClient implements Client {
   final int Function() _nowMs;
   final LinkedHashMap<String, _CachedRpcEntry> _cache =
       LinkedHashMap<String, _CachedRpcEntry>();
-  final Map<String, Future<dynamic>> _inFlight = <String, Future<dynamic>>{};
+  final Map<String, _InFlightRpcEntry> _inFlight =
+      <String, _InFlightRpcEntry>{};
   int _cacheEpoch = 0;
 
   static int _defaultNowMs() => DateTime.now().millisecondsSinceEpoch;
@@ -232,7 +235,13 @@ class CoalescingRpcClient implements Client {
       return innerClient.sendRequest(method, parameters);
     }
 
-    final String key = _buildKey(method, parameters);
+    final String? key = _tryBuildKey(method, parameters);
+    if (key == null) {
+      // Parameters could not be canonically serialized; bypass caching and
+      // coalescing rather than risking key collisions from toString().
+      return innerClient.sendRequest(method, parameters);
+    }
+
     final bool allowTtlCache =
         ttl > Duration.zero && isCacheableReadOnlyMethod(method);
 
@@ -251,20 +260,25 @@ class CoalescingRpcClient implements Client {
       }
     }
 
-    final Future<dynamic>? existing = _inFlight[key];
-    if (existing != null) {
-      return existing;
+    final _InFlightRpcEntry? existing = _inFlight[key];
+    if (existing != null && existing.future != null) {
+      return existing.future!;
     }
 
     final int requestEpoch = _cacheEpoch;
+    final _InFlightRpcEntry entry = _InFlightRpcEntry();
+    _inFlight[key] = entry;
     final Future<dynamic> request = _dispatch(
       key: key,
       method: method,
       parameters: parameters,
       allowTtlCache: allowTtlCache,
       requestEpoch: requestEpoch,
+      entry: entry,
     );
-    _inFlight[key] = request;
+    if (identical(_inFlight[key], entry)) {
+      entry.future = request;
+    }
     return request;
   }
 
@@ -274,6 +288,7 @@ class CoalescingRpcClient implements Client {
     required dynamic parameters,
     required bool allowTtlCache,
     required int requestEpoch,
+    required _InFlightRpcEntry entry,
   }) async {
     try {
       final dynamic result = await Future<dynamic>.sync(
@@ -284,8 +299,11 @@ class CoalescingRpcClient implements Client {
       }
       return result;
     } finally {
-      if (requestEpoch == _cacheEpoch) {
-        unawaited(_inFlight.remove(key));
+      // Remove strictly by identity (never gated on `_cacheEpoch`) so
+      // targeted invalidations of unrelated methods/substrings cannot leave
+      // this future (or its error) pinned in `_inFlight` forever.
+      if (identical(_inFlight[key], entry)) {
+        _inFlight.remove(key);
       }
     }
   }
@@ -294,24 +312,82 @@ class CoalescingRpcClient implements Client {
     if (maxCacheEntries <= 0) {
       return;
     }
+    final int nowMs = _nowMs();
     _cache.remove(key);
+    if (_cache.length >= maxCacheEntries) {
+      final int ttlMs = ttl.inMilliseconds;
+      _cache.removeWhere(
+        (String _, _CachedRpcEntry entry) => nowMs - entry.storedAtMs >= ttlMs,
+      );
+    }
     while (_cache.length >= maxCacheEntries) {
       _cache.remove(_cache.keys.first);
     }
-    _cache[key] = _CachedRpcEntry(value: value, storedAtMs: _nowMs());
+    _cache[key] = _CachedRpcEntry(value: value, storedAtMs: nowMs);
   }
 
-  static String _buildKey(String method, dynamic parameters) {
+  static String? _tryBuildKey(String method, dynamic parameters) {
     final List<dynamic> normalizedParams = parameters is List<dynamic>
         ? parameters
         : (parameters == null ? const <dynamic>[] : <dynamic>[parameters]);
-    String paramsJson;
     try {
-      paramsJson = jsonEncode(normalizedParams);
+      final StringBuffer buffer = StringBuffer(method)..write('|');
+      _writeCanonicalJson(normalizedParams, buffer);
+      return buffer.toString();
     } on Object {
-      paramsJson = normalizedParams.toString();
+      return null;
     }
-    return '$method|$paramsJson';
+  }
+
+  static void _writeCanonicalJson(Object? value, StringBuffer buffer) {
+    if (value == null || value is bool || value is int || value is String) {
+      buffer.write(jsonEncode(value));
+      return;
+    }
+    if (value is double) {
+      if (!value.isFinite) {
+        throw const FormatException('Non-finite double cannot be keyed');
+      }
+      buffer.write(jsonEncode(value));
+      return;
+    }
+    if (value is List<dynamic>) {
+      buffer.write('[');
+      for (int i = 0; i < value.length; i += 1) {
+        if (i > 0) {
+          buffer.write(',');
+        }
+        _writeCanonicalJson(value[i], buffer);
+      }
+      buffer.write(']');
+      return;
+    }
+    if (value is Map<dynamic, dynamic>) {
+      final List<String> sortedKeys = <String>[];
+      for (final Object? key in value.keys) {
+        if (key is! String) {
+          throw const FormatException('Non-string map key cannot be keyed');
+        }
+        sortedKeys.add(key);
+      }
+      sortedKeys.sort();
+      buffer.write('{');
+      for (int i = 0; i < sortedKeys.length; i += 1) {
+        if (i > 0) {
+          buffer.write(',');
+        }
+        final String key = sortedKeys[i];
+        buffer
+          ..write(jsonEncode(key))
+          ..write(':');
+        _writeCanonicalJson(value[key], buffer);
+      }
+      buffer.write('}');
+      return;
+    }
+    throw FormatException(
+      'Non-canonicalizable RPC parameter: ${value.runtimeType}',
+    );
   }
 }
 
@@ -320,6 +396,10 @@ class _CachedRpcEntry {
 
   final dynamic value;
   final int storedAtMs;
+}
+
+class _InFlightRpcEntry {
+  Future<dynamic>? future;
 }
 
 /// Wraps [client]'s read-only API surfaces (`ledger`, `stats`, `embedded`) with

@@ -501,8 +501,8 @@ void main() {
     );
 
     testWidgets(
-      'sleeps with 0 periodic SQLCipher queries when 0 unresolved swaps exist '
-      'and wakes immediately on notifySwapsChanged',
+      'backs off to 60s safety poll when chain ID is known and 0 unresolved '
+      'swaps exist, and wakes immediately on notifySwapsChanged',
       (WidgetTester tester) async {
         final MockWsClient wsClient = MockWsClient();
         final MockLedgerApi ledgerApi = MockLedgerApi();
@@ -536,32 +536,173 @@ void main() {
           return <HtlcSwap>[];
         });
 
-        handler.start();
+        final HtlcSwapSyncService scopedHandler = HtlcSwapSyncService(
+          swapRepository: swapRepository,
+          autoUnlockService: autoUnlockService,
+          zenon: zenon,
+          chainIdProvider: () => 1,
+        )..start();
         await tester.pump();
         expect(unresolvedQueries, 1);
-        expect(handler.hasScheduledPollTimer, isFalse);
+        expect(scopedHandler.hasScheduledPollTimer, isFalse);
+        expect(scopedHandler.isIdleBackstopScheduled, isTrue);
 
-        // Advance 60 seconds with 0 unresolved swaps -> 0 additional queries!
-        await tester.pump(const Duration(seconds: 60));
+        // No 5s queries during 59s idle; 1 safety backstop query at 60s.
+        await tester.pump(const Duration(seconds: 59));
         expect(unresolvedQueries, 1);
+        await tester.pump(const Duration(seconds: 1));
+        expect(unresolvedQueries, 2);
+        expect(scopedHandler.isIdleBackstopScheduled, isTrue);
 
         // New swap arrives -> notifySwapsChanged wakes sync and arms 5s timer.
         hasSwap = true;
-        handler.notifySwapsChanged();
+        scopedHandler.notifySwapsChanged();
         await tester.pump();
-        expect(unresolvedQueries, 2);
-        expect(handler.hasScheduledPollTimer, isTrue);
+        expect(unresolvedQueries, 3);
+        expect(scopedHandler.hasScheduledPollTimer, isTrue);
+        expect(scopedHandler.isIdleBackstopScheduled, isFalse);
 
-        // Once swap resolves (0 unresolved again), timer stops cleanly.
+        // Once swap resolves (0 unresolved again), returns to 60s backstop.
         hasSwap = false;
         await tester.pump(const Duration(seconds: 5));
-        expect(unresolvedQueries, 3);
-        expect(handler.hasScheduledPollTimer, isFalse);
+        expect(unresolvedQueries, 4);
+        expect(scopedHandler.hasScheduledPollTimer, isFalse);
+        expect(scopedHandler.isIdleBackstopScheduled, isTrue);
 
         await tester.pump(const Duration(seconds: 30));
-        expect(unresolvedQueries, 3);
+        expect(unresolvedQueries, 4);
+
+        await scopedHandler.stop();
+      },
+    );
+
+    testWidgets(
+      'never goes idle while kNodeChainId is null and wakes immediately on '
+      'null -> 1 chain transition to process active incoming swaps',
+      (WidgetTester tester) async {
+        final int? previousNodeChainId = kNodeChainId;
+        addTearDown(() {
+          kNodeChainId = previousNodeChainId;
+          NodeUtils.setConnectedNodeChainId(previousNodeChainId);
+        });
+
+        kNodeChainId = null;
+        NodeUtils.setConnectedNodeChainId(null);
+
+        final MockWsClient wsClient = MockWsClient();
+        final MockLedgerApi ledgerApi = MockLedgerApi();
+        final MockHtlcSwap incomingSwap = MockHtlcSwap();
+        when(
+          () => incomingSwap.direction,
+        ).thenReturn(P2pSwapDirection.incoming);
+        when(() => incomingSwap.preimage).thenReturn('preimage');
+        when(() => zenon.wsClient).thenReturn(wsClient);
+        when(wsClient.isClosed).thenReturn(false);
+        when(() => zenon.ledger).thenReturn(ledgerApi);
+        when(
+          () => ledgerApi.getFrontierAccountBlock(htlcAddress),
+        ).thenAnswer((_) async => null);
+        when(
+          () => swapRepository.getLastCheckedHtlcBlockHeight(),
+        ).thenAnswer((_) async => 0);
+        when(
+          () => autoUnlockService.unlockNext(any()),
+        ).thenAnswer((_) async {});
+
+        // Mirror HtlcSwapRepository: returns [] while kNodeChainId == null,
+        // and returns the stored active incoming swap once kNodeChainId == 1.
+        int unresolvedQueries = 0;
+        when(() => swapRepository.getSwapsByState(any())).thenAnswer((
+          Invocation invocation,
+        ) async {
+          final List<P2pSwapState> states =
+              invocation.positionalArguments.single as List<P2pSwapState>;
+          if (states.length == 3) {
+            unresolvedQueries += 1;
+          }
+          if (kNodeChainId == null) {
+            return <HtlcSwap>[];
+          }
+          if (states.length == 3 || states.contains(P2pSwapState.reclaimable)) {
+            return <HtlcSwap>[incomingSwap];
+          }
+          return <HtlcSwap>[];
+        });
+
+        handler.start();
+        await tester.pump();
+        expect(unresolvedQueries, 1);
+        // Must stay on 5s active polling while kNodeChainId == null.
+        expect(handler.hasScheduledPollTimer, isTrue);
+        expect(handler.isIdleBackstopScheduled, isFalse);
+
+        // Transition kNodeChainId null -> 1 via NodeUtils (even though
+        // getChainIdentifier() was already 1!). Must wake immediately.
+        NodeUtils.setConnectedNodeChainId(1);
+        await tester.pump();
+        expect(unresolvedQueries, 2);
+        verify(() => autoUnlockService.unlockNext(any())).called(1);
+        expect(handler.hasScheduledPollTimer, isTrue);
 
         await handler.stop();
+      },
+    );
+
+    testWidgets(
+      'serializes overlapping stop() and start() without concurrent runs or '
+      'leaked timers',
+      (WidgetTester tester) async {
+        final MockWsClient wsClient = MockWsClient();
+        when(() => zenon.wsClient).thenReturn(wsClient);
+        when(wsClient.isClosed).thenReturn(true);
+
+        final Completer<List<HtlcSwap>> firstRun = Completer<List<HtlcSwap>>();
+        int activeConcurrentRuns = 0;
+        int maxConcurrentRuns = 0;
+        int totalRuns = 0;
+        when(() => swapRepository.getSwapsByState(any())).thenAnswer((_) async {
+          totalRuns += 1;
+          activeConcurrentRuns += 1;
+          if (activeConcurrentRuns > maxConcurrentRuns) {
+            maxConcurrentRuns = activeConcurrentRuns;
+          }
+          try {
+            if (totalRuns == 1) {
+              return await firstRun.future;
+            }
+            return <HtlcSwap>[];
+          } finally {
+            activeConcurrentRuns -= 1;
+          }
+        });
+
+        final HtlcSwapSyncService scopedHandler = HtlcSwapSyncService(
+          swapRepository: swapRepository,
+          autoUnlockService: autoUnlockService,
+          zenon: zenon,
+          chainIdProvider: () => 1,
+        )..start();
+        await tester.pump();
+        expect(totalRuns, 1);
+
+        // Call stop() without awaiting, then immediately start() while run 1
+        // is still in flight.
+        final Future<void> stopFuture = scopedHandler.stop();
+        scopedHandler.start();
+        await tester.pump();
+        expect(totalRuns, 1);
+
+        // Completing run 1 drains stopFuture and triggers run 2 sequentially.
+        firstRun.complete(<HtlcSwap>[]);
+        await stopFuture;
+        await tester.pump();
+
+        expect(totalRuns, 2);
+        expect(maxConcurrentRuns, 1);
+        expect(scopedHandler.isRunning, isTrue);
+        expect(scopedHandler.isIdleBackstopScheduled, isTrue);
+
+        await scopedHandler.stop();
       },
     );
   });

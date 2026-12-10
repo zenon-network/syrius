@@ -30,6 +30,7 @@ const List<P2pSwapState> _kAutoUnlockableStates = <P2pSwapState>[
 ];
 
 const Duration _kPollInterval = Duration(seconds: 5);
+const Duration _kIdleBackstopInterval = Duration(seconds: 60);
 
 /// Synchronizes stored HTLC swaps with on-chain activity.
 class HtlcSwapSyncService {
@@ -41,6 +42,7 @@ class HtlcSwapSyncService {
     @visibleForTesting this._prefsService,
     @visibleForTesting this._chainIdProvider,
     @visibleForTesting this._wipeGenerationProvider,
+    @visibleForTesting this._idleBackstopInterval = _kIdleBackstopInterval,
   });
 
   final Logger _logger = Logger('HtlcSwapsHandler');
@@ -51,68 +53,101 @@ class HtlcSwapSyncService {
   final SharedPrefsService? _prefsService;
   final int? Function()? _chainIdProvider;
   final int Function(int chainId)? _wipeGenerationProvider;
+  final Duration _idleBackstopInterval;
 
   bool _isRunning = false;
   Timer? _timer;
+  bool _isIdleBackstop = false;
   Future<void>? _currentRun;
+  Object? _activeRunToken;
+  int _lifecycleGeneration = 0;
   bool _pendingWakeup = false;
   bool _listeningToNodeState = false;
-  int? _lastObservedChainId;
+  int? _lastObservedRawChainId;
+  int _lastObservedConnectionRevision = -1;
+  bool _inInternalExpiryStore = false;
 
   /// Whether HTLC swap synchronization is currently active (running or
   /// awaiting event-driven swap wakeups).
   bool get isRunning => _isRunning;
 
-  /// Whether the service currently has a 5-second periodic poll timer armed.
+  /// Whether the service currently has a 5-second active poll timer armed.
   @visibleForTesting
-  bool get hasScheduledPollTimer => _timer?.isActive ?? false;
+  bool get hasScheduledPollTimer =>
+      (_timer?.isActive ?? false) && !_isIdleBackstop;
 
-  int? _resolveEffectiveChainId() =>
+  /// Whether the service currently has the slow idle safety-backstop timer
+  /// armed (0 unresolved swaps with a known chain ID).
+  @visibleForTesting
+  bool get isIdleBackstopScheduled =>
+      (_timer?.isActive ?? false) && _isIdleBackstop;
+
+  int? _resolveRawChainId() =>
+      _chainIdProvider != null ? _chainIdProvider() : kNodeChainId;
+
+  int? _resolveCheckpointChainId() =>
       (_chainIdProvider ?? () => kNodeChainId ?? getChainIdentifier())();
 
   void _onNodeConnectionChanged() {
     if (!_isRunning) {
       return;
     }
-    final int? nextChainId = _resolveEffectiveChainId();
-    if (nextChainId == _lastObservedChainId) {
+    final NodeConnectionSnapshot snapshot =
+        NodeUtils.connectionStateListenable.value;
+    final int? rawChainId = _resolveRawChainId();
+    if (snapshot.revision == _lastObservedConnectionRevision &&
+        rawChainId == _lastObservedRawChainId) {
       return;
     }
-    _lastObservedChainId = nextChainId;
+    _lastObservedConnectionRevision = snapshot.revision;
+    _lastObservedRawChainId = rawChainId;
     notifySwapsChanged();
   }
 
   /// Starts synchronization. Performs an initial check for unresolved swaps
-  /// and arms periodic 5-second polling only while unresolved swaps exist;
-  /// when 0 unresolved swaps exist, sleeps cleanly until [notifySwapsChanged],
-  /// [syncNow], a chain switch, or a subsequent [start].
+  /// and arms periodic 5-second polling while unresolved swaps exist or while
+  /// the connected chain ID is not yet known (`kNodeChainId == null`). When 0
+  /// unresolved swaps exist for a known chain ID, backs off to a slow 60-second
+  /// safety backstop timer and wakes immediately on [notifySwapsChanged],
+  /// [syncNow], WebSocket connect, or any node/chain snapshot change.
   void start() {
     if (_isRunning) {
       return;
     }
     _isRunning = true;
     _pendingWakeup = false;
-    _lastObservedChainId = _resolveEffectiveChainId();
+    _lifecycleGeneration += 1;
+    _timer?.cancel();
+    _timer = null;
+    _isIdleBackstop = false;
+    _lastObservedRawChainId = _resolveRawChainId();
+    _lastObservedConnectionRevision =
+        NodeUtils.connectionStateListenable.value.revision;
     if (!_listeningToNodeState) {
       NodeUtils.connectionStateListenable.addListener(_onNodeConnectionChanged);
       _listeningToNodeState = true;
     }
-    _currentRun = _runPeriodically();
+    if (_currentRun != null) {
+      // A previous stop() is still draining its in-flight run; serialize the
+      // new start behind it so two runs never overlap.
+      _pendingWakeup = true;
+      return;
+    }
+    _launchRun();
   }
 
-  /// Wakes the sync service after swaps are created, joined, imported, or
-  /// migrated so event-driven polling resumes immediately from idle.
+  /// Wakes the sync service after swaps are created, joined, imported,
+  /// migrated, or when node/chain connectivity changes so polling resumes
+  /// immediately from idle.
   void notifySwapsChanged() {
-    if (!_isRunning) {
+    if (!_isRunning || _inInternalExpiryStore) {
       return;
     }
     if (_currentRun != null) {
       _pendingWakeup = true;
       return;
     }
-    _timer?.cancel();
-    _timer = null;
-    _currentRun = _runPeriodically();
+    _launchRun();
   }
 
   /// Triggers an immediate synchronization cycle if the service is running and
@@ -123,20 +158,23 @@ class HtlcSwapSyncService {
     }
     if (_currentRun != null) {
       _pendingWakeup = true;
-      await _currentRun;
+      final Future<void>? inFlight = _currentRun;
+      await inFlight;
+      final Future<void>? followUp = _currentRun;
+      if (followUp != null && !identical(followUp, inFlight)) {
+        await followUp;
+      }
       return;
     }
-    _timer?.cancel();
-    _timer = null;
-    final Future<void> run = _runPeriodically();
-    _currentRun = run;
-    await run;
+    _launchRun();
+    await _currentRun;
   }
 
   /// Stops periodic synchronization and waits for the current run to finish.
   Future<void> stop() async {
     _isRunning = false;
     _pendingWakeup = false;
+    _lifecycleGeneration += 1;
     if (_listeningToNodeState) {
       NodeUtils.connectionStateListenable.removeListener(
         _onNodeConnectionChanged,
@@ -145,10 +183,24 @@ class HtlcSwapSyncService {
     }
     _timer?.cancel();
     _timer = null;
+    _isIdleBackstop = false;
     final Future<void>? inFlight = _currentRun;
     await inFlight;
     if (identical(_currentRun, inFlight)) {
       _currentRun = null;
+    }
+  }
+
+  void _launchRun() {
+    _timer?.cancel();
+    _timer = null;
+    _isIdleBackstop = false;
+    final int generation = _lifecycleGeneration;
+    final Object runToken = Object();
+    _activeRunToken = runToken;
+    final Future<void> run = _runPeriodically(generation, runToken);
+    if (identical(_activeRunToken, runToken)) {
+      _currentRun = run;
     }
   }
 
@@ -169,16 +221,29 @@ class HtlcSwapSyncService {
     }
   }
 
-  Future<void> _runPeriodically() async {
-    bool shouldReschedule = false;
+  Future<void> _runPeriodically(int generation, Object runToken) async {
+    Duration nextInterval = _kPollInterval;
+    bool nextIsIdleBackstop = false;
     try {
+      final int? rawChainId = _resolveRawChainId();
+      final bool chainIdUnknown = rawChainId == null;
+      _lastObservedRawChainId = rawChainId;
+      _lastObservedConnectionRevision =
+          NodeUtils.connectionStateListenable.value.revision;
+
       final List<HtlcSwap> unresolvedSwaps = await _swapRepository
           .getSwapsByState(_kUnresolvedStates);
       final bool wsClosed = _zenon.wsClient.isClosed();
       if (unresolvedSwaps.isEmpty) {
+        // Never treat an unknown chain ID (`kNodeChainId == null`) as idle:
+        // HtlcSwapRepository.getSwapsByState returns [] while chain ID is null,
+        // so keep 5-second polling until chain discovery completes. Once chain
+        // ID is known and 0 unresolved swaps exist, back off to the slow
+        // safety backstop poll.
+        nextInterval = chainIdUnknown ? _kPollInterval : _idleBackstopInterval;
+        nextIsIdleBackstop = !chainIdUnknown;
         return;
       }
-      shouldReschedule = true;
       await _enableWakelockIfNeeded();
       if (wsClosed) {
         return;
@@ -189,21 +254,33 @@ class HtlcSwapSyncService {
       // DriftWrappedException / DriftRemoteException) whose string
       // representations can include SQL bind parameters containing secret HTLC
       // preimages.
-      shouldReschedule = true;
+      nextInterval = _kPollInterval;
+      nextIsIdleBackstop = false;
       _logger.warning(
         '_runPeriodically failed: ${formatSafeSwapErrorSummary(e)}',
       );
     } finally {
-      _currentRun = null;
+      if (identical(_activeRunToken, runToken)) {
+        _activeRunToken = null;
+        _currentRun = null;
+      }
       if (!_isRunning) {
         _pendingWakeup = false;
+      } else if (generation != _lifecycleGeneration) {
+        // A stale run from an earlier stop() drained after a newer start().
+        if (_currentRun == null && _pendingWakeup) {
+          _pendingWakeup = false;
+          _launchRun();
+        }
       } else if (_pendingWakeup) {
         _pendingWakeup = false;
-        _timer?.cancel();
-        _timer = null;
-        _currentRun = _runPeriodically();
-      } else if (shouldReschedule) {
-        _scheduleNextRun();
+        _launchRun();
+      } else {
+        _scheduleNextRun(
+          generation: generation,
+          interval: nextInterval,
+          isIdleBackstop: nextIsIdleBackstop,
+        );
       }
     }
   }
@@ -220,8 +297,7 @@ class HtlcSwapSyncService {
   }
 
   Future<bool> _ensurePendingHtlcCheckpointResetCleared() async {
-    final int? activeChainId =
-        (_chainIdProvider ?? () => kNodeChainId ?? getChainIdentifier())();
+    final int? activeChainId = _resolveCheckpointChainId();
     if (activeChainId == null || activeChainId <= 0) {
       return true;
     }
@@ -254,12 +330,26 @@ class HtlcSwapSyncService {
     }
   }
 
-  void _scheduleNextRun() {
-    if (!_isRunning) {
+  void _scheduleNextRun({
+    required int generation,
+    required Duration interval,
+    required bool isIdleBackstop,
+  }) {
+    if (!_isRunning || generation != _lifecycleGeneration) {
       return;
     }
-    _timer = Timer(_kPollInterval, () {
-      _currentRun = _runPeriodically();
+    _timer?.cancel();
+    _timer = null;
+    _isIdleBackstop = isIdleBackstop;
+    _timer = Timer(interval, () {
+      _timer = null;
+      _isIdleBackstop = false;
+      if (!_isRunning ||
+          generation != _lifecycleGeneration ||
+          _currentRun != null) {
+        return;
+      }
+      _launchRun();
     });
   }
 
@@ -536,9 +626,14 @@ class HtlcSwapSyncService {
       if (!_isExpired(swap, now)) {
         continue;
       }
-      await _swapRepository.storeSwap(
-        swap.copyWith(state: P2pSwapState.reclaimable),
-      );
+      _inInternalExpiryStore = true;
+      try {
+        await _swapRepository.storeSwap(
+          swap.copyWith(state: P2pSwapState.reclaimable),
+        );
+      } finally {
+        _inInternalExpiryStore = false;
+      }
     }
   }
 

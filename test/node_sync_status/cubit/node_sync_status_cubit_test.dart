@@ -263,6 +263,98 @@ void main() {
         kCurrentPage = Tabs.lock;
         expect(nodeSyncStatusCubit.shouldSkipScheduledRefresh, isTrue);
       });
+
+      testWidgets(
+        'skips duplicate 5s sweep on clean unknown -> syncDone, but sweeps '
+        'when session observed targetHeight == 0 or worker dropped hashes',
+        (WidgetTester tester) async {
+          int sweepCalls = 0;
+          final SyncInfo doneInfo = SyncInfo.fromJson(<String, dynamic>{
+            'state': SyncState.syncDone.index,
+            'currentHeight': 1000,
+            'targetHeight': 1000,
+          });
+          final SyncInfo zeroTargetInfo = SyncInfo.fromJson(<String, dynamic>{
+            'state': SyncState.syncing.index,
+            'currentHeight': 0,
+            'targetHeight': 0,
+          });
+
+          // 1. Clean unknown -> syncDone: skips duplicate 5s sweep.
+          when(() => mockSyncMonitor.fetch()).thenAnswer((_) async => doneInfo);
+          final NodeSyncStatusCubit cleanCubit = NodeSyncStatusCubit(
+            syncMonitor: mockSyncMonitor,
+            zenon: mockZenon,
+            autoReceiveWorkerProvider: () => null,
+            onPostSyncSweep: () async {
+              sweepCalls += 1;
+            },
+          );
+          addTearDown(cleanCubit.close);
+
+          await cleanCubit.fetch();
+          await tester.pump(const Duration(seconds: 6));
+          expect(sweepCalls, 0);
+
+          // 2. targetHeight == 0 observed before syncDone: MUST trigger sweep!
+          SyncInfo nextInfo = zeroTargetInfo;
+          when(() => mockSyncMonitor.fetch()).thenAnswer((_) async => nextInfo);
+          final NodeSyncStatusCubit zeroTargetCubit = NodeSyncStatusCubit(
+            syncMonitor: mockSyncMonitor,
+            zenon: mockZenon,
+            autoReceiveWorkerProvider: () => null,
+            onPostSyncSweep: () async {
+              sweepCalls += 1;
+            },
+          );
+          addTearDown(zeroTargetCubit.close);
+
+          await zeroTargetCubit.fetch();
+          nextInfo = doneInfo;
+          await zeroTargetCubit.fetch();
+          await tester.pump(const Duration(seconds: 5));
+          expect(sweepCalls, 1);
+
+          // 3. AutoReceiveTxWorker dropped a hash while unsynced -> syncDone
+          // MUST trigger sweep and clear worker flag!
+          final AutoReceiveTxWorker worker = AutoReceiveTxWorker(
+            zenonProvider: () => mockZenon,
+            syncMonitorProvider: () => mockSyncMonitor,
+            isAutoReceiveEnabled: () => true,
+            isHtlcAutoUnlocking: () => false,
+            onRefreshPendingTransactions: () {},
+            onTransactionReceived: () {},
+          );
+          addTearDown(worker.close);
+          when(() => mockSyncMonitor.zenon).thenReturn(mockZenon);
+          when(
+            () => mockSyncMonitor.fetch(),
+          ).thenAnswer((_) async => zeroTargetInfo);
+          await worker.addHash(
+            Hash.parse(
+              '11111111111111111111111111111111'
+              '11111111111111111111111111111111',
+            ),
+          );
+          expect(worker.hasDroppedHashesWhileUnsynced, isTrue);
+
+          when(() => mockSyncMonitor.fetch()).thenAnswer((_) async => doneInfo);
+          final NodeSyncStatusCubit droppedHashCubit = NodeSyncStatusCubit(
+            syncMonitor: mockSyncMonitor,
+            zenon: mockZenon,
+            autoReceiveWorkerProvider: () => worker,
+            onPostSyncSweep: () async {
+              sweepCalls += 1;
+            },
+          );
+          addTearDown(droppedHashCubit.close);
+
+          await droppedHashCubit.fetch();
+          expect(worker.hasDroppedHashesWhileUnsynced, isFalse);
+          await tester.pump(const Duration(seconds: 5));
+          expect(sweepCalls, 2);
+        },
+      );
     });
   });
 }
