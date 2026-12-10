@@ -28,18 +28,25 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 class Web3WalletService extends IWeb3WalletService {
   /// Creates a [Web3WalletService].
   ///
-  /// Optional [walletKit], [_chainResolver], and [inFlightPairWaitTimeout]
-  /// overrides exist solely for deterministic unit testing without a live
-  /// relay or global service locator.
+  /// Optional [walletKit], [_chainResolver], [inFlightPairWaitTimeout], and
+  /// [startupRecoveryNotificationGrace] overrides exist solely for
+  /// deterministic unit testing without a live relay or global service locator.
   Web3WalletService({
     @visibleForTesting ReownWalletKit? walletKit,
     @visibleForTesting this._chainResolver,
     @visibleForTesting Duration? inFlightPairWaitTimeout,
+    @visibleForTesting Duration? startupRecoveryNotificationGrace,
   }) : _wcClient = walletKit,
        _inFlightPairWaitTimeout =
-           inFlightPairWaitTimeout ?? _defaultInFlightPairWaitTimeout;
+           inFlightPairWaitTimeout ?? _defaultInFlightPairWaitTimeout,
+       _startupRecoveryNotificationGrace =
+           startupRecoveryNotificationGrace ??
+           _defaultStartupRecoveryNotificationGrace;
 
   static const Duration _defaultInFlightPairWaitTimeout = Duration(seconds: 5);
+  static const Duration _defaultStartupRecoveryNotificationGrace = Duration(
+    seconds: 2,
+  );
 
   static const List<String> _supportedNoMMethods = <String>[
     'znn_sign',
@@ -72,6 +79,7 @@ class Web3WalletService extends IWeb3WalletService {
   final Logger _logger = Logger('WalletConnectService');
   final IChain Function(String chainId)? _chainResolver;
   final Duration _inFlightPairWaitTimeout;
+  final Duration _startupRecoveryNotificationGrace;
 
   ReownWalletKit? _wcClient;
   Future<void>? _initFuture;
@@ -174,9 +182,16 @@ class Web3WalletService extends IWeb3WalletService {
   final ValueNotifier<bool> _isUsingInsecureFallbackStorage =
       ValueNotifier<bool>(false);
   StickyFallbackSecureStore? _attachedSecureStore;
+  Future<void>? _startupSecureStorageRecoveryInFlight;
+  Timer? _startupRecoveryGraceTimer;
   bool _hasNotifiedFallbackWarning = false;
   bool _suppressFallbackWarningNotification = false;
   bool _hasAttemptedStartupSecureStorageRecovery = false;
+
+  /// In-flight background startup OS keychain recovery task, if any.
+  @visibleForTesting
+  Future<void>? get startupSecureStorageRecoveryInFlight =>
+      _startupSecureStorageRecoveryInFlight;
 
   @override
   ValueListenable<bool> get isUsingInsecureFallbackStorage =>
@@ -190,23 +205,79 @@ class Web3WalletService extends IWeb3WalletService {
       return true;
     }
     final bool restored = await store.retrySecureStorage();
+    _startupRecoveryGraceTimer?.cancel();
+    _startupRecoveryGraceTimer = null;
+    _suppressFallbackWarningNotification = false;
     _syncFallbackWarningState();
     return restored;
   }
 
-  Future<void> _attemptStartupSecureStorageRecovery() async {
-    if (_isDisposed || _hasAttemptedStartupSecureStorageRecovery) {
-      return;
+  bool _scheduleStartupSecureStorageRecovery() {
+    if (_isDisposed ||
+        _wcClient == null ||
+        _hasAttemptedStartupSecureStorageRecovery ||
+        _hasActiveOrPendingReset ||
+        _resetInFlight != null) {
+      return false;
     }
     _attachSecureStoreFallbackListener();
     final StickyFallbackSecureStore? store = _attachedSecureStore;
     if (store == null || !store.isInitialized || !store.isUsingFallback) {
-      return;
+      return false;
     }
     _hasAttemptedStartupSecureStorageRecovery = true;
+    final int capturedResetGeneration = _resetGeneration;
+    _startupRecoveryGraceTimer?.cancel();
+    _startupRecoveryGraceTimer = Timer(_startupRecoveryNotificationGrace, () {
+      _startupRecoveryGraceTimer = null;
+      if (_isDisposed) {
+        return;
+      }
+      _suppressFallbackWarningNotification = false;
+      _syncFallbackWarningState();
+    });
+    late final Future<void> recoveryFuture;
+    recoveryFuture =
+        _runStartupSecureStorageRecovery(
+          store: store,
+          capturedResetGeneration: capturedResetGeneration,
+        ).whenComplete(() {
+          _startupRecoveryGraceTimer?.cancel();
+          _startupRecoveryGraceTimer = null;
+          if (identical(
+            _startupSecureStorageRecoveryInFlight,
+            recoveryFuture,
+          )) {
+            _startupSecureStorageRecoveryInFlight = null;
+          }
+          _suppressFallbackWarningNotification = false;
+          _syncFallbackWarningState();
+        });
+    _startupSecureStorageRecoveryInFlight = recoveryFuture;
+    unawaited(recoveryFuture);
+    return true;
+  }
+
+  Future<void> _runStartupSecureStorageRecovery({
+    required StickyFallbackSecureStore store,
+    required int capturedResetGeneration,
+  }) async {
+    bool shouldAbort() =>
+        _isDisposed ||
+        _wcClient == null ||
+        _hasActiveOrPendingReset ||
+        _resetInFlight != null ||
+        _resetGeneration != capturedResetGeneration;
+
+    if (shouldAbort()) {
+      return;
+    }
     try {
-      final bool restored = await store.retrySecureStorage();
-      if (restored) {
+      final bool restored = await store.retrySecureStorage(
+        preflightOutsideQueue: true,
+        shouldAbort: shouldAbort,
+      );
+      if (restored && !_isDisposed) {
         _logger.info(
           'Recovered WalletConnect secure store to OS keychain during startup',
         );
@@ -216,6 +287,38 @@ class Web3WalletService extends IWeb3WalletService {
         'Startup OS keychain recovery attempt failed (${e.runtimeType})',
       );
     }
+  }
+
+  bool _isUsingNonAuthoritativeFallbackSecureStore() {
+    _attachSecureStoreFallbackListener();
+    final StickyFallbackSecureStore? store = _attachedSecureStore;
+    return store != null &&
+        store.isInitialized &&
+        store.isUsingNonAuthoritativeFallback;
+  }
+
+  Future<void> _recordTransientKeyChainSubKeyDeletions(
+    Iterable<String> subKeys, {
+    bool forceIfCutOver = false,
+  }) async {
+    _attachSecureStoreFallbackListener();
+    final StickyFallbackSecureStore? store = _attachedSecureStore;
+    if (store == null ||
+        !store.isInitialized ||
+        (!forceIfCutOver && !store.isUsingNonAuthoritativeFallback)) {
+      return;
+    }
+    final Set<String> keys = subKeys
+        .where((String key) => key.isNotEmpty)
+        .toSet();
+    if (keys.isEmpty) {
+      return;
+    }
+    final String bucketKey =
+        store.attachedKeyChain?.storageKey ??
+        '${StoreVersions.VERSION_KEYCHAIN}//'
+            '${StoreVersions.CONTEXT_KEYCHAIN}';
+    await store.recordTransientSubKeyDeletions(bucketKey, keys);
   }
 
   void _attachSecureStoreFallbackListener() {
@@ -259,7 +362,6 @@ class Web3WalletService extends IWeb3WalletService {
     }
     if (usingFallback &&
         !_suppressFallbackWarningNotification &&
-        (_isInitialized || _hasAttemptedStartupSecureStorageRecovery) &&
         !_hasNotifiedFallbackWarning) {
       _hasNotifiedFallbackWarning = true;
       _notifyInsecureFallbackActive();
@@ -350,6 +452,7 @@ class Web3WalletService extends IWeb3WalletService {
 
   Future<void> _initialize() async {
     _suppressFallbackWarningNotification = true;
+    bool launchedStartupRecovery = false;
     try {
       if (!_listenersSubscribed) {
         _subscribeListeners();
@@ -358,17 +461,7 @@ class Web3WalletService extends IWeb3WalletService {
       _registerRequestHandlers();
       registerAccountsIfNeeded();
 
-      try {
-        await _wcClient!.init();
-      } on Object {
-        if (!_isDisposed &&
-            _wcClient != null &&
-            !_pendingDisconnectEverything &&
-            !_hasPendingResetMarker()) {
-          await _attemptStartupSecureStorageRecovery();
-        }
-        rethrow;
-      }
+      await _wcClient!.init();
       if (_isDisposed || _wcClient == null) {
         return;
       }
@@ -410,12 +503,6 @@ class Web3WalletService extends IWeb3WalletService {
         if (_isDisposed || _wcClient == null) {
           return;
         }
-        if (!_hasUnresolvedReset) {
-          await _attemptStartupSecureStorageRecovery();
-          if (_isDisposed || _wcClient == null) {
-            return;
-          }
-        }
         _isInitialized = true;
         if (!_hasUnresolvedReset) {
           _reloadStores();
@@ -433,12 +520,13 @@ class Web3WalletService extends IWeb3WalletService {
           if (!_isDisposed && !_hasActiveOrPendingReset) {
             unawaited(_drainPendingSessionRequests());
           }
+          if (!_isDisposed &&
+              _wcClient != null &&
+              !_hasActiveOrPendingReset &&
+              _resetInFlight == null) {
+            launchedStartupRecovery = _scheduleStartupSecureStorageRecovery();
+          }
         }
-        return;
-      }
-
-      await _attemptStartupSecureStorageRecovery();
-      if (_isDisposed || _wcClient == null) {
         return;
       }
 
@@ -458,9 +546,17 @@ class Web3WalletService extends IWeb3WalletService {
       if (!_isDisposed && !_hasActiveOrPendingReset) {
         unawaited(_drainPendingSessionRequests());
       }
+      if (!_isDisposed &&
+          _wcClient != null &&
+          !_hasActiveOrPendingReset &&
+          _resetInFlight == null) {
+        launchedStartupRecovery = _scheduleStartupSecureStorageRecovery();
+      }
     } finally {
-      _suppressFallbackWarningNotification = false;
-      _syncFallbackWarningState();
+      if (!launchedStartupRecovery) {
+        _suppressFallbackWarningNotification = false;
+        _syncFallbackWarningState();
+      }
     }
   }
 
@@ -522,6 +618,9 @@ class Web3WalletService extends IWeb3WalletService {
     _timedOutInFlightApproveCalls.clear();
     _inFlightDisconnectCalls.clear();
     _pendingTimedOutTopicOps.clear();
+    _startupRecoveryGraceTimer?.cancel();
+    _startupRecoveryGraceTimer = null;
+    _startupSecureStorageRecoveryInFlight = null;
     _hasNotifiedFallbackWarning = false;
     _suppressFallbackWarningNotification = false;
     _hasAttemptedStartupSecureStorageRecovery = false;
@@ -1278,6 +1377,12 @@ class Web3WalletService extends IWeb3WalletService {
   }
 
   void _notifyResetStarted() {
+    if (_startupSecureStorageRecoveryInFlight != null) {
+      _startupRecoveryGraceTimer?.cancel();
+      _startupRecoveryGraceTimer = null;
+      _suppressFallbackWarningNotification = false;
+      _syncFallbackWarningState();
+    }
     if (_resetWaiters.isEmpty) {
       return;
     }
@@ -1539,6 +1644,8 @@ class Web3WalletService extends IWeb3WalletService {
         _resetGeneration != capturedResetGeneration;
 
     try {
+      final bool trackTransientKeyDeletions =
+          _isUsingNonAuthoritativeFallbackSecureStore();
       final _RelayTimeoutBudget budget = _RelayTimeoutBudget(
         _inFlightPairWaitTimeout,
       );
@@ -1549,6 +1656,32 @@ class Web3WalletService extends IWeb3WalletService {
             budget: budget,
             interruptSignal: resetWaiter,
           );
+
+      final Set<String> failedSessionTopics = sessionsNeedingLocalPurge
+          .map((SessionData s) => s.topic)
+          .toSet();
+      if (trackTransientKeyDeletions ||
+          _isUsingNonAuthoritativeFallbackSecureStore()) {
+        for (final SessionData session in unsupportedSessions) {
+          if (failedSessionTopics.contains(session.topic)) {
+            continue;
+          }
+          try {
+            await _recordTransientKeyChainSubKeyDeletions(<String>[
+              session.topic,
+              if (session.self.publicKey.isNotEmpty) session.self.publicKey,
+            ], forceIfCutOver: trackTransientKeyDeletions);
+          } on Object catch (e, s) {
+            _pendingSessionCleanups[session.topic] = session.self.publicKey;
+            _logger.warning(
+              'Failed recording transient key deletion for unsupported '
+              'session ${session.topic}',
+              e,
+              s,
+            );
+          }
+        }
+      }
 
       final Set<String> topicsToUnsubscribe = <String>{};
       for (int i = 0; i < sessionsNeedingLocalPurge.length; i++) {
@@ -1935,6 +2068,8 @@ class Web3WalletService extends IWeb3WalletService {
     final Map<String, String> unfinishedSessions = <String, String>{};
     final Set<String> topicsToUnsubscribe = <String>{};
 
+    final bool trackTransientKeyDeletions =
+        _isUsingNonAuthoritativeFallbackSecureStore();
     final List<SessionData> sessionsNeedingLocalPurge =
         await _disconnectSessionsRemotelyBounded(
           sessionsByTopic.values.toList(),
@@ -1946,10 +2081,30 @@ class Web3WalletService extends IWeb3WalletService {
     final Set<String> failedSessionTopics = sessionsNeedingLocalPurge
         .map((SessionData s) => s.topic)
         .toSet();
-    for (final String topic in sessionsByTopic.keys) {
-      if (!failedSessionTopics.contains(topic)) {
-        purgedTopicsOut?.add(topic);
+    for (final MapEntry<String, SessionData> entry in sessionsByTopic.entries) {
+      if (failedSessionTopics.contains(entry.key)) {
+        continue;
       }
+      if (trackTransientKeyDeletions ||
+          _isUsingNonAuthoritativeFallbackSecureStore()) {
+        try {
+          await _recordTransientKeyChainSubKeyDeletions(<String>[
+            entry.key,
+            if (entry.value.self.publicKey.isNotEmpty)
+              entry.value.self.publicKey,
+          ], forceIfCutOver: trackTransientKeyDeletions);
+        } on Object catch (e, s) {
+          unfinishedSessions[entry.key] = entry.value.self.publicKey;
+          _logger.warning(
+            'Failed recording transient key deletion for disconnected '
+            'session ${entry.key}',
+            e,
+            s,
+          );
+          continue;
+        }
+      }
+      purgedTopicsOut?.add(entry.key);
     }
 
     for (final SessionData session in sessionsNeedingLocalPurge) {
@@ -2012,6 +2167,8 @@ class Web3WalletService extends IWeb3WalletService {
   }) async {
     if (_wcClient == null) return false;
 
+    final bool trackTransientKeyDeletions =
+        _isUsingNonAuthoritativeFallbackSecureStore();
     bool allLocalDeletesSucceeded = true;
     bool keyChainDeletesSucceeded = true;
     bool expirerDeleteSucceeded = true;
@@ -2044,6 +2201,24 @@ class Web3WalletService extends IWeb3WalletService {
       keyChainDeletesSucceeded = false;
       _needsKeyChainPersist = true;
       _logger.warning('Failed deleting session symKey for $topic', e, s);
+    }
+    if (keyChainDeletesSucceeded &&
+        (trackTransientKeyDeletions ||
+            _isUsingNonAuthoritativeFallbackSecureStore())) {
+      try {
+        await _recordTransientKeyChainSubKeyDeletions(<String>[
+          topic,
+          if (publicKey.isNotEmpty) publicKey,
+        ], forceIfCutOver: trackTransientKeyDeletions);
+      } on Object catch (e, s) {
+        allLocalDeletesSucceeded = false;
+        keyChainDeletesSucceeded = false;
+        _logger.warning(
+          'Failed recording transient key deletion for session $topic',
+          e,
+          s,
+        );
+      }
     }
     if (keyChainDeletesSucceeded && _needsKeyChainPersist) {
       try {
@@ -2092,6 +2267,8 @@ class Web3WalletService extends IWeb3WalletService {
   }) async {
     if (_wcClient == null) return false;
 
+    final bool trackTransientKeyDeletions =
+        _isUsingNonAuthoritativeFallbackSecureStore();
     bool allLocalDeletesSucceeded = true;
     bool keyChainDeleteSucceeded = true;
     bool expirerDeleteSucceeded = true;
@@ -2115,6 +2292,23 @@ class Web3WalletService extends IWeb3WalletService {
       keyChainDeleteSucceeded = false;
       _needsKeyChainPersist = true;
       _logger.warning('Failed deleting pairing symKey for $topic', e, s);
+    }
+    if (keyChainDeleteSucceeded &&
+        (trackTransientKeyDeletions ||
+            _isUsingNonAuthoritativeFallbackSecureStore())) {
+      try {
+        await _recordTransientKeyChainSubKeyDeletions(<String>[
+          topic,
+        ], forceIfCutOver: trackTransientKeyDeletions);
+      } on Object catch (e, s) {
+        allLocalDeletesSucceeded = false;
+        keyChainDeleteSucceeded = false;
+        _logger.warning(
+          'Failed recording transient key deletion for pairing $topic',
+          e,
+          s,
+        );
+      }
     }
     if (keyChainDeleteSucceeded && _needsKeyChainPersist) {
       try {
@@ -3744,6 +3938,8 @@ class Web3WalletService extends IWeb3WalletService {
           ? storedSession!.self.publicKey
           : (pendingPublicKey ?? '');
 
+      final bool trackTransientKeyDeletions =
+          _isUsingNonAuthoritativeFallbackSecureStore();
       Future<void>? disconnectFuture;
       bool disconnectSettled = false;
       bool interruptedDuringRemote = false;
@@ -3800,6 +3996,23 @@ class Web3WalletService extends IWeb3WalletService {
             'WalletConnect reset ran while disconnecting session; '
             'reset will complete cleanup',
           );
+        }
+        if (trackTransientKeyDeletions ||
+            _isUsingNonAuthoritativeFallbackSecureStore()) {
+          await _recordTransientKeyChainSubKeyDeletions(<String>[
+            topic,
+            if (publicKey.isNotEmpty) publicKey,
+          ], forceIfCutOver: trackTransientKeyDeletions);
+          if (isInterruptedByReset()) {
+            interruptedDuringRemote = true;
+            _needsKeyChainPersist = true;
+            _needsExpirerPersist = true;
+            _pendingSessionCleanups[topic] = publicKey;
+            throw StateError(
+              'WalletConnect reset ran while disconnecting session; '
+              'reset will complete cleanup',
+            );
+          }
         }
         if (_needsKeyChainPersist) {
           await _wcClient!.core.crypto.keyChain.persist();
