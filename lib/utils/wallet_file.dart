@@ -9,6 +9,7 @@ import 'package:hex/hex.dart';
 import 'package:mutex/mutex.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/perf_trace.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -888,27 +889,33 @@ class KeyStoreWalletFile extends WalletFile {
     String walletPath,
     String password,
   ) async {
-    final EncryptedFile encrypted = await WalletFile.read(walletPath);
-    if (encrypted.metadata != null &&
-        encrypted.metadata![walletTypeKey] != null &&
-        encrypted.metadata![walletTypeKey] != keyStoreWalletType) {
-      throw WalletFileReadException(
-        WalletFileReadFailureReason.unsupportedWalletType,
-        'Wallet type (${encrypted.metadata![walletTypeKey]}) is not supported',
-        walletPath: walletPath,
-        walletType: encrypted.metadata![walletTypeKey],
+    final PerfSpan? decryptSpan = PerfTrace.startAsyncSpan('unlock_decrypt');
+    try {
+      final EncryptedFile encrypted = await WalletFile.read(walletPath);
+      if (encrypted.metadata != null &&
+          encrypted.metadata![walletTypeKey] != null &&
+          encrypted.metadata![walletTypeKey] != keyStoreWalletType) {
+        throw WalletFileReadException(
+          WalletFileReadFailureReason.unsupportedWalletType,
+          'Wallet type (${encrypted.metadata![walletTypeKey]}) is not '
+          'supported',
+          walletPath: walletPath,
+          walletType: encrypted.metadata![walletTypeKey],
+        );
+      }
+      final List<int> decrypted = await encrypted.decrypt(password);
+      final List<int>? htlcDbKey = await WalletFile.unwrapHtlcDbKeyFromMetadata(
+        encrypted.metadata,
+        password,
       );
+      return KeyStoreWalletFile._internal(
+        walletPath,
+        HEX.encode(decrypted),
+        htlcDbKey: htlcDbKey,
+      );
+    } finally {
+      decryptSpan?.finish();
     }
-    final List<int> decrypted = await encrypted.decrypt(password);
-    final List<int>? htlcDbKey = await WalletFile.unwrapHtlcDbKeyFromMetadata(
-      encrypted.metadata,
-      password,
-    );
-    return KeyStoreWalletFile._internal(
-      walletPath,
-      HEX.encode(decrypted),
-      htlcDbKey: htlcDbKey,
-    );
   }
 
   @override
@@ -1105,35 +1112,41 @@ class LedgerWalletFile extends WalletFile {
     String password, {
     PlatformCapabilities? capabilities,
   }) async {
-    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
-    if (!caps.supportsUsbHardwareWallet) {
-      throw WalletFileReadException(
-        WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile,
-        'Hardware wallets are not yet supported on mobile.',
-        walletPath: walletPath,
-        walletType: ledgerWalletType,
+    final PerfSpan? decryptSpan = PerfTrace.startAsyncSpan('unlock_decrypt');
+    try {
+      final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+      if (!caps.supportsUsbHardwareWallet) {
+        throw WalletFileReadException(
+          WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile,
+          'Hardware wallets are not yet supported on mobile.',
+          walletPath: walletPath,
+          walletType: ledgerWalletType,
+        );
+      }
+      final EncryptedFile encrypted = await WalletFile.read(walletPath);
+      if (encrypted.metadata == null ||
+          encrypted.metadata![walletTypeKey] != ledgerWalletType) {
+        throw WalletFileReadException(
+          WalletFileReadFailureReason.unsupportedWalletType,
+          'Wallet type (${encrypted.metadata?[walletTypeKey]}) is not '
+          'supported',
+          walletPath: walletPath,
+          walletType: encrypted.metadata?[walletTypeKey],
+        );
+      }
+      final List<int> decrypted = await encrypted.decrypt(password);
+      final List<int>? htlcDbKey = await WalletFile.unwrapHtlcDbKeyFromMetadata(
+        encrypted.metadata,
+        password,
       );
-    }
-    final EncryptedFile encrypted = await WalletFile.read(walletPath);
-    if (encrypted.metadata == null ||
-        encrypted.metadata![walletTypeKey] != ledgerWalletType) {
-      throw WalletFileReadException(
-        WalletFileReadFailureReason.unsupportedWalletType,
-        'Wallet type (${encrypted.metadata?[walletTypeKey]}) is not supported',
-        walletPath: walletPath,
-        walletType: encrypted.metadata?[walletTypeKey],
+      return LedgerWalletFile._internal(
+        walletPath,
+        utf8.decode(decrypted),
+        htlcDbKey: htlcDbKey,
       );
+    } finally {
+      decryptSpan?.finish();
     }
-    final List<int> decrypted = await encrypted.decrypt(password);
-    final List<int>? htlcDbKey = await WalletFile.unwrapHtlcDbKeyFromMetadata(
-      encrypted.metadata,
-      password,
-    );
-    return LedgerWalletFile._internal(
-      walletPath,
-      utf8.decode(decrypted),
-      htlcDbKey: htlcDbKey,
-    );
   }
 
   @override

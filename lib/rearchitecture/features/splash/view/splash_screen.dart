@@ -81,12 +81,21 @@ class _ViewState extends State<_View> {
   bool _initScheduled = false;
   bool _flowStarted = false;
 
+  Future<LottieComposition> _loadSplashComposition() {
+    final Future<LottieComposition> future =
+        widget._compositionFuture ??
+        AssetLottie('assets/lottie/ic_anim_splash.json').load();
+    if (!kPerfTraceEnabled) {
+      return future;
+    }
+    final PerfSpan? lottieSpan = PerfTrace.startAsyncSpan('splash_lottie_load');
+    return future.whenComplete(() => lottieSpan?.finish());
+  }
+
   @override
   void initState() {
     super.initState();
-    _composition =
-        widget._compositionFuture ??
-        AssetLottie('assets/lottie/ic_anim_splash.json').load();
+    _composition = _loadSplashComposition();
     if (widget._flow == SplashFlow.resetWallet) {
       // Do not delay wallet reset / auto-erase behind the splash animation
       // timer: begin erasing local wallet files immediately on mount.
@@ -143,7 +152,14 @@ class _ViewState extends State<_View> {
         flow: widget._flow,
         initApp: () async {
           if (mounted) {
-            await widget._initApp(context);
+            final PerfSpan? initAppSpan = PerfTrace.startAsyncSpan(
+              'splash_init_app',
+            );
+            try {
+              await widget._initApp(context);
+            } finally {
+              initAppSpan?.finish();
+            }
           }
         },
       ),
@@ -260,6 +276,15 @@ class _ViewState extends State<_View> {
   void _onSplashStateChanged(BuildContext context, SplashState state) {
     switch (state) {
       case SplashNavigateTo(:final SplashDestination destination):
+        if (kPerfTraceEnabled) {
+          PerfTrace.milestone(
+            'splash_done',
+            args: <String, Object?>{'destination': destination.name},
+          );
+          if (PerfTrace.maybeExitAfter('splash_done')) {
+            return;
+          }
+        }
         _navigateTo(context, destination);
       case SplashFailure(:final Object error, :final bool failedWhileClearing):
         unawaited(

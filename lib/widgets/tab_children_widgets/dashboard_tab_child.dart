@@ -86,6 +86,15 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     );
+    if (kPerfTraceEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        PerfTrace.milestone('dashboard_first_frame');
+        PerfTrace.maybeExitAfter('dashboard_first_frame');
+      });
+    }
   }
 
   @override

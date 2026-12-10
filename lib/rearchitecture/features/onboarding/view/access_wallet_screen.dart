@@ -41,6 +41,15 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       vsync: this,
       duration: const Duration(milliseconds: 420),
     )..forward();
+    if (kPerfTraceEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        PerfTrace.milestone('access_ready');
+        PerfTrace.maybeExitAfter('access_ready');
+      });
+    }
   }
 
   @override

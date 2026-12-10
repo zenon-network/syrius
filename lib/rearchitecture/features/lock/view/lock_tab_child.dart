@@ -187,6 +187,15 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
         unawaited(updateService.checkNow());
       }
     });
+    if (kPerfTraceEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        PerfTrace.milestone('lock_ready');
+        PerfTrace.maybeExitAfter('lock_ready');
+      });
+    }
   }
 
   Future<List<WalletFileMetadata>> _fetchWallets() async {

@@ -182,7 +182,14 @@ Future<void> initializeLocalNotifications({
 Future<void> initializeDesktopNotifications() => initializeLocalNotifications();
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  PerfTrace.markProcessStart();
+
+  final int bindingSpan = PerfTrace.beginSync('binding_init');
+  try {
+    WidgetsFlutterBinding.ensureInitialized();
+  } finally {
+    PerfTrace.endSync('binding_init', bindingSpan);
+  }
   Bloc.observer = CustomBlocObserver();
 
   final PlatformCapabilities capabilities =
@@ -196,81 +203,111 @@ Future<void> main() async {
     registerProtocolHandler(kDeepLinkingUrlScheme);
   }
 
-  final ZnnPaths znnPaths = await configureAppZnnDataDirectories(
-    capabilities: capabilities,
-    customDirectoryName: _znnDataDirectoryName,
-  );
+  final ZnnPaths znnPaths;
+  final PerfSpan? znnPathsSpan = PerfTrace.startAsyncSpan('znn_paths_init');
+  try {
+    znnPaths = await configureAppZnnDataDirectories(
+      capabilities: capabilities,
+      customDirectoryName: _znnDataDirectoryName,
+    );
+  } finally {
+    znnPathsSpan?.finish();
+  }
 
   // Scrub any legacy plaintext hydrated_bloc Hive files left on disk by earlier
   // releases, then back HydratedBloc with wallet-scoped in-memory storage so
   // financial state never touches disk in cleartext.
-  await purgeLegacyPlaintextHydratedStorage(
-    capabilities: capabilities,
-    paths: znnPaths,
-    customDirectoryName: _znnDataDirectoryName,
+  final PerfSpan? purgeHydratedSpan = PerfTrace.startAsyncSpan(
+    'purge_legacy_hydrated',
   );
+  try {
+    await purgeLegacyPlaintextHydratedStorage(
+      capabilities: capabilities,
+      paths: znnPaths,
+      customDirectoryName: _znnDataDirectoryName,
+    );
+  } finally {
+    purgeHydratedSpan?.finish();
+  }
   HydratedBloc.storage = InMemoryHydratedStorage();
   Provider.debugCheckInvalidValueType = null;
 
-  Hive.init(znnPaths.cache.path);
+  final int hiveAndLoggerSpan = PerfTrace.beginSync('hive_and_logger_init');
+  try {
+    Hive.init(znnPaths.cache.path);
 
-  // Setup logger with redaction and bounded file rotation
-  final Directory syriusLogDir = Directory(
-    path.join(znnPaths.cache.path, 'log'),
-  );
-  if (!syriusLogDir.existsSync()) {
-    syriusLogDir.createSync(recursive: true);
-  }
-  pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
-  int logRotationSequence = 0;
-  File currentLogFile = File(
-    '${syriusLogDir.path}${path.separator}'
-    'syrius-${DateTime.now().millisecondsSinceEpoch}-$logRotationSequence.log',
-  );
-  int currentLogBytes = 0;
-  Future<void> logWriteChain = Future<void>.value();
-
-  Logger.root.level = kDebugMode ? Level.ALL : Level.WARNING;
-  Logger.root.onRecord.listen((LogRecord record) {
-    final String rawLine =
-        '${record.level.name} ${record.loggerName} ${record.message} '
-        '${record.time}: ${record.error} ${record.stackTrace}\n';
-    final String sanitizedLine = redactSensitiveLogText(rawLine);
-    if (kDebugMode) {
-      print(sanitizedLine);
+    // Setup logger with redaction and bounded file rotation
+    final Directory syriusLogDir = Directory(
+      path.join(znnPaths.cache.path, 'log'),
+    );
+    if (!syriusLogDir.existsSync()) {
+      syriusLogDir.createSync(recursive: true);
     }
-    final int lineBytes = utf8.encode(sanitizedLine).length;
-    logWriteChain = logWriteChain.then((_) async {
-      try {
-        if (currentLogBytes + lineBytes > kMaxLogFileBytes) {
-          logRotationSequence += 1;
-          currentLogFile = File(
-            '${syriusLogDir.path}${path.separator}'
-            'syrius-${DateTime.now().millisecondsSinceEpoch}-'
-            '$logRotationSequence.log',
-          );
-          currentLogBytes = 0;
-          pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
-        }
-        await currentLogFile.writeAsString(
-          sanitizedLine,
-          mode: FileMode.append,
-          flush: true,
-        );
-        currentLogBytes += lineBytes;
-      } on Object {
-        // Avoid crashing the app if log storage is full or temporarily locked.
+    pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
+    int logRotationSequence = 0;
+    File currentLogFile = File(
+      '${syriusLogDir.path}${path.separator}'
+      'syrius-${DateTime.now().millisecondsSinceEpoch}-'
+      '$logRotationSequence.log',
+    );
+    int currentLogBytes = 0;
+    Future<void> logWriteChain = Future<void>.value();
+
+    Logger.root.level = kDebugMode ? Level.ALL : Level.WARNING;
+    Logger.root.onRecord.listen((LogRecord record) {
+      final String rawLine =
+          '${record.level.name} ${record.loggerName} ${record.message} '
+          '${record.time}: ${record.error} ${record.stackTrace}\n';
+      final String sanitizedLine = redactSensitiveLogText(rawLine);
+      if (kDebugMode) {
+        print(sanitizedLine);
       }
+      final int lineBytes = utf8.encode(sanitizedLine).length;
+      logWriteChain = logWriteChain.then((_) async {
+        try {
+          if (currentLogBytes + lineBytes > kMaxLogFileBytes) {
+            logRotationSequence += 1;
+            currentLogFile = File(
+              '${syriusLogDir.path}${path.separator}'
+              'syrius-${DateTime.now().millisecondsSinceEpoch}-'
+              '$logRotationSequence.log',
+            );
+            currentLogBytes = 0;
+            pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
+          }
+          await currentLogFile.writeAsString(
+            sanitizedLine,
+            mode: FileMode.append,
+            flush: true,
+          );
+          currentLogBytes += lineBytes;
+        } on Object {
+          // Avoid crashing the app if log storage is full or temporarily
+          // locked.
+        }
+      });
     });
-  });
+  } finally {
+    PerfTrace.endSync('hive_and_logger_init', hiveAndLoggerSpan);
+  }
 
-  await hostWindowService.initialize();
+  final PerfSpan? hostWindowSpan = PerfTrace.startAsyncSpan('host_window_init');
+  try {
+    await hostWindowService.initialize();
+  } finally {
+    hostWindowSpan?.finish();
+  }
 
-  web3WalletService = Web3WalletService();
-  web3WalletService!.create();
+  final int wcAndSetupSpan = PerfTrace.beginSync('wc_create_and_setup_sl');
+  try {
+    web3WalletService = Web3WalletService();
+    web3WalletService!.create();
 
-  // Setup services
-  setup(capabilities: capabilities, hostWindowService: hostWindowService);
+    // Setup services
+    setup(capabilities: capabilities, hostWindowService: hostWindowService);
+  } finally {
+    PerfTrace.endSync('wc_create_and_setup_sl', wcAndSetupSpan);
+  }
 
   unawaited(
     retry(
@@ -280,28 +317,54 @@ Future<void> main() async {
     ),
   );
 
-  await initializeLocalNotifications(capabilities: capabilities);
+  final PerfSpan? notificationsAndTraySpan = PerfTrace.startAsyncSpan(
+    'notifications_and_tray',
+  );
+  try {
+    await initializeLocalNotifications(capabilities: capabilities);
 
-  // Setup tray manager on desktop platforms
-  if (capabilities.supportsSystemTray) {
-    hostWindowService.setupTray();
+    // Setup tray manager on desktop platforms
+    if (capabilities.supportsSystemTray) {
+      hostWindowService.setupTray();
+    }
+  } finally {
+    notificationsAndTraySpan?.finish();
   }
 
-  // Load default community nodes from assets
-  await _loadDefaultCommunityNodes();
+  final PerfSpan? communityNodesAndPrefsSpan = PerfTrace.startAsyncSpan(
+    'community_nodes_and_prefs',
+  );
+  try {
+    // Load default community nodes from assets
+    await _loadDefaultCommunityNodes();
 
-  // Register Hive adapters
-  Hive.registerAdapters();
+    // Register Hive adapters
+    Hive.registerAdapters();
 
-  if (sharedPrefsService == null) {
-    sharedPrefsService = await sl.getAsync<SharedPrefsService>();
-  } else {
-    await sharedPrefsService!.checkIfBoxIsOpen();
+    if (sharedPrefsService == null) {
+      sharedPrefsService = await sl.getAsync<SharedPrefsService>();
+    } else {
+      await sharedPrefsService!.checkIfBoxIsOpen();
+    }
+  } finally {
+    communityNodesAndPrefsSpan?.finish();
   }
 
   unawaited(hostWindowService.configureInitialWindow(sharedPrefsService));
 
-  runApp(const MyApp());
+  final int runAppSpan = PerfTrace.beginSync('run_app');
+  try {
+    runApp(const MyApp());
+  } finally {
+    PerfTrace.endSync('run_app', runAppSpan);
+  }
+  if (kPerfTraceEnabled) {
+    PerfTrace.milestone('run_app');
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      PerfTrace.milestone('first_frame');
+      PerfTrace.maybeExitAfter('first_frame');
+    });
+  }
 }
 
 /// Loads default community nodes from `assets/community-nodes.json` and merges

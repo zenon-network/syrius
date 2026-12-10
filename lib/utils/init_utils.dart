@@ -21,6 +21,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/perf_trace.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/widget_utils.dart';
@@ -41,18 +42,47 @@ class InitUtils {
     _setAutoEraseWalletNumAttempts();
     await _setAutoLockWalletTimeInterval();
     await resolveMobilePrivacyScreenService().applyPersistedSetting();
-    await WalletUtils.setWalletPath();
+
+    final PerfSpan? walletPathSpan = PerfTrace.startAsyncSpan(
+      'init_wallet_path',
+    );
+    try {
+      await WalletUtils.setWalletPath();
+    } finally {
+      walletPathSpan?.finish();
+    }
+
     await _setNumUnlockFailedAttempts();
     await recordLegacyHtlcSwapOwnerIfNeeded();
     if (sl.isRegistered<AppUiPreferencesNotifier>()) {
       sl<AppUiPreferencesNotifier>().loadFromPrefs();
     }
     _setChainId();
-    await NodeUtils.setNode();
-    await NodeUtils.loadDbNodes();
-    await _openFavoriteTokensBox();
-    await _openNotificationsBox();
-    await _openRecipientBox();
+
+    final PerfSpan? setNodeSpan = PerfTrace.startAsyncSpan('init_set_node');
+    try {
+      await NodeUtils.setNode();
+    } finally {
+      setNodeSpan?.finish();
+    }
+
+    final PerfSpan? loadDbNodesSpan = PerfTrace.startAsyncSpan(
+      'init_load_db_nodes',
+    );
+    try {
+      await NodeUtils.loadDbNodes();
+    } finally {
+      loadDbNodesSpan?.finish();
+    }
+
+    final PerfSpan? hiveBoxesSpan = PerfTrace.startAsyncSpan('init_hive_boxes');
+    try {
+      await _openFavoriteTokensBox();
+      await _openNotificationsBox();
+      await _openRecipientBox();
+    } finally {
+      hiveBoxesSpan?.finish();
+    }
   }
 
   static bool _hasLegacyHtlcSwapFiles({Directory? cacheDirectory}) {
@@ -275,57 +305,64 @@ class InitUtils {
     String? walletPassword,
     List<int>? legacyHiveEncryptionKey,
   }) async {
-    final bool canReuseWebSocketBefore =
-        NodeUtils.isWebSocketConnectedToCurrentNode();
-    await teardownWalletSession(
-      closeWalletFile: false,
-      preserveWebSocket: canReuseWebSocketBefore,
+    final PerfSpan? unlockInitSpan = PerfTrace.startAsyncSpan(
+      'unlock_init_wallet',
     );
-    await ZenonAddressUtils.setAddresses(kWalletFile);
-    await ZenonAddressUtils.setAddressLabels();
-    await ZenonAddressUtils.setDefaultAddress();
-    if (sl.isRegistered<IWeb3WalletService>()) {
-      sl<IWeb3WalletService>().registerAccountsIfNeeded();
-    }
-    await NodeUtils.ensureSelectedNodeStarted();
-    await initializeWebSocketForActiveWallet();
-    final String walletBaseAddress = WalletUtils.baseAddress.toString();
-    final bool allowLegacyMigration = shouldAllowLegacyHtlcMigration();
-    final HtlcSwapLocalStorageApi swapStorage = sl<HtlcSwapLocalStorageApi>();
-    await swapStorage.open(
-      cipherKey,
-      walletId: walletBaseAddress,
-      allowLegacyMigration: allowLegacyMigration,
-      onDatabaseQuarantined: notifySwapDatabaseQuarantined,
-    );
-    if (allowLegacyMigration) {
-      await recordLegacyHtlcSwapOwnerIfNeeded();
-    }
-    await sl<LegacyHtlcSwapsMigrator>().migrateIfNeeded(
-      walletBaseAddress: walletBaseAddress,
-      encryptionKey: legacyHiveEncryptionKey ?? cipherKey,
-    );
-    final WalletFile? activeWallet = kWalletFile;
-    if (activeWallet != null &&
-        activeWallet.htlcDbKey == null &&
-        walletPassword != null &&
-        File(activeWallet.walletPath).existsSync()) {
-      final List<int> newDbKey = WalletFile.generateRandomHtlcDbKey();
-      await swapStorage.beginRekey(
-        oldEncryptionKey: cipherKey,
-        newEncryptionKey: newDbKey,
+    try {
+      final bool canReuseWebSocketBefore =
+          NodeUtils.isWebSocketConnectedToCurrentNode();
+      await teardownWalletSession(
+        closeWalletFile: false,
+        preserveWebSocket: canReuseWebSocketBefore,
       );
-      try {
-        await activeWallet.persistHtlcDbKey(walletPassword, newDbKey);
-      } on Object {
-        await swapStorage.rollbackRekey(cipherKey);
-        rethrow;
+      await ZenonAddressUtils.setAddresses(kWalletFile);
+      await ZenonAddressUtils.setAddressLabels();
+      await ZenonAddressUtils.setDefaultAddress();
+      if (sl.isRegistered<IWeb3WalletService>()) {
+        sl<IWeb3WalletService>().registerAccountsIfNeeded();
       }
-      await swapStorage.commitRekey();
+      await NodeUtils.ensureSelectedNodeStarted();
+      await initializeWebSocketForActiveWallet();
+      final String walletBaseAddress = WalletUtils.baseAddress.toString();
+      final bool allowLegacyMigration = shouldAllowLegacyHtlcMigration();
+      final HtlcSwapLocalStorageApi swapStorage = sl<HtlcSwapLocalStorageApi>();
+      await swapStorage.open(
+        cipherKey,
+        walletId: walletBaseAddress,
+        allowLegacyMigration: allowLegacyMigration,
+        onDatabaseQuarantined: notifySwapDatabaseQuarantined,
+      );
+      if (allowLegacyMigration) {
+        await recordLegacyHtlcSwapOwnerIfNeeded();
+      }
+      await sl<LegacyHtlcSwapsMigrator>().migrateIfNeeded(
+        walletBaseAddress: walletBaseAddress,
+        encryptionKey: legacyHiveEncryptionKey ?? cipherKey,
+      );
+      final WalletFile? activeWallet = kWalletFile;
+      if (activeWallet != null &&
+          activeWallet.htlcDbKey == null &&
+          walletPassword != null &&
+          File(activeWallet.walletPath).existsSync()) {
+        final List<int> newDbKey = WalletFile.generateRandomHtlcDbKey();
+        await swapStorage.beginRekey(
+          oldEncryptionKey: cipherKey,
+          newEncryptionKey: newDbKey,
+        );
+        try {
+          await activeWallet.persistHtlcDbKey(walletPassword, newDbKey);
+        } on Object {
+          await swapStorage.rollbackRekey(cipherKey);
+          rethrow;
+        }
+        await swapStorage.commitRekey();
+      }
+      await _setWalletVersion();
+      sl<HtlcSwapSyncService>().start();
+      kWalletInitCompleted = true;
+    } finally {
+      unlockInitSpan?.finish();
     }
-    await _setWalletVersion();
-    sl<HtlcSwapSyncService>().start();
-    kWalletInitCompleted = true;
   }
 
   /// Reuses the live WebSocket when already connected to [kCurrentNode],

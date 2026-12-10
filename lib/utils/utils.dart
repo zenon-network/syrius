@@ -21,6 +21,7 @@ export 'notification_utils.dart';
 export 'notifiers/notifiers.dart';
 export 'pair.dart';
 export 'password_strength_utils.dart';
+export 'perf_trace.dart';
 export 'plasma_tier_utils.dart';
 export 'release_update_service.dart';
 export 'toast_utils.dart';
