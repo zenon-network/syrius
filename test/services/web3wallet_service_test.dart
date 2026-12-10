@@ -11877,7 +11877,297 @@ void main() {
         expect(liveKeyChain.get('sess-2'), equals('secret-2'));
       },
     );
+
+    test(
+      'does not migrate past an unrecorded unsupported-session OS-only key '
+      'deletion, retains targets across restart, and cuts over cleanly once '
+      'tombstone write succeeds',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _FailFlagSharedPrefsStore fallbackStorage =
+            _FailFlagSharedPrefsStore();
+        await fallbackStorage.init();
+
+        final Map<String, Map<String, dynamic>> coreData =
+            <String, Map<String, dynamic>>{};
+        when(() => coreStorage.has(any())).thenAnswer(
+          (Invocation i) => coreData.containsKey(i.positionalArguments[0]),
+        );
+        when(
+          () => coreStorage.get(any()),
+        ).thenAnswer((Invocation i) => coreData[i.positionalArguments[0]]);
+        when(() => coreStorage.set(any(), any())).thenAnswer((
+          Invocation i,
+        ) async {
+          coreData[i.positionalArguments[0] as String] =
+              Map<String, dynamic>.from(
+                i.positionalArguments[1] as Map<String, dynamic>,
+              );
+        });
+        when(() => coreStorage.delete(any())).thenAnswer((Invocation i) async {
+          coreData.remove(i.positionalArguments[0] as String);
+        });
+
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(
+              dpkEntitled: false,
+              failLegacyLogin: true,
+            );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain', '${prefix}keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'unsup-topic': 'unsup-sym-key',
+            'unsup-pub': 'unsup-priv-key',
+            'good-topic': 'good-sym-key',
+          }),
+          '${prefix}keychain': jsonEncode(<String, dynamic>{
+            'version': StoreVersions.VERSION_KEYCHAIN,
+          }),
+        };
+
+        final StickyFallbackSecureStore stickyStore = StickyFallbackSecureStore(
+          fallbackStorage: fallbackStorage,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+        );
+        final GenericStore<String> liveKeyChain = GenericStore<String>(
+          storage: stickyStore,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        stickyStore.attachedKeyChain = liveKeyChain;
+
+        activeSessions['good-topic'] = _buildSession(topic: 'good-topic');
+        activeSessions['unsup-topic'] = _buildSession(
+          topic: 'unsup-topic',
+          chainId: 'zenon:42',
+          selfPublicKey: 'unsup-pub',
+        );
+
+        when(() => core.secureStorage).thenReturn(stickyStore);
+        when(() => crypto.keyChain).thenReturn(liveKeyChain);
+        when(() => walletKit.init()).thenAnswer((_) async {
+          await stickyStore.init();
+          await liveKeyChain.init();
+          // Fail fallbackFlagKey writes during unsupported-session cleanup and
+          // initial recovery retry.
+          fallbackStorage.failFlagWrites = true;
+        });
+        when(
+          () => walletKit.disconnectSession(
+            topic: 'unsup-topic',
+            reason: any(named: 'reason'),
+          ),
+        ).thenAnswer((_) async {
+          activeSessions.remove('unsup-topic');
+          // Mirrors Reown Core 1.5.1: deleting absent transient keys is a
+          // silent no-op.
+          await liveKeyChain.delete('unsup-topic');
+          await liveKeyChain.delete('unsup-pub');
+          // Keychain becomes readable right after disconnect, while fallback
+          // marker writes are still failing.
+          darwinFake.failLegacyLogin = false;
+        });
+
+        final Web3WalletService service = buildService();
+        addTearDown(service.onDispose);
+        service.create();
+        await service.init();
+        await service.startupSecureStorageRecoveryInFlight;
+
+        // 1. Recovery MUST stay pending because tombstone write still failed:
+        //    OS-only unsupported keys MUST NOT be loaded into liveKeyChain,
+        //    and the exact cleanup target MUST be retained in
+        //    pendingResetStorageKey (without escalating to fullReset: true).
+        expect(service.isUsingInsecureFallbackStorage.value, isTrue);
+        expect(stickyStore.isUsingFallback, isTrue);
+        expect(liveKeyChain.has('unsup-topic'), isFalse);
+        expect(liveKeyChain.has('unsup-pub'), isFalse);
+        final Map<String, dynamic>? persistedMarker =
+            coreData[Web3WalletService.pendingResetStorageKey];
+        expect(persistedMarker, isNotNull);
+        expect(persistedMarker!['fullReset'], isFalse);
+        expect(
+          persistedMarker['pendingSessions'],
+          equals(<Map<String, String>>[
+            <String, String>{'topic': 'unsup-topic', 'publicKey': 'unsup-pub'},
+          ]),
+        );
+
+        // 2. Once fallback marker writes succeed again, Retry OS Keychain
+        //    flushes the pending tombstone, clears the partial marker, prunes
+        //    the unsupported session's OS-only keys, and preserves good-topic.
+        fallbackStorage.failFlagWrites = false;
+        expect(await service.retrySecureStorage(), isTrue);
+        expect(service.isUsingInsecureFallbackStorage.value, isFalse);
+        expect(stickyStore.isUsingFallback, isFalse);
+        expect(
+          coreData.containsKey(Web3WalletService.pendingResetStorageKey),
+          isFalse,
+        );
+        final Map<String, dynamic> finalOsBucket =
+            jsonDecode(
+                  darwinFake
+                      .legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                      .macOsServiceName]!['${prefix}0.3//keychain']!,
+                )
+                as Map<String, dynamic>;
+        expect(finalOsBucket.containsKey('unsup-topic'), isFalse);
+        expect(finalOsBucket.containsKey('unsup-pub'), isFalse);
+        expect(finalOsBucket['good-topic'], equals('good-sym-key'));
+        expect(liveKeyChain.has('unsup-topic'), isFalse);
+        expect(liveKeyChain.has('unsup-pub'), isFalse);
+        expect(liveKeyChain.get('good-topic'), equals('good-sym-key'));
+      },
+    );
+
+    test(
+      'retries a transient unsupported-session tombstone write failure before '
+      'startup recovery cutover and completes immediately once it succeeds',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _FailFlagSharedPrefsStore fallbackStorage =
+            _FailFlagSharedPrefsStore();
+        await fallbackStorage.init();
+
+        final Map<String, Map<String, dynamic>> coreData =
+            <String, Map<String, dynamic>>{};
+        when(() => coreStorage.has(any())).thenAnswer(
+          (Invocation i) => coreData.containsKey(i.positionalArguments[0]),
+        );
+        when(
+          () => coreStorage.get(any()),
+        ).thenAnswer((Invocation i) => coreData[i.positionalArguments[0]]);
+        when(() => coreStorage.set(any(), any())).thenAnswer((
+          Invocation i,
+        ) async {
+          coreData[i.positionalArguments[0] as String] =
+              Map<String, dynamic>.from(
+                i.positionalArguments[1] as Map<String, dynamic>,
+              );
+        });
+        when(() => coreStorage.delete(any())).thenAnswer((Invocation i) async {
+          coreData.remove(i.positionalArguments[0] as String);
+        });
+
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(
+              dpkEntitled: false,
+              failLegacyLogin: true,
+            );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain', '${prefix}keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'unsup-topic': 'unsup-sym-key',
+            'unsup-pub': 'unsup-priv-key',
+            'good-topic': 'good-sym-key',
+          }),
+          '${prefix}keychain': jsonEncode(<String, dynamic>{
+            'version': StoreVersions.VERSION_KEYCHAIN,
+          }),
+        };
+
+        final StickyFallbackSecureStore stickyStore = StickyFallbackSecureStore(
+          fallbackStorage: fallbackStorage,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+        );
+        final GenericStore<String> liveKeyChain = GenericStore<String>(
+          storage: stickyStore,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        stickyStore.attachedKeyChain = liveKeyChain;
+
+        activeSessions['good-topic'] = _buildSession(topic: 'good-topic');
+        activeSessions['unsup-topic'] = _buildSession(
+          topic: 'unsup-topic',
+          chainId: 'zenon:42',
+          selfPublicKey: 'unsup-pub',
+        );
+
+        when(() => core.secureStorage).thenReturn(stickyStore);
+        when(() => crypto.keyChain).thenReturn(liveKeyChain);
+        when(() => walletKit.init()).thenAnswer((_) async {
+          await stickyStore.init();
+          await liveKeyChain.init();
+          // Fail only the first tombstone write during unsupported-session
+          // cleanup so startup recovery retries and succeeds immediately.
+          fallbackStorage.failFlagWritesRemaining = 1;
+        });
+        when(
+          () => walletKit.disconnectSession(
+            topic: 'unsup-topic',
+            reason: any(named: 'reason'),
+          ),
+        ).thenAnswer((_) async {
+          activeSessions.remove('unsup-topic');
+          await liveKeyChain.delete('unsup-topic');
+          await liveKeyChain.delete('unsup-pub');
+          darwinFake.failLegacyLogin = false;
+        });
+
+        final Web3WalletService service = buildService();
+        addTearDown(service.onDispose);
+        service.create();
+        await service.init();
+        await service.startupSecureStorageRecoveryInFlight;
+
+        expect(service.isUsingInsecureFallbackStorage.value, isFalse);
+        expect(stickyStore.isUsingFallback, isFalse);
+        expect(
+          coreData.containsKey(Web3WalletService.pendingResetStorageKey),
+          isFalse,
+        );
+        final Map<String, dynamic> finalOsBucket =
+            jsonDecode(
+                  darwinFake
+                      .legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                      .macOsServiceName]!['${prefix}0.3//keychain']!,
+                )
+                as Map<String, dynamic>;
+        expect(finalOsBucket.containsKey('unsup-topic'), isFalse);
+        expect(finalOsBucket.containsKey('unsup-pub'), isFalse);
+        expect(finalOsBucket['good-topic'], equals('good-sym-key'));
+        expect(liveKeyChain.has('unsup-topic'), isFalse);
+        expect(liveKeyChain.has('unsup-pub'), isFalse);
+        expect(liveKeyChain.get('good-topic'), equals('good-sym-key'));
+      },
+    );
   });
+}
+
+class _FailFlagSharedPrefsStore extends SharedPrefsStores {
+  _FailFlagSharedPrefsStore() : super(memoryStore: true);
+
+  bool failFlagWrites = false;
+  int failFlagWritesRemaining = 0;
+
+  @override
+  Future<void> set(String key, Map<String, dynamic> value) async {
+    if (key == StickyFallbackSecureStore.fallbackFlagKey) {
+      if (failFlagWrites) {
+        throw StateError('injected fallbackFlagKey write failure');
+      }
+      if (failFlagWritesRemaining > 0) {
+        failFlagWritesRemaining--;
+        throw StateError('injected transient fallbackFlagKey write failure');
+      }
+    }
+    await super.set(key, value);
+  }
 }
 
 class _MacOsServiceFakeSecureStorage extends FlutterSecureStorage {

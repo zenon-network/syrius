@@ -155,6 +155,8 @@ class Web3WalletService extends IWeb3WalletService {
       <String, Set<Future<Object?>>>{};
 
   final Map<String, String> _pendingSessionCleanups = <String, String>{};
+  final Map<String, String> _pendingTransientSessionKeyDeletions =
+      <String, String>{};
   final Set<String> _pendingPairingCleanups = <String>{};
   final Set<String> _topicsNeedingSessionStorePersist = <String>{};
   final Set<String> _topicsNeedingPairingStorePersist = <String>{};
@@ -197,6 +199,174 @@ class Web3WalletService extends IWeb3WalletService {
   ValueListenable<bool> get isUsingInsecureFallbackStorage =>
       _isUsingInsecureFallbackStorage;
 
+  bool get _hasBlockingResetForSecureStorageRecovery {
+    if (_isResetting ||
+        _hasUnresolvedReset ||
+        _hasUnconfirmedResetMarkerClear ||
+        _pendingDisconnectEverything ||
+        _resetInFlight != null) {
+      return true;
+    }
+    if (!_hasPendingResetMarker()) {
+      return false;
+    }
+    // A partial pending reset marker created solely to retain unrecorded
+    // transient key deletions from unsupported-session cleanup can be retried
+    // and cleared before recovery cutover; any full reset or unrelated pending
+    // cleanup still blocks recovery.
+    final _PendingResetState marker = _readPendingResetMarker();
+    if (marker.fullReset ||
+        marker.pendingPairings.isNotEmpty ||
+        marker.pendingSessions.isEmpty) {
+      return true;
+    }
+    return marker.pendingSessions.entries.any(
+      (MapEntry<String, String> entry) =>
+          _pendingTransientSessionKeyDeletions[entry.key] != entry.value,
+    );
+  }
+
+  Future<void> _persistPartialPendingSessionCleanups(
+    Map<String, String> failedSessions,
+  ) async {
+    if (_isDisposed || _wcClient == null || failedSessions.isEmpty) {
+      return;
+    }
+    try {
+      await _synchronizedMarkerOp<void>(() async {
+        if (_isDisposed || _wcClient == null) {
+          return;
+        }
+        final _PendingResetState existingMarker = _readPendingResetMarker();
+        final Map<String, String> mergedSessions = <String, String>{
+          ...existingMarker.pendingSessions,
+          ..._pendingSessionCleanups,
+          ...failedSessions,
+        };
+        final Set<String> mergedPairings = <String>{
+          ...existingMarker.pendingPairings,
+          ..._pendingPairingCleanups,
+        };
+        await _persistPendingResetMarkerLocked(
+          fullReset: existingMarker.fullReset,
+          pendingSessions: mergedSessions,
+          pendingPairings: mergedPairings,
+        );
+      });
+    } on Object catch (e, s) {
+      _logger.warning(
+        'Failed persisting pending unsupported-session cleanup targets',
+        e,
+        s,
+      );
+    }
+  }
+
+  Future<bool> _flushPendingTransientSessionKeyDeletions() async {
+    if (_pendingTransientSessionKeyDeletions.isEmpty) {
+      return true;
+    }
+    if (_isDisposed ||
+        _wcClient == null ||
+        _hasBlockingResetForSecureStorageRecovery) {
+      return false;
+    }
+
+    final Map<String, String> snapshot = Map<String, String>.from(
+      _pendingTransientSessionKeyDeletions,
+    );
+    final Set<String> flushedTopics = <String>{};
+    bool allFlushed = true;
+    for (final MapEntry<String, String> entry in snapshot.entries) {
+      if (_isDisposed ||
+          _wcClient == null ||
+          _hasBlockingResetForSecureStorageRecovery) {
+        return false;
+      }
+      try {
+        await _recordTransientKeyChainSubKeyDeletions(<String>[
+          entry.key,
+          if (entry.value.isNotEmpty) entry.value,
+        ], forceIfCutOver: true);
+        flushedTopics.add(entry.key);
+        if (_pendingTransientSessionKeyDeletions[entry.key] == entry.value) {
+          _pendingTransientSessionKeyDeletions.remove(entry.key);
+        }
+        if (_pendingSessionCleanups[entry.key] == entry.value) {
+          _pendingSessionCleanups.remove(entry.key);
+        }
+      } on Object catch (e, s) {
+        allFlushed = false;
+        _logger.warning(
+          'Retry recording transient key deletion for session '
+          '${entry.key} failed',
+          e,
+          s,
+        );
+      }
+    }
+
+    bool markerSyncSucceeded = true;
+    try {
+      await _synchronizedMarkerOp<void>(() async {
+        if (_isDisposed || _wcClient == null) {
+          markerSyncSucceeded = false;
+          return;
+        }
+        final bool hasMarker = _hasPendingResetMarker();
+        final _PendingResetState existingMarker = _readPendingResetMarker();
+        final Map<String, String> remainingSessions = <String, String>{
+          for (final MapEntry<String, String> entry
+              in existingMarker.pendingSessions.entries)
+            if (!flushedTopics.contains(entry.key) ||
+                _pendingTransientSessionKeyDeletions.containsKey(entry.key))
+              entry.key: entry.value,
+          ..._pendingTransientSessionKeyDeletions,
+        };
+        final Set<String> remainingPairings = <String>{
+          ...existingMarker.pendingPairings,
+          ..._pendingPairingCleanups,
+        };
+
+        if (allFlushed && _pendingTransientSessionKeyDeletions.isEmpty) {
+          if (hasMarker) {
+            if (!existingMarker.fullReset &&
+                !_hasUnresolvedFullReset &&
+                remainingSessions.isEmpty &&
+                remainingPairings.isEmpty) {
+              markerSyncSucceeded = await _clearPendingResetMarkerLocked();
+            } else if (flushedTopics.isNotEmpty) {
+              await _persistPendingResetMarkerLocked(
+                fullReset: existingMarker.fullReset,
+                pendingSessions: remainingSessions,
+                pendingPairings: remainingPairings,
+              );
+            }
+          }
+        } else if (remainingSessions.isNotEmpty ||
+            remainingPairings.isNotEmpty) {
+          await _persistPendingResetMarkerLocked(
+            fullReset: existingMarker.fullReset,
+            pendingSessions: remainingSessions,
+            pendingPairings: remainingPairings,
+          );
+        }
+      });
+    } on Object catch (e, s) {
+      markerSyncSucceeded = false;
+      _logger.warning(
+        'Failed updating pending cleanup marker after transient key '
+        'deletion retry',
+        e,
+        s,
+      );
+    }
+
+    return allFlushed &&
+        markerSyncSucceeded &&
+        _pendingTransientSessionKeyDeletions.isEmpty;
+  }
+
   @override
   Future<bool> retrySecureStorage() async {
     _attachSecureStoreFallbackListener();
@@ -206,11 +376,17 @@ class Web3WalletService extends IWeb3WalletService {
     }
     if (_isDisposed ||
         _wcClient == null ||
-        _hasActiveOrPendingReset ||
-        _resetInFlight != null) {
+        _hasBlockingResetForSecureStorageRecovery) {
       return false;
     }
     final int capturedResetGeneration = _resetGeneration;
+    if (!await _flushPendingTransientSessionKeyDeletions()) {
+      _startupRecoveryGraceTimer?.cancel();
+      _startupRecoveryGraceTimer = null;
+      _suppressFallbackWarningNotification = false;
+      _syncFallbackWarningState();
+      return false;
+    }
     final bool restored = await store.retrySecureStorage(
       preflightOutsideQueue: store.isInitialized,
       shouldAbort: () =>
@@ -218,6 +394,7 @@ class Web3WalletService extends IWeb3WalletService {
           _wcClient == null ||
           _hasActiveOrPendingReset ||
           _resetInFlight != null ||
+          _pendingTransientSessionKeyDeletions.isNotEmpty ||
           _resetGeneration != capturedResetGeneration,
     );
     _startupRecoveryGraceTimer?.cancel();
@@ -231,8 +408,7 @@ class Web3WalletService extends IWeb3WalletService {
     if (_isDisposed ||
         _wcClient == null ||
         _hasAttemptedStartupSecureStorageRecovery ||
-        _hasActiveOrPendingReset ||
-        _resetInFlight != null) {
+        _hasBlockingResetForSecureStorageRecovery) {
       return false;
     }
     _attachSecureStoreFallbackListener();
@@ -282,8 +458,18 @@ class Web3WalletService extends IWeb3WalletService {
         _wcClient == null ||
         _hasActiveOrPendingReset ||
         _resetInFlight != null ||
+        _pendingTransientSessionKeyDeletions.isNotEmpty ||
         _resetGeneration != capturedResetGeneration;
 
+    if (_isDisposed ||
+        _wcClient == null ||
+        _hasBlockingResetForSecureStorageRecovery ||
+        _resetGeneration != capturedResetGeneration) {
+      return;
+    }
+    if (!await _flushPendingTransientSessionKeyDeletions()) {
+      return;
+    }
     if (shouldAbort()) {
       return;
     }
@@ -537,8 +723,7 @@ class Web3WalletService extends IWeb3WalletService {
           }
           if (!_isDisposed &&
               _wcClient != null &&
-              !_hasActiveOrPendingReset &&
-              _resetInFlight == null) {
+              !_hasBlockingResetForSecureStorageRecovery) {
             launchedStartupRecovery = _scheduleStartupSecureStorageRecovery();
           }
         }
@@ -563,8 +748,7 @@ class Web3WalletService extends IWeb3WalletService {
       }
       if (!_isDisposed &&
           _wcClient != null &&
-          !_hasActiveOrPendingReset &&
-          _resetInFlight == null) {
+          !_hasBlockingResetForSecureStorageRecovery) {
         launchedStartupRecovery = _scheduleStartupSecureStorageRecovery();
       }
     } finally {
@@ -597,6 +781,7 @@ class Web3WalletService extends IWeb3WalletService {
     _stalePendingTopics.clear();
     _registeredAccounts.clear();
     _pendingSessionCleanups.clear();
+    _pendingTransientSessionKeyDeletions.clear();
     _pendingPairingCleanups.clear();
     _topicsNeedingSessionStorePersist.clear();
     _topicsNeedingPairingStorePersist.clear();
@@ -1675,6 +1860,7 @@ class Web3WalletService extends IWeb3WalletService {
       final Set<String> failedSessionTopics = sessionsNeedingLocalPurge
           .map((SessionData s) => s.topic)
           .toSet();
+      final Map<String, String> failedTransientKeySessions = <String, String>{};
       if (trackTransientKeyDeletions ||
           _isUsingNonAuthoritativeFallbackSecureStore()) {
         for (final SessionData session in unsupportedSessions) {
@@ -1688,6 +1874,9 @@ class Web3WalletService extends IWeb3WalletService {
             ], forceIfCutOver: trackTransientKeyDeletions);
           } on Object catch (e, s) {
             _pendingSessionCleanups[session.topic] = session.self.publicKey;
+            _pendingTransientSessionKeyDeletions[session.topic] =
+                session.self.publicKey;
+            failedTransientKeySessions[session.topic] = session.self.publicKey;
             _logger.warning(
               'Failed recording transient key deletion for unsupported '
               'session ${session.topic}',
@@ -1715,6 +1904,12 @@ class Web3WalletService extends IWeb3WalletService {
         );
         if (!purged) {
           _pendingSessionCleanups[session.topic] = session.self.publicKey;
+          if (trackTransientKeyDeletions ||
+              _isUsingNonAuthoritativeFallbackSecureStore()) {
+            _pendingTransientSessionKeyDeletions[session.topic] =
+                session.self.publicKey;
+            failedTransientKeySessions[session.topic] = session.self.publicKey;
+          }
         }
         topicsToUnsubscribe.add(session.topic);
       }
@@ -1728,6 +1923,9 @@ class Web3WalletService extends IWeb3WalletService {
       }
       if (!isInterruptedByReset()) {
         _reloadStores();
+      }
+      if (failedTransientKeySessions.isNotEmpty) {
+        await _persistPartialPendingSessionCleanups(failedTransientKeySessions);
       }
     } finally {
       _unregisterResetWaiter(resetWaiter);
@@ -1928,6 +2126,7 @@ class Web3WalletService extends IWeb3WalletService {
       for (final String topic in purgedTopics) {
         if (!unfinished.containsKey(topic)) {
           _pendingSessionCleanups.remove(topic);
+          _pendingTransientSessionKeyDeletions.remove(topic);
         }
       }
       _pendingSessionCleanups.addAll(unfinished);
@@ -3394,6 +3593,7 @@ class Web3WalletService extends IWeb3WalletService {
       for (final String topic in snapshot.targetSessions.keys) {
         if (!unfinishedSessions.containsKey(topic)) {
           _pendingSessionCleanups.remove(topic);
+          _pendingTransientSessionKeyDeletions.remove(topic);
         }
       }
       _pendingSessionCleanups.addAll(unfinishedSessions);
@@ -4055,6 +4255,7 @@ class Web3WalletService extends IWeb3WalletService {
           );
         }
         _pendingSessionCleanups.remove(topic);
+        _pendingTransientSessionKeyDeletions.remove(topic);
       } on Object catch (e, s) {
         if (interruptedDuringRemote) {
           rethrow;
@@ -4094,6 +4295,7 @@ class Web3WalletService extends IWeb3WalletService {
             _pendingSessionCleanups[topic] = publicKey;
           } else {
             _pendingSessionCleanups.remove(topic);
+            _pendingTransientSessionKeyDeletions.remove(topic);
             _recordPendingRelayUnsubscription(topic);
           }
           throw StateError(
@@ -4107,6 +4309,7 @@ class Web3WalletService extends IWeb3WalletService {
             _pendingSessionCleanups[topic] = publicKey;
           } else {
             _pendingSessionCleanups.remove(topic);
+            _pendingTransientSessionKeyDeletions.remove(topic);
           }
           throw StateError(
             'WalletConnect reset ran while disconnecting session; '
@@ -4117,10 +4320,15 @@ class Web3WalletService extends IWeb3WalletService {
           // Record for retry on the next reset without escalating a single
           // session disconnect into a full-wallet reset marker.
           _pendingSessionCleanups[topic] = publicKey;
+          if (trackTransientKeyDeletions ||
+              _isUsingNonAuthoritativeFallbackSecureStore()) {
+            _pendingTransientSessionKeyDeletions[topic] = publicKey;
+          }
           _reloadStores();
           rethrow;
         }
         _pendingSessionCleanups.remove(topic);
+        _pendingTransientSessionKeyDeletions.remove(topic);
       }
 
       if (isInterruptedByReset()) {

@@ -1986,17 +1986,92 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   Future<void> recordTransientSubKeyDeletions(
     String bucketKey,
     Iterable<String> subKeys,
-  ) {
+  ) async {
     _checkInitialized();
-    return _synchronized(
-      () => _recordTransientSubKeyDeletionsLocked(bucketKey, subKeys),
-    );
+    final GenericStore<String>? trackedKeyChain = attachedKeyChain;
+    final bool trackKeyChain =
+        trackedKeyChain != null && trackedKeyChain.storageKey == bucketKey;
+    final Set<String> mutatedDuringDelete = <String>{};
+    void onCreate(StoreCreateEvent<String>? args) {
+      if (args != null) {
+        mutatedDuringDelete.add(args.key);
+      }
+    }
+
+    void onUpdate(StoreUpdateEvent<String>? args) {
+      if (args != null) {
+        mutatedDuringDelete.add(args.key);
+      }
+    }
+
+    if (trackKeyChain) {
+      trackedKeyChain.onCreate.subscribe(onCreate);
+      trackedKeyChain.onUpdate.subscribe(onUpdate);
+    }
+    final Map<String, String>? preDeleteKeyChainData = trackKeyChain
+        ? Map<String, String>.from(trackedKeyChain.data)
+        : null;
+    try {
+      await _synchronized(
+        () => _recordTransientSubKeyDeletionsLocked(
+          bucketKey,
+          subKeys,
+          trackedKeyChain: trackKeyChain ? trackedKeyChain : null,
+          preDeleteKeyChainData: preDeleteKeyChainData,
+          mutatedKeyChainSubKeys: mutatedDuringDelete,
+        ),
+      );
+    } finally {
+      if (trackKeyChain) {
+        trackedKeyChain.onCreate.unsubscribe(onCreate);
+        trackedKeyChain.onUpdate.unsubscribe(onUpdate);
+      }
+    }
+  }
+
+  void _pruneAttachedKeyChainAfterDelete({
+    required String bucketKey,
+    required Set<String> normalizedSubKeys,
+    required GenericStore<String>? trackedKeyChain,
+    required Map<String, String>? preDeleteKeyChainData,
+    required Set<String> mutatedKeyChainSubKeys,
+    Map<String, Object?> removedOsValues = const <String, Object?>{},
+  }) {
+    final GenericStore<String>? keyChain = attachedKeyChain;
+    if (keyChain == null || keyChain.storageKey != bucketKey) {
+      return;
+    }
+    final bool sameTracked = identical(keyChain, trackedKeyChain);
+    final Map<String, String> baseline =
+        sameTracked && preDeleteKeyChainData != null
+        ? preDeleteKeyChainData
+        : const <String, String>{};
+    final Set<String> mutated = sameTracked
+        ? mutatedKeyChainSubKeys
+        : const <String>{};
+    for (final String subKey in normalizedSubKeys) {
+      if (mutated.contains(subKey) || !keyChain.data.containsKey(subKey)) {
+        continue;
+      }
+      final String? liveValue = keyChain.data[subKey];
+      final bool matchesBaseline =
+          baseline.containsKey(subKey) && baseline[subKey] == liveValue;
+      final bool matchesRemovedOsValue =
+          removedOsValues.containsKey(subKey) &&
+          removedOsValues[subKey] == liveValue;
+      if (matchesBaseline || matchesRemovedOsValue) {
+        keyChain.data.remove(subKey);
+      }
+    }
   }
 
   Future<void> _recordTransientSubKeyDeletionsLocked(
     String bucketKey,
-    Iterable<String> subKeys,
-  ) async {
+    Iterable<String> subKeys, {
+    required GenericStore<String>? trackedKeyChain,
+    required Map<String, String>? preDeleteKeyChainData,
+    required Set<String> mutatedKeyChainSubKeys,
+  }) async {
     if (bucketKey.isEmpty ||
         bucketKey == fallbackFlagKey ||
         bucketKey == pendingFallbackCleanupKey) {
@@ -2012,16 +2087,19 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     if (!_useFallbackStorage) {
       // OS secure storage became authoritative concurrently (e.g., via an
       // in-flight retrySecureStorage cutover). Remove any matching sub-keys
-      // directly from the authoritative bucket and attachedKeyChain.
+      // directly from the authoritative bucket and attachedKeyChain unless
+      // explicitly recreated while this deletion was awaiting.
       final String prefixedKey = _addPrefix(bucketKey);
       final Map<String, dynamic>? currentBucket = _map[prefixedKey];
+      final Map<String, Object?> removedOsValues = <String, Object?>{};
       if (currentBucket != null) {
         final Map<String, dynamic> updated = Map<String, dynamic>.from(
           currentBucket,
         );
         bool removedAny = false;
         for (final String subKey in normalizedSubKeys) {
-          if (updated.remove(subKey) != null) {
+          if (updated.containsKey(subKey)) {
+            removedOsValues[subKey] = updated.remove(subKey);
             removedAny = true;
           }
         }
@@ -2029,10 +2107,14 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           await _persistEntryLocked(bucketKey, updated);
         }
       }
-      final GenericStore<String>? keyChain = attachedKeyChain;
-      if (keyChain != null && keyChain.storageKey == bucketKey) {
-        normalizedSubKeys.forEach(keyChain.data.remove);
-      }
+      _pruneAttachedKeyChainAfterDelete(
+        bucketKey: bucketKey,
+        normalizedSubKeys: normalizedSubKeys,
+        trackedKeyChain: trackedKeyChain,
+        preDeleteKeyChainData: preDeleteKeyChainData,
+        mutatedKeyChainSubKeys: mutatedKeyChainSubKeys,
+        removedOsValues: removedOsValues,
+      );
       return;
     }
 
@@ -2127,10 +2209,13 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       }
     }
 
-    final GenericStore<String>? keyChain = attachedKeyChain;
-    if (keyChain != null && keyChain.storageKey == bucketKey) {
-      normalizedSubKeys.forEach(keyChain.data.remove);
-    }
+    _pruneAttachedKeyChainAfterDelete(
+      bucketKey: bucketKey,
+      normalizedSubKeys: normalizedSubKeys,
+      trackedKeyChain: trackedKeyChain,
+      preDeleteKeyChainData: preDeleteKeyChainData,
+      mutatedKeyChainSubKeys: mutatedKeyChainSubKeys,
+    );
   }
 
   Future<

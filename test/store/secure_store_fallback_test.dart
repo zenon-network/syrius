@@ -21,6 +21,7 @@ class _MemoryStore implements IStore<Map<String, dynamic>> {
   bool Function(String key)? shouldFailOnSet;
   bool Function(String key)? shouldFailOnGet;
   bool Function(String key)? shouldFailOnDelete;
+  Future<void> Function(String key)? onBeforeSet;
 
   @override
   Map<String, Map<String, dynamic>> get map => _data;
@@ -41,6 +42,9 @@ class _MemoryStore implements IStore<Map<String, dynamic>> {
 
   @override
   Future<void> set(String key, Map<String, dynamic> value) async {
+    if (onBeforeSet != null) {
+      await onBeforeSet!(key);
+    }
     if (shouldFailOnSet?.call(key) ?? false) {
       throw StateError('fallback set failed for $key');
     }
@@ -4105,6 +4109,148 @@ void main() {
         expect(writtenKeys, equals(<String>['${prefix}bucket_a']));
         expect(os.data.containsKey('${prefix}bucket_a'), isFalse);
         expect(os.data.containsKey('${prefix}bucket_b'), isFalse);
+      },
+    );
+
+    test(
+      'recordTransientSubKeyDeletions preserves a key recreated while the '
+      'marker write is paused and still deletes a key with no recreation',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+
+        // Part 1: GenericStore.set() recreates topic-a while deletion is
+        // paused awaiting fallbackFlagKey persistence.
+        final _MemoryStore fallback1 = _MemoryStore();
+        final _FakeSecureStorage os1 = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'topic-a': 'stale-os-a',
+              'keep-topic': 'keep-val',
+            }),
+            '${prefix}keychain': jsonEncode(<String, dynamic>{
+              'version': StoreVersions.VERSION_KEYCHAIN,
+            }),
+          },
+          failReads: true,
+        );
+        final StickyFallbackSecureStore store1 = StickyFallbackSecureStore(
+          fallbackStorage: fallback1,
+          secureStorage: os1,
+        );
+        final GenericStore<String> liveKeyChain1 = GenericStore<String>(
+          storage: store1,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        store1.attachedKeyChain = liveKeyChain1;
+
+        await store1.init();
+        await liveKeyChain1.init();
+        await liveKeyChain1.set('topic-a', 'old-a');
+
+        final Completer<void> reachedFlagWrite1 = Completer<void>();
+        final Completer<void> releaseFlagWrite1 = Completer<void>();
+        fallback1.onBeforeSet = (String key) async {
+          if (key == StickyFallbackSecureStore.fallbackFlagKey &&
+              !reachedFlagWrite1.isCompleted) {
+            reachedFlagWrite1.complete();
+            await releaseFlagWrite1.future;
+          }
+        };
+
+        final Future<void> deleteFuture1 = store1
+            .recordTransientSubKeyDeletions('0.3//keychain', <String>[
+              'topic-a',
+            ]);
+        await reachedFlagWrite1.future.timeout(const Duration(seconds: 2));
+
+        // Recreate topic-a through GenericStore (which mutates its live data
+        // map and queues store1.set() by reference) while deletion is paused.
+        final Future<void> recreateFuture = liveKeyChain1.set(
+          'topic-a',
+          'recreated-a',
+        );
+        releaseFlagWrite1.complete();
+        await deleteFuture1;
+        await recreateFuture;
+
+        expect(liveKeyChain1.get('topic-a'), equals('recreated-a'));
+        expect(
+          store1.get('0.3//keychain'),
+          equals(<String, dynamic>{'topic-a': 'recreated-a'}),
+        );
+
+        os1.failReads = false;
+        expect(await store1.retrySecureStorage(), isTrue);
+        expect(liveKeyChain1.get('topic-a'), equals('recreated-a'));
+        expect(
+          jsonDecode(os1.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'topic-a': 'recreated-a',
+            'keep-topic': 'keep-val',
+          }),
+        );
+
+        // Part 2: Ordinary deletion with NO recreation while the marker write
+        // is paused still removes topic-b from liveKeyChain, fallback, and OS.
+        final _MemoryStore fallback2 = _MemoryStore();
+        final _FakeSecureStorage os2 = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'topic-b': 'stale-os-b',
+              'keep-topic': 'keep-val',
+            }),
+            '${prefix}keychain': jsonEncode(<String, dynamic>{
+              'version': StoreVersions.VERSION_KEYCHAIN,
+            }),
+          },
+          failReads: true,
+        );
+        final StickyFallbackSecureStore store2 = StickyFallbackSecureStore(
+          fallbackStorage: fallback2,
+          secureStorage: os2,
+        );
+        final GenericStore<String> liveKeyChain2 = GenericStore<String>(
+          storage: store2,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        store2.attachedKeyChain = liveKeyChain2;
+
+        await store2.init();
+        await liveKeyChain2.init();
+        await liveKeyChain2.set('topic-b', 'old-b');
+
+        final Completer<void> reachedFlagWrite2 = Completer<void>();
+        final Completer<void> releaseFlagWrite2 = Completer<void>();
+        fallback2.onBeforeSet = (String key) async {
+          if (key == StickyFallbackSecureStore.fallbackFlagKey &&
+              !reachedFlagWrite2.isCompleted) {
+            reachedFlagWrite2.complete();
+            await releaseFlagWrite2.future;
+          }
+        };
+
+        final Future<void> deleteFuture2 = store2
+            .recordTransientSubKeyDeletions('0.3//keychain', <String>[
+              'topic-b',
+            ]);
+        await reachedFlagWrite2.future.timeout(const Duration(seconds: 2));
+        releaseFlagWrite2.complete();
+        await deleteFuture2;
+
+        expect(liveKeyChain2.has('topic-b'), isFalse);
+        expect(store2.get('0.3//keychain'), isEmpty);
+
+        os2.failReads = false;
+        expect(await store2.retrySecureStorage(), isTrue);
+        expect(liveKeyChain2.has('topic-b'), isFalse);
+        expect(
+          jsonDecode(os2.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'keep-topic': 'keep-val'}),
+        );
       },
     );
   });
