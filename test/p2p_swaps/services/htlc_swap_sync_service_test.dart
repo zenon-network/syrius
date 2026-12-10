@@ -499,5 +499,70 @@ void main() {
         expect(await repoB.getLastAppliedHtlcWipeGeneration(chainId: 1), 1);
       },
     );
+
+    testWidgets(
+      'sleeps with 0 periodic SQLCipher queries when 0 unresolved swaps exist '
+      'and wakes immediately on notifySwapsChanged',
+      (WidgetTester tester) async {
+        final MockWsClient wsClient = MockWsClient();
+        final MockLedgerApi ledgerApi = MockLedgerApi();
+        final MockHtlcSwap activeSwap = MockHtlcSwap();
+        when(() => activeSwap.direction).thenReturn(P2pSwapDirection.outgoing);
+        when(() => activeSwap.preimage).thenReturn(null);
+        when(() => zenon.wsClient).thenReturn(wsClient);
+        when(wsClient.isClosed).thenReturn(false);
+        when(() => zenon.ledger).thenReturn(ledgerApi);
+        when(
+          () => ledgerApi.getFrontierAccountBlock(htlcAddress),
+        ).thenAnswer((_) async => null);
+        when(
+          () => swapRepository.getLastCheckedHtlcBlockHeight(),
+        ).thenAnswer((_) async => 0);
+        when(
+          () => autoUnlockService.unlockNext(any()),
+        ).thenAnswer((_) async {});
+
+        bool hasSwap = false;
+        int unresolvedQueries = 0;
+        when(() => swapRepository.getSwapsByState(any())).thenAnswer((
+          Invocation invocation,
+        ) async {
+          final List<P2pSwapState> states =
+              invocation.positionalArguments.single as List<P2pSwapState>;
+          if (states.length == 3) {
+            unresolvedQueries += 1;
+            return hasSwap ? <HtlcSwap>[activeSwap] : <HtlcSwap>[];
+          }
+          return <HtlcSwap>[];
+        });
+
+        handler.start();
+        await tester.pump();
+        expect(unresolvedQueries, 1);
+        expect(handler.hasScheduledPollTimer, isFalse);
+
+        // Advance 60 seconds with 0 unresolved swaps -> 0 additional queries!
+        await tester.pump(const Duration(seconds: 60));
+        expect(unresolvedQueries, 1);
+
+        // New swap arrives -> notifySwapsChanged wakes sync and arms 5s timer.
+        hasSwap = true;
+        handler.notifySwapsChanged();
+        await tester.pump();
+        expect(unresolvedQueries, 2);
+        expect(handler.hasScheduledPollTimer, isTrue);
+
+        // Once swap resolves (0 unresolved again), timer stops cleanly.
+        hasSwap = false;
+        await tester.pump(const Duration(seconds: 5));
+        expect(unresolvedQueries, 3);
+        expect(handler.hasScheduledPollTimer, isFalse);
+
+        await tester.pump(const Duration(seconds: 30));
+        expect(unresolvedQueries, 3);
+
+        await handler.stop();
+      },
+    );
   });
 }

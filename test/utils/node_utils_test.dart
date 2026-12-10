@@ -55,6 +55,7 @@ class _FakeWalletNotification extends Fake implements WalletNotification {}
 void main() {
   setUpAll(() {
     registerFallbackValue(_FakeWalletNotification());
+    registerFallbackValue(emptyAddress);
   });
 
   group('NodeUtils WebSocket retry loop & session isolation', () {
@@ -2196,6 +2197,125 @@ void main() {
         expect(refusalLogs, isNot(contains('bob')));
         expect(refusalLogs, isNot(contains('topsecret')));
         verifyNever(() => mockWs.initialize(any(), retry: any(named: 'retry')));
+      },
+    );
+  });
+
+  group('Stage 6 embedded backoff, ECONNREFUSED short-circuit & auto-receive '
+      'gate', () {
+    late bool originalEmbeddedRunning;
+    late SharedPrefsService? originalSharedPrefs;
+    late Zenon? originalZenon;
+    late List<String?> originalAddresses;
+
+    setUp(() {
+      originalEmbeddedRunning = kEmbeddedNodeRunning;
+      originalSharedPrefs = sharedPrefsService;
+      originalZenon = zenon;
+      originalAddresses = List<String?>.of(kDefaultAddressList);
+      NodeUtils.resetWebSocketCallbackStateForTesting();
+    });
+
+    tearDown(() {
+      NodeUtils.resetWebSocketCallbackStateForTesting();
+      kEmbeddedNodeRunning = originalEmbeddedRunning;
+      sharedPrefsService = originalSharedPrefs;
+      zenon = originalZenon;
+      kDefaultAddressList = originalAddresses;
+    });
+
+    test('uses fast exponential WS retry backoff when kEmbeddedNodeRunning is '
+        'true and steady 5s delay otherwise', () {
+      kEmbeddedNodeRunning = true;
+      expect(
+        NodeUtils.nextWebSocketRetryDelayForTesting(0),
+        const Duration(milliseconds: 200),
+      );
+      expect(
+        NodeUtils.nextWebSocketRetryDelayForTesting(1),
+        const Duration(milliseconds: 500),
+      );
+      expect(
+        NodeUtils.nextWebSocketRetryDelayForTesting(2),
+        const Duration(seconds: 1),
+      );
+      expect(
+        NodeUtils.nextWebSocketRetryDelayForTesting(3),
+        const Duration(seconds: 2),
+      );
+      expect(
+        NodeUtils.nextWebSocketRetryDelayForTesting(4),
+        const Duration(seconds: 5),
+      );
+      expect(
+        NodeUtils.nextWebSocketRetryDelayForTesting(10),
+        const Duration(seconds: 5),
+      );
+
+      kEmbeddedNodeRunning = false;
+      expect(
+        NodeUtils.nextWebSocketRetryDelayForTesting(0),
+        const Duration(seconds: 5),
+      );
+    });
+
+    test('probeNodeChainIdentifier short-circuits TCP probe on explicit '
+        'ECONNREFUSED without weakening non-refusal checks', () async {
+      for (final int code in const <int>[61, 111, 10061]) {
+        int tcpProbes = 0;
+        final NodeChainProbeResult result =
+            await NodeUtils.probeNodeChainIdentifier(
+              'ws://127.0.0.1:35998',
+              capabilities: const RuntimePlatformCapabilities.macOS(),
+              connectWebSocket: (_) async => throw SocketException(
+                'Connection refused',
+                osError: OSError('Connection refused', code),
+              ),
+              probeTcpPort: (String _, int _) async {
+                tcpProbes += 1;
+                return true;
+              },
+            );
+        expect(result, const NodeChainProbeResult.unreachable());
+        expect(tcpProbes, 0);
+      }
+
+      // Non-ECONNREFUSED socket errors still probe TCP port to detect
+      // foreign listeners (e.g. raw TCP server resetting connection).
+      int tcpProbesOnReset = 0;
+      final NodeChainProbeResult resetResult =
+          await NodeUtils.probeNodeChainIdentifier(
+            'ws://127.0.0.1:35998',
+            capabilities: const RuntimePlatformCapabilities.macOS(),
+            connectWebSocket: (_) async => throw const SocketException(
+              'Connection reset by peer',
+              osError: OSError('Connection reset', 54),
+            ),
+            probeTcpPort: (String _, int _) async {
+              tcpProbesOnReset += 1;
+              return true;
+            },
+          );
+      expect(resetResult.portOccupied, isTrue);
+      expect(tcpProbesOnReset, 1);
+    });
+
+    test(
+      'getUnreceivedTransactions skips RPC sweep when auto-receive is disabled',
+      () async {
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        zenon = mockZenon;
+        kDefaultAddressList = <String?>[
+          'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+        ];
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kAutoReceiveKey] = false;
+        sharedPrefsService = prefs;
+
+        await NodeUtils.getUnreceivedTransactions();
+        verifyNever(() => mockLedger.getUnreceivedBlocksByAddress(any()));
       },
     );
   });

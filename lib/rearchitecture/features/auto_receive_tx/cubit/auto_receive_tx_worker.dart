@@ -27,6 +27,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   /// Creates an [AutoReceiveTxWorker].
   AutoReceiveTxWorker({
     Zenon Function()? zenonProvider,
+    NodeSyncMonitor? Function()? syncMonitorProvider,
     AccountBlockUtils Function()? accountBlockUtilsProvider,
     bool Function()? isAutoReceiveEnabled,
     bool Function()? isHtlcAutoUnlocking,
@@ -36,6 +37,8 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
     void Function(WalletNotification notification)? onNotification,
     AppLocalizations Function()? l10nProvider,
   }) : _zenonProvider = zenonProvider ?? _defaultZenonProvider,
+       _syncMonitorProvider =
+           syncMonitorProvider ?? _defaultSyncMonitorProvider,
        _accountBlockUtilsProvider =
            accountBlockUtilsProvider ?? AccountBlockUtils.new,
        _isAutoReceiveEnabled =
@@ -53,6 +56,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
        super(const AutoReceiveTxState());
 
   final Zenon Function() _zenonProvider;
+  final NodeSyncMonitor? Function() _syncMonitorProvider;
   final AccountBlockUtils Function() _accountBlockUtilsProvider;
   final bool Function() _isAutoReceiveEnabled;
   final bool Function() _isHtlcAutoUnlocking;
@@ -149,6 +153,8 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
 
     _running = true;
     _emitStatus();
+    final int batchStartGeneration = _poolGeneration;
+    bool receivedAnyInBatch = false;
     try {
       while (_pool.isNotEmpty && !isClosed) {
         if (!_isAutoReceiveEnabled()) {
@@ -187,7 +193,8 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
           if (_pool.isNotEmpty && _pool.first == currentHash) {
             _pool.removeFirst();
           }
-          _onSuccess(response, toAddress.toString());
+          receivedAnyInBatch = true;
+          _sendSuccessNotification(response, toAddress.toString());
         } on RpcException catch (e, stackTrace) {
           if (isClosed || generation != _poolGeneration) {
             break;
@@ -224,6 +231,13 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
       }
     } finally {
       _running = false;
+      if (receivedAnyInBatch &&
+          !isClosed &&
+          _poolGeneration == batchStartGeneration) {
+        // Coalesce balance/tx refreshes once the active receive batch drains
+        // instead of fanning out N balance RPCs per individual received block.
+        _onTransactionReceived();
+      }
       _emitStatus();
     }
   }
@@ -234,7 +248,12 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   Future<void> addHash(Hash hash) async {
     final int generation = _poolGeneration;
     try {
-      final SyncInfo syncInfo = await _zenonProvider().stats.syncInfo();
+      final Zenon activeZenon = _zenonProvider();
+      final NodeSyncMonitor? syncMonitor = _syncMonitorProvider();
+      final SyncInfo syncInfo =
+          syncMonitor != null && identical(syncMonitor.zenon, activeZenon)
+          ? await syncMonitor.fetch()
+          : await activeZenon.stats.syncInfo();
       if (isClosed || generation != _poolGeneration) {
         return;
       }
@@ -322,6 +341,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   }
 
   static Zenon _defaultZenonProvider() => zenon!;
+
+  static NodeSyncMonitor? _defaultSyncMonitorProvider() =>
+      sl.isRegistered<NodeSyncMonitor>() ? sl<NodeSyncMonitor>() : null;
 
   static bool _defaultIsAutoReceiveEnabled() =>
       sharedPrefsService!.get(

@@ -4,6 +4,7 @@ export 'address_utils.dart';
 export 'app_colors.dart';
 export 'app_theme.dart';
 export 'clipboard_utils.dart';
+export 'coalescing_rpc_client.dart';
 export 'color_utils.dart';
 export 'constants.dart';
 export 'extensions.dart';

@@ -7,6 +7,8 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/rearchitecture.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/failure_exception.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart'
+    show Tabs;
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 import '../../helpers/hydrated_bloc.dart';
@@ -130,10 +132,7 @@ void main() {
         expect: () => <NodeSyncStatusState>[
           // Expected state changes
           const NodeSyncStatusState(status: TimerStatus.loading),
-          NodeSyncStatusState(
-            status: TimerStatus.success,
-            data: syncPair,
-          ),
+          NodeSyncStatusState(status: TimerStatus.success, data: syncPair),
         ],
       );
 
@@ -146,61 +145,53 @@ void main() {
         act: (NodeSyncStatusCubit cubit) => cubit.fetchDataPeriodically(),
         expect: () => <NodeSyncStatusState>[
           const NodeSyncStatusState(status: TimerStatus.loading),
-          NodeSyncStatusState(
-            status: TimerStatus.failure,
-            error: exception,
-          ),
+          NodeSyncStatusState(status: TimerStatus.failure, error: exception),
         ],
       );
 
-      test(
-        'resetForNodeSwitch clears cached syncInfo, resets hysteresis, and '
-        'fetches fresh state for the new node',
-        () async {
-          final SyncInfo oldNodeSync = SyncInfo.fromJson(<String, dynamic>{
-            'state': SyncState.syncDone.index,
-            'currentHeight': 13205424,
-            'targetHeight': 13205424,
-          });
-          final SyncInfo newNodeSync = SyncInfo.fromJson(<String, dynamic>{
-            'state': SyncState.syncing.index,
-            'currentHeight': 50000,
-            'targetHeight': 50001,
-          });
-          int calls = 0;
-          when(() => mockSyncMonitor.fetch()).thenAnswer((_) async {
-            calls += 1;
-            return calls == 1 ? oldNodeSync : newNodeSync;
-          });
+      test('resetForNodeSwitch clears cached syncInfo, resets hysteresis, and '
+          'fetches fresh state for the new node', () async {
+        final SyncInfo oldNodeSync = SyncInfo.fromJson(<String, dynamic>{
+          'state': SyncState.syncDone.index,
+          'currentHeight': 13205424,
+          'targetHeight': 13205424,
+        });
+        final SyncInfo newNodeSync = SyncInfo.fromJson(<String, dynamic>{
+          'state': SyncState.syncing.index,
+          'currentHeight': 50000,
+          'targetHeight': 50001,
+        });
+        int calls = 0;
+        when(() => mockSyncMonitor.fetch()).thenAnswer((_) async {
+          calls += 1;
+          return calls == 1 ? oldNodeSync : newNodeSync;
+        });
 
-          addTearDown(nodeSyncStatusCubit.close);
-          final List<NodeSyncStatusState> emitted = <NodeSyncStatusState>[];
-          final StreamSubscription<NodeSyncStatusState> sub =
-              nodeSyncStatusCubit.stream.listen(emitted.add);
-          addTearDown(sub.cancel);
+        addTearDown(nodeSyncStatusCubit.close);
+        final List<NodeSyncStatusState> emitted = <NodeSyncStatusState>[];
+        final StreamSubscription<NodeSyncStatusState> sub = nodeSyncStatusCubit
+            .stream
+            .listen(emitted.add);
+        addTearDown(sub.cancel);
 
-          await nodeSyncStatusCubit.fetchDataPeriodically();
-          await Future<void>.delayed(Duration.zero);
-          expect(nodeSyncStatusCubit.state.data?.first, SyncState.syncDone);
-          expect(
-            nodeSyncStatusCubit.state.data?.second.currentHeight,
-            13205424,
-          );
+        await nodeSyncStatusCubit.fetchDataPeriodically();
+        await Future<void>.delayed(Duration.zero);
+        expect(nodeSyncStatusCubit.state.data?.first, SyncState.syncDone);
+        expect(nodeSyncStatusCubit.state.data?.second.currentHeight, 13205424);
 
-          emitted.clear();
-          await nodeSyncStatusCubit.resetForNodeSwitch();
-          await Future<void>.delayed(Duration.zero);
+        emitted.clear();
+        await nodeSyncStatusCubit.resetForNodeSwitch();
+        await Future<void>.delayed(Duration.zero);
 
-          // First emitted state clears stale cached SyncInfo immediately.
-          expect(emitted.first.status, TimerStatus.loading);
-          expect(emitted.first.data, isNull);
-          // Second emitted state reflects the new node without retaining old
-          // SyncState.syncDone hysteresis.
-          expect(nodeSyncStatusCubit.state.status, TimerStatus.success);
-          expect(nodeSyncStatusCubit.state.data?.first, SyncState.unknown);
-          expect(nodeSyncStatusCubit.state.data?.second.currentHeight, 50000);
-        },
-      );
+        // First emitted state clears stale cached SyncInfo immediately.
+        expect(emitted.first.status, TimerStatus.loading);
+        expect(emitted.first.data, isNull);
+        // Second emitted state reflects the new node without retaining old
+        // SyncState.syncDone hysteresis.
+        expect(nodeSyncStatusCubit.state.status, TimerStatus.success);
+        expect(nodeSyncStatusCubit.state.data?.first, SyncState.unknown);
+        expect(nodeSyncStatusCubit.state.data?.second.currentHeight, 50000);
+      });
 
       test(
         'resetForNodeSwitch discards stale in-flight fetch from previous node',
@@ -222,8 +213,8 @@ void main() {
 
           addTearDown(nodeSyncStatusCubit.close);
 
-          final Future<void> staleFetch =
-              nodeSyncStatusCubit.fetchDataPeriodically();
+          final Future<void> staleFetch = nodeSyncStatusCubit
+              .fetchDataPeriodically();
           await Future<void>.delayed(Duration.zero);
 
           await nodeSyncStatusCubit.resetForNodeSwitch();
@@ -244,6 +235,34 @@ void main() {
           expect(nodeSyncStatusCubit.state.data?.first, SyncState.syncDone);
         },
       );
+
+      test('backs off poll interval when steady syncDone and skips scheduled '
+          'polling while locked', () async {
+        final Tabs? previousPage = kCurrentPage;
+        addTearDown(() {
+          kCurrentPage = previousPage;
+        });
+        addTearDown(nodeSyncStatusCubit.close);
+
+        kCurrentPage = Tabs.dashboard;
+        // Before reaching syncDone, uses default 10s interval.
+        expect(
+          nodeSyncStatusCubit.nextRefreshInterval,
+          nodeSyncStatusCubit.refreshInterval,
+        );
+        expect(nodeSyncStatusCubit.shouldSkipScheduledRefresh, isFalse);
+
+        // After reaching syncDone, backs off to 30s steady interval.
+        await nodeSyncStatusCubit.fetchDataPeriodically();
+        expect(
+          nodeSyncStatusCubit.nextRefreshInterval,
+          NodeSyncStatusCubit.kSteadySyncedRefreshInterval,
+        );
+
+        // While locked on Lock screen, scheduled ticks are skipped (0 RPCs).
+        kCurrentPage = Tabs.lock;
+        expect(nodeSyncStatusCubit.shouldSkipScheduledRefresh, isTrue);
+      });
     });
   });
 }

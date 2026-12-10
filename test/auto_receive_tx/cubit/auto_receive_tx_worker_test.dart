@@ -285,7 +285,8 @@ void main() {
 
         expect(worker.pool, isEmpty);
         expect(worker.running, isFalse);
-        expect(txReceivedCalls, 2);
+        // Coalesced balance/tx refresh fires once when the active batch drains.
+        expect(txReceivedCalls, 1);
         expect(notifications, hasLength(2));
         expect(
           notifications.every(
@@ -668,5 +669,29 @@ void main() {
         expect(worker.running, isFalse);
       },
     );
+
+    test('addHash routes stats.syncInfo through NodeSyncMonitor when backed by '
+        'the same Zenon client', () async {
+      final NodeSyncMonitor syncMonitor = NodeSyncMonitor(zenon: mockZenon);
+      final AutoReceiveTxWorker worker = AutoReceiveTxWorker(
+        zenonProvider: () => mockZenon,
+        syncMonitorProvider: () => syncMonitor,
+        accountBlockUtilsProvider: () => mockAccountBlockUtils,
+        isAutoReceiveEnabled: () => autoReceiveEnabled,
+        isHtlcAutoUnlocking: () => htlcUnlocking,
+        onRefreshPendingTransactions: () => refreshPendingCalls += 1,
+        onTransactionReceived: () => txReceivedCalls += 1,
+        addressLabelResolver: (String address) => 'Address 1',
+      );
+      addTearDown(worker.close);
+
+      await Future.wait<void>(<Future<void>>[
+        worker.addHash(hash1),
+        worker.addHash(hash2),
+      ]);
+
+      expect(worker.pool, hasLength(2));
+      verify(() => mockStatsApi.syncInfo()).called(1);
+    });
   });
 }

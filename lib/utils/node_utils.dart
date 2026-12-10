@@ -19,10 +19,12 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/coalescing_rpc_client.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/input_validators.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/release_update_service.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 int _kHeight = 0;
@@ -135,6 +137,14 @@ final class _StandaloneLocalhostChainConsent {
 /// Utilities for managing embedded and remote Zenon node connections.
 class NodeUtils {
   static const Duration _defaultWsRetryDelay = Duration(seconds: 5);
+  static const List<Duration> _embeddedWsRetryBackoff = <Duration>[
+    Duration(milliseconds: 200),
+    Duration(milliseconds: 500),
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 5),
+  ];
+  static const int _unreceivedFetchConcurrency = 6;
   static const Duration _defaultEmbeddedStopTimeout = Duration(seconds: 30);
 
   static bool _wsConnectedCallbackRegistered = false;
@@ -145,6 +155,7 @@ class NodeUtils {
   static Stream<Map<String, dynamic>?>? _lastResponseBroadcaster;
   static Timer? _nodeSyncingNotificationTimer;
   static Timer? _wsRetryTimer;
+  static int _wsRetryAttempt = 0;
   static bool _reconnectInFlight = false;
   static bool _retryLoopActive = false;
   static bool _lastProbeLeftStaleConnecting = false;
@@ -352,11 +363,15 @@ class NodeUtils {
 
   /// Updates [kCurrentNode] and notifies [connectionStateListenable].
   static void setCurrentNode(String? node) {
+    final bool nodeChanged = kCurrentNode != node;
     kCurrentNode = node;
     final String resolvedUrl = resolveWebSocketUrl(node);
     if (resolvedUrl.isNotEmpty && resolvedUrl != kLocalhostDefaultNodeUrl) {
       _acceptedStandaloneLocalhostConsent = null;
       unawaited(clearAcceptedStandaloneLocalhostChainId());
+    }
+    if (nodeChanged) {
+      _invalidateNodeCaches();
     }
     notifyNodeStateChanged();
   }
@@ -375,6 +390,7 @@ class NodeUtils {
     int? connectedNodeChainId,
     bool updateChainId = true,
   }) {
+    final bool nodeChanged = kCurrentNode != node;
     kCurrentNode = node;
     final String resolvedUrl = resolveWebSocketUrl(node);
     if (resolvedUrl.isNotEmpty && resolvedUrl != kLocalhostDefaultNodeUrl) {
@@ -384,7 +400,17 @@ class NodeUtils {
     if (updateChainId) {
       kNodeChainId = connectedNodeChainId;
     }
+    if (nodeChanged) {
+      _invalidateNodeCaches();
+    }
     notifyNodeStateChanged();
+  }
+
+  static void _invalidateNodeCaches() {
+    invalidateCoalescingRpcCache(zenon);
+    if (sl.isRegistered<NodeSyncMonitor>()) {
+      sl<NodeSyncMonitor>().invalidate();
+    }
   }
 
   /// Publishes the current [kCurrentNode], [kNodeChainId], and SDK client chain
@@ -614,11 +640,13 @@ class NodeUtils {
     _lastResponseBroadcaster = null;
     _wsRetryTimer?.cancel();
     _wsRetryTimer = null;
+    _wsRetryAttempt = 0;
     _nodeSyncingNotificationTimer?.cancel();
     _nodeSyncingNotificationTimer = null;
     unawaited(_unreceivedBlocksSubscription?.cancel());
     _unreceivedBlocksSubscription = null;
     _kHeight = 0;
+    _invalidateNodeCaches();
     notifyNodeStateChanged();
   }
 
@@ -637,12 +665,14 @@ class NodeUtils {
     _lastProbeLeftStaleConnecting = false;
     _wsRetryTimer?.cancel();
     _wsRetryTimer = null;
+    _wsRetryAttempt = 0;
     _nodeSyncingNotificationTimer?.cancel();
     _nodeSyncingNotificationTimer = null;
     final StreamSubscription<Map<String, dynamic>?>? sub =
         _unreceivedBlocksSubscription;
     _unreceivedBlocksSubscription = null;
     _kHeight = 0;
+    _invalidateNodeCaches();
     if (stopClient) {
       _lastResponseBroadcaster = null;
       stopWebSocketClient();
@@ -706,6 +736,10 @@ class NodeUtils {
           return false;
         }
         _lastProbeLeftStaleConnecting = !connectionStatus;
+        if (connectionStatus) {
+          installCoalescingRpcClient(client);
+          _invalidateNodeCaches();
+        }
         return connectionStatus;
       } on Object {
         if (sessionGeneration != _wsSessionGeneration) {
@@ -732,6 +766,14 @@ class NodeUtils {
     }
     final InternetAddress? parsed = InternetAddress.tryParse(normalized);
     return parsed != null && parsed.isLoopback;
+  }
+
+  /// Returns `true` when [error] is an explicit kernel `ECONNREFUSED`
+  /// (`61` on macOS/BSD, `111` on Linux, `10061` on Windows), confirming no
+  /// listener is bound on the target port without needing a second TCP dial.
+  static bool _isConnectionRefused(SocketException error) {
+    final int? code = error.osError?.errorCode;
+    return code == 61 || code == 111 || code == 10061;
   }
 
   static Future<bool> _defaultProbeTcpPort(
@@ -864,6 +906,11 @@ class NodeUtils {
         return NodeChainProbeResult.portOccupied(
           latencyMs: stopwatch.elapsedMilliseconds,
         );
+      } on SocketException catch (error) {
+        if (_isConnectionRefused(error)) {
+          return const NodeChainProbeResult.unreachable();
+        }
+        return await checkLoopbackTcpOccupied();
       } on Object {
         return await checkLoopbackTcpOccupied();
       }
@@ -1319,13 +1366,40 @@ class NodeUtils {
     return true;
   }
 
+  /// Computes the WebSocket retry backoff delay for [attempt] (0-indexed).
+  ///
+  /// When [kEmbeddedNodeRunning] is true (and tests have not overridden
+  /// [wsRetryDelay]), uses fast exponential backoff (`200ms -> 500ms -> 1s ->
+  /// 2s -> 5s`) so post-unlock startup connects immediately as soon as the
+  /// embedded node opens port `35998` instead of stalling for 5 seconds.
+  @visibleForTesting
+  static Duration nextWebSocketRetryDelayForTesting(int attempt) =>
+      _nextWebSocketRetryDelay(attempt);
+
+  static Duration _nextWebSocketRetryDelay(int attempt) {
+    if (wsRetryDelay != _defaultWsRetryDelay) {
+      return wsRetryDelay;
+    }
+    if (kEmbeddedNodeRunning) {
+      final int index = attempt < 0
+          ? 0
+          : (attempt >= _embeddedWsRetryBackoff.length
+                ? _embeddedWsRetryBackoff.length - 1
+                : attempt);
+      return _embeddedWsRetryBackoff[index];
+    }
+    return wsRetryDelay;
+  }
+
   static void _scheduleWebSocketRetry({
     required int sessionGeneration,
     required String url,
     PlatformCapabilities? capabilities,
   }) {
+    final Duration delay = _nextWebSocketRetryDelay(_wsRetryAttempt);
+    _wsRetryAttempt += 1;
     _wsRetryTimer?.cancel();
-    _wsRetryTimer = Timer(wsRetryDelay, () {
+    _wsRetryTimer = Timer(delay, () {
       _wsRetryTimer = null;
       unawaited(
         _runWebSocketRetryAttempt(
@@ -1415,6 +1489,7 @@ class NodeUtils {
 
     if (connected) {
       _retryLoopActive = false;
+      _wsRetryAttempt = 0;
       return;
     }
 
@@ -1533,6 +1608,7 @@ class NodeUtils {
       if (status != WebsocketStatus.running &&
           !wasAlreadyExternallyConnecting) {
         _retryLoopActive = true;
+        _wsRetryAttempt = 0;
         _lastProbeLeftStaleConnecting = false;
         _scheduleWebSocketRetry(
           sessionGeneration: sessionGeneration,
@@ -1552,6 +1628,7 @@ class NodeUtils {
     if (client == null) {
       return;
     }
+    installCoalescingRpcClient(client);
     final bool hadCallback =
         _wsConnectedCallbackRegistered &&
         identical(_wsCallbackClientIdentity, client.wsClient);
@@ -1572,7 +1649,9 @@ class NodeUtils {
   /// ledger subscriptions and enqueue unreceived block hashes so re-unlock
   /// catches up cleanly, while signing (`autoReceive()`) waits for unlock.
   static Future<void> addOnWebSocketConnectedCallback() async {
-    final WsClient wsClient = zenon!.wsClient;
+    final Zenon client = zenon!;
+    installCoalescingRpcClient(client);
+    final WsClient wsClient = client.wsClient;
     if (_wsConnectedCallbackRegistered &&
         identical(_wsCallbackClientIdentity, wsClient)) {
       return;
@@ -1636,15 +1715,11 @@ class NodeUtils {
       if (chainId != null) {
         setConnectedNodeChainId(chainId);
       }
-      await _getSubscriptionForMomentums();
-      if (sessionGeneration != _wsSessionGeneration) {
-        return;
-      }
-      await _getSubscriptionForAllAccountEvents();
-      if (sessionGeneration != _wsSessionGeneration) {
-        return;
-      }
-      await getUnreceivedTransactions();
+      await Future.wait<void>(<Future<void>>[
+        _getSubscriptionForMomentums(),
+        _getSubscriptionForAllAccountEvents(),
+        getUnreceivedTransactions(),
+      ]);
       if (sessionGeneration != _wsSessionGeneration) {
         return;
       }
@@ -1656,6 +1731,9 @@ class NodeUtils {
       if (kWalletFile != null) {
         if (sl.isRegistered<AutoReceiveTxWorker>()) {
           unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+        }
+        if (sl.isRegistered<ReleaseUpdateService>()) {
+          sl<ReleaseUpdateService>().onWalletUnlocked();
         }
         _nodeSyncingNotificationTimer?.cancel();
         _nodeSyncingNotificationTimer = Timer(const Duration(seconds: 30), () {
@@ -1671,6 +1749,14 @@ class NodeUtils {
       ).log(Level.WARNING, '_handleWebSocketConnected', e, stackTrace);
     }
   }
+
+  static bool _isAutoReceiveEnabled() =>
+      (sharedPrefsService?.get(
+            kAutoReceiveKey,
+            defaultValue: kAutoReceiveDefaultValue,
+          )
+          as bool?) ??
+      kAutoReceiveDefaultValue;
 
   /// Fetches any unreceived transactions (when the WebSocket client is
   /// running) and triggers [AutoReceiveTxWorker.autoReceive] after
@@ -1698,18 +1784,35 @@ class NodeUtils {
     }
   }
 
-  /// Fetches and queues unreceived transactions for every wallet address.
+  /// Fetches and queues unreceived transactions for every wallet address using
+  /// bounded parallel read RPCs while keeping downstream signing sequential.
+  ///
+  /// Skips the entire RPC sweep when auto-receive is disabled.
   static Future<void> getUnreceivedTransactions() async {
+    if (!_isAutoReceiveEnabled()) {
+      return;
+    }
     final int sessionGeneration = _wsSessionGeneration;
     final List<String> addresses = kDefaultAddressList
         .whereType<String>()
         .where((String address) => address.isNotEmpty)
         .toList(growable: false);
-    for (final String address in addresses) {
+    for (
+      int start = 0;
+      start < addresses.length;
+      start += _unreceivedFetchConcurrency
+    ) {
       if (sessionGeneration != _wsSessionGeneration) {
         return;
       }
-      await getUnreceivedTransactionsByAddress(Address.parse(address));
+      final int end = min(
+        start + _unreceivedFetchConcurrency,
+        addresses.length,
+      );
+      await Future.wait<void>(<Future<void>>[
+        for (int i = start; i < end; i += 1)
+          getUnreceivedTransactionsByAddress(Address.parse(addresses[i])),
+      ]);
     }
   }
 
@@ -1718,6 +1821,9 @@ class NodeUtils {
   static Future<void> getUnreceivedTransactionsByAddress(
     Address address,
   ) async {
+    if (!_isAutoReceiveEnabled()) {
+      return;
+    }
     final int sessionGeneration = _wsSessionGeneration;
     final List<AccountBlock> unreceivedBlocks =
         (await zenon!.ledger.getUnreceivedBlocksByAddress(address)).list!;
@@ -1730,10 +1836,7 @@ class NodeUtils {
         if (sessionGeneration != _wsSessionGeneration) {
           return;
         }
-        if (sharedPrefsService!.get(
-          kAutoReceiveKey,
-          defaultValue: kAutoReceiveDefaultValue,
-        )) {
+        if (_isAutoReceiveEnabled()) {
           unawaited(sl<AutoReceiveTxWorker>().addHash(unreceivedBlock.hash));
         }
       }
@@ -1748,7 +1851,12 @@ class NodeUtils {
   ) async {
     const Duration maxAllowedDiscrepancy = Duration(minutes: 5);
     try {
-      final SyncInfo syncInfo = await zenon!.stats.syncInfo();
+      final Zenon activeZenon = zenon!;
+      final SyncInfo syncInfo =
+          sl.isRegistered<NodeSyncMonitor>() &&
+              identical(sl<NodeSyncMonitor>().zenon, activeZenon)
+          ? await sl<NodeSyncMonitor>().fetch()
+          : await activeZenon.stats.syncInfo();
       final bool nodeIsSynced =
           syncInfo.state == SyncState.syncDone ||
           (syncInfo.targetHeight > 0 &&
@@ -1756,7 +1864,7 @@ class NodeUtils {
               (syncInfo.targetHeight - syncInfo.currentHeight) < 20);
       if (nodeIsSynced) {
         final int frontierTime =
-            (await zenon!.ledger.getFrontierMomentum()).timestamp;
+            (await activeZenon.ledger.getFrontierMomentum()).timestamp;
         final int timeDifference = (frontierTime - DateTime.now().unixTimestamp)
             .abs();
         if (timeDifference > maxAllowedDiscrepancy.inSeconds) {
@@ -1780,38 +1888,55 @@ class NodeUtils {
     _unreceivedBlocksSubscription = broadcaster.listen((
       Map<String, dynamic>? event,
     ) {
-      // Only process unreceived account blocks when autoReceive is enabled
-      if (event != null &&
-          event.containsKey('method') &&
-          event['method'] == 'ledger.subscription' &&
-          (sharedPrefsService!.get(
-                kAutoReceiveKey,
-                defaultValue: kAutoReceiveDefaultValue,
-              )
-              as bool)) {
-        final Map<dynamic, dynamic> params =
-            event['params'] as Map<dynamic, dynamic>;
-        final List<dynamic> results = params['result'] as List<dynamic>;
-        for (int i = 0; i < results.length; i += 1) {
-          final Map<dynamic, dynamic> tx = results[i] as Map<dynamic, dynamic>;
-          if (tx.containsKey('toAddress') &&
-              kDefaultAddressList.contains(tx['toAddress'])) {
-            final Hash hash = Hash.parse(tx['hash'] as String);
-            unawaited(sl<AutoReceiveTxWorker>().addHash(hash));
-          }
-        }
+      if (event == null ||
+          !event.containsKey('method') ||
+          event['method'] != 'ledger.subscription') {
+        return;
+      }
+      final Map<dynamic, dynamic> params =
+          event['params'] as Map<dynamic, dynamic>;
+      final List<dynamic> results = params['result'] as List<dynamic>;
+      if (results.isEmpty) {
+        return;
+      }
 
-        final Map<dynamic, dynamic> result =
-            results.first as Map<dynamic, dynamic>;
-        final Object? height = result['height'];
-        if (!result.containsKey('blockType') &&
-            height is int &&
-            (_kHeight == 0 || height >= _kHeight + 1)) {
-          _kHeight = height;
-          if (sl<AutoReceiveTxWorker>().pool.isNotEmpty &&
-              kWalletFile != null) {
-            unawaited(sl<AutoReceiveTxWorker>().autoReceive());
-          }
+      final bool autoReceiveEnabled = _isAutoReceiveEnabled();
+      bool walletAddressTouched = false;
+      for (int i = 0; i < results.length; i += 1) {
+        final Map<dynamic, dynamic> tx = results[i] as Map<dynamic, dynamic>;
+        final bool isWalletRecipient =
+            tx.containsKey('toAddress') &&
+            kDefaultAddressList.contains(tx['toAddress']);
+        final bool isWalletSender =
+            tx.containsKey('address') &&
+            kDefaultAddressList.contains(tx['address']);
+        if (isWalletRecipient || isWalletSender) {
+          walletAddressTouched = true;
+        }
+        if (autoReceiveEnabled && isWalletRecipient) {
+          final Hash hash = Hash.parse(tx['hash'] as String);
+          unawaited(sl<AutoReceiveTxWorker>().addHash(hash));
+        }
+      }
+      if (walletAddressTouched) {
+        invalidateCoalescingRpcCache(zenon);
+      }
+
+      final Map<dynamic, dynamic> result =
+          results.first as Map<dynamic, dynamic>;
+      final Object? height = result['height'];
+      if (!result.containsKey('blockType') &&
+          height is int &&
+          (_kHeight == 0 || height >= _kHeight + 1)) {
+        final bool momentumAdvanced = _kHeight > 0 && height > _kHeight;
+        _kHeight = height;
+        if (momentumAdvanced) {
+          invalidateCoalescingRpcCache(zenon);
+        }
+        if (autoReceiveEnabled &&
+            sl<AutoReceiveTxWorker>().pool.isNotEmpty &&
+            kWalletFile != null) {
+          unawaited(sl<AutoReceiveTxWorker>().autoReceive());
         }
       }
     });

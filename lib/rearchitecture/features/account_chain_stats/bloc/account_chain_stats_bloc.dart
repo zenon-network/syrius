@@ -47,13 +47,26 @@ class AccountChainStatsBloc extends FetchBloc<AccountChainStats> {
       throw EmptyAccountChainException();
     }
 
+    const int maxConcurrency = 6;
     final int pageCount = (blockCount / _pageSize).ceil();
     final List<AccountBlock> allBlocks = <AccountBlock>[];
 
-    for (int i = 0; i < pageCount; i++) {
-      final AccountBlockList response = await zenon.ledger
-          .getAccountBlocksByHeight(address, (_pageSize * i) + 1, _pageSize);
-      allBlocks.addAll(response.list ?? <AccountBlock>[]);
+    for (int start = 0; start < pageCount; start += maxConcurrency) {
+      final int end = start + maxConcurrency < pageCount
+          ? start + maxConcurrency
+          : pageCount;
+      final List<AccountBlockList> batch =
+          await Future.wait<AccountBlockList>(<Future<AccountBlockList>>[
+            for (int i = start; i < end; i += 1)
+              zenon.ledger.getAccountBlocksByHeight(
+                address,
+                (_pageSize * i) + 1,
+                _pageSize,
+              ),
+          ]);
+      for (final AccountBlockList response in batch) {
+        allBlocks.addAll(response.list ?? <AccountBlock>[]);
+      }
     }
 
     return AccountChainStats(

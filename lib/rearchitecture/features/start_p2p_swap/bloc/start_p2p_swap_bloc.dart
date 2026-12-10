@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart' show sl;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
@@ -84,6 +85,9 @@ class StartP2pSwapBloc extends Bloc<StartP2pSwapEvent, StartP2pSwapState> {
       );
 
       await _swapRepository.storeSwap(swap);
+      if (sl.isRegistered<HtlcSwapSyncService>()) {
+        sl<HtlcSwapSyncService>().notifySwapsChanged();
+      }
       _zenonAddressUtils.refreshBalance();
       emit(StartP2pSwapDone(swap: swap));
     } on SyriusException catch (error, stackTrace) {

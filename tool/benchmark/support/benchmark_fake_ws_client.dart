@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
+import 'package:zenon_syrius_wallet_flutter/utils/coalescing_rpc_client.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zap_message_codec.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -773,6 +774,7 @@ class BenchmarkFakeWsClient extends WsClient {
   final List<RpcCallRecord> _records = <RpcCallRecord>[];
   final List<String> _unhandledMethods = <String>[];
   int _subscriptionCounter = 0;
+  CoalescingRpcClient? _coalescingClient;
 
   static final Stopwatch _wallStopwatch = Stopwatch()..start();
   static int _defaultNowUs() => _wallStopwatch.elapsedMicroseconds;
@@ -785,6 +787,10 @@ class BenchmarkFakeWsClient extends WsClient {
     z.stats.setClient(this);
     z.embedded.setClient(this);
     z.subscribe.setClient(this);
+    _coalescingClient = installCoalescingRpcClient(
+      z,
+      nowMsProvider: () => _nowUsProvider() ~/ 1000,
+    );
     if (app.sl.isRegistered<Zenon>()) {
       await app.sl.unregister<Zenon>();
     }
@@ -902,6 +908,8 @@ class BenchmarkFakeWsClient extends WsClient {
   /// Closes the internal broadcast stream controllers without blocking on
   /// downstream `asBroadcastStream` cancellation futures.
   void dispose() {
+    _coalescingClient?.invalidateAll();
+    _coalescingClient = null;
     _closed = true;
     _status = WebsocketStatus.stopped;
     if (!_broadcaster.isClosed) {

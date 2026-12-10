@@ -541,7 +541,10 @@ class BenchmarkAppHarness {
     await _unregisterIfPresent<HostWindowService>();
     app.sl.registerSingleton<HostWindowService>(const NoOpHostWindowService());
 
-    final NodeSyncMonitor nodeSyncMonitor = NodeSyncMonitor(zenon: zenonClient);
+    final NodeSyncMonitor nodeSyncMonitor = NodeSyncMonitor(
+      zenon: zenonClient,
+      nowMsProvider: () => fakeWs.nowUs() ~/ 1000,
+    );
     await _unregisterIfPresent<NodeSyncMonitor>();
     app.sl.registerSingleton<NodeSyncMonitor>(nodeSyncMonitor);
 

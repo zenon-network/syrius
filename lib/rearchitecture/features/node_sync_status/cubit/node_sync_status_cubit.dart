@@ -5,6 +5,8 @@ import 'package:zenon_syrius_wallet_flutter/main.dart' hide zenon;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart'
+    show Tabs;
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'node_sync_status_cubit.g.dart';
@@ -26,14 +28,25 @@ class NodeSyncStatusCubit
     required super.zenon,
     required this._syncMonitor,
     super.initialState = const NodeSyncStatusState(),
-  }) : super(
-         refreshInterval: kNodeSyncStatusRefreshInterval,
-       );
+  }) : super(refreshInterval: kNodeSyncStatusRefreshInterval);
 
   final NodeSyncMonitor _syncMonitor;
 
+  /// Backed-off poll interval once the node is in steady [SyncState.syncDone],
+  /// since WebSocket `toMomentums` streams new heights live.
+  static const Duration kSteadySyncedRefreshInterval = Duration(seconds: 30);
+
   SyncState _lastSyncState = SyncState.unknown;
   int _syncSessionGeneration = 0;
+
+  @override
+  bool get shouldSkipScheduledRefresh => kCurrentPage == Tabs.lock;
+
+  @override
+  Duration get nextRefreshInterval =>
+      _lastSyncState == SyncState.syncDone && kCurrentPage != Tabs.lock
+      ? kSteadySyncedRefreshInterval
+      : refreshInterval;
 
   /// Clears cached sync status and hysteresis state from the previous node and
   /// immediately triggers a fresh fetch against the newly selected node.
@@ -43,6 +56,7 @@ class NodeSyncStatusCubit
     }
     _syncSessionGeneration += 1;
     invalidatePendingFetches();
+    _syncMonitor.invalidate();
     _lastSyncState = SyncState.unknown;
     emit(const NodeSyncStatusState(status: TimerStatus.loading));
     await fetchDataPeriodically();
@@ -56,10 +70,15 @@ class NodeSyncStatusCubit
       if (sessionGeneration != _syncSessionGeneration) {
         return Pair<SyncState, SyncInfo>(_lastSyncState, syncInfo);
       }
+      final SyncState previousSyncState = _lastSyncState;
       if (_lastSyncState != syncInfo.state &&
           (syncInfo.state == SyncState.syncDone || syncInfo.isClearlyBehind)) {
         _lastSyncState = syncInfo.state;
-        if (syncInfo.state == SyncState.syncDone) {
+        // Only run the post-sync unreceived sweep when recovering from an
+        // actually behind/syncing state — NOT on initial `unknown -> syncDone`
+        // right after connect, when `_handleWebSocketConnected` just swept.
+        if (syncInfo.state == SyncState.syncDone &&
+            previousSyncState != SyncState.unknown) {
           unawaited(
             Future<void>.delayed(const Duration(seconds: 5)).then((_) async {
               if (isClosed || sessionGeneration != _syncSessionGeneration) {
@@ -84,9 +103,7 @@ class NodeSyncStatusCubit
 
   @override
   NodeSyncStatusState? fromJson(Map<String, dynamic> json) =>
-      NodeSyncStatusState.fromJson(
-        json,
-      );
+      NodeSyncStatusState.fromJson(json);
 
   @override
   Map<String, dynamic>? toJson(NodeSyncStatusState state) => state.toJson();

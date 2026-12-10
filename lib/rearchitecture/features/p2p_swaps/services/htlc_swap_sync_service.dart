@@ -55,26 +55,101 @@ class HtlcSwapSyncService {
   bool _isRunning = false;
   Timer? _timer;
   Future<void>? _currentRun;
+  bool _pendingWakeup = false;
+  bool _listeningToNodeState = false;
+  int? _lastObservedChainId;
 
-  /// Whether periodic HTLC swap synchronization is currently running.
+  /// Whether HTLC swap synchronization is currently active (running or
+  /// awaiting event-driven swap wakeups).
   bool get isRunning => _isRunning;
 
-  /// Starts periodic synchronization.
+  /// Whether the service currently has a 5-second periodic poll timer armed.
+  @visibleForTesting
+  bool get hasScheduledPollTimer => _timer?.isActive ?? false;
+
+  int? _resolveEffectiveChainId() =>
+      (_chainIdProvider ?? () => kNodeChainId ?? getChainIdentifier())();
+
+  void _onNodeConnectionChanged() {
+    if (!_isRunning) {
+      return;
+    }
+    final int? nextChainId = _resolveEffectiveChainId();
+    if (nextChainId == _lastObservedChainId) {
+      return;
+    }
+    _lastObservedChainId = nextChainId;
+    notifySwapsChanged();
+  }
+
+  /// Starts synchronization. Performs an initial check for unresolved swaps
+  /// and arms periodic 5-second polling only while unresolved swaps exist;
+  /// when 0 unresolved swaps exist, sleeps cleanly until [notifySwapsChanged],
+  /// [syncNow], a chain switch, or a subsequent [start].
   void start() {
     if (_isRunning) {
       return;
     }
     _isRunning = true;
+    _pendingWakeup = false;
+    _lastObservedChainId = _resolveEffectiveChainId();
+    if (!_listeningToNodeState) {
+      NodeUtils.connectionStateListenable.addListener(_onNodeConnectionChanged);
+      _listeningToNodeState = true;
+    }
     _currentRun = _runPeriodically();
+  }
+
+  /// Wakes the sync service after swaps are created, joined, imported, or
+  /// migrated so event-driven polling resumes immediately from idle.
+  void notifySwapsChanged() {
+    if (!_isRunning) {
+      return;
+    }
+    if (_currentRun != null) {
+      _pendingWakeup = true;
+      return;
+    }
+    _timer?.cancel();
+    _timer = null;
+    _currentRun = _runPeriodically();
+  }
+
+  /// Triggers an immediate synchronization cycle if the service is running and
+  /// waits for the active cycle to finish.
+  Future<void> syncNow() async {
+    if (!_isRunning) {
+      return;
+    }
+    if (_currentRun != null) {
+      _pendingWakeup = true;
+      await _currentRun;
+      return;
+    }
+    _timer?.cancel();
+    _timer = null;
+    final Future<void> run = _runPeriodically();
+    _currentRun = run;
+    await run;
   }
 
   /// Stops periodic synchronization and waits for the current run to finish.
   Future<void> stop() async {
     _isRunning = false;
+    _pendingWakeup = false;
+    if (_listeningToNodeState) {
+      NodeUtils.connectionStateListenable.removeListener(
+        _onNodeConnectionChanged,
+      );
+      _listeningToNodeState = false;
+    }
     _timer?.cancel();
     _timer = null;
-    await _currentRun;
-    _currentRun = null;
+    final Future<void>? inFlight = _currentRun;
+    await inFlight;
+    if (identical(_currentRun, inFlight)) {
+      _currentRun = null;
+    }
   }
 
   /// Whether an active incoming swap is currently stored.
@@ -95,27 +170,41 @@ class HtlcSwapSyncService {
   }
 
   Future<void> _runPeriodically() async {
+    bool shouldReschedule = false;
     try {
-      await _enableWakelockIfNeeded();
-      if (_zenon.wsClient.isClosed()) {
-        return;
-      }
-
       final List<HtlcSwap> unresolvedSwaps = await _swapRepository
           .getSwapsByState(_kUnresolvedStates);
-      if (unresolvedSwaps.isNotEmpty) {
-        await _processUnresolvedSwaps(unresolvedSwaps);
+      final bool wsClosed = _zenon.wsClient.isClosed();
+      if (unresolvedSwaps.isEmpty) {
+        return;
       }
+      shouldReschedule = true;
+      await _enableWakelockIfNeeded();
+      if (wsClosed) {
+        return;
+      }
+      await _processUnresolvedSwaps(unresolvedSwaps);
     } on Object catch (e) {
       // Avoid logging raw storage exceptions (e.g. SqliteException /
       // DriftWrappedException / DriftRemoteException) whose string
       // representations can include SQL bind parameters containing secret HTLC
       // preimages.
+      shouldReschedule = true;
       _logger.warning(
         '_runPeriodically failed: ${formatSafeSwapErrorSummary(e)}',
       );
     } finally {
-      _scheduleNextRun();
+      _currentRun = null;
+      if (!_isRunning) {
+        _pendingWakeup = false;
+      } else if (_pendingWakeup) {
+        _pendingWakeup = false;
+        _timer?.cancel();
+        _timer = null;
+        _currentRun = _runPeriodically();
+      } else if (shouldReschedule) {
+        _scheduleNextRun();
+      }
     }
   }
 

@@ -3,6 +3,7 @@ import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/node_sync_status/services/node_sync_monitor.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/syrius_exception.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/l10n/app_localizations_resolver.dart';
@@ -81,7 +82,12 @@ class NotificationUtils {
     }
     final String expectedUrl = NodeUtils.resolveWebSocketUrl(kCurrentNode);
     try {
-      final SyncInfo syncInfo = await zenon!.stats.syncInfo();
+      final Zenon activeZenon = zenon!;
+      final SyncInfo syncInfo =
+          sl.isRegistered<NodeSyncMonitor>() &&
+              identical(sl<NodeSyncMonitor>().zenon, activeZenon)
+          ? await sl<NodeSyncMonitor>().fetch()
+          : await activeZenon.stats.syncInfo();
       if (!NodeUtils.isWebSocketConnectedToCurrentNode() ||
           NodeUtils.resolveWebSocketUrl(kCurrentNode) != expectedUrl) {
         return;
@@ -106,12 +112,9 @@ class NotificationUtils {
         );
       }
     } on Object catch (error, stackTrace) {
-      Logger('NotificationUtils').log(
-        Level.WARNING,
-        'sendNodeSyncingNotification',
-        error,
-        stackTrace,
-      );
+      Logger(
+        'NotificationUtils',
+      ).log(Level.WARNING, 'sendNodeSyncingNotification', error, stackTrace);
     }
   }
 }

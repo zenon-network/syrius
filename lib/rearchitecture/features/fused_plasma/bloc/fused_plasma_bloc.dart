@@ -8,9 +8,8 @@ class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
   /// Creates a new [FusedPlasmaBloc].
   FusedPlasmaBloc({required super.zenon, super.pageSize = kPageSize})
     : super(
-        fromJsonT: (Object? map) => FusionEntryWrapper.fromJson(
-          map! as Map<String, dynamic>,
-        ),
+        fromJsonT: (Object? map) =>
+            FusionEntryWrapper.fromJson(map! as Map<String, dynamic>),
         toJsonT: (FusionEntryWrapper fusionEntryWrapper) =>
             fusionEntryWrapper.toJson(),
       );
@@ -34,13 +33,16 @@ class FusedPlasmaBloc extends InfiniteListBloc<FusionEntryWrapper> {
     required int pageIndex,
     required int pageSize,
   }) async {
-    final FusionEntryList fusionEntryList = await zenon.embedded.plasma
-        .getEntriesByAddress(
-          address!,
-          pageIndex: pageIndex,
-          pageSize: pageSize,
-        );
-    final Momentum lastMomentum = await zenon.ledger.getFrontierMomentum();
+    final List<Object> results = await Future.wait<Object>(<Future<Object>>[
+      zenon.embedded.plasma.getEntriesByAddress(
+        address!,
+        pageIndex: pageIndex,
+        pageSize: pageSize,
+      ),
+      zenon.ledger.getFrontierMomentum(),
+    ]);
+    final FusionEntryList fusionEntryList = results[0] as FusionEntryList;
+    final Momentum lastMomentum = results[1] as Momentum;
     final List<FusionEntryWrapper> items = fusionEntryList.list
         .map(
           (FusionEntry fusionEntry) => FusionEntryWrapper(
