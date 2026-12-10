@@ -641,7 +641,8 @@
       ],
       "source_files": [
         "lib/rearchitecture/features/node_management/bloc/node_management_bloc.dart",
-        "lib/widgets/tab_children_widgets/settings_sections.dart",
+        "lib/widgets/tab_children_widgets/settings/settings_node_pane.dart",
+        "lib/widgets/tab_children_widgets/settings/settings_node_dialogs.dart",
         "lib/rearchitecture/features/node_sync_status/cubit/node_sync_status_cubit.dart",
         "lib/rearchitecture/utils/extensions/sync_info_extension.dart",
         "lib/utils/node_utils.dart",
@@ -772,7 +773,7 @@
         "lib/rearchitecture/utils/wallet_connect_metadata_utils.dart",
         "lib/services/web3wallet_service.dart",
         "lib/services/nom_service.dart",
-        "lib/widgets/tab_children_widgets/settings_sections.dart"
+        "lib/widgets/tab_children_widgets/settings/settings_modals.dart"
       ],
       "evidence": [
         {
@@ -819,7 +820,7 @@
       "oracle_op_count": 14,
       "oracle_vectors_default": 91,
       "model_only_laws": {
-        "wallet_connect.uri_card_clears_iff_revision_matches": "widget-bound _ConnectWalletLinkDialog stale-revision clear guard in settings_sections.dart (unit-tested in connect_wallet_link_dialog_test.dart; model-only in Bend conformance)"
+        "wallet_connect.uri_card_clears_iff_revision_matches": "widget-bound _ConnectWalletLinkDialog stale-revision clear guard in settings/settings_modals.dart (unit-tested in connect_wallet_link_dialog_test.dart; model-only in Bend conformance)"
       },
       "normative_target_laws": {}
     },

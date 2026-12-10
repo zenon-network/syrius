@@ -31,7 +31,17 @@ import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 import 'package:zxing2/qrcode.dart';
 
-part 'settings_sections.dart';
+part 'settings/settings_about_pane.dart';
+part 'settings/settings_addresses_pane.dart';
+part 'settings/settings_apps_pane.dart';
+part 'settings/settings_display_pane.dart';
+part 'settings/settings_modals.dart';
+part 'settings/settings_node_cards.dart';
+part 'settings/settings_node_dialogs.dart';
+part 'settings/settings_node_pane.dart';
+part 'settings/settings_security_pane.dart';
+part 'settings/settings_shared_widgets.dart';
+part 'settings/settings_wallet_pane.dart';
 
 /// Builds the live WalletConnect link pairing dialog directly for widget tests.
 @visibleForTesting
