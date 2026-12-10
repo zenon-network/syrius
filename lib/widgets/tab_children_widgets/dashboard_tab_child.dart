@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import 'package:intl/intl.dart';
 import 'package:lottie/lottie.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
+import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -33,16 +35,39 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     with TickerProviderStateMixin {
   static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
   static const String _kAllAddressesOption = '__all_addresses__';
+  static const int _kDecodeCacheMaxEntries = 512;
 
-  bool _allAddressesFilter = false;
-  bool _tokensExpanded = false;
-  bool _pendingExpanded = false;
-  bool _hadInFlightTx = false;
-  bool _collectingAll = false;
-  bool _copiedAddress = false;
-  Timer? _copiedResetTimer;
+  static final Expando<String> _hashHexCache = Expando<String>('dashHashHex');
+  static final Expando<String> _addressStrCache = Expando<String>(
+    'dashAddrStr',
+  );
+  static final String _kEmptyHashHex = emptyHash.toString();
+  static final String _kPlasmaAddressStr = plasmaAddress.toString();
+  static final String _kStakeAddressStr = stakeAddress.toString();
+  static final String _kPillarAddressStr = pillarAddress.toString();
+  static final String _kSentinelAddressStr = sentinelAddress.toString();
+  static final String _kTokenAddressStr = tokenAddress.toString();
+  static final String _kHtlcAddressStr = htlcAddress.toString();
+  static final String _kSwapAddressStr = swapAddress.toString();
+  static final String _kBridgeAddressStr = bridgeAddress.toString();
+  static final String _kLiquidityAddressStr = liquidityAddress.toString();
+  static final String _kAcceleratorAddressStr = acceleratorAddress.toString();
+
+  final ValueNotifier<bool> _allAddressesFilterNotifier = ValueNotifier<bool>(
+    false,
+  );
+  final ValueNotifier<int> _risingVersion = ValueNotifier<int>(0);
   Timer? _risingResetTimer;
   String? _lastRewardsAddress;
+
+  // Bounded LRU caches for Zap and ABI decoding keyed by AccountBlock.hash so
+  // scrolling and row rebuilds skip re-hashing ABI signatures and UTF-8 decode.
+  final _LruCache<String, ZapDecodeResult?> _zapDecodeCache =
+      _LruCache<String, ZapDecodeResult?>(_kDecodeCacheMaxEntries);
+  final _LruCache<String, ZapDecodeResult?> _zapStrictDecodeCache =
+      _LruCache<String, ZapDecodeResult?>(_kDecodeCacheMaxEntries);
+  final _LruCache<(String, String), BlockData?> _abiDecodeCache =
+      _LruCache<(String, String), BlockData?>(_kDecodeCacheMaxEntries);
 
   // Fiat polling attachment (gated strictly on uiPrefs.showFiatValues)
   AppUiPreferencesNotifier? _uiPrefsNotifier;
@@ -74,6 +99,49 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   _LiveZapModalState? _activeZapModal;
   String? _deferredZapSelectedAddress;
   List<AccountBlock>? _deferredZapBlocks;
+
+  static String _hashToHex(Hash hash) =>
+      _hashHexCache[hash] ??= hash.toString();
+
+  static String _addressToString(Address address) =>
+      _addressStrCache[address] ??= address.toString();
+
+  ZapDecodeResult? _decodeZapCached(
+    AccountBlock info, {
+    bool allowLegacyUtf8 = true,
+  }) {
+    if (info.data.isEmpty) {
+      return null;
+    }
+    final String hashHex = _hashToHex(info.hash);
+    if (hashHex == _kEmptyHashHex) {
+      return ZapMessageCodec.decode(
+        info.data,
+        allowLegacyUtf8: allowLegacyUtf8,
+      );
+    }
+    final _LruCache<String, ZapDecodeResult?> cache = allowLegacyUtf8
+        ? _zapDecodeCache
+        : _zapStrictDecodeCache;
+    return cache.getOrPut(
+      hashHex,
+      () => ZapMessageCodec.decode(info.data, allowLegacyUtf8: allowLegacyUtf8),
+    );
+  }
+
+  BlockData? _tryDecodeAbiCached(AccountBlock info, String abiKey, Abi abi) {
+    if (info.data.isEmpty) {
+      return null;
+    }
+    final String hashHex = _hashToHex(info.hash);
+    if (hashHex == _kEmptyHashHex) {
+      return _tryDecodeAbi(abi, info.data);
+    }
+    return _abiDecodeCache.getOrPut((
+      hashHex,
+      abiKey,
+    ), () => _tryDecodeAbi(abi, info.data));
+  }
 
   @override
   void initState() {
@@ -136,8 +204,9 @@ class _DashboardTabChildState extends State<DashboardTabChild>
 
   @override
   void dispose() {
-    _copiedResetTimer?.cancel();
     _risingResetTimer?.cancel();
+    _allAddressesFilterNotifier.dispose();
+    _risingVersion.dispose();
     _activeZapModal = null;
     _deferredZapSelectedAddress = null;
     _deferredZapBlocks = null;
@@ -156,10 +225,14 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     }
   }
 
-  bool _isAllAddressesFilter(BuildContext context) {
+  ValueListenable<bool> _allAddressesFilterListenable(BuildContext context) {
     final ShellNavigationController? nav =
         _tryReadProvider<ShellNavigationController>(context);
-    return nav?.dashboardAllAddressesFilter.value ?? _allAddressesFilter;
+    return nav?.dashboardAllAddressesFilter ?? _allAddressesFilterNotifier;
+  }
+
+  bool _isAllAddressesFilter(BuildContext context) {
+    return _allAddressesFilterListenable(context).value;
   }
 
   void _setAllAddressesFilter(BuildContext context, bool value) {
@@ -168,15 +241,13 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     if (nav != null) {
       nav.dashboardAllAddressesFilter.value = value;
     }
-    setState(() {
-      _allAddressesFilter = value;
-    });
+    _allAddressesFilterNotifier.value = value;
   }
 
   Address? _activityQueryAddress([BuildContext? context]) {
     final bool allAddresses = context != null
         ? _isAllAddressesFilter(context)
-        : _allAddressesFilter;
+        : _allAddressesFilterNotifier.value;
     if (allAddresses) {
       return null;
     }
@@ -215,7 +286,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   ) {
     if (blocks.isNotEmpty) {
       final List<String> hashes = blocks
-          .map((AccountBlock b) => b.hash.toString())
+          .map((AccountBlock b) => _hashToHex(b.hash))
           .toList();
       if (_activityInitialized) {
         final List<String> newlyArrived = <String>[
@@ -227,7 +298,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
           _risingResetTimer?.cancel();
           _risingResetTimer = Timer(const Duration(milliseconds: 1400), () {
             if (mounted) {
-              setState(_risingActivityHashes.clear);
+              _risingActivityHashes.clear();
+              _risingVersion.value += 1;
             }
           });
         }
@@ -307,8 +379,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         .map((AccountBlock info) {
           final bool isQsr = info.tokenStandard == kQsrCoin.tokenStandard;
           final String symbol =
-              info.token?.symbol ??
-              (isQsr ? kQsrCoin.symbol : kZnnCoin.symbol);
+              info.token?.symbol ?? (isQsr ? kQsrCoin.symbol : kZnnCoin.symbol);
           final int decimals =
               info.token?.decimals ??
               (isQsr ? kQsrCoin.decimals : kZnnCoin.decimals);
@@ -519,15 +590,11 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         continue;
       }
       final int otherTsMs = _zapPairTimestampMs(other, otherInfo);
-      if (!_isWithinZapPairingWindow(
-        candidateTsMs,
-        otherTsMs,
-        nowMs: nowMs,
-      )) {
+      if (!_isWithinZapPairingWindow(candidateTsMs, otherTsMs, nowMs: nowMs)) {
         continue;
       }
-      final ZapDecodeResult? otherDecoded = ZapMessageCodec.decode(
-        otherInfo.data,
+      final ZapDecodeResult? otherDecoded = _decodeZapCached(
+        otherInfo,
         allowLegacyUtf8: false,
       );
       if (otherDecoded == null || !otherDecoded.hasMagicPrefix) {
@@ -582,8 +649,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       )) {
         continue;
       }
-      final ZapDecodeResult? decoded = ZapMessageCodec.decode(
-        info.data,
+      final ZapDecodeResult? decoded = _decodeZapCached(
+        info,
         allowLegacyUtf8: false,
       );
       if (decoded == null || !decoded.hasMagicPrefix) {
@@ -808,13 +875,13 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         if (tsMs > maxTimestampMs) {
           maxTimestampMs = tsMs;
         }
-        if (isReceive && info.toAddress.toString() == selected) {
-          final ZapDecodeResult? decoded = ZapMessageCodec.decode(
-            info.data,
+        if (isReceive && _addressToString(info.toAddress) == selected) {
+          final ZapDecodeResult? decoded = _decodeZapCached(
+            info,
             allowLegacyUtf8: false,
           );
           if (decoded != null && decoded.hasMagicPrefix) {
-            baselineHashes.add(block.hash.toString());
+            baselineHashes.add(_hashToHex(block.hash));
           }
         }
       }
@@ -865,8 +932,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       if (_isZapBlockSeen(uiPrefs, selected, block, info)) {
         continue;
       }
-      final ZapDecodeResult? decoded = ZapMessageCodec.decode(
-        info.data,
+      final ZapDecodeResult? decoded = _decodeZapCached(
+        info,
         allowLegacyUtf8: false,
       );
       if (decoded == null || !decoded.hasMagicPrefix) {
@@ -919,8 +986,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         )) {
           continue;
         }
-        final ZapDecodeResult? otherDecoded = ZapMessageCodec.decode(
-          otherInfo.data,
+        final ZapDecodeResult? otherDecoded = _decodeZapCached(
+          otherInfo,
           allowLegacyUtf8: false,
         );
         if (otherDecoded == null || !otherDecoded.hasMagicPrefix) {
@@ -997,8 +1064,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
           _isZapBlockSeen(uiPrefs, selected, block, info)) {
         continue;
       }
-      final ZapDecodeResult? decoded = ZapMessageCodec.decode(
-        info.data,
+      final ZapDecodeResult? decoded = _decodeZapCached(
+        info,
         allowLegacyUtf8: false,
       );
       if (decoded != null &&
@@ -1118,6 +1185,9 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         selectedAddress != null && selectedAddress.isNotEmpty
         ? Address.parse(selectedAddress)
         : null;
+    if (_lastRewardsAddress == null && parsed != null) {
+      _lastRewardsAddress = selectedAddress;
+    }
 
     return MultiBlocProvider(
       providers: <SingleChildWidget>[
@@ -1152,58 +1222,58 @@ class _DashboardTabChildState extends State<DashboardTabChild>
           },
         ),
       ],
-      child: Builder(builder: _buildContent),
+      child: _DashboardRewardsAddressSync(
+        onSelectedAddressChanged: _handleExternalRewardsAddressChange,
+        child: Builder(builder: _buildContent),
+      ),
     );
   }
 
-  Widget _buildContent(BuildContext context) {
-    final AppUiPreferencesNotifier uiPrefs = context
-        .watch<AppUiPreferencesNotifier>();
-    final FiatPriceService? fiatService = _tryReadProvider<FiatPriceService>(
-      context,
-      listen: true,
-    );
-    context.watch<SelectedAddressNotifier>();
-    final String? selectedAddress = kSelectedAddress;
-    if (selectedAddress != null &&
-        selectedAddress.isNotEmpty &&
-        selectedAddress != _lastRewardsAddress) {
-      final bool shouldRefresh = _lastRewardsAddress != null;
-      _lastRewardsAddress = selectedAddress;
-      if (shouldRefresh) {
-        final Address parsed = Address.parse(selectedAddress);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) {
-            return;
-          }
-          context.read<UncollectedPillarRewardsBloc>().add(
-            FetchRequestData(address: parsed),
-          );
-          context.read<UncollectedSentinelRewardsBloc>().add(
-            FetchRequestData(address: parsed),
-          );
-          context.read<UncollectedStakingRewardsBloc>().add(
-            FetchRequestData(address: parsed),
-          );
-        });
-      }
+  void _handleExternalRewardsAddressChange(
+    BuildContext innerContext,
+    String selectedAddress,
+  ) {
+    if (selectedAddress == _lastRewardsAddress) {
+      return;
     }
+    final bool shouldRefresh = _lastRewardsAddress != null;
+    _lastRewardsAddress = selectedAddress;
+    if (!shouldRefresh) {
+      return;
+    }
+    final Address parsed = Address.parse(selectedAddress);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !innerContext.mounted) {
+        return;
+      }
+      if (kSelectedAddress != selectedAddress) {
+        return;
+      }
+      innerContext.read<UncollectedPillarRewardsBloc>().add(
+        FetchRequestData(address: parsed),
+      );
+      innerContext.read<UncollectedSentinelRewardsBloc>().add(
+        FetchRequestData(address: parsed),
+      );
+      innerContext.read<UncollectedStakingRewardsBloc>().add(
+        FetchRequestData(address: parsed),
+      );
+    });
+  }
 
+  Widget _buildContent(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _buildHeroBanner(context, uiPrefs, fiatService),
+        _buildHeroBanner(context),
         const SizedBox(height: 12),
         Expanded(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Expanded(flex: 16, child: _buildActivityCard(context, uiPrefs)),
+              Expanded(flex: 16, child: _buildActivityCard(context)),
               const SizedBox(width: 12),
-              Expanded(
-                flex: 10,
-                child: _buildRightSidebar(context, uiPrefs, fiatService),
-              ),
+              Expanded(flex: 10, child: _buildRightSidebar(context)),
             ],
           ),
         ),
@@ -1211,271 +1281,283 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     );
   }
 
-  Widget _buildHeroBanner(
-    BuildContext context,
-    AppUiPreferencesNotifier uiPrefs,
-    FiatPriceService? fiatService,
-  ) {
+  Widget _buildHeroBanner(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final String selected = kSelectedAddress ?? '';
+    return SyriusHeroBanner(
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: _SelectedAddressBuilder(
+              builder: (BuildContext context, String selected) {
+                return _buildHeroBalanceColumn(context, tokens, selected);
+              },
+            ),
+          ),
+          const SizedBox(width: 24),
+          SizedBox(
+            width: 220,
+            child: _SelectedAddressBuilder(
+              builder: (BuildContext context, String selected) {
+                return _buildPlasmaSummary(context, tokens, selected);
+              },
+            ),
+          ),
+          const SizedBox(width: 24),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              SyriusGradientButton(
+                label: context.l10n.send,
+                icon: Icons.arrow_upward_rounded,
+                height: 38,
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                onPressed: () => _openTransfer(context, TransferMode.send),
+              ),
+              SyriusPillButton(
+                label: context.l10n.receive,
+                icon: Icons.arrow_downward_rounded,
+                height: 38,
+                onPressed: () => _openTransfer(context, TransferMode.receive),
+              ),
+              SyriusPillButton(
+                label: context.l10n.zap,
+                icon: Icons.bolt_rounded,
+                height: 38,
+                onPressed: () => _openTransfer(context, TransferMode.zap),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeroBalanceColumn(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    String selected,
+  ) {
     final String addressLabel = selected.isNotEmpty
         ? ZenonAddressUtils.getLabel(selected)
         : context.l10n.addressNumber(1);
     final String shortAddr = _shorten(selected);
 
-    return SyriusHeroBanner(
-      child: BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
-        builder: (BuildContext context, MultipleBalanceState balState) {
-          final AccountInfo? info = balState.data?[selected];
-          final BigInt znnRaw = info?.znn() ?? BigInt.zero;
-          final BigInt qsrRaw = info?.qsr() ?? BigInt.zero;
-          if (selected.isNotEmpty && info != null) {
-            _maybeFlashBalances(
-              address: selected,
-              znnRaw: znnRaw,
-              qsrRaw: qsrRaw,
+    return Selector<AppUiPreferencesNotifier, (bool, bool)>(
+      selector: (_, AppUiPreferencesNotifier prefs) =>
+          (prefs.hideBalances, prefs.showFiatValues),
+      builder: (BuildContext context, (bool, bool) uiSlice, _) {
+        final bool hideBalances = uiSlice.$1;
+        final bool showFiatValues = uiSlice.$2;
+
+        return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
+          buildWhen: (MultipleBalanceState prev, MultipleBalanceState curr) {
+            final AccountInfo? p = prev.data?[selected];
+            final AccountInfo? c = curr.data?[selected];
+            if (identical(p, c)) {
+              return false;
+            }
+            return (p == null) != (c == null) ||
+                p?.znn() != c?.znn() ||
+                p?.qsr() != c?.qsr();
+          },
+          builder: (BuildContext context, MultipleBalanceState balState) {
+            final AccountInfo? info = balState.data?[selected];
+            final BigInt znnRaw = info?.znn() ?? BigInt.zero;
+            final BigInt qsrRaw = info?.qsr() ?? BigInt.zero;
+            if (selected.isNotEmpty && info != null) {
+              _maybeFlashBalances(
+                address: selected,
+                znnRaw: znnRaw,
+                qsrRaw: qsrRaw,
+              );
+            }
+
+            final String znnFormatted = _formatBalance(
+              znnRaw,
+              kZnnCoin.decimals,
+              hidden: hideBalances,
             );
-          }
+            final String qsrFormatted = _formatBalance(
+              qsrRaw,
+              kQsrCoin.decimals,
+              hidden: hideBalances,
+            );
 
-          final String znnFormatted = _formatBalance(
-            znnRaw,
-            kZnnCoin.decimals,
-            hidden: uiPrefs.hideBalances,
-          );
-          final String qsrFormatted = _formatBalance(
-            qsrRaw,
-            kQsrCoin.decimals,
-            hidden: uiPrefs.hideBalances,
-          );
+            Widget buildBalancesWithFiat(FiatPriceService? fiatService) {
+              final String? znnUsdText = !hideBalances && showFiatValues
+                  ? fiatService?.formatTokenUsd(
+                      tokenStandard: kZnnCoin.tokenStandard,
+                      rawAmount: znnRaw,
+                      decimals: kZnnCoin.decimals,
+                    )
+                  : null;
+              final String? qsrUsdText = !hideBalances && showFiatValues
+                  ? fiatService?.formatTokenUsd(
+                      tokenStandard: kQsrCoin.tokenStandard,
+                      rawAmount: qsrRaw,
+                      decimals: kQsrCoin.decimals,
+                    )
+                  : null;
+              final double? totalUsd = showFiatValues
+                  ? fiatService?.totalDualCoinUsd(
+                      znnRaw: znnRaw,
+                      qsrRaw: qsrRaw,
+                    )
+                  : null;
+              final String? totalUsdText = !showFiatValues || totalUsd == null
+                  ? null
+                  : hideBalances
+                  ? '≈ ••••'
+                  : FiatPriceService.formatUsd(totalUsd, approximate: true);
 
-          final String? znnUsdText =
-              !uiPrefs.hideBalances && uiPrefs.showFiatValues
-              ? fiatService?.formatTokenUsd(
-                  tokenStandard: kZnnCoin.tokenStandard,
-                  rawAmount: znnRaw,
-                  decimals: kZnnCoin.decimals,
-                )
-              : null;
-          final String? qsrUsdText =
-              !uiPrefs.hideBalances && uiPrefs.showFiatValues
-              ? fiatService?.formatTokenUsd(
-                  tokenStandard: kQsrCoin.tokenStandard,
-                  rawAmount: qsrRaw,
-                  decimals: kQsrCoin.decimals,
-                )
-              : null;
-          final double? totalUsd = uiPrefs.showFiatValues
-              ? fiatService?.totalDualCoinUsd(znnRaw: znnRaw, qsrRaw: qsrRaw)
-              : null;
-          final String? totalUsdText =
-              !uiPrefs.showFiatValues || totalUsd == null
-              ? null
-              : uiPrefs.hideBalances
-              ? '≈ ••••'
-              : FiatPriceService.formatUsd(totalUsd, approximate: true);
-
-          return Row(
-            children: <Widget>[
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          addressLabel.toUpperCase(),
-                          style: tokens.microLabelStyle(
-                            color: tokens.textSecondary,
-                          ),
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        addressLabel.toUpperCase(),
+                        style: tokens.microLabelStyle(
+                          color: tokens.textSecondary,
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          shortAddr,
-                          style: tokens.monoStyle(
-                            fontSize: 12.5,
-                            color: tokens.textSecondary,
-                          ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        shortAddr,
+                        style: tokens.monoStyle(
+                          fontSize: 12.5,
+                          color: tokens.textSecondary,
                         ),
+                      ),
+                      const SizedBox(width: 4),
+                      _CopyAddressMicroButton(address: selected),
+                      _buildAddressSwitcher(context, tokens),
+                      if (!hideBalances) ...<Widget>[
                         const SizedBox(width: 4),
                         _IconMicroButton(
-                          icon: _copiedAddress
-                              ? Icons.check_rounded
-                              : Icons.copy_rounded,
-                          color: _copiedAddress
-                              ? tokens.znnInk
-                              : tokens.textMuted,
-                          tooltip: _copiedAddress
-                              ? context.l10n.copiedToClipboard
-                              : context.l10n.copyAddress,
-                          onTap: selected.isEmpty
-                              ? null
-                              : () {
-                                  unawaited(
-                                    Clipboard.setData(
-                                      ClipboardData(text: selected),
-                                    ),
-                                  );
-                                  _copiedResetTimer?.cancel();
-                                  setState(() => _copiedAddress = true);
-                                  _copiedResetTimer = Timer(
-                                    const Duration(milliseconds: 1600),
-                                    () {
-                                      if (mounted) {
-                                        setState(() => _copiedAddress = false);
-                                      }
-                                    },
-                                  );
-                                },
+                          icon: Icons.visibility_outlined,
+                          color: tokens.textMuted,
+                          tooltip: context.l10n.hideBalances,
+                          onTap: () => context
+                              .read<AppUiPreferencesNotifier>()
+                              .toggleHideBalances(),
                         ),
-                        _buildAddressSwitcher(context, tokens),
-                        if (!uiPrefs.hideBalances) ...<Widget>[
-                          const SizedBox(width: 4),
-                          _IconMicroButton(
-                            icon: Icons.visibility_outlined,
-                            color: tokens.textMuted,
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  _buildValueFlashContainer(
+                    controller: _znnFlashController,
+                    flashColor: tokens.znnBrand,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: <Widget>[
+                            Text(
+                              znnFormatted,
+                              style: tokens.monoStyle(
+                                fontSize: 34,
+                                fontWeight: FontWeight.w500,
+                                color: tokens.textPrimary,
+                                letterSpacing: hideBalances ? 2.4 : -0.68,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              kZnnCoin.symbol,
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w500,
+                                color: tokens.znnInk,
+                              ),
+                            ),
+                            if (znnUsdText != null) ...<Widget>[
+                              const SizedBox(width: 10),
+                              Text(
+                                znnUsdText,
+                                style: tokens.monoStyle(
+                                  color: tokens.textMuted,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (hideBalances) ...<Widget>[
+                          const SizedBox(width: 12),
+                          _HiddenBalanceEye(
                             tooltip: context.l10n.hideBalances,
-                            onTap: uiPrefs.toggleHideBalances,
+                            onReveal: () => context
+                                .read<AppUiPreferencesNotifier>()
+                                .toggleHideBalances(),
                           ),
                         ],
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    _buildValueFlashContainer(
-                      controller: _znnFlashController,
-                      flashColor: tokens.znnBrand,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.baseline,
-                            textBaseline: TextBaseline.alphabetic,
-                            children: <Widget>[
-                              Text(
-                                znnFormatted,
-                                style: tokens.monoStyle(
-                                  fontSize: 34,
-                                  fontWeight: FontWeight.w500,
-                                  color: tokens.textPrimary,
-                                  letterSpacing: uiPrefs.hideBalances
-                                      ? 2.4
-                                      : -0.68,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                kZnnCoin.symbol,
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w500,
-                                  color: tokens.znnInk,
-                                ),
-                              ),
-                              if (znnUsdText != null) ...<Widget>[
-                                const SizedBox(width: 10),
-                                Text(
-                                  znnUsdText,
-                                  style: tokens.monoStyle(
-                                    color: tokens.textMuted,
-                                  ),
-                                ),
-                              ],
-                            ],
+                  ),
+                  const SizedBox(height: 2),
+                  _buildValueFlashContainer(
+                    controller: _qsrFlashController,
+                    flashColor: tokens.znnBrand,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: <Widget>[
+                        Text(
+                          qsrFormatted,
+                          style: tokens.monoStyle(
+                            fontSize: 18,
+                            color: tokens.textSecondary,
+                            letterSpacing: hideBalances ? 1.4 : null,
                           ),
-                          if (uiPrefs.hideBalances) ...<Widget>[
-                            const SizedBox(width: 12),
-                            _HiddenBalanceEye(
-                              tooltip: context.l10n.hideBalances,
-                              onReveal: uiPrefs.toggleHideBalances,
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    _buildValueFlashContainer(
-                      controller: _qsrFlashController,
-                      flashColor: tokens.znnBrand,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
-                        children: <Widget>[
+                        ),
+                        const SizedBox(width: 7),
+                        Text(
+                          kQsrCoin.symbol,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w500,
+                            color: tokens.qsrInk,
+                          ),
+                        ),
+                        if (qsrUsdText != null) ...<Widget>[
+                          const SizedBox(width: 10),
                           Text(
-                            qsrFormatted,
-                            style: tokens.monoStyle(
-                              fontSize: 18,
-                              color: tokens.textSecondary,
-                              letterSpacing: uiPrefs.hideBalances ? 1.4 : null,
-                            ),
+                            qsrUsdText,
+                            style: tokens.monoStyle(color: tokens.textMuted),
                           ),
-                          const SizedBox(width: 7),
-                          Text(
-                            kQsrCoin.symbol,
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w500,
-                              color: tokens.qsrInk,
-                            ),
-                          ),
-                          if (qsrUsdText != null) ...<Widget>[
-                            const SizedBox(width: 10),
-                            Text(
-                              qsrUsdText,
-                              style: tokens.monoStyle(color: tokens.textMuted),
-                            ),
-                          ],
                         ],
-                      ),
+                      ],
                     ),
-                    if (totalUsdText != null) ...<Widget>[
-                      const SizedBox(height: 4),
-                      Text(
-                        totalUsdText,
-                        style: tokens.monoStyle(color: tokens.textSecondary),
-                      ),
-                    ],
+                  ),
+                  if (totalUsdText != null) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(
+                      totalUsdText,
+                      style: tokens.monoStyle(color: tokens.textSecondary),
+                    ),
                   ],
-                ),
-              ),
-              const SizedBox(width: 24),
-              SizedBox(
-                width: 220,
-                child: _buildPlasmaSummary(context, tokens, selected),
-              ),
-              const SizedBox(width: 24),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  SyriusGradientButton(
-                    label: context.l10n.send,
-                    icon: Icons.arrow_upward_rounded,
-                    height: 38,
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
-                    onPressed: () => _openTransfer(context, TransferMode.send),
-                  ),
-                  SyriusPillButton(
-                    label: context.l10n.receive,
-                    icon: Icons.arrow_downward_rounded,
-                    height: 38,
-                    onPressed: () =>
-                        _openTransfer(context, TransferMode.receive),
-                  ),
-                  SyriusPillButton(
-                    label: context.l10n.zap,
-                    icon: Icons.bolt_rounded,
-                    height: 38,
-                    onPressed: () => _openTransfer(context, TransferMode.zap),
-                  ),
                 ],
-              ),
-            ],
-          );
-        },
-      ),
+              );
+            }
+
+            if (!showFiatValues) {
+              return buildBalancesWithFiat(null);
+            }
+            return _OptionalFiatPriceSelector(
+              builder: (BuildContext context, FiatPriceService? fiat) =>
+                  buildBalancesWithFiat(fiat),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1536,6 +1618,21 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     );
   }
 
+  static PlasmaInfoWrapper? _findPlasmaEntry(
+    List<PlasmaInfoWrapper>? entries,
+    String selectedAddress,
+  ) {
+    if (entries == null || entries.isEmpty) {
+      return null;
+    }
+    for (final PlasmaInfoWrapper item in entries) {
+      if (item.address == selectedAddress) {
+        return item;
+      }
+    }
+    return entries.first;
+  }
+
   Widget _buildPlasmaSummary(
     BuildContext context,
     SyriusThemeTokens tokens,
@@ -1548,18 +1645,28 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       return const SizedBox.shrink();
     }
     return BlocBuilder<PlasmaStatsBloc, InfiniteListState<PlasmaInfoWrapper>>(
+      buildWhen:
+          (
+            InfiniteListState<PlasmaInfoWrapper> prev,
+            InfiniteListState<PlasmaInfoWrapper> curr,
+          ) {
+            final PlasmaInfoWrapper? p = _findPlasmaEntry(
+              prev.data,
+              selectedAddress,
+            );
+            final PlasmaInfoWrapper? c = _findPlasmaEntry(
+              curr.data,
+              selectedAddress,
+            );
+            return p?.plasmaInfo.currentPlasma != c?.plasmaInfo.currentPlasma ||
+                p?.plasmaInfo.maxPlasma != c?.plasmaInfo.maxPlasma;
+          },
       builder:
           (BuildContext context, InfiniteListState<PlasmaInfoWrapper> state) {
-            final List<PlasmaInfoWrapper> entries =
-                state.data ?? const <PlasmaInfoWrapper>[];
-            PlasmaInfoWrapper? match;
-            for (final PlasmaInfoWrapper item in entries) {
-              if (item.address == selectedAddress) {
-                match = item;
-                break;
-              }
-            }
-            match ??= entries.isNotEmpty ? entries.first : null;
+            final PlasmaInfoWrapper? match = _findPlasmaEntry(
+              state.data,
+              selectedAddress,
+            );
             final int currentPlasma = match?.plasmaInfo.currentPlasma ?? 0;
             final int maxPlasma = math.max(
               match?.plasmaInfo.maxPlasma ?? kPlasmaHighThreshold,
@@ -1618,30 +1725,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     );
   }
 
-  Widget _buildActivityCard(
-    BuildContext context,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
+  Widget _buildActivityCard(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final bool isAll = _isAllAddressesFilter(context);
-    final List<String> addresses = kDefaultAddressList
-        .whereType<String>()
-        .toList();
-    final List<SyriusPopupMenuOption<String>> filterOptions =
-        <SyriusPopupMenuOption<String>>[
-          SyriusPopupMenuOption<String>(
-            value: _kAllAddressesOption,
-            label: context.l10n.allAddresses,
-            selected: isAll,
-          ),
-          for (final String addr in addresses)
-            SyriusPopupMenuOption<String>(
-              value: addr,
-              label: ZenonAddressUtils.getLabel(addr),
-              trailing: _shorten(addr),
-              selected: !isAll && addr == kSelectedAddress,
-            ),
-        ];
 
     return SyriusCard(
       child: Column(
@@ -1660,60 +1745,87 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                   ),
                 ),
                 const Spacer(),
-                SyriusPopupMenuButton<String>(
-                  key: const Key('dashboard_activity_filter_button'),
-                  options: filterOptions,
-                  onSelected: (String selection) {
-                    if (selection == _kAllAddressesOption) {
-                      _setAllAddressesFilter(context, true);
-                      context.read<LatestTransactionsBloc>().add(
-                        const InfiniteListRefreshRequested(),
-                      );
-                    } else {
-                      _setAllAddressesFilter(context, false);
-                      if (selection != kSelectedAddress) {
-                        _switchActiveAddress(context, selection);
-                      } else {
-                        context.read<LatestTransactionsBloc>().add(
-                          InfiniteListRefreshRequested(
-                            address: Address.parse(selection),
+                _SelectedAddressBuilder(
+                  builder: (BuildContext context, String selectedAddr) {
+                    return ValueListenableBuilder<bool>(
+                      valueListenable: _allAddressesFilterListenable(context),
+                      builder: (BuildContext context, bool isAll, _) {
+                        final List<String> addresses = kDefaultAddressList
+                            .whereType<String>()
+                            .toList();
+                        final List<SyriusPopupMenuOption<String>>
+                        filterOptions = <SyriusPopupMenuOption<String>>[
+                          SyriusPopupMenuOption<String>(
+                            value: _kAllAddressesOption,
+                            label: context.l10n.allAddresses,
+                            selected: isAll,
+                          ),
+                          for (final String addr in addresses)
+                            SyriusPopupMenuOption<String>(
+                              value: addr,
+                              label: ZenonAddressUtils.getLabel(addr),
+                              trailing: _shorten(addr),
+                              selected: !isAll && addr == selectedAddr,
+                            ),
+                        ];
+                        return SyriusPopupMenuButton<String>(
+                          key: const Key('dashboard_activity_filter_button'),
+                          options: filterOptions,
+                          onSelected: (String selection) {
+                            if (selection == _kAllAddressesOption) {
+                              _setAllAddressesFilter(context, true);
+                              context.read<LatestTransactionsBloc>().add(
+                                const InfiniteListRefreshRequested(),
+                              );
+                            } else {
+                              _setAllAddressesFilter(context, false);
+                              if (selection != kSelectedAddress) {
+                                _switchActiveAddress(context, selection);
+                              } else {
+                                context.read<LatestTransactionsBloc>().add(
+                                  InfiniteListRefreshRequested(
+                                    address: Address.parse(selection),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                          child: Container(
+                            height: 28,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            decoration: BoxDecoration(
+                              color: tokens.surfaceElevated,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: tokens.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Text(
+                                  isAll
+                                      ? context.l10n.allAddresses
+                                      : ZenonAddressUtils.getLabel(
+                                          selectedAddr,
+                                        ),
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: tokens.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 14,
+                                  color: tokens.textMuted,
+                                ),
+                              ],
+                            ),
                           ),
                         );
-                      }
-                    }
+                      },
+                    );
                   },
-                  child: Container(
-                    height: 28,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: tokens.surfaceElevated,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: tokens.border),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          isAll
-                              ? context.l10n.allAddresses
-                              : ZenonAddressUtils.getLabel(
-                                  kSelectedAddress ?? '',
-                                ),
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w500,
-                            color: tokens.textSecondary,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 14,
-                          color: tokens.textMuted,
-                        ),
-                      ],
-                    ),
-                  ),
                 ),
               ],
             ),
@@ -1732,6 +1844,15 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                       ) =>
                           !identical(prev.data, curr.data) ||
                           prev.status != curr.status,
+                  buildWhen:
+                      (
+                        InfiniteListState<AccountBlock> prev,
+                        InfiniteListState<AccountBlock> curr,
+                      ) =>
+                          !identical(prev.data, curr.data) ||
+                          prev.status != curr.status ||
+                          prev.hasReachedMax != curr.hasReachedMax ||
+                          prev.error != curr.error,
                   listener:
                       (
                         BuildContext context,
@@ -1740,7 +1861,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                         if (state.status == InfiniteListStatus.success) {
                           _handleActivitySnapshot(
                             context,
-                            uiPrefs,
+                            context.read<AppUiPreferencesNotifier>(),
                             state.data ?? const <AccountBlock>[],
                           );
                         }
@@ -1752,6 +1873,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                       ) {
                         final List<AccountBlock> loaded =
                             state.data ?? const <AccountBlock>[];
+                        final AppUiPreferencesNotifier uiPrefs = context
+                            .read<AppUiPreferencesNotifier>();
                         if (state.status == InfiniteListStatus.success &&
                             (!_activityInitialized ||
                                 (kSelectedAddress != null &&
@@ -1766,15 +1889,41 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                           InfiniteListStatus.failure when loaded.isEmpty =>
                             SyriusErrorWidget(state.error!),
                           InfiniteListStatus.failure ||
-                          InfiniteListStatus.success => _buildActivityList(
-                            context,
-                            tokens,
-                            uiPrefs,
-                            loaded,
-                            hasReachedMax: state.hasReachedMax,
-                            hasLoadMoreError:
-                                state.status == InfiniteListStatus.failure,
-                          ),
+                          InfiniteListStatus.success =>
+                            Selector<
+                              AppUiPreferencesNotifier,
+                              (bool, Map<String, String>)
+                            >(
+                              selector: (_, AppUiPreferencesNotifier prefs) =>
+                                  (prefs.hideBalances, prefs.contacts),
+                              shouldRebuild:
+                                  (
+                                    (bool, Map<String, String>) prev,
+                                    (bool, Map<String, String>) next,
+                                  ) =>
+                                      prev.$1 != next.$1 ||
+                                      !mapEquals(prev.$2, next.$2),
+                              builder:
+                                  (
+                                    BuildContext context,
+                                    (bool, Map<String, String>) slice,
+                                    _,
+                                  ) => ValueListenableBuilder<int>(
+                                    valueListenable: _risingVersion,
+                                    builder: (BuildContext context, _, _) =>
+                                        _buildActivityList(
+                                          context,
+                                          tokens,
+                                          hideBalances: slice.$1,
+                                          contacts: slice.$2,
+                                          loaded,
+                                          hasReachedMax: state.hasReachedMax,
+                                          hasLoadMoreError:
+                                              state.status ==
+                                              InfiniteListStatus.failure,
+                                        ),
+                                  ),
+                            ),
                         };
                       },
                 ),
@@ -1787,14 +1936,22 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   Widget _buildActivityList(
     BuildContext context,
     SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
     List<AccountBlock> blocks, {
+    required bool hideBalances,
+    required Map<String, String> contacts,
     required bool hasReachedMax,
     bool hasLoadMoreError = false,
   }) {
+    final AppLocalizations l10n = context.l10n;
     if (blocks.isEmpty) {
-      return SyriusEmptyState(message: context.l10n.noneYet);
+      return SyriusEmptyState(message: l10n.noneYet);
     }
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final _ActivityRowStyles rowStyles = _ActivityRowStyles(tokens);
+    final Widget rowDivider = SizedBox(
+      height: 1,
+      child: ColoredBox(color: tokens.border),
+    );
 
     return SyriusPaginatedListView(
       itemCount: blocks.length,
@@ -1804,7 +1961,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
           .read<LatestTransactionsBloc>()
           .isLoadingMoreListenable,
       dataIdentity: blocks,
-      separatorBuilder: (_, _) => const SyriusDivider(),
+      separatorBuilder: (_, _) => rowDivider,
       onLoadMore: () {
         if (_isAllAddressesFilter(context) || kSelectedAddress != null) {
           context.read<LatestTransactionsBloc>().add(
@@ -1814,15 +1971,24 @@ class _DashboardTabChildState extends State<DashboardTabChild>
       },
       itemBuilder: (BuildContext context, int index) {
         final AccountBlock block = blocks[index];
-        final bool isRising = _risingActivityHashes.contains(
-          block.hash.toString(),
+        final bool isRising =
+            _risingActivityHashes.isNotEmpty &&
+            _risingActivityHashes.contains(_hashToHex(block.hash));
+        final Widget row = _buildActivityRow(
+          context,
+          tokens,
+          l10n,
+          rowStyles,
+          block,
+          hideBalances: hideBalances,
+          contacts: contacts,
+          nowMs: nowMs,
         );
-        final Widget row = _buildActivityRow(context, tokens, uiPrefs, block);
         if (!isRising) {
           return row;
         }
         return _RisingActivityRow(
-          key: ValueKey<String>('rise_${block.hash}'),
+          key: ValueKey<String>('rise_${_hashToHex(block.hash)}'),
           highlightColor: tokens.znnBrand,
           child: row,
         );
@@ -1833,17 +1999,21 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   Widget _buildActivityRow(
     BuildContext context,
     SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-    AccountBlock txBlock,
-  ) {
+    AppLocalizations l10n,
+    _ActivityRowStyles styles,
+    AccountBlock txBlock, {
+    required bool hideBalances,
+    required Map<String, String> contacts,
+    required int nowMs,
+  }) {
     final bool isReceive = BlockUtils.isReceiveBlock(txBlock.blockType);
     final AccountBlock info = (isReceive && txBlock.pairedAccountBlock != null)
         ? txBlock.pairedAccountBlock!
         : txBlock;
 
-    final ZapDecodeResult? zapDecoded = ZapMessageCodec.decode(info.data);
+    final ZapDecodeResult? zapDecoded = _decodeZapCached(info);
     final _ActivityMeta meta = _classifyActivity(
-      context,
+      l10n,
       tokens,
       info: info,
       isReceive: isReceive,
@@ -1851,10 +2021,10 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     );
 
     final Address counterparty = isReceive ? info.address : info.toAddress;
-    final String cpString = counterparty.toString();
+    final String cpString = _addressToString(counterparty);
     final String? contactLabel = meta.subtitle != null
         ? null
-        : (uiPrefs.contactLabelFor(cpString) ??
+        : (contacts[cpString] ??
               (kAddressLabelMap.containsKey(cpString)
                   ? kAddressLabelMap[cpString]
                   : null));
@@ -1866,12 +2036,12 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         : isReceive
         ? '+ '
         : '− ';
-    final String amountText = uiPrefs.hideBalances
+    final String amountText = hideBalances
         ? '•••• $symbol'
         : '$sign${_formatRawAmount(info.amount, decimals)} $symbol';
 
     final int tsMs = info.confirmationTimestampMs;
-    final String timeAgo = _formatRelativeTime(context, tsMs);
+    final String timeAgo = _formatRelativeTime(l10n, tsMs, nowMs: nowMs);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
@@ -1887,572 +2057,99 @@ class _DashboardTabChildState extends State<DashboardTabChild>
                   child: Text(
                     meta.label,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      color: meta.tintLabel ? meta.color : tokens.textSecondary,
-                    ),
+                    style: meta.tintLabel
+                        ? styles.labelTinted
+                        : styles.labelSecondary,
                   ),
                 ),
               ],
             ),
           ),
           Expanded(
-            child: Row(
-              children: <Widget>[
-                if (contactLabel != null) ...<Widget>[
-                  Text(
-                    contactLabel,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      color: tokens.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                Flexible(
-                  child: Text(
+            child: contactLabel != null
+                ? Row(
+                    children: <Widget>[
+                      Text(contactLabel, style: styles.contactPrimary),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          meta.subtitle ?? _shorten(cpString),
+                          overflow: TextOverflow.ellipsis,
+                          style: styles.monoMuted,
+                        ),
+                      ),
+                    ],
+                  )
+                : Text(
                     meta.subtitle ?? _shorten(cpString),
                     overflow: TextOverflow.ellipsis,
-                    style: tokens.monoStyle(
-                      color: contactLabel != null
-                          ? tokens.textMuted
-                          : tokens.textSecondary,
-                    ),
+                    style: styles.monoSecondary,
                   ),
-                ),
-              ],
-            ),
           ),
           const SizedBox(width: 12),
           Text(
             amountText,
-            style: tokens.monoStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w500,
-              color: uiPrefs.hideBalances || info.amount == BigInt.zero
-                  ? tokens.textSecondary
-                  : tokens.textPrimary,
-            ),
+            style: hideBalances || info.amount == BigInt.zero
+                ? styles.amountSecondary
+                : styles.amountPrimary,
           ),
           SizedBox(
             width: 68,
             child: Text(
               timeAgo,
               textAlign: TextAlign.right,
-              style: tokens.monoStyle(fontSize: 12.5, color: tokens.textMuted),
+              style: styles.timeMuted,
             ),
           ),
           const SizedBox(width: 14),
           if (zapDecoded != null && zapDecoded.hasMessage)
             SyriusPillButton(
-              label: context.l10n.message,
+              label: l10n.message,
               compact: true,
               height: 26,
               onPressed: () => _showZapMessageModal(
                 context,
-                fromAddress: info.address.toString(),
+                fromAddress: _addressToString(info.address),
                 amountDisplay:
                     '${_formatRawAmount(info.amount, decimals)} $symbol',
                 message: zapDecoded.message,
               ),
             )
           else
-            _IconMicroButton(
-              icon: Icons.open_in_new_rounded,
-              tooltip: context.l10n.explorer,
-              onTap: () {
-                final String base = uiPrefs.selectedExplorer;
-                unawaited(
-                  NavigationUtils.openUrl('$base/transaction/${info.hash}'),
-                );
-              },
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRightSidebar(
-    BuildContext context,
-    AppUiPreferencesNotifier uiPrefs,
-    FiatPriceService? fiatService,
-  ) {
-    final InFlightTxTracker? tracker = _tryReadProvider<InFlightTxTracker>(
-      context,
-      listen: true,
-    );
-    final List<InFlightTx> inFlight =
-        tracker?.activeForAddress(kSelectedAddress) ?? const <InFlightTx>[];
-    if (inFlight.isNotEmpty && !_hadInFlightTx) {
-      _hadInFlightTx = true;
-      _pendingExpanded = true;
-    } else if (inFlight.isEmpty && _hadInFlightTx) {
-      _hadInFlightTx = false;
-      _pendingExpanded = false;
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _buildToCollectCard(context, uiPrefs, fiatService),
-        const SizedBox(height: 12),
-        _buildTokensAccordionCard(context, uiPrefs),
-        if (inFlight.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 12),
-          if (_pendingExpanded)
-            Expanded(child: _buildInFlightPendingCard(context, inFlight))
-          else
-            _buildInFlightPendingCard(context, inFlight),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildToCollectCard(
-    BuildContext context,
-    AppUiPreferencesNotifier uiPrefs,
-    FiatPriceService? fiatService,
-  ) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
-    final String? activeAddress = kSelectedAddress;
-    final UncollectedPillarRewardsBloc pillarBloc = context
-        .watch<UncollectedPillarRewardsBloc>();
-    final UncollectedSentinelRewardsBloc sentinelBloc = context
-        .watch<UncollectedSentinelRewardsBloc>();
-    final UncollectedStakingRewardsBloc stakeBloc = context
-        .watch<UncollectedStakingRewardsBloc>();
-    final FetchState<UncollectedReward> pillarState = pillarBloc.state;
-    final FetchState<UncollectedReward> sentinelState = sentinelBloc.state;
-    final FetchState<UncollectedReward> stakeState = stakeBloc.state;
-
-    BigInt totalZnn = BigInt.zero;
-    BigInt totalQsr = BigInt.zero;
-    bool hasPillar = false;
-    bool hasSentinel = false;
-    bool hasStaking = false;
-
-    if (activeAddress != null &&
-        pillarState is FetchPopulated<UncollectedReward> &&
-        pillarBloc.loadedAddress?.toString() == activeAddress) {
-      totalZnn += pillarState.data.znnAmount;
-      totalQsr += pillarState.data.qsrAmount;
-      hasPillar =
-          pillarState.data.znnAmount > BigInt.zero ||
-          pillarState.data.qsrAmount > BigInt.zero;
-    }
-    if (activeAddress != null &&
-        sentinelState is FetchPopulated<UncollectedReward> &&
-        sentinelBloc.loadedAddress?.toString() == activeAddress) {
-      totalZnn += sentinelState.data.znnAmount;
-      totalQsr += sentinelState.data.qsrAmount;
-      hasSentinel =
-          sentinelState.data.znnAmount > BigInt.zero ||
-          sentinelState.data.qsrAmount > BigInt.zero;
-    }
-    if (activeAddress != null &&
-        stakeState is FetchPopulated<UncollectedReward> &&
-        stakeBloc.loadedAddress?.toString() == activeAddress) {
-      totalZnn += stakeState.data.znnAmount;
-      totalQsr += stakeState.data.qsrAmount;
-      hasStaking =
-          stakeState.data.znnAmount > BigInt.zero ||
-          stakeState.data.qsrAmount > BigInt.zero;
-    }
-
-    final bool hasAny = hasPillar || hasSentinel || hasStaking;
-    final String znnStr = uiPrefs.hideBalances
-        ? '••••'
-        : _formatRawAmount(totalZnn, kZnnCoin.decimals);
-    final String qsrStr = uiPrefs.hideBalances
-        ? '••••'
-        : _formatRawAmount(totalQsr, kQsrCoin.decimals);
-    final double? rewardsUsd =
-        hasAny && !uiPrefs.hideBalances && uiPrefs.showFiatValues
-        ? fiatService?.totalDualCoinUsd(znnRaw: totalZnn, qsrRaw: totalQsr)
-        : null;
-    final String? rewardsUsdText = rewardsUsd != null
-        ? FiatPriceService.formatUsd(rewardsUsd, approximate: true)
-        : null;
-
-    return SyriusCard(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-      child: Row(
-        children: <Widget>[
-          Text(
-            context.l10n.toCollect,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600,
-              color: tokens.textPrimary,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: RichText(
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.right,
-              text: TextSpan(
-                style: tokens.monoStyle(
-                  fontSize: 12.5,
-                  color: hasAny ? tokens.textSecondary : tokens.textMuted,
-                ),
-                children: <InlineSpan>[
-                  TextSpan(text: '$znnStr ZNN · $qsrStr QSR'),
-                  if (rewardsUsdText != null)
-                    TextSpan(
-                      text: '  $rewardsUsdText',
-                      style: tokens.monoStyle(
-                        fontSize: 12,
-                        color: tokens.textMuted,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          SyriusPillButton(
-            label: context.l10n.collectAll,
-            compact: true,
-            isLoading: _collectingAll,
-            onPressed: hasAny && activeAddress != null
-                ? () => _collectAllRewards(
-                    context,
-                    address: activeAddress,
-                    hasPillar: hasPillar,
-                    hasSentinel: hasSentinel,
-                    hasStaking: hasStaking,
-                  )
-                : null,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _collectAllRewards(
-    BuildContext context, {
-    required String address,
-    required bool hasPillar,
-    required bool hasSentinel,
-    required bool hasStaking,
-  }) async {
-    if (_collectingAll) {
-      return;
-    }
-    setState(() => _collectingAll = true);
-    final InFlightTxTracker? tracker = _tryReadProvider<InFlightTxTracker>(
-      context,
-    );
-    final SendTransactionBloc txBloc = SendTransactionBloc();
-    final List<(AccountBlockTemplate, String)> requests =
-        <(AccountBlockTemplate, String)>[
-          if (hasPillar)
-            (
-              zenon!.embedded.pillar.collectReward(),
-              context.l10n.collectPillarRewards,
-            ),
-          if (hasSentinel)
-            (
-              zenon!.embedded.sentinel.collectReward(),
-              context.l10n.collectSentinelRewards,
-            ),
-          if (hasStaking)
-            (
-              zenon!.embedded.stake.collectReward(),
-              context.l10n.collectStakingRewards,
-            ),
-        ];
-
-    try {
-      for (final (AccountBlockTemplate block, String reason) in requests) {
-        final String? trackId = tracker?.trackSending(
-          fromAddress: address,
-          label: reason,
-        );
-        final Future<SendTransactionState> resultFuture = txBloc.stream
-            .firstWhere(
-              (SendTransactionState s) =>
-                  s.status == SendTransactionStatus.success ||
-                  s.status == SendTransactionStatus.failure,
-            );
-        txBloc.add(
-          SendTransactionInitiateFromBlock(
-            block: block,
-            fromAddress: address,
-            reasonForGeneratingPlasma: reason,
-            inFlightTrackerId: trackId,
-          ),
-        );
-        final SendTransactionState result = await resultFuture;
-        if (result.status == SendTransactionStatus.failure) {
-          if (trackId != null) {
-            tracker?.markFailed(trackId, error: result.error);
-          }
-          if (result.error != null) {
-            await NotificationUtils.sendNotificationError(
-              result.error!,
-              reason,
-            );
-          }
-          break;
-        }
-        if (trackId != null && result.data != null) {
-          tracker?.markBroadcast(trackId, hash: result.data!.hash);
-        }
-      }
-      if (mounted && context.mounted && kSelectedAddress == address) {
-        final Address parsed = Address.parse(address);
-        if (hasPillar) {
-          context.read<UncollectedPillarRewardsBloc>().add(
-            FetchRequestData(address: parsed),
-          );
-        }
-        if (hasSentinel) {
-          context.read<UncollectedSentinelRewardsBloc>().add(
-            FetchRequestData(address: parsed),
-          );
-        }
-        if (hasStaking) {
-          context.read<UncollectedStakingRewardsBloc>().add(
-            FetchRequestData(address: parsed),
-          );
-        }
-      }
-    } finally {
-      await txBloc.close();
-      if (mounted) {
-        setState(() => _collectingAll = false);
-      }
-    }
-  }
-
-  Widget _buildTokensAccordionCard(
-    BuildContext context,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
-    return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
-      builder: (BuildContext context, MultipleBalanceState state) {
-        final AccountInfo? info = state.data?[kSelectedAddress];
-        final List<BalanceInfoListItem> heldZts =
-            (info?.balanceInfoList ?? const <BalanceInfoListItem>[])
-                .where(
-                  (BalanceInfoListItem item) =>
-                      item.token != null &&
-                      item.balance != null &&
-                      item.balance! > BigInt.zero &&
-                      item.token!.tokenStandard != kZnnCoin.tokenStandard &&
-                      item.token!.tokenStandard != kQsrCoin.tokenStandard,
-                )
-                .toList();
-
-        return SyriusCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              InkWell(
-                onTap: () => setState(() => _tokensExpanded = !_tokensExpanded),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 13,
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      Text(
-                        context.l10n.tokens,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: tokens.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${heldZts.length}',
-                        style: tokens.monoStyle(
-                          fontSize: 12,
-                          color: tokens.textMuted,
-                        ),
-                      ),
-                      const Spacer(),
-                      AnimatedRotation(
-                        turns: _tokensExpanded ? 0.25 : 0,
-                        duration: const Duration(milliseconds: 220),
-                        curve: const Cubic(0.2, 0.8, 0.2, 1),
-                        child: Icon(
-                          Icons.chevron_right_rounded,
-                          size: 17,
-                          color: tokens.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (_tokensExpanded) ...<Widget>[
-                const SyriusDivider(),
-                if (heldZts.isEmpty)
-                  SyriusInlineEmptyStrip(message: context.l10n.noneYet)
-                else
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 220),
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Column(
-                        children: heldZts.map((BalanceInfoListItem item) {
-                          final Token token = item.token!;
-                          final String amt = uiPrefs.hideBalances
-                              ? '••••'
-                              : _formatRawAmount(item.balance!, token.decimals);
-                          return InkWell(
-                            onTap: () => widget.changePage?.call(Tabs.tokens),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 8,
-                              ),
-                              child: Row(
-                                children: <Widget>[
-                                  SyriusTokenAvatar(
-                                    symbol: token.symbol,
-                                    color: ColorUtils.getTokenColor(
-                                      token.tokenStandard,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      token.symbol,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w500,
-                                        color: tokens.textPrimary,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    amt,
-                                    style: tokens.monoStyle(
-                                      color: uiPrefs.hideBalances
-                                          ? tokens.textSecondary
-                                          : tokens.textPrimary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                  ),
-              ],
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildInFlightPendingCard(
-    BuildContext context,
-    List<InFlightTx> inFlight,
-  ) {
-    final SyriusThemeTokens tokens = context.syriusTheme;
-    return SyriusCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          InkWell(
-            onTap: () => setState(() => _pendingExpanded = !_pendingExpanded),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-              child: Row(
-                children: <Widget>[
-                  Text(
-                    context.l10n.pending,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: tokens.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${inFlight.length}',
-                    style: tokens.monoStyle(
-                      fontSize: 12,
-                      color: tokens.textMuted,
-                    ),
-                  ),
-                  const Spacer(),
-                  AnimatedRotation(
-                    turns: _pendingExpanded ? 0.25 : 0,
-                    duration: const Duration(milliseconds: 220),
-                    curve: const Cubic(0.2, 0.8, 0.2, 1),
-                    child: Icon(
-                      Icons.chevron_right_rounded,
-                      size: 17,
-                      color: tokens.textMuted,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (_pendingExpanded) ...<Widget>[
-            const SyriusDivider(),
-            Expanded(
-              child: ListView.separated(
-                padding: EdgeInsets.zero,
-                itemCount: inFlight.length,
-                separatorBuilder: (_, _) => const SyriusDivider(),
-                itemBuilder: (BuildContext context, int index) {
-                  final InFlightTx tx = inFlight[index];
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 11,
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        Icon(
-                          Icons.arrow_upward_rounded,
-                          size: 14,
-                          color: tokens.textSecondary,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            tx.label,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: tokens.textSecondary,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        SyriusStatusBadge(
-                          label: context.l10n.momentum,
-                          tone: SyriusBadgeTone.info,
-                          icon: Icons.schedule_rounded,
-                        ),
-                      ],
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  final String base = context
+                      .read<AppUiPreferencesNotifier>()
+                      .selectedExplorer;
+                  unawaited(
+                    NavigationUtils.openUrl(
+                      '$base/transaction/${_hashToHex(info.hash)}',
                     ),
                   );
                 },
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: styles.explorerIcon,
+                ),
               ),
             ),
-          ],
         ],
       ),
+    );
+  }
+
+  Widget _buildRightSidebar(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const _ToCollectCard(),
+        const SizedBox(height: 12),
+        _TokensAccordionCard(changePage: widget.changePage),
+        const Expanded(child: _InFlightPendingSection()),
+      ],
     );
   }
 
@@ -2557,6 +2254,10 @@ class _DashboardTabChildState extends State<DashboardTabChild>
     if (kSelectedAddress == newAddress) {
       return;
     }
+    // Update _lastRewardsAddress before notifying SelectedAddressNotifier and
+    // dispatching the 3 reward fetches so external-change listeners do not
+    // double-fire identical FetchRequestData RPCs.
+    _lastRewardsAddress = newAddress;
     Provider.of<SelectedAddressNotifier>(
       context,
       listen: false,
@@ -2594,7 +2295,7 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   }
 
   _ActivityMeta _classifyActivity(
-    BuildContext context,
+    AppLocalizations l10n,
     SyriusThemeTokens tokens, {
     required AccountBlock info,
     required bool isReceive,
@@ -2602,160 +2303,177 @@ class _DashboardTabChildState extends State<DashboardTabChild>
   }) {
     if (isZap) {
       return _ActivityMeta(
-        label: context.l10n.zap,
+        label: l10n.zap,
         icon: Icons.bolt_rounded,
         color: tokens.znnInk,
         tintLabel: true,
       );
     }
 
-    final Address target = info.toAddress;
-    final Address source = info.address;
+    final String target = _addressToString(info.toAddress);
+    final String source = _addressToString(info.address);
+    final bool mayBeContract =
+        target.startsWith('z1qxemdedded') || source.startsWith('z1qxemdedded');
 
-    if (target == plasmaAddress || source == plasmaAddress) {
-      final BlockData? decoded = _tryDecodeAbi(Definitions.plasma, info.data);
-      final Object? beneficiary = decoded?.params['address'];
-      final String? benAddr = beneficiary?.toString();
-      final String plasmaSub = benAddr != null && benAddr.isNotEmpty
-          ? '${context.l10n.plasma}, ${ZenonAddressUtils.getLabel(benAddr)}'
-          : context.l10n.plasma;
-      return _ActivityMeta(
-        label: decoded?.function == 'Cancel'
-            ? context.l10n.plasma
-            : context.l10n.fused,
-        icon: Icons.bolt_outlined,
-        color: tokens.textSecondary,
-        subtitle: plasmaSub,
-      );
-    }
-
-    if (target == stakeAddress || source == stakeAddress) {
-      if (isReceive) {
+    if (mayBeContract) {
+      if (target == _kPlasmaAddressStr || source == _kPlasmaAddressStr) {
+        final BlockData? decoded = _tryDecodeAbiCached(
+          info,
+          'plasma',
+          Definitions.plasma,
+        );
+        final Object? beneficiary = decoded?.params['address'];
+        final String? benAddr = beneficiary?.toString();
+        final String plasmaSub = benAddr != null && benAddr.isNotEmpty
+            ? '${l10n.plasma}, ${ZenonAddressUtils.getLabel(benAddr)}'
+            : l10n.plasma;
         return _ActivityMeta(
-          label: context.l10n.reward,
-          icon: Icons.monetization_on_outlined,
-          color: tokens.znnInk,
-          tintLabel: true,
-          subtitle: context.l10n.stake,
+          label: decoded?.function == 'Cancel' ? l10n.plasma : l10n.fused,
+          icon: Icons.bolt_outlined,
+          color: tokens.textSecondary,
+          subtitle: plasmaSub,
         );
       }
-      final BlockData? decoded = _tryDecodeAbi(Definitions.stake, info.data);
-      String? durationSub;
-      final Object? durationRaw = decoded?.params['durationInSec'];
-      final int? durationSec = durationRaw is BigInt
-          ? durationRaw.toInt()
-          : durationRaw is int
-          ? durationRaw
-          : null;
-      if (durationSec != null && durationSec > 0) {
-        final int months = math.max(1, (durationSec / (30 * 86400)).round());
-        durationSub = context.l10n.monthsCount(months);
-      }
-      return _ActivityMeta(
-        label: decoded?.function == 'Cancel'
-            ? context.l10n.stake
-            : context.l10n.staked,
-        icon: Icons.monetization_on_outlined,
-        color: tokens.textSecondary,
-        subtitle: durationSub,
-      );
-    }
 
-    if (target == pillarAddress || source == pillarAddress) {
-      final BlockData? decoded = _tryDecodeAbi(Definitions.pillar, info.data);
-      final String? pillarName = decoded?.params['name']?.toString();
-      if (isReceive) {
+      if (target == _kStakeAddressStr || source == _kStakeAddressStr) {
+        if (isReceive) {
+          return _ActivityMeta(
+            label: l10n.reward,
+            icon: Icons.monetization_on_outlined,
+            color: tokens.znnInk,
+            tintLabel: true,
+            subtitle: l10n.stake,
+          );
+        }
+        final BlockData? decoded = _tryDecodeAbiCached(
+          info,
+          'stake',
+          Definitions.stake,
+        );
+        String? durationSub;
+        final Object? durationRaw = decoded?.params['durationInSec'];
+        final int? durationSec = durationRaw is BigInt
+            ? durationRaw.toInt()
+            : durationRaw is int
+            ? durationRaw
+            : null;
+        if (durationSec != null && durationSec > 0) {
+          final int months = math.max(1, (durationSec / (30 * 86400)).round());
+          durationSub = l10n.monthsCount(months);
+        }
         return _ActivityMeta(
-          label: context.l10n.reward,
+          label: decoded?.function == 'Cancel' ? l10n.stake : l10n.staked,
           icon: Icons.monetization_on_outlined,
-          color: tokens.znnInk,
-          tintLabel: true,
+          color: tokens.textSecondary,
+          subtitle: durationSub,
+        );
+      }
+
+      if (target == _kPillarAddressStr || source == _kPillarAddressStr) {
+        final BlockData? decoded = _tryDecodeAbiCached(
+          info,
+          'pillar',
+          Definitions.pillar,
+        );
+        final String? pillarName = decoded?.params['name']?.toString();
+        if (isReceive) {
+          return _ActivityMeta(
+            label: l10n.reward,
+            icon: Icons.monetization_on_outlined,
+            color: tokens.znnInk,
+            tintLabel: true,
+            subtitle: pillarName != null && pillarName.isNotEmpty
+                ? '${l10n.delegation}, $pillarName'
+                : l10n.delegation,
+          );
+        }
+        final bool isDelegate =
+            decoded == null ||
+            decoded.function == 'Delegate' ||
+            decoded.function == 'Undelegate';
+        return _ActivityMeta(
+          label: isDelegate ? l10n.delegated : l10n.pillar,
+          icon: Icons.layers_outlined,
+          color: tokens.textSecondary,
           subtitle: pillarName != null && pillarName.isNotEmpty
-              ? '${context.l10n.delegation}, $pillarName'
-              : context.l10n.delegation,
+              ? pillarName
+              : null,
         );
       }
-      final bool isDelegate =
-          decoded == null ||
-          decoded.function == 'Delegate' ||
-          decoded.function == 'Undelegate';
-      return _ActivityMeta(
-        label: isDelegate ? context.l10n.delegated : context.l10n.pillar,
-        icon: Icons.layers_outlined,
-        color: tokens.textSecondary,
-        subtitle: pillarName != null && pillarName.isNotEmpty
-            ? pillarName
-            : null,
-      );
-    }
 
-    if (target == sentinelAddress || source == sentinelAddress) {
-      if (isReceive) {
+      if (target == _kSentinelAddressStr || source == _kSentinelAddressStr) {
+        if (isReceive) {
+          return _ActivityMeta(
+            label: l10n.reward,
+            icon: Icons.monetization_on_outlined,
+            color: tokens.znnInk,
+            tintLabel: true,
+            subtitle: l10n.sentinel,
+          );
+        }
         return _ActivityMeta(
-          label: context.l10n.reward,
-          icon: Icons.monetization_on_outlined,
-          color: tokens.znnInk,
-          tintLabel: true,
-          subtitle: context.l10n.sentinel,
+          label: l10n.sentinel,
+          icon: Icons.shield_outlined,
+          color: tokens.textSecondary,
+          subtitle: l10n.sentinel,
         );
       }
-      return _ActivityMeta(
-        label: context.l10n.sentinel,
-        icon: Icons.shield_outlined,
-        color: tokens.textSecondary,
-        subtitle: context.l10n.sentinel,
-      );
-    }
 
-    if (target == tokenAddress || source == tokenAddress) {
-      final BlockData? decoded = _tryDecodeAbi(Definitions.token, info.data);
-      final String? tokenSymbol = decoded?.params['tokenSymbol']?.toString();
-      return _ActivityMeta(
-        label: context.l10n.token,
-        icon: Icons.toll_outlined,
-        color: tokens.textSecondary,
-        subtitle: tokenSymbol != null && tokenSymbol.isNotEmpty
-            ? tokenSymbol
-            : context.l10n.token,
-      );
-    }
+      if (target == _kTokenAddressStr || source == _kTokenAddressStr) {
+        final BlockData? decoded = _tryDecodeAbiCached(
+          info,
+          'token',
+          Definitions.token,
+        );
+        final String? tokenSymbol = decoded?.params['tokenSymbol']?.toString();
+        return _ActivityMeta(
+          label: l10n.token,
+          icon: Icons.toll_outlined,
+          color: tokens.textSecondary,
+          subtitle: tokenSymbol != null && tokenSymbol.isNotEmpty
+              ? tokenSymbol
+              : l10n.token,
+        );
+      }
 
-    if (target == htlcAddress ||
-        source == htlcAddress ||
-        target == swapAddress ||
-        source == swapAddress ||
-        target == bridgeAddress ||
-        source == bridgeAddress ||
-        target == liquidityAddress ||
-        source == liquidityAddress) {
-      return _ActivityMeta(
-        label: context.l10n.swap,
-        icon: Icons.swap_horiz_rounded,
-        color: isReceive ? tokens.znnInk : tokens.textSecondary,
-        tintLabel: isReceive,
-      );
-    }
+      if (target == _kHtlcAddressStr ||
+          source == _kHtlcAddressStr ||
+          target == _kSwapAddressStr ||
+          source == _kSwapAddressStr ||
+          target == _kBridgeAddressStr ||
+          source == _kBridgeAddressStr ||
+          target == _kLiquidityAddressStr ||
+          source == _kLiquidityAddressStr) {
+        return _ActivityMeta(
+          label: l10n.swap,
+          icon: Icons.swap_horiz_rounded,
+          color: isReceive ? tokens.znnInk : tokens.textSecondary,
+          tintLabel: isReceive,
+        );
+      }
 
-    if (target == acceleratorAddress || source == acceleratorAddress) {
-      return _ActivityMeta(
-        label: context.l10n.accelerator,
-        icon: Icons.rocket_launch_outlined,
-        color: isReceive ? tokens.znnInk : tokens.textSecondary,
-        tintLabel: isReceive,
-        subtitle: context.l10n.accelerator,
-      );
+      if (target == _kAcceleratorAddressStr ||
+          source == _kAcceleratorAddressStr) {
+        return _ActivityMeta(
+          label: l10n.accelerator,
+          icon: Icons.rocket_launch_outlined,
+          color: isReceive ? tokens.znnInk : tokens.textSecondary,
+          tintLabel: isReceive,
+          subtitle: l10n.accelerator,
+        );
+      }
     }
 
     if (isReceive) {
       return _ActivityMeta(
-        label: context.l10n.received,
+        label: l10n.received,
         icon: Icons.arrow_downward_rounded,
         color: tokens.znnInk,
         tintLabel: true,
       );
     }
     return _ActivityMeta(
-      label: context.l10n.sent,
+      label: l10n.sent,
       icon: Icons.arrow_upward_rounded,
       color: tokens.textSecondary,
     );
@@ -2789,23 +2507,29 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         '${address.substring(address.length - 4)}';
   }
 
-  static String _formatRelativeTime(BuildContext context, int? timestampMs) {
+  static String _formatRelativeTime(
+    AppLocalizations l10n,
+    int? timestampMs, {
+    int? nowMs,
+  }) {
     if (timestampMs == null) {
       return '';
     }
-    final Duration diff = DateTime.now().difference(
-      DateTime.fromMillisecondsSinceEpoch(timestampMs),
-    );
-    if (diff.inMinutes < 1) {
-      return context.l10n.now;
+    final int diffMs =
+        (nowMs ?? DateTime.now().millisecondsSinceEpoch) - timestampMs;
+    final int minutes = diffMs ~/ Duration.millisecondsPerMinute;
+    if (minutes < 1) {
+      return l10n.now;
     }
-    if (diff.inHours < 1) {
-      return '${diff.inMinutes} min';
+    final int hours = diffMs ~/ Duration.millisecondsPerHour;
+    if (hours < 1) {
+      return '$minutes min';
     }
-    if (diff.inDays < 1) {
-      return '${diff.inHours} h';
+    final int days = diffMs ~/ Duration.millisecondsPerDay;
+    if (days < 1) {
+      return '$hours h';
     }
-    return context.l10n.daysShortCount(diff.inDays);
+    return l10n.daysShortCount(days);
   }
 }
 
@@ -2892,32 +2616,35 @@ class _HiddenBalanceEyeState extends State<_HiddenBalanceEye>
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    return Tooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => unawaited(_handleTap()),
-          child: SizedBox(
-            width: 48,
-            height: 34,
-            child: OverflowBox(
-              minWidth: 0,
-              minHeight: 0,
-              maxWidth: 140,
-              maxHeight: 140,
-              child: Lottie.asset(
-                'assets/lottie/ic_anim_eye.json',
-                controller: _controller,
-                width: 140,
-                height: 140,
-                fit: BoxFit.contain,
-                onLoaded: _onLoaded,
-                errorBuilder: (_, _, _) => Icon(
-                  Icons.visibility_outlined,
-                  size: 20,
-                  color: tokens.znnInk,
+    return RepaintBoundary(
+      child: Tooltip(
+        message: widget.tooltip,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => unawaited(_handleTap()),
+            child: SizedBox(
+              width: 48,
+              height: 34,
+              child: OverflowBox(
+                minWidth: 0,
+                minHeight: 0,
+                maxWidth: 140,
+                maxHeight: 140,
+                child: Lottie.asset(
+                  'assets/lottie/ic_anim_eye.json',
+                  controller: _controller,
+                  width: 140,
+                  height: 140,
+                  fit: BoxFit.contain,
+                  backgroundLoading: true,
+                  onLoaded: _onLoaded,
+                  errorBuilder: (_, _, _) => Icon(
+                    Icons.visibility_outlined,
+                    size: 20,
+                    color: tokens.znnInk,
+                  ),
                 ),
               ),
             ),
@@ -3324,6 +3051,53 @@ class _ZapModalBodyState extends State<_ZapModalBody> {
   }
 }
 
+class _ActivityRowStyles {
+  _ActivityRowStyles(SyriusThemeTokens tokens)
+    : labelTinted = TextStyle(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w500,
+        color: tokens.znnInk,
+      ),
+      labelSecondary = TextStyle(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w500,
+        color: tokens.textSecondary,
+      ),
+      contactPrimary = TextStyle(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w500,
+        color: tokens.textPrimary,
+      ),
+      monoMuted = tokens.monoStyle(color: tokens.textMuted),
+      monoSecondary = tokens.monoStyle(color: tokens.textSecondary),
+      amountPrimary = tokens.monoStyle(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w500,
+        color: tokens.textPrimary,
+      ),
+      amountSecondary = tokens.monoStyle(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w500,
+        color: tokens.textSecondary,
+      ),
+      timeMuted = tokens.monoStyle(fontSize: 12.5, color: tokens.textMuted),
+      explorerIcon = Icon(
+        Icons.open_in_new_rounded,
+        size: 14,
+        color: tokens.textMuted,
+      );
+
+  final TextStyle labelTinted;
+  final TextStyle labelSecondary;
+  final TextStyle contactPrimary;
+  final TextStyle monoMuted;
+  final TextStyle monoSecondary;
+  final TextStyle amountPrimary;
+  final TextStyle amountSecondary;
+  final TextStyle timeMuted;
+  final Widget explorerIcon;
+}
+
 class _ActivityMeta {
   const _ActivityMeta({
     required this.label,
@@ -3369,6 +3143,851 @@ class _IconMicroButton extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+T? _tryReadDashboardProvider<T>(BuildContext context) {
+  try {
+    return Provider.of<T>(context, listen: false);
+  } on Object {
+    return null;
+  }
+}
+
+/// Bounded O(1) LRU cache backed by Dart's insertion-ordered [Map].
+class _LruCache<K, V> {
+  _LruCache(this.maxEntries);
+
+  final int maxEntries;
+  final Map<K, V> _entries = <K, V>{};
+
+  V getOrPut(K key, V Function() compute) {
+    if (_entries.containsKey(key)) {
+      final V value = _entries.remove(key) as V;
+      _entries[key] = value;
+      return value;
+    }
+    final V value = compute();
+    if (_entries.length >= maxEntries && _entries.isNotEmpty) {
+      _entries.remove(_entries.keys.first);
+    }
+    _entries[key] = value;
+    return value;
+  }
+}
+
+/// Side-effect listener inside Dashboard's [MultiBlocProvider] that refreshes
+/// the 3 rewards BLoCs when [SelectedAddressNotifier] changes externally
+/// without triggering a root widget rebuild.
+class _DashboardRewardsAddressSync extends StatefulWidget {
+  const _DashboardRewardsAddressSync({
+    required this.onSelectedAddressChanged,
+    required this.child,
+  });
+
+  final void Function(BuildContext context, String newAddress)
+  onSelectedAddressChanged;
+  final Widget child;
+
+  @override
+  State<_DashboardRewardsAddressSync> createState() =>
+      _DashboardRewardsAddressSyncState();
+}
+
+class _DashboardRewardsAddressSyncState
+    extends State<_DashboardRewardsAddressSync> {
+  SelectedAddressNotifier? _notifier;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final SelectedAddressNotifier? next =
+        _tryReadDashboardProvider<SelectedAddressNotifier>(context);
+    if (!identical(next, _notifier)) {
+      _notifier?.removeListener(_handleAddressChanged);
+      _notifier = next;
+      _notifier?.addListener(_handleAddressChanged);
+    }
+  }
+
+  void _handleAddressChanged() {
+    if (!mounted) {
+      return;
+    }
+    final String? selected = kSelectedAddress;
+    if (selected != null && selected.isNotEmpty) {
+      widget.onSelectedAddressChanged(context, selected);
+    }
+  }
+
+  @override
+  void dispose() {
+    _notifier?.removeListener(_handleAddressChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+/// Leaf builder that subscribes to [SelectedAddressNotifier] when provided and
+/// passes the active address string to [builder].
+class _SelectedAddressBuilder extends StatelessWidget {
+  const _SelectedAddressBuilder({required this.builder});
+
+  final Widget Function(BuildContext context, String selectedAddress) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final SelectedAddressNotifier? notifier =
+        _tryReadDashboardProvider<SelectedAddressNotifier>(context);
+    if (notifier == null) {
+      return builder(context, kSelectedAddress ?? '');
+    }
+    return ListenableBuilder(
+      listenable: notifier,
+      builder: (BuildContext context, _) =>
+          builder(context, kSelectedAddress ?? ''),
+    );
+  }
+}
+
+/// Leaf selector for [FiatPriceService] that only rebuilds when ZNN or QSR
+/// spot prices actually change, and gracefully handles absent providers.
+class _OptionalFiatPriceSelector extends StatelessWidget {
+  const _OptionalFiatPriceSelector({required this.builder});
+
+  final Widget Function(BuildContext context, FiatPriceService? fiatService)
+  builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final FiatPriceService? fiat = _tryReadDashboardProvider<FiatPriceService>(
+      context,
+    );
+    if (fiat == null) {
+      return builder(context, null);
+    }
+    return Selector<FiatPriceService, (double?, double?)>(
+      selector: (_, FiatPriceService service) =>
+          (service.znnUsd, service.qsrUsd),
+      builder: (BuildContext context, _, _) =>
+          builder(context, context.read<FiatPriceService>()),
+    );
+  }
+}
+
+/// Leaf copy-address micro button isolating copied feedback state from the
+/// hero banner.
+class _CopyAddressMicroButton extends StatefulWidget {
+  const _CopyAddressMicroButton({required this.address});
+
+  final String address;
+
+  @override
+  State<_CopyAddressMicroButton> createState() =>
+      _CopyAddressMicroButtonState();
+}
+
+class _CopyAddressMicroButtonState extends State<_CopyAddressMicroButton> {
+  bool _copied = false;
+  Timer? _resetTimer;
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return _IconMicroButton(
+      icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
+      color: _copied ? tokens.znnInk : tokens.textMuted,
+      tooltip: _copied
+          ? context.l10n.copiedToClipboard
+          : context.l10n.copyAddress,
+      onTap: widget.address.isEmpty
+          ? null
+          : () {
+              unawaited(Clipboard.setData(ClipboardData(text: widget.address)));
+              _resetTimer?.cancel();
+              setState(() => _copied = true);
+              _resetTimer = Timer(const Duration(milliseconds: 1600), () {
+                if (mounted) {
+                  setState(() => _copied = false);
+                }
+              });
+            },
+    );
+  }
+}
+
+/// Isolated right-sidebar card for uncollected Pillar/Sentinel/Staking rewards.
+class _ToCollectCard extends StatefulWidget {
+  const _ToCollectCard();
+
+  @override
+  State<_ToCollectCard> createState() => _ToCollectCardState();
+}
+
+class _ToCollectCardState extends State<_ToCollectCard> {
+  bool _collectingAll = false;
+
+  static (BigInt, BigInt) _rewardAmountsFor(
+    FetchState<UncollectedReward> state,
+    Address? loadedAddress,
+    String activeAddress,
+  ) {
+    if (activeAddress.isEmpty ||
+        state is! FetchPopulated<UncollectedReward> ||
+        loadedAddress == null ||
+        _DashboardTabChildState._addressToString(loadedAddress) !=
+            activeAddress) {
+      return (BigInt.zero, BigInt.zero);
+    }
+    return (state.data.znnAmount, state.data.qsrAmount);
+  }
+
+  Future<void> _collectAllRewards(
+    BuildContext context, {
+    required String address,
+    required bool hasPillar,
+    required bool hasSentinel,
+    required bool hasStaking,
+  }) async {
+    if (_collectingAll) {
+      return;
+    }
+    setState(() => _collectingAll = true);
+    final InFlightTxTracker? tracker =
+        _tryReadDashboardProvider<InFlightTxTracker>(context);
+    final SendTransactionBloc txBloc = SendTransactionBloc();
+    final List<(AccountBlockTemplate, String)> requests =
+        <(AccountBlockTemplate, String)>[
+          if (hasPillar)
+            (
+              zenon!.embedded.pillar.collectReward(),
+              context.l10n.collectPillarRewards,
+            ),
+          if (hasSentinel)
+            (
+              zenon!.embedded.sentinel.collectReward(),
+              context.l10n.collectSentinelRewards,
+            ),
+          if (hasStaking)
+            (
+              zenon!.embedded.stake.collectReward(),
+              context.l10n.collectStakingRewards,
+            ),
+        ];
+
+    try {
+      for (final (AccountBlockTemplate block, String reason) in requests) {
+        final String? trackId = tracker?.trackSending(
+          fromAddress: address,
+          label: reason,
+        );
+        final Future<SendTransactionState> resultFuture = txBloc.stream
+            .firstWhere(
+              (SendTransactionState s) =>
+                  s.status == SendTransactionStatus.success ||
+                  s.status == SendTransactionStatus.failure,
+            );
+        txBloc.add(
+          SendTransactionInitiateFromBlock(
+            block: block,
+            fromAddress: address,
+            reasonForGeneratingPlasma: reason,
+            inFlightTrackerId: trackId,
+          ),
+        );
+        final SendTransactionState result = await resultFuture;
+        if (result.status == SendTransactionStatus.failure) {
+          if (trackId != null) {
+            tracker?.markFailed(trackId, error: result.error);
+          }
+          if (result.error != null) {
+            await NotificationUtils.sendNotificationError(
+              result.error!,
+              reason,
+            );
+          }
+          break;
+        }
+        if (trackId != null && result.data != null) {
+          tracker?.markBroadcast(trackId, hash: result.data!.hash);
+        }
+      }
+      if (mounted && context.mounted && kSelectedAddress == address) {
+        final Address parsed = Address.parse(address);
+        if (hasPillar) {
+          context.read<UncollectedPillarRewardsBloc>().add(
+            FetchRequestData(address: parsed),
+          );
+        }
+        if (hasSentinel) {
+          context.read<UncollectedSentinelRewardsBloc>().add(
+            FetchRequestData(address: parsed),
+          );
+        }
+        if (hasStaking) {
+          context.read<UncollectedStakingRewardsBloc>().add(
+            FetchRequestData(address: parsed),
+          );
+        }
+      }
+    } finally {
+      await txBloc.close();
+      if (mounted) {
+        setState(() => _collectingAll = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final UncollectedPillarRewardsBloc pillarBloc = context
+        .read<UncollectedPillarRewardsBloc>();
+    final UncollectedSentinelRewardsBloc sentinelBloc = context
+        .read<UncollectedSentinelRewardsBloc>();
+    final UncollectedStakingRewardsBloc stakeBloc = context
+        .read<UncollectedStakingRewardsBloc>();
+
+    return _SelectedAddressBuilder(
+      builder: (BuildContext context, String activeAddress) {
+        return BlocSelector<
+          UncollectedPillarRewardsBloc,
+          FetchState<UncollectedReward>,
+          (BigInt, BigInt)
+        >(
+          bloc: pillarBloc,
+          selector: (FetchState<UncollectedReward> state) =>
+              _rewardAmountsFor(state, pillarBloc.loadedAddress, activeAddress),
+          builder: (BuildContext context, (BigInt, BigInt) pillarAmounts) {
+            return BlocSelector<
+              UncollectedSentinelRewardsBloc,
+              FetchState<UncollectedReward>,
+              (BigInt, BigInt)
+            >(
+              bloc: sentinelBloc,
+              selector: (FetchState<UncollectedReward> state) =>
+                  _rewardAmountsFor(
+                    state,
+                    sentinelBloc.loadedAddress,
+                    activeAddress,
+                  ),
+              builder:
+                  (BuildContext context, (BigInt, BigInt) sentinelAmounts) {
+                    return BlocSelector<
+                      UncollectedStakingRewardsBloc,
+                      FetchState<UncollectedReward>,
+                      (BigInt, BigInt)
+                    >(
+                      bloc: stakeBloc,
+                      selector: (FetchState<UncollectedReward> state) =>
+                          _rewardAmountsFor(
+                            state,
+                            stakeBloc.loadedAddress,
+                            activeAddress,
+                          ),
+                      builder:
+                          (
+                            BuildContext context,
+                            (BigInt, BigInt) stakeAmounts,
+                          ) {
+                            return _buildToCollectBody(
+                              context,
+                              tokens: tokens,
+                              activeAddress: activeAddress,
+                              pillarAmounts: pillarAmounts,
+                              sentinelAmounts: sentinelAmounts,
+                              stakeAmounts: stakeAmounts,
+                            );
+                          },
+                    );
+                  },
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildToCollectBody(
+    BuildContext context, {
+    required SyriusThemeTokens tokens,
+    required String activeAddress,
+    required (BigInt, BigInt) pillarAmounts,
+    required (BigInt, BigInt) sentinelAmounts,
+    required (BigInt, BigInt) stakeAmounts,
+  }) {
+    final BigInt totalZnn =
+        pillarAmounts.$1 + sentinelAmounts.$1 + stakeAmounts.$1;
+    final BigInt totalQsr =
+        pillarAmounts.$2 + sentinelAmounts.$2 + stakeAmounts.$2;
+    final bool hasPillar =
+        pillarAmounts.$1 > BigInt.zero || pillarAmounts.$2 > BigInt.zero;
+    final bool hasSentinel =
+        sentinelAmounts.$1 > BigInt.zero || sentinelAmounts.$2 > BigInt.zero;
+    final bool hasStaking =
+        stakeAmounts.$1 > BigInt.zero || stakeAmounts.$2 > BigInt.zero;
+    final bool hasAny = hasPillar || hasSentinel || hasStaking;
+
+    return Selector<AppUiPreferencesNotifier, (bool, bool)>(
+      selector: (_, AppUiPreferencesNotifier prefs) =>
+          (prefs.hideBalances, prefs.showFiatValues),
+      builder: (BuildContext context, (bool, bool) uiSlice, _) {
+        final bool hideBalances = uiSlice.$1;
+        final bool showFiatValues = uiSlice.$2;
+        final String znnStr = hideBalances
+            ? '••••'
+            : _DashboardTabChildState._formatRawAmount(
+                totalZnn,
+                kZnnCoin.decimals,
+              );
+        final String qsrStr = hideBalances
+            ? '••••'
+            : _DashboardTabChildState._formatRawAmount(
+                totalQsr,
+                kQsrCoin.decimals,
+              );
+
+        Widget buildCard(FiatPriceService? fiatService) {
+          final double? rewardsUsd = hasAny && !hideBalances && showFiatValues
+              ? fiatService?.totalDualCoinUsd(
+                  znnRaw: totalZnn,
+                  qsrRaw: totalQsr,
+                )
+              : null;
+          final String? rewardsUsdText = rewardsUsd != null
+              ? FiatPriceService.formatUsd(rewardsUsd, approximate: true)
+              : null;
+
+          return SyriusCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(
+              children: <Widget>[
+                Text(
+                  context.l10n.toCollect,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: RichText(
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    text: TextSpan(
+                      style: tokens.monoStyle(
+                        fontSize: 12.5,
+                        color: hasAny ? tokens.textSecondary : tokens.textMuted,
+                      ),
+                      children: <InlineSpan>[
+                        TextSpan(text: '$znnStr ZNN · $qsrStr QSR'),
+                        if (rewardsUsdText != null)
+                          TextSpan(
+                            text: '  $rewardsUsdText',
+                            style: tokens.monoStyle(
+                              fontSize: 12,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                SyriusPillButton(
+                  label: context.l10n.collectAll,
+                  compact: true,
+                  isLoading: _collectingAll,
+                  onPressed: hasAny && activeAddress.isNotEmpty
+                      ? () => _collectAllRewards(
+                          context,
+                          address: activeAddress,
+                          hasPillar: hasPillar,
+                          hasSentinel: hasSentinel,
+                          hasStaking: hasStaking,
+                        )
+                      : null,
+                ),
+              ],
+            ),
+          );
+        }
+
+        if (!hasAny || hideBalances || !showFiatValues) {
+          return buildCard(null);
+        }
+        return _OptionalFiatPriceSelector(
+          builder: (BuildContext context, FiatPriceService? fiat) =>
+              buildCard(fiat),
+        );
+      },
+    );
+  }
+}
+
+/// Isolated right-sidebar accordion for held ZTS tokens with lazy [ListView].
+class _TokensAccordionCard extends StatefulWidget {
+  const _TokensAccordionCard({required this.changePage});
+
+  final void Function(Tabs)? changePage;
+
+  @override
+  State<_TokensAccordionCard> createState() => _TokensAccordionCardState();
+}
+
+class _TokensAccordionCardState extends State<_TokensAccordionCard> {
+  static const double _kTokenRowApproxExtent = 44;
+  bool _tokensExpanded = false;
+
+  static List<BalanceInfoListItem> _heldZtsFor(AccountInfo? info) {
+    final List<BalanceInfoListItem>? items = info?.balanceInfoList;
+    if (items == null || items.isEmpty) {
+      return const <BalanceInfoListItem>[];
+    }
+    return items
+        .where(
+          (BalanceInfoListItem item) =>
+              item.token != null &&
+              item.balance != null &&
+              item.balance! > BigInt.zero &&
+              item.token!.tokenStandard != kZnnCoin.tokenStandard &&
+              item.token!.tokenStandard != kQsrCoin.tokenStandard,
+        )
+        .toList();
+  }
+
+  static bool _heldZtsEqual(AccountInfo? a, AccountInfo? b) {
+    if (identical(a, b)) {
+      return true;
+    }
+    final List<BalanceInfoListItem> listA = _heldZtsFor(a);
+    final List<BalanceInfoListItem> listB = _heldZtsFor(b);
+    if (listA.length != listB.length) {
+      return false;
+    }
+    for (int i = 0; i < listA.length; i += 1) {
+      if (listA[i].token!.tokenStandard != listB[i].token!.tokenStandard ||
+          listA[i].balance != listB[i].balance) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return _SelectedAddressBuilder(
+      builder: (BuildContext context, String selected) {
+        return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
+          buildWhen: (MultipleBalanceState prev, MultipleBalanceState curr) =>
+              !_heldZtsEqual(prev.data?[selected], curr.data?[selected]),
+          builder: (BuildContext context, MultipleBalanceState state) {
+            final List<BalanceInfoListItem> heldZts = _heldZtsFor(
+              state.data?[selected],
+            );
+
+            return SyriusCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  InkWell(
+                    onTap: () =>
+                        setState(() => _tokensExpanded = !_tokensExpanded),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 13,
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Text(
+                            context.l10n.tokens,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${heldZts.length}',
+                            style: tokens.monoStyle(
+                              fontSize: 12,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                          const Spacer(),
+                          AnimatedRotation(
+                            turns: _tokensExpanded ? 0.25 : 0,
+                            duration: const Duration(milliseconds: 220),
+                            curve: const Cubic(0.2, 0.8, 0.2, 1),
+                            child: Icon(
+                              Icons.chevron_right_rounded,
+                              size: 17,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_tokensExpanded) ...<Widget>[
+                    const SyriusDivider(),
+                    if (heldZts.isEmpty)
+                      SyriusInlineEmptyStrip(message: context.l10n.noneYet)
+                    else
+                      Selector<AppUiPreferencesNotifier, bool>(
+                        selector: (_, AppUiPreferencesNotifier prefs) =>
+                            prefs.hideBalances,
+                        builder: (BuildContext context, bool hideBalances, _) {
+                          final double listHeight = math.min(
+                            220,
+                            heldZts.length * _kTokenRowApproxExtent + 12,
+                          );
+                          return SizedBox(
+                            height: listHeight,
+                            child: ListView.builder(
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              itemCount: heldZts.length,
+                              itemBuilder: (BuildContext context, int index) {
+                                final BalanceInfoListItem item = heldZts[index];
+                                final Token token = item.token!;
+                                final String amt = hideBalances
+                                    ? '••••'
+                                    : _DashboardTabChildState._formatRawAmount(
+                                        item.balance!,
+                                        token.decimals,
+                                      );
+                                return InkWell(
+                                  onTap: () =>
+                                      widget.changePage?.call(Tabs.tokens),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 8,
+                                    ),
+                                    child: Row(
+                                      children: <Widget>[
+                                        SyriusTokenAvatar(
+                                          symbol: token.symbol,
+                                          color: ColorUtils.getTokenColor(
+                                            token.tokenStandard,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            token.symbol,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w500,
+                                              color: tokens.textPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          amt,
+                                          style: tokens.monoStyle(
+                                            color: hideBalances
+                                                ? tokens.textSecondary
+                                                : tokens.textPrimary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          );
+                        },
+                      ),
+                  ],
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+/// Isolated right-sidebar section watching [InFlightTxTracker] only for the
+/// selected address.
+class _InFlightPendingSection extends StatefulWidget {
+  const _InFlightPendingSection();
+
+  @override
+  State<_InFlightPendingSection> createState() =>
+      _InFlightPendingSectionState();
+}
+
+class _InFlightPendingSectionState extends State<_InFlightPendingSection> {
+  bool _hadInFlightTx = false;
+  bool _pendingExpanded = false;
+
+  static bool _inFlightListsDiffer(List<InFlightTx> a, List<InFlightTx> b) {
+    if (a.length != b.length) {
+      return true;
+    }
+    for (int i = 0; i < a.length; i += 1) {
+      if (a[i].id != b[i].id ||
+          a[i].label != b[i].label ||
+          a[i].status != b[i].status) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Widget _buildCard(
+    BuildContext context,
+    List<InFlightTx> inFlight, {
+    required bool expanded,
+  }) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return SyriusCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+        children: <Widget>[
+          InkWell(
+            onTap: () => setState(() => _pendingExpanded = !_pendingExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+              child: Row(
+                children: <Widget>[
+                  Text(
+                    context.l10n.pending,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${inFlight.length}',
+                    style: tokens.monoStyle(
+                      fontSize: 12,
+                      color: tokens.textMuted,
+                    ),
+                  ),
+                  const Spacer(),
+                  AnimatedRotation(
+                    turns: expanded ? 0.25 : 0,
+                    duration: const Duration(milliseconds: 220),
+                    curve: const Cubic(0.2, 0.8, 0.2, 1),
+                    child: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 17,
+                      color: tokens.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...<Widget>[
+            const SyriusDivider(),
+            Expanded(
+              child: ListView.separated(
+                padding: EdgeInsets.zero,
+                itemCount: inFlight.length,
+                separatorBuilder: (_, _) => const SyriusDivider(),
+                itemBuilder: (BuildContext context, int index) {
+                  final InFlightTx tx = inFlight[index];
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 11,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.arrow_upward_rounded,
+                          size: 14,
+                          color: tokens.textSecondary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            tx.label,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: tokens.textSecondary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SyriusStatusBadge(
+                          label: context.l10n.momentum,
+                          tone: SyriusBadgeTone.info,
+                          icon: Icons.schedule_rounded,
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final InFlightTxTracker? tracker =
+        _tryReadDashboardProvider<InFlightTxTracker>(context);
+    if (tracker == null) {
+      return const SizedBox.shrink();
+    }
+    return _SelectedAddressBuilder(
+      builder: (BuildContext context, String selected) {
+        return Selector<InFlightTxTracker, List<InFlightTx>>(
+          selector: (_, InFlightTxTracker t) =>
+              t.activeForAddress(selected.isEmpty ? null : selected),
+          shouldRebuild: _inFlightListsDiffer,
+          builder: (BuildContext context, List<InFlightTx> inFlight, _) {
+            if (inFlight.isNotEmpty && !_hadInFlightTx) {
+              _hadInFlightTx = true;
+              _pendingExpanded = true;
+            } else if (inFlight.isEmpty && _hadInFlightTx) {
+              _hadInFlightTx = false;
+              _pendingExpanded = false;
+            }
+            if (inFlight.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: _pendingExpanded
+                  ? _buildCard(context, inFlight, expanded: true)
+                  : Align(
+                      alignment: Alignment.topCenter,
+                      child: _buildCard(context, inFlight, expanded: false),
+                    ),
+            );
+          },
+        );
+      },
     );
   }
 }

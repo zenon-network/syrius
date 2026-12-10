@@ -3,11 +3,13 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -28,6 +30,7 @@ class TransferTabChild extends StatefulWidget {
 
 class _TransferTabChildState extends State<TransferTabChild> {
   static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
+  static const int _kLookalikeCacheMaxEntries = 64;
 
   TransferMode _mode = TransferMode.send;
   ShellNavigationController? _navController;
@@ -35,13 +38,30 @@ class _TransferTabChildState extends State<TransferTabChild> {
   FiatPriceService? _fiatService;
   bool _fiatPollingAcquired = false;
   int _lastHandledNonce = -1;
+  int _uiPrefsVersion = 0;
+
+  // Lookalike scan cache invalidated by tx list identity/length & prefs version
+  final Map<String, LookalikeAddressMatch?> _lookalikeCache =
+      <String, LookalikeAddressMatch?>{};
+  List<AccountBlock>? _lastLookalikeTxData;
+  int _lastLookalikeTxLength = -1;
+  int _lastLookalikeUiPrefsVersion = -1;
+  int _lastLookalikeOwnCount = -1;
+  int _lastLookalikeLabelsCount = -1;
+
+  // Receive AllTokens sorted memoization
+  List<Token>? _cachedAllTokensInput;
+  int _cachedAllTokensLength = -1;
+  List<Token>? _cachedSortedReceiveTokens;
 
   // Send state
   final TextEditingController _recipientController = TextEditingController();
   final TextEditingController _amountController = TextEditingController();
+  final ValueNotifier<bool> _lookalikeDismissedNotifier = ValueNotifier<bool>(
+    false,
+  );
   String _senderAddress = kSelectedAddress ?? '';
   Token _selectedToken = kZnnCoin;
-  bool _lookalikeDismissed = false;
   bool _isSending = false;
   bool _sendDialogOpen = false;
   int _sendRequestSeq = 0;
@@ -55,10 +75,9 @@ class _TransferTabChildState extends State<TransferTabChild> {
   Timer? _copyFeedbackTimer;
   final TextEditingController _receiveAmountController =
       TextEditingController();
+  final _DistinctValueNotifier<BigInt> _receiveAmountRawNotifier =
+      _DistinctValueNotifier<BigInt>(BigInt.zero);
   Token _receiveToken = kZnnCoin;
-
-  // Pending manual-receive hashes
-  final Set<String> _receivingHashes = <String>{};
 
   // Zap state
   final TextEditingController _zapAddressController = TextEditingController();
@@ -69,9 +88,10 @@ class _TransferTabChildState extends State<TransferTabChild> {
     text: '10',
   );
   final TextEditingController _zapMessageController = TextEditingController();
+  final ValueNotifier<bool> _zapLookalikeDismissedNotifier =
+      ValueNotifier<bool>(false);
   bool _isZapping = false;
   bool _zapDialogOpen = false;
-  bool _zapLookalikeDismissed = false;
   bool _zapZnnCompleted = false;
   bool _zapQsrCompleted = false;
   String? _zapCompletedSender;
@@ -80,6 +100,16 @@ class _TransferTabChildState extends State<TransferTabChild> {
   bool _zapCandidatesLoaded = false;
   bool _loadingZapCandidates = false;
   List<String> _networkZapCandidates = <String>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _receiveAmountController.addListener(_onReceiveAmountChanged);
+  }
+
+  void _onReceiveAmountChanged() {
+    _receiveAmountRawNotifier.value = _parseReceiveAmount();
+  }
 
   void _clearZapCompletion() {
     _zapZnnCompleted = false;
@@ -107,6 +137,12 @@ class _TransferTabChildState extends State<TransferTabChild> {
     }
   }
 
+  void _onUiPrefsChanged() {
+    _uiPrefsVersion += 1;
+    _lookalikeCache.clear();
+    _syncFiatPolling();
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -116,9 +152,11 @@ class _TransferTabChildState extends State<TransferTabChild> {
     final AppUiPreferencesNotifier? uiPrefs =
         _tryReadProvider<AppUiPreferencesNotifier>(context);
     if (!identical(uiPrefs, _uiPrefsNotifier)) {
-      _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+      _uiPrefsNotifier?.removeListener(_onUiPrefsChanged);
       _uiPrefsNotifier = uiPrefs;
-      _uiPrefsNotifier?.addListener(_syncFiatPolling);
+      _uiPrefsNotifier?.addListener(_onUiPrefsChanged);
+      _uiPrefsVersion += 1;
+      _lookalikeCache.clear();
     }
     final FiatPriceService? fiat = _tryReadProvider<FiatPriceService>(context);
     if (!identical(fiat, _fiatService)) {
@@ -173,11 +211,11 @@ class _TransferTabChildState extends State<TransferTabChild> {
       if (req.recipientAddress != null && req.recipientAddress!.isNotEmpty) {
         if (req.mode == TransferMode.zap) {
           _zapAddressController.text = req.recipientAddress!;
-          _zapLookalikeDismissed = false;
+          _zapLookalikeDismissedNotifier.value = false;
           _clearZapCompletion();
         } else {
           _recipientController.text = req.recipientAddress!;
-          _lookalikeDismissed = false;
+          _lookalikeDismissedNotifier.value = false;
         }
       }
     });
@@ -189,28 +227,26 @@ class _TransferTabChildState extends State<TransferTabChild> {
   @override
   void dispose() {
     _copyFeedbackTimer?.cancel();
-    _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+    _uiPrefsNotifier?.removeListener(_onUiPrefsChanged);
     _releaseFiatPolling();
     _navController?.transferRequest.removeListener(_onTransferRequest);
+    _receiveAmountController.removeListener(_onReceiveAmountChanged);
     _recipientController.dispose();
     _amountController.dispose();
+    _lookalikeDismissedNotifier.dispose();
     _receiveAmountController.dispose();
+    _receiveAmountRawNotifier.dispose();
     _zapAddressController.dispose();
     _zapZnnController.dispose();
     _zapQsrController.dispose();
     _zapMessageController.dispose();
+    _zapLookalikeDismissedNotifier.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final AppUiPreferencesNotifier uiPrefs = context
-        .watch<AppUiPreferencesNotifier>();
-    final FiatPriceService? fiatService = _tryReadProvider<FiatPriceService>(
-      context,
-      listen: true,
-    );
 
     return BlocListener<SendTransactionBloc, SendTransactionState>(
       listenWhen: (SendTransactionState prev, SendTransactionState curr) =>
@@ -227,9 +263,12 @@ class _TransferTabChildState extends State<TransferTabChild> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                _buildMainCard(context, tokens, uiPrefs, fiatService),
+                _buildMainCard(context, tokens),
                 const SizedBox(height: 12),
-                _buildToReceiveCard(context, tokens, uiPrefs),
+                _ToReceiveCard(
+                  senderAddress: _senderAddress,
+                  showEmptyState: _mode == TransferMode.receive,
+                ),
               ],
             ),
           ),
@@ -238,12 +277,8 @@ class _TransferTabChildState extends State<TransferTabChild> {
     );
   }
 
-  int _nodeBlocksBehind(BuildContext context, {bool listen = true}) {
-    final NodeSyncStatusCubit? syncCubit = _tryReadSyncCubit(
-      context,
-      listen: listen,
-    );
-    final SyncInfo? syncInfo = syncCubit?.state.data?.second;
+  static int _blocksBehindFromState(NodeSyncStatusState state) {
+    final SyncInfo? syncInfo = state.data?.second;
     if (syncInfo == null) {
       return 0;
     }
@@ -256,26 +291,61 @@ class _TransferTabChildState extends State<TransferTabChild> {
         : 0;
   }
 
+  int _nodeBlocksBehind(BuildContext context, {bool listen = false}) {
+    final NodeSyncStatusCubit? syncCubit = _tryReadSyncCubit(
+      context,
+      listen: listen,
+    );
+    if (syncCubit == null) {
+      return 0;
+    }
+    return _blocksBehindFromState(syncCubit.state);
+  }
+
   bool _isNodeBehind(BuildContext context, {bool listen = false}) =>
       _nodeBlocksBehind(context, listen: listen) > 2;
 
-  Widget _buildMainCard(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-    FiatPriceService? fiatService,
-  ) {
+  static bool _accountInfoDiffers(AccountInfo? a, AccountInfo? b) {
+    if (identical(a, b)) {
+      return false;
+    }
+    if (a == null || b == null) {
+      return true;
+    }
+    final List<BalanceInfoListItem> listA =
+        a.balanceInfoList ?? const <BalanceInfoListItem>[];
+    final List<BalanceInfoListItem> listB =
+        b.balanceInfoList ?? const <BalanceInfoListItem>[];
+    if (listA.length != listB.length) {
+      return true;
+    }
+    for (int i = 0; i < listA.length; i += 1) {
+      if (listA[i].balance != listB[i].balance ||
+          listA[i].token?.tokenStandard != listB[i].token?.tokenStandard) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Widget _buildMainCard(BuildContext context, SyriusThemeTokens tokens) {
+    final List<String> walletAddresses = kDefaultAddressList
+        .whereType<String>()
+        .toList();
+    final String effectiveSender = walletAddresses.contains(_senderAddress)
+        ? _senderAddress
+        : (kSelectedAddress ??
+              (walletAddresses.isNotEmpty ? walletAddresses.first : ''));
+
     return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
+      buildWhen: (MultipleBalanceState prev, MultipleBalanceState curr) =>
+          _accountInfoDiffers(
+            prev.data?[effectiveSender],
+            curr.data?[effectiveSender],
+          ),
       builder: (BuildContext context, MultipleBalanceState balState) {
         final Map<String, AccountInfo> balances =
             balState.data ?? const <String, AccountInfo>{};
-        final List<String> walletAddresses = kDefaultAddressList
-            .whereType<String>()
-            .toList();
-        final String effectiveSender = walletAddresses.contains(_senderAddress)
-            ? _senderAddress
-            : (kSelectedAddress ??
-                  (walletAddresses.isNotEmpty ? walletAddresses.first : ''));
         final AccountInfo? accountInfo = balances[effectiveSender];
         final List<Token> availableTokens = <Token>[...kDualCoin];
         if (accountInfo != null) {
@@ -290,21 +360,16 @@ class _TransferTabChildState extends State<TransferTabChild> {
         )) {
           availableTokens.add(_selectedToken);
         }
-        final List<Token> receiveTokens = _readReceiveTokens(
-          context,
-          fallback: availableTokens,
-        );
-
-        final int behind = _nodeBlocksBehind(context);
-        final bool isBehind = behind > 2;
 
         return SyriusCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              if ((_mode == TransferMode.send || _mode == TransferMode.zap) &&
-                  isBehind)
-                _buildBehindBanner(context, tokens, behind),
+              if (_mode == TransferMode.send || _mode == TransferMode.zap)
+                _NodeBehindBanner(
+                  builder: (BuildContext context, int behind) =>
+                      _buildBehindBanner(context, tokens, behind),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
                 child: Row(
@@ -341,7 +406,6 @@ class _TransferTabChildState extends State<TransferTabChild> {
                           tokens,
                           effectiveSender,
                           accountInfo,
-                          uiPrefs,
                         ),
                       ),
                     ),
@@ -354,28 +418,20 @@ class _TransferTabChildState extends State<TransferTabChild> {
                 child: switch (_mode) {
                   TransferMode.send => _buildSendBody(
                     context,
-                    tokens,
-                    uiPrefs,
-                    fiatService,
                     effectiveSender: effectiveSender,
                     accountInfo: accountInfo,
                     availableTokens: availableTokens,
-                    isNodeBehind: isBehind,
                   ),
                   TransferMode.receive => _buildReceiveBody(
                     context,
                     tokens,
                     effectiveSender: effectiveSender,
-                    availableTokens: receiveTokens,
+                    fallbackTokens: availableTokens,
                   ),
                   TransferMode.zap => _buildZapBody(
                     context,
-                    tokens,
-                    uiPrefs,
-                    fiatService,
                     effectiveSender: effectiveSender,
                     accountInfo: accountInfo,
-                    isNodeBehind: isBehind,
                   ),
                 },
               ),
@@ -428,7 +484,6 @@ class _TransferTabChildState extends State<TransferTabChild> {
     SyriusThemeTokens tokens,
     String currentAddress,
     AccountInfo? info,
-    AppUiPreferencesNotifier uiPrefs,
   ) {
     final List<String> addresses = kDefaultAddressList
         .whereType<String>()
@@ -436,396 +491,166 @@ class _TransferTabChildState extends State<TransferTabChild> {
     final String label = currentAddress.isNotEmpty
         ? ZenonAddressUtils.getLabel(currentAddress)
         : context.l10n.addressNumber(1);
-    final String formattedZnn = info == null
-        ? ''
-        : (uiPrefs.hideBalances
-              ? '••••'
-              : _formatRaw(info.znn() ?? BigInt.zero, kZnnCoin.decimals));
-    final String balSuffix = _mode == TransferMode.send && info != null
-        ? ' · $formattedZnn ZNN'
-        : '';
+    final bool showBalance = _mode == TransferMode.send && info != null;
 
-    return SyriusPopupMenuButton<String>(
-      enabled: !_isZapping && !_isSending && addresses.isNotEmpty,
-      onSelected: (String value) {
-        setState(() {
-          _senderAddress = value;
-          _selectedToken = kZnnCoin;
-          _clearZapCompletion();
-        });
-        final PendingTransactionsBloc? pendingBloc =
-            _tryReadProvider<PendingTransactionsBloc>(context);
-        if (pendingBloc != null && value.isNotEmpty) {
-          pendingBloc.add(
-            InfiniteListRefreshRequested(address: Address.parse(value)),
+    Widget buildPill({required bool hideBalances}) {
+      final String formattedZnn = hideBalances
+          ? '••••'
+          : _formatRaw(info?.znn() ?? BigInt.zero, kZnnCoin.decimals);
+      final String balSuffix = showBalance ? ' · $formattedZnn ZNN' : '';
+      return SyriusPopupMenuButton<String>(
+        enabled: !_isZapping && !_isSending && addresses.isNotEmpty,
+        onSelected: (String value) {
+          setState(() {
+            _senderAddress = value;
+            _selectedToken = kZnnCoin;
+            _clearZapCompletion();
+          });
+          final PendingTransactionsBloc? pendingBloc =
+              _tryReadProvider<PendingTransactionsBloc>(context);
+          if (pendingBloc != null && value.isNotEmpty) {
+            pendingBloc.add(
+              InfiniteListRefreshRequested(address: Address.parse(value)),
+            );
+          }
+        },
+        options: addresses.map((String addr) {
+          return SyriusPopupMenuOption<String>(
+            value: addr,
+            label: ZenonAddressUtils.getLabel(addr),
+            trailing: _shorten(addr),
+            selected: addr == currentAddress,
           );
-        }
-      },
-      options: addresses.map((String addr) {
-        return SyriusPopupMenuOption<String>(
-          value: addr,
-          label: ZenonAddressUtils.getLabel(addr),
-          trailing: _shorten(addr),
-          selected: addr == currentAddress,
-        );
-      }).toList(),
-      child: Container(
-        height: 31,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: tokens.surfaceElevated,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: tokens.border),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Flexible(
-              child: Text(
-                '$label$balSuffix',
-                overflow: TextOverflow.ellipsis,
-                style: tokens.monoStyle(
-                  fontSize: 12,
-                  color: tokens.textSecondary,
+        }).toList(),
+        child: Container(
+          height: 31,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: tokens.surfaceElevated,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: tokens.border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Flexible(
+                child: Text(
+                  '$label$balSuffix',
+                  overflow: TextOverflow.ellipsis,
+                  style: tokens.monoStyle(
+                    fontSize: 12,
+                    color: tokens.textSecondary,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 4),
-            Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 15,
-              color: tokens.textMuted,
-            ),
-          ],
+              const SizedBox(width: 4),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 15,
+                color: tokens.textMuted,
+              ),
+            ],
+          ),
         ),
-      ),
+      );
+    }
+
+    if (!showBalance) {
+      return buildPill(hideBalances: false);
+    }
+    return Selector<AppUiPreferencesNotifier, bool>(
+      selector: (_, AppUiPreferencesNotifier prefs) => prefs.hideBalances,
+      builder: (BuildContext context, bool hideBalances, _) =>
+          buildPill(hideBalances: hideBalances),
     );
   }
 
   Widget _buildSendBody(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-    FiatPriceService? fiatService, {
+    BuildContext context, {
     required String effectiveSender,
     required AccountInfo? accountInfo,
     required List<Token> availableTokens,
-    required bool isNodeBehind,
   }) {
-    final String recipient = _recipientController.text.trim();
-    final String amountText = _amountController.text.trim();
-    final BigInt available =
-        accountInfo?.getBalance(_selectedToken.tokenStandard) ?? BigInt.zero;
-
-    final String? recipientError = recipient.isNotEmpty
-        ? InputValidators.checkAddress(recipient, l10n: context.l10n)
-        : null;
-    final String? amountError = amountText.isNotEmpty
-        ? InputValidators.correctValue(
-            amountText,
-            available,
-            _selectedToken.decimals,
-            BigInt.zero,
-            l10n: context.l10n,
-          )
-        : null;
-
-    final LookalikeAddressMatch? lookalike = _lookalikeDismissed
-        ? null
-        : _detectLookalikeAddress(context, recipient, uiPrefs);
-
-    final bool valid =
-        accountInfo != null &&
-        recipient.isNotEmpty &&
-        amountText.isNotEmpty &&
-        recipientError == null &&
-        amountError == null &&
-        lookalike == null &&
-        !isNodeBehind;
-
-    final List<MapEntry<String, String>> recentEntries = _buildRecentRecipients(
-      uiPrefs,
-    );
-    final String? knownLabel =
-        uiPrefs.contactLabelFor(recipient) ??
-        (kDefaultAddressList.contains(recipient) &&
-                kAddressLabelMap.containsKey(recipient)
-            ? kAddressLabelMap[recipient]
-            : null);
-    final int? lastSentMs = recipient.isNotEmpty
-        ? uiPrefs.lastUsedTimestampFor(recipient)
-        : null;
-    final String formattedAvailable = uiPrefs.hideBalances
-        ? '••••'
-        : _formatRaw(available, _selectedToken.decimals);
-    final String lastSentAgoText = lastSentMs != null
-        ? context.l10n.lastSentAgo(_formatDurationAgo(context, lastSentMs))
-        : '';
-    final String? knownLabelWithRecency = knownLabel == null
-        ? null
-        : (lastSentMs != null ? '$knownLabel. $lastSentAgoText' : knownLabel);
-
-    final double? typedAmountNum = double.tryParse(amountText);
-    final double? typedUsd =
-        uiPrefs.showFiatValues &&
-            typedAmountNum != null &&
-            typedAmountNum > 0 &&
-            fiatService != null
-        ? fiatService.usdValueForDecimal(
-            tokenStandard: _selectedToken.tokenStandard,
-            coinAmount: typedAmountNum,
-          )
-        : null;
-    final String? typedUsdText = typedUsd != null
-        ? FiatPriceService.formatUsd(
-            typedUsd,
-            approximate: true,
-            hidden: uiPrefs.hideBalances,
-          )
-        : null;
-
-    final List<SyriusPopupMenuOption<String>> contactOptions =
-        _buildAddressBookOptions(uiPrefs, currentRecipient: recipient);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        TextField(
-          key: const Key('send_recipient_field'),
-          controller: _recipientController,
-          onChanged: (_) => setState(() => _lookalikeDismissed = false),
-          style: tokens.monoStyle(fontSize: 13.5, color: tokens.textPrimary),
-          decoration: InputDecoration(
-            filled: true,
-            fillColor: tokens.surfaceSubtle,
-            hintText: context.l10n.recipientAddress,
-            errorText: recipientError,
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: BorderSide(
-                color: lookalike != null ? tokens.warning : tokens.border,
-              ),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: BorderSide(
-                color: lookalike != null ? tokens.warning : tokens.borderStrong,
-              ),
-            ),
-            suffixIcon: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                if (contactOptions.isNotEmpty)
-                  SyriusPopupMenuButton<String>(
-                    tooltip: context.l10n.contacts,
-                    options: contactOptions,
-                    onSelected: (String addr) => setState(() {
-                      _recipientController.text = addr;
-                      _lookalikeDismissed = false;
-                    }),
-                    child: Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: Icon(
-                        Icons.menu_book_outlined,
-                        size: 16,
-                        color: tokens.textMuted,
-                      ),
-                    ),
+    return Selector<AppUiPreferencesNotifier, _SendUiPrefsSlice>(
+      selector: (_, AppUiPreferencesNotifier prefs) => _SendUiPrefsSlice(
+        hideBalances: prefs.hideBalances,
+        showFiatValues: prefs.showFiatValues,
+        contacts: prefs.contacts,
+        recipientLastUsedMs: prefs.recipientLastUsedMs,
+      ),
+      shouldRebuild: (_SendUiPrefsSlice prev, _SendUiPrefsSlice next) =>
+          prev.differsFrom(next),
+      builder: (BuildContext context, _SendUiPrefsSlice uiSlice, _) {
+        final AppUiPreferencesNotifier uiPrefs = context
+            .read<AppUiPreferencesNotifier>();
+        return _SendFormView(
+          effectiveSender: effectiveSender,
+          accountInfo: accountInfo,
+          selectedToken: _selectedToken,
+          availableTokens: availableTokens,
+          recipientController: _recipientController,
+          amountController: _amountController,
+          lookalikeDismissedNotifier: _lookalikeDismissedNotifier,
+          isSending: _isSending,
+          sendDialogOpen: _sendDialogOpen,
+          hideBalances: uiSlice.hideBalances,
+          showFiatValues: uiSlice.showFiatValues,
+          recentEntries: _buildRecentRecipients(uiPrefs),
+          onTokenSelected: (Token t) => setState(() => _selectedToken = t),
+          detectLookalike:
+              (BuildContext ctx, String typed, {bool skipValidation = false}) =>
+                  _detectLookalikeAddress(
+                    ctx,
+                    typed,
+                    uiPrefs,
+                    skipValidationCheck: skipValidation,
                   ),
-                if (recipient.isEmpty)
-                  IconButton(
-                    iconSize: 16,
-                    tooltip: context.l10n.pasteFromClipboard,
-                    color: tokens.textMuted,
-                    onPressed: () async {
-                      final ClipboardData? clip = await Clipboard.getData(
-                        Clipboard.kTextPlain,
-                      );
-                      if (clip?.text != null && mounted) {
-                        setState(() {
-                          _recipientController.text = clip!.text!.trim();
-                          _lookalikeDismissed = false;
-                        });
-                      }
-                    },
-                    icon: const Icon(Icons.content_paste_rounded),
-                  )
-                else
-                  IconButton(
-                    iconSize: 16,
-                    tooltip: context.l10n.clear,
-                    color: tokens.textMuted,
-                    onPressed: () => setState(() {
-                      _recipientController.clear();
-                      _lookalikeDismissed = false;
-                    }),
-                    icon: const Icon(Icons.close),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        if (lookalike != null) ...<Widget>[
-          const SizedBox(height: 12),
-          _buildLookalikeWarning(context, tokens, lookalike, recipient),
-        ] else if (recentEntries.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              Text(
-                context.l10n.recent,
-                style: TextStyle(fontSize: 12, color: tokens.textMuted),
+          buildAddressBookOptions: (String currentRecipient) =>
+              _buildAddressBookOptions(
+                uiPrefs,
+                currentRecipient: currentRecipient,
               ),
-              ...recentEntries.map((MapEntry<String, String> entry) {
-                final bool active = entry.key == recipient;
-                return SyriusPillButton(
-                  label: entry.value,
-                  compact: true,
-                  height: 27,
-                  highlighted: active,
-                  onPressed: () => setState(() {
-                    _recipientController.text = entry.key;
-                    _lookalikeDismissed = false;
-                  }),
-                );
-              }),
-            ],
-          ),
-        ],
-        const SizedBox(height: 12),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: TextField(
-                key: const Key('send_amount_field'),
-                controller: _amountController,
-                onChanged: (_) => setState(() {}),
-                inputFormatters: FormatUtils.getAmountTextInputFormatters(
-                  _amountController.text,
-                ),
-                style: tokens.monoStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w500,
-                  color: tokens.textPrimary,
-                ),
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: tokens.surfaceSubtle,
-                  hintText: '0.0',
-                  errorText: amountError,
-                  suffixIcon: Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: TextButton(
-                      style: TextButton.styleFrom(
-                        backgroundColor: Colors.transparent,
-                        foregroundColor: tokens.znnInk,
-                        minimumSize: const Size(40, 32),
-                      ),
-                      onPressed: available > BigInt.zero
-                          ? () => setState(() {
-                              _amountController.text = available.addDecimals(
-                                _selectedToken.decimals,
-                              );
-                            })
-                          : null,
-                      child: Text(
-                        context.l10n.max,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: tokens.znnInk,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            SizedBox(
-              width: 170,
-              child: _buildTokenSelector(
+          buildLookalikeWarning:
+              (
+                BuildContext ctx,
+                SyriusThemeTokens tokens,
+                LookalikeAddressMatch match,
+                String typed,
+              ) => _buildLookalikeWarning(
+                ctx,
                 tokens,
-                availableTokens,
-                selected: _selectedToken,
-                onSelected: (Token t) => setState(() => _selectedToken = t),
+                match,
+                typed,
+                onUseMatch: () {
+                  _recipientController.text = match.address;
+                  _lookalikeDismissedNotifier.value = false;
+                },
+                onDismissAnyway: () {
+                  _lookalikeDismissedNotifier.value = true;
+                },
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: RichText(
-                text: TextSpan(
-                  style: TextStyle(fontSize: 13, color: tokens.textSecondary),
-                  children: <InlineSpan>[
-                    TextSpan(text: '${context.l10n.available} '),
-                    TextSpan(
-                      text: '$formattedAvailable ${_selectedToken.symbol}',
-                      style: tokens.monoStyle(color: tokens.textPrimary),
-                    ),
-                  ],
+          buildTokenSelector: _buildTokenSelector,
+          onConfirmAndSend:
+              (
+                BuildContext ctx, {
+                required String fromAddress,
+                required String toAddress,
+                required String amountText,
+                required Token token,
+                required String? knownLabel,
+              }) => unawaited(
+                _confirmAndSend(
+                  ctx,
+                  uiPrefs: uiPrefs,
+                  fromAddress: fromAddress,
+                  toAddress: toAddress,
+                  amountText: amountText,
+                  token: token,
+                  knownLabel: knownLabel,
                 ),
               ),
-            ),
-            if (typedUsdText != null)
-              Text(
-                typedUsdText,
-                style: tokens.monoStyle(color: tokens.textMuted),
-              ),
-          ],
-        ),
-        if (knownLabelWithRecency != null && lookalike == null) ...<Widget>[
-          const SizedBox(height: 8),
-          Row(
-            children: <Widget>[
-              Icon(Icons.info_outline, size: 14, color: tokens.textMuted),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  knownLabelWithRecency,
-                  style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
-                ),
-              ),
-            ],
-          ),
-        ],
-        const SizedBox(height: 16),
-        KeyedSubtree(
-          key: const Key('send_submit_button'),
-          child: SyriusGradientButton(
-            expanded: true,
-            height: 46,
-            fontSize: 16,
-            isLoading: _isSending,
-            icon: isNodeBehind ? null : Icons.arrow_upward_rounded,
-            label: isNodeBehind
-                ? context.l10n.waitingForNode
-                : amountText.isNotEmpty
-                ? '${context.l10n.send} $amountText ${_selectedToken.symbol}'
-                : context.l10n.send,
-            onPressed: valid && !_isSending && !_sendDialogOpen
-                ? () => unawaited(
-                    _confirmAndSend(
-                      context,
-                      uiPrefs: uiPrefs,
-                      fromAddress: effectiveSender,
-                      toAddress: recipient,
-                      amountText: amountText,
-                      token: _selectedToken,
-                      knownLabel: knownLabel,
-                    ),
-                  )
-                : null,
-          ),
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -930,16 +755,18 @@ class _TransferTabChildState extends State<TransferTabChild> {
                 compact: true,
                 onPressed:
                     onUseMatch ??
-                    () => setState(() {
+                    () {
                       _recipientController.text = match.address;
-                      _lookalikeDismissed = false;
-                    }),
+                      _lookalikeDismissedNotifier.value = false;
+                    },
               ),
               SyriusGhostButton(
                 label: context.l10n.sendToTypedAddressAnyway,
                 onPressed:
                     onDismissAnyway ??
-                    () => setState(() => _lookalikeDismissed = true),
+                    () {
+                      _lookalikeDismissedNotifier.value = true;
+                    },
               ),
             ],
           ),
@@ -1254,15 +1081,11 @@ class _TransferTabChildState extends State<TransferTabChild> {
     BuildContext context,
     SyriusThemeTokens tokens, {
     required String effectiveSender,
-    required List<Token> availableTokens,
+    required List<Token> fallbackTokens,
   }) {
     final String label = effectiveSender.isNotEmpty
         ? ZenonAddressUtils.getLabel(effectiveSender)
         : context.l10n.addressNumber(1);
-    final BigInt reqAmount = _parseReceiveAmount();
-    final String qrPayload =
-        '${_receiveToken.symbol.toLowerCase()}:$effectiveSender'
-        '?zts=${_receiveToken.tokenStandard}&amount=$reqAmount';
 
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 240),
@@ -1287,8 +1110,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
                 context,
                 tokens,
                 effectiveSender: effectiveSender,
-                qrPayload: qrPayload,
-                availableTokens: availableTokens,
+                fallbackTokens: fallbackTokens,
               ),
             )
           : KeyedSubtree(
@@ -1455,62 +1277,70 @@ class _TransferTabChildState extends State<TransferTabChild> {
     BuildContext context,
     SyriusThemeTokens tokens, {
     required String effectiveSender,
-    required String qrPayload,
-    required List<Token> availableTokens,
+    required List<Token> fallbackTokens,
   }) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Container(
-          width: 196,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: tokens.surfaceElevated,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Column(
-            children: <Widget>[
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: ReceiveQrImage(
-                  data: qrPayload,
-                  tokenStandard: _receiveToken.tokenStandard,
-                  size: 146,
-                  showLegacyActions: false,
-                  foregroundColor: ReceiveQrImage.defaultLightSurfaceInk,
-                ),
+        ListenableBuilder(
+          listenable: _receiveAmountRawNotifier,
+          builder: (BuildContext context, _) {
+            final BigInt reqAmount = _receiveAmountRawNotifier.value;
+            final String qrPayload =
+                '${_receiveToken.symbol.toLowerCase()}:$effectiveSender'
+                '?zts=${_receiveToken.tokenStandard}&amount=$reqAmount';
+            return Container(
+              width: 196,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: tokens.surfaceElevated,
+                borderRadius: BorderRadius.circular(8),
               ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                alignment: WrapAlignment.center,
+              child: Column(
                 children: <Widget>[
-                  SyriusGhostButton(
-                    label: _copiedQrFeedback
-                        ? context.l10n.copiedToClipboard
-                        : context.l10n.copyPaymentLink,
-                    icon: _copiedQrFeedback
-                        ? Icons.check_rounded
-                        : Icons.link_rounded,
-                    fontSize: 11.5,
-                    onPressed: () =>
-                        unawaited(_copyQrPaymentOrImage(qrPayload)),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: ReceiveQrImage(
+                      data: qrPayload,
+                      tokenStandard: _receiveToken.tokenStandard,
+                      size: 146,
+                      showLegacyActions: false,
+                      foregroundColor: ReceiveQrImage.defaultLightSurfaceInk,
+                    ),
                   ),
-                  SyriusGhostButton(
-                    label: context.l10n.save,
-                    icon: Icons.download_rounded,
-                    fontSize: 11.5,
-                    onPressed: () => unawaited(_saveQrPng(qrPayload)),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    alignment: WrapAlignment.center,
+                    children: <Widget>[
+                      SyriusGhostButton(
+                        label: _copiedQrFeedback
+                            ? context.l10n.copiedToClipboard
+                            : context.l10n.copyPaymentLink,
+                        icon: _copiedQrFeedback
+                            ? Icons.check_rounded
+                            : Icons.link_rounded,
+                        fontSize: 11.5,
+                        onPressed: () =>
+                            unawaited(_copyQrPaymentOrImage(qrPayload)),
+                      ),
+                      SyriusGhostButton(
+                        label: context.l10n.save,
+                        icon: Icons.download_rounded,
+                        fontSize: 11.5,
+                        onPressed: () => unawaited(_saveQrPng(qrPayload)),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
-          ),
+            );
+          },
         ),
         const SizedBox(width: 16),
         Expanded(
@@ -1595,11 +1425,9 @@ class _TransferTabChildState extends State<TransferTabChild> {
                     Expanded(
                       child: TextField(
                         controller: _receiveAmountController,
-                        onChanged: (_) => setState(() {}),
-                        inputFormatters:
-                            FormatUtils.getAmountTextInputFormatters(
-                              _receiveAmountController.text,
-                            ),
+                        inputFormatters: const <TextInputFormatter>[
+                          _DecimalAmountInputFormatter(),
+                        ],
                         style: tokens.monoStyle(
                           fontSize: 18,
                           color: tokens.textPrimary,
@@ -1614,12 +1442,10 @@ class _TransferTabChildState extends State<TransferTabChild> {
                     const SizedBox(width: 10),
                     SizedBox(
                       width: 150,
-                      child: _buildTokenSelector(
+                      child: _buildReceiveTokenSelector(
+                        context,
                         tokens,
-                        availableTokens,
-                        selected: _receiveToken,
-                        onSelected: (Token t) =>
-                            setState(() => _receiveToken = t),
+                        fallbackTokens: fallbackTokens,
                       ),
                     ),
                   ],
@@ -1637,414 +1463,164 @@ class _TransferTabChildState extends State<TransferTabChild> {
     );
   }
 
-  Widget _buildZapBody(
+  Widget _buildReceiveTokenSelector(
     BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-    FiatPriceService? fiatService, {
+    SyriusThemeTokens tokens, {
+    required List<Token> fallbackTokens,
+  }) {
+    final AllTokensBloc? allTokensBloc = _tryReadProvider<AllTokensBloc>(
+      context,
+    );
+    if (allTokensBloc == null) {
+      return _buildTokenSelector(
+        tokens,
+        fallbackTokens,
+        selected: _receiveToken,
+        onSelected: (Token t) => setState(() {
+          _receiveToken = t;
+          _receiveAmountRawNotifier.setValue(
+            _parseReceiveAmount(),
+            notify: false,
+          );
+        }),
+      );
+    }
+    return BlocBuilder<AllTokensBloc, AllTokensState>(
+      bloc: allTokensBloc,
+      buildWhen: (AllTokensState prev, AllTokensState curr) {
+        if (identical(prev, curr)) {
+          return false;
+        }
+        if (prev is AllTokensPopulated && curr is AllTokensPopulated) {
+          return !identical(prev.data, curr.data) ||
+              prev.data.length != curr.data.length;
+        }
+        return true;
+      },
+      builder: (BuildContext context, AllTokensState allTokensState) {
+        final List<Token> options =
+            allTokensState is AllTokensPopulated &&
+                allTokensState.data.isNotEmpty
+            ? _memoizeReceiveTokens(allTokensState.data)
+            : fallbackTokens;
+        return _buildTokenSelector(
+          tokens,
+          options,
+          selected: _receiveToken,
+          onSelected: (Token t) => setState(() {
+            _receiveToken = t;
+            _receiveAmountRawNotifier.setValue(
+              _parseReceiveAmount(),
+              notify: false,
+            );
+          }),
+        );
+      },
+    );
+  }
+
+  Widget _buildZapBody(
+    BuildContext context, {
     required String effectiveSender,
     required AccountInfo? accountInfo,
-    required bool isNodeBehind,
   }) {
-    final String target = _zapAddressController.text.trim();
-    final String znnTxt = _zapZnnController.text.trim();
-    final String qsrTxt = _zapQsrController.text.trim();
-    final String msg = _zapMessageController.text;
-    final String trimmedMsg = msg.trim();
-    final int messageByteLength = ZapMessageCodec.utf8ByteLength(msg);
-    final bool draftMatches = _matchesZapDraft(
-      sender: effectiveSender,
-      recipient: target,
-      message: trimmedMsg,
-    );
-    final bool znnCompleted = _zapZnnCompleted && draftMatches;
-    final bool qsrCompleted = _zapQsrCompleted && draftMatches;
-    final BigInt availableZnn =
-        accountInfo?.getBalance(kZnnCoin.tokenStandard) ?? BigInt.zero;
-    final BigInt availableQsr =
-        accountInfo?.getBalance(kQsrCoin.tokenStandard) ?? BigInt.zero;
-
-    final String? znnError = znnTxt.isNotEmpty && !znnCompleted
-        ? InputValidators.correctValue(
-            znnTxt,
-            availableZnn,
-            kZnnCoin.decimals,
-            BigInt.zero,
-            l10n: context.l10n,
-          )
-        : null;
-    final String? qsrError = qsrTxt.isNotEmpty && !qsrCompleted
-        ? InputValidators.correctValue(
-            qsrTxt,
-            availableQsr,
-            kQsrCoin.decimals,
-            BigInt.zero,
-            l10n: context.l10n,
-          )
-        : null;
-
-    final BigInt znnAmount = znnTxt.isNotEmpty && znnError == null
-        ? _tryExtractDecimals(znnTxt, kZnnCoin.decimals)
-        : BigInt.zero;
-    final BigInt qsrAmount = qsrTxt.isNotEmpty && qsrError == null
-        ? _tryExtractDecimals(qsrTxt, kQsrCoin.decimals)
-        : BigInt.zero;
-
-    final bool pendingZnn = znnAmount > BigInt.zero && !znnCompleted;
-    final bool pendingQsr = qsrAmount > BigInt.zero && !qsrCompleted;
-    final String? targetError = target.isNotEmpty
-        ? InputValidators.checkAddress(target, l10n: context.l10n)
-        : null;
-    final LookalikeAddressMatch? zapLookalike = _zapLookalikeDismissed
-        ? null
-        : _detectLookalikeAddress(context, target, uiPrefs);
-    final String? knownZapLabel =
-        uiPrefs.contactLabelFor(target) ??
-        (kDefaultAddressList.contains(target) &&
-                kAddressLabelMap.containsKey(target)
-            ? kAddressLabelMap[target]
-            : null);
-    final bool validTarget = target.isNotEmpty && targetError == null;
-    final bool canZap =
-        accountInfo != null &&
-        validTarget &&
-        zapLookalike == null &&
-        znnError == null &&
-        qsrError == null &&
-        (pendingZnn || pendingQsr) &&
-        !isNodeBehind &&
-        !_isZapping &&
-        !_zapDialogOpen &&
-        !_isSending;
-
-    final List<String> parts = <String>[
-      if (pendingZnn) '$znnTxt ZNN',
-      if (pendingQsr) '$qsrTxt QSR',
-    ];
-    final String ctaLabel = isNodeBehind
-        ? context.l10n.waitingForNode
-        : parts.isEmpty
-        ? context.l10n.zap
-        : '${context.l10n.zap} ${parts.join(' + ')}';
-
-    final double? zapUsd =
-        uiPrefs.showFiatValues &&
-            fiatService != null &&
-            (pendingZnn || pendingQsr)
-        ? fiatService.totalDualCoinUsd(
-            znnRaw: pendingZnn ? znnAmount : BigInt.zero,
-            qsrRaw: pendingQsr ? qsrAmount : BigInt.zero,
-          )
-        : null;
-    final String? zapUsdText = zapUsd != null
-        ? FiatPriceService.formatUsd(
-            zapUsd,
-            approximate: true,
-            hidden: uiPrefs.hideBalances,
-          )
-        : null;
-    final List<SyriusPopupMenuOption<String>> contactOptions =
-        _buildAddressBookOptions(uiPrefs, currentRecipient: target);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Text(
-              context.l10n.randomAlien.toUpperCase(),
-              style: tokens.microLabelStyle(),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                context.l10n.receivedInLastSevenDaysFound(
-                  _networkZapCandidates.length,
-                ),
-                textAlign: TextAlign.right,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: tokens.textMuted),
+    return Selector<AppUiPreferencesNotifier, _ZapUiPrefsSlice>(
+      selector: (_, AppUiPreferencesNotifier prefs) => _ZapUiPrefsSlice(
+        hideBalances: prefs.hideBalances,
+        showFiatValues: prefs.showFiatValues,
+        contacts: prefs.contacts,
+      ),
+      shouldRebuild: (_ZapUiPrefsSlice prev, _ZapUiPrefsSlice next) =>
+          prev.differsFrom(next),
+      builder: (BuildContext context, _ZapUiPrefsSlice uiSlice, _) {
+        final AppUiPreferencesNotifier uiPrefs = context
+            .read<AppUiPreferencesNotifier>();
+        return _ZapFormView(
+          effectiveSender: effectiveSender,
+          accountInfo: accountInfo,
+          addressController: _zapAddressController,
+          znnController: _zapZnnController,
+          qsrController: _zapQsrController,
+          messageController: _zapMessageController,
+          lookalikeDismissedNotifier: _zapLookalikeDismissedNotifier,
+          isZapping: _isZapping,
+          zapDialogOpen: _zapDialogOpen,
+          isSending: _isSending,
+          loadingZapCandidates: _loadingZapCandidates,
+          networkZapCandidatesCount: _networkZapCandidates.length,
+          hideBalances: uiSlice.hideBalances,
+          showFiatValues: uiSlice.showFiatValues,
+          isZnnCompletedForDraft: (String sender, String target, String msg) =>
+              _zapZnnCompleted &&
+              _matchesZapDraft(sender: sender, recipient: target, message: msg),
+          isQsrCompletedForDraft: (String sender, String target, String msg) =>
+              _zapQsrCompleted &&
+              _matchesZapDraft(sender: sender, recipient: target, message: msg),
+          onClearZapCompletion: _clearZapCompletion,
+          onClearZnnCompletion: () => _zapZnnCompleted = false,
+          onClearQsrCompletion: () => _zapQsrCompleted = false,
+          onPickRandomAlien: (BuildContext ctx) =>
+              unawaited(_pickRandomAlien(ctx)),
+          detectLookalike:
+              (BuildContext ctx, String typed, {bool skipValidation = false}) =>
+                  _detectLookalikeAddress(
+                    ctx,
+                    typed,
+                    uiPrefs,
+                    skipValidationCheck: skipValidation,
+                  ),
+          buildAddressBookOptions: (String currentRecipient) =>
+              _buildAddressBookOptions(
+                uiPrefs,
+                currentRecipient: currentRecipient,
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: TextField(
-                key: const Key('zap_recipient_field'),
-                controller: _zapAddressController,
-                enabled: !_isZapping,
-                onChanged: (_) => setState(() {
-                  _zapLookalikeDismissed = false;
+          buildLookalikeWarning:
+              (
+                BuildContext ctx,
+                SyriusThemeTokens tokens,
+                LookalikeAddressMatch match,
+                String typed,
+              ) => _buildLookalikeWarning(
+                ctx,
+                tokens,
+                match,
+                typed,
+                onUseMatch: () {
+                  _zapAddressController.text = match.address;
+                  _zapLookalikeDismissedNotifier.value = false;
                   _clearZapCompletion();
-                }),
-                style: tokens.monoStyle(color: tokens.textPrimary),
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: tokens.surfaceSubtle,
-                  hintText: context.l10n.recipientAddress,
-                  errorText: targetError,
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: BorderSide(
-                      color: zapLookalike != null
-                          ? tokens.warning
-                          : tokens.border,
-                    ),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: BorderSide(
-                      color: zapLookalike != null
-                          ? tokens.warning
-                          : tokens.borderStrong,
-                    ),
-                  ),
-                  suffixIcon: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      if (contactOptions.isNotEmpty)
-                        SyriusPopupMenuButton<String>(
-                          tooltip: context.l10n.contacts,
-                          options: contactOptions,
-                          onSelected: (String addr) => setState(() {
-                            _zapAddressController.text = addr;
-                            _zapLookalikeDismissed = false;
-                            _clearZapCompletion();
-                          }),
-                          child: Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: Icon(
-                              Icons.menu_book_outlined,
-                              size: 16,
-                              color: tokens.textMuted,
-                            ),
-                          ),
-                        ),
-                      if (target.isNotEmpty)
-                        IconButton(
-                          iconSize: 15,
-                          tooltip: context.l10n.copyAddress,
-                          color: tokens.textMuted,
-                          onPressed: () => unawaited(
-                            Clipboard.setData(ClipboardData(text: target)),
-                          ),
-                          icon: const Icon(Icons.copy_rounded),
-                        ),
-                    ],
-                  ),
+                },
+                onDismissAnyway: () {
+                  _zapLookalikeDismissedNotifier.value = true;
+                },
+              ),
+          onConfirmAndZap:
+              (
+                BuildContext ctx, {
+                required String fromAddress,
+                required String toAddress,
+                required BigInt znnAmount,
+                required BigInt qsrAmount,
+                required List<String> amountParts,
+                required String? zapUsdText,
+                required String message,
+                required String? knownLabel,
+              }) => unawaited(
+                _confirmAndZap(
+                  ctx,
+                  uiPrefs: uiPrefs,
+                  fromAddress: fromAddress,
+                  toAddress: toAddress,
+                  znnAmount: znnAmount,
+                  qsrAmount: qsrAmount,
+                  amountParts: amountParts,
+                  zapUsdText: zapUsdText,
+                  message: message,
+                  knownLabel: knownLabel,
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            SyriusPillButton(
-              label: context.l10n.pickAnother,
-              icon: Icons.casino_outlined,
-              height: 44,
-              isLoading: _loadingZapCandidates,
-              onPressed: _isZapping
-                  ? null
-                  : () => unawaited(_pickRandomAlien(context)),
-            ),
-          ],
-        ),
-        if (zapLookalike != null) ...<Widget>[
-          const SizedBox(height: 12),
-          _buildLookalikeWarning(
-            context,
-            tokens,
-            zapLookalike,
-            target,
-            onUseMatch: () => setState(() {
-              _zapAddressController.text = zapLookalike.address;
-              _zapLookalikeDismissed = false;
-              _clearZapCompletion();
-            }),
-            onDismissAnyway: () =>
-                setState(() => _zapLookalikeDismissed = true),
-          ),
-        ],
-        const SizedBox(height: 12),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: TextField(
-                key: const Key('zap_znn_field'),
-                controller: _zapZnnController,
-                enabled: !_isZapping,
-                onChanged: (_) => setState(() {
-                  _zapZnnCompleted = false;
-                }),
-                inputFormatters: FormatUtils.getAmountTextInputFormatters(
-                  _zapZnnController.text,
-                ),
-                style: tokens.monoStyle(
-                  fontSize: 18,
-                  color: tokens.textPrimary,
-                ),
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: tokens.surfaceSubtle,
-                  errorText: znnError,
-                  prefixIcon: const Padding(
-                    padding: EdgeInsets.all(10),
-                    child: SyriusTokenAvatar(symbol: 'ZNN', size: 22),
-                  ),
-                  suffixText: 'ZNN',
-                  suffixStyle: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: tokens.znnInk,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: TextField(
-                key: const Key('zap_qsr_field'),
-                controller: _zapQsrController,
-                enabled: !_isZapping,
-                onChanged: (_) => setState(() {
-                  _zapQsrCompleted = false;
-                }),
-                inputFormatters: FormatUtils.getAmountTextInputFormatters(
-                  _zapQsrController.text,
-                ),
-                style: tokens.monoStyle(
-                  fontSize: 18,
-                  color: tokens.textPrimary,
-                ),
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: tokens.surfaceSubtle,
-                  errorText: qsrError,
-                  prefixIcon: const Padding(
-                    padding: EdgeInsets.all(10),
-                    child: SyriusTokenAvatar(symbol: 'QSR', size: 22),
-                  ),
-                  suffixText: 'QSR',
-                  suffixStyle: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: tokens.qsrInk,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Stack(
-          children: <Widget>[
-            TextField(
-              controller: _zapMessageController,
-              enabled: !_isZapping,
-              maxLines: 3,
-              onChanged: (String value) {
-                final String truncated = ZapMessageCodec.truncateToMaxBytes(
-                  value,
-                );
-                if (truncated != value) {
-                  _zapMessageController.value = TextEditingValue(
-                    text: truncated,
-                    selection: TextSelection.collapsed(
-                      offset: truncated.length,
-                    ),
-                  );
-                }
-                setState(_clearZapCompletion);
-              },
-              style: TextStyle(fontSize: 13.5, color: tokens.textPrimary),
-              decoration: InputDecoration(
-                filled: true,
-                fillColor: tokens.surfaceSubtle,
-                hintText: context.l10n.youGotZappedHaveAGreatDay,
-              ),
-            ),
-            Positioned(
-              right: 12,
-              bottom: 8,
-              child: Text(
-                '$messageByteLength/$kZapMaxMessageBytes',
-                style: tokens.monoStyle(
-                  fontSize: 11.5,
-                  color: tokens.textMuted,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                pendingZnn && pendingQsr
-                    ? context.l10n.twoBlocksOnePerCoin
-                    : context.l10n.oneBlockWithOptionalMessage,
-                style: TextStyle(fontSize: 13, color: tokens.textSecondary),
-              ),
-            ),
-            if (zapUsdText != null)
-              Text(
-                zapUsdText,
-                style: tokens.monoStyle(color: tokens.textMuted),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Icon(
-                Icons.info_outline,
-                size: 14,
-                color: tokens.textMuted,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                context.l10n.pickedFromWhatYourNodeReports,
-                style: TextStyle(fontSize: 12, color: tokens.textMuted),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        SyriusGradientButton(
-          key: const Key('zap_submit_button'),
-          expanded: true,
-          height: 46,
-          fontSize: 16,
-          icon: isNodeBehind ? null : Icons.bolt_rounded,
-          label: ctaLabel,
-          isLoading: _isZapping,
-          onPressed: canZap
-              ? () => unawaited(
-                  _confirmAndZap(
-                    context,
-                    uiPrefs: uiPrefs,
-                    fromAddress: effectiveSender,
-                    toAddress: target,
-                    znnAmount: pendingZnn ? znnAmount : BigInt.zero,
-                    qsrAmount: pendingQsr ? qsrAmount : BigInt.zero,
-                    amountParts: parts,
-                    zapUsdText: zapUsdText,
-                    message: trimmedMsg,
-                    knownLabel: knownZapLabel,
-                  ),
-                )
-              : null,
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -2326,12 +1902,15 @@ class _TransferTabChildState extends State<TransferTabChild> {
     }
 
     // Sample recent detailed momentums across the last 7 days via the active
-    // node (lightweight bounded RPC batches).
+    // node (lightweight bounded parallel RPC batches).
     bool networkDiscoverySucceeded = false;
     final Zenon? client = zenon;
     if (client != null) {
       try {
         final Momentum frontier = await client.ledger.getFrontierMomentum();
+        if (!mounted) {
+          return;
+        }
         final int height = frontier.height;
         const int sevenDaysMomentums = 7 * 24 * kMomentumsPerHour;
         final int minHeight = max(1, height - sevenDaysMomentums);
@@ -2339,13 +1918,25 @@ class _TransferTabChildState extends State<TransferTabChild> {
         const int sampleBatches = 4;
         final int span = max(1, height - minHeight);
 
-        for (int i = 0; i < sampleBatches && mounted; i++) {
-          final int startHeight = max(
-            1,
-            height - batchSize - ((span * i) ~/ sampleBatches),
-          );
-          final DetailedMomentumList page = await client.ledger
-              .getDetailedMomentumsByHeight(startHeight, batchSize);
+        final List<DetailedMomentumList> pages =
+            await Future.wait<DetailedMomentumList>(
+              List<Future<DetailedMomentumList>>.generate(sampleBatches, (
+                int i,
+              ) {
+                final int startHeight = max(
+                  1,
+                  height - batchSize - ((span * i) ~/ sampleBatches),
+                );
+                return client.ledger.getDetailedMomentumsByHeight(
+                  startHeight,
+                  batchSize,
+                );
+              }),
+            );
+        if (!mounted) {
+          return;
+        }
+        for (final DetailedMomentumList page in pages) {
           final List<DetailedMomentum> momentums =
               page.list ?? const <DetailedMomentum>[];
           for (final DetailedMomentum dm in momentums) {
@@ -2429,11 +2020,9 @@ class _TransferTabChildState extends State<TransferTabChild> {
         ? candidates.where((String a) => a != current).toList()
         : candidates.toList();
     final String chosen = pool[Random().nextInt(pool.length)];
-    setState(() {
-      _zapAddressController.text = chosen;
-      _zapLookalikeDismissed = false;
-      _clearZapCompletion();
-    });
+    _zapLookalikeDismissedNotifier.value = false;
+    _clearZapCompletion();
+    _zapAddressController.text = chosen;
   }
 
   Future<void> _executeZap(
@@ -2586,206 +2175,6 @@ class _TransferTabChildState extends State<TransferTabChild> {
     }
   }
 
-  Widget _buildToReceiveCard(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
-    final bool autoReceiveEnabled = _readAutoReceivePref();
-    return BlocBuilder<
-      PendingTransactionsBloc,
-      InfiniteListState<AccountBlock>
-    >(
-      builder: (BuildContext context, InfiniteListState<AccountBlock> state) {
-        final List<AccountBlock> pending = state.data ?? const <AccountBlock>[];
-        if (pending.isEmpty) {
-          if (_mode != TransferMode.receive) {
-            return const SizedBox.shrink();
-          }
-          return SyriusCard(
-            child: SyriusInlineEmptyStrip(
-              leadingTitle: context.l10n.toReceive,
-              message: context.l10n.noneYet,
-            ),
-          );
-        }
-
-        return SyriusCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
-                child: Row(
-                  children: <Widget>[
-                    Text(
-                      context.l10n.toReceive,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: tokens.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${pending.length}',
-                      style: tokens.monoStyle(
-                        fontSize: 12,
-                        color: tokens.textMuted,
-                      ),
-                    ),
-                    const Spacer(),
-                    SyriusPillButton(
-                      label: autoReceiveEnabled
-                          ? context.l10n.autoReceiveOn
-                          : context.l10n.autoReceiveOff,
-                      compact: true,
-                      onPressed: () {
-                        final bool next = !autoReceiveEnabled;
-                        if (sharedPrefsService != null) {
-                          unawaited(
-                            sharedPrefsService!.put(kAutoReceiveKey, next),
-                          );
-                        }
-                        setState(() {});
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              const SyriusDivider(),
-              for (int i = 0; i < pending.length; i++) ...<Widget>[
-                if (i > 0) const SyriusDivider(),
-                _buildPendingReceiveRow(context, tokens, uiPrefs, pending[i]),
-              ],
-              if (!state.hasReachedMax) ...<Widget>[
-                const SyriusDivider(),
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Center(
-                    child: SyriusGhostButton(
-                      label: context.l10n.seeMore,
-                      onPressed: () {
-                        final String addr = _senderAddress.isNotEmpty
-                            ? _senderAddress
-                            : (kSelectedAddress ?? '');
-                        if (addr.isNotEmpty) {
-                          context.read<PendingTransactionsBloc>().add(
-                            InfiniteListMoreRequested(
-                              address: Address.parse(addr),
-                            ),
-                          );
-                        }
-                      },
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _receiveSingleBlock(BuildContext context, Hash hash) async {
-    final String hashKey = hash.toString();
-    if (_receivingHashes.contains(hashKey) ||
-        !sl.isRegistered<AutoReceiveTxWorker>()) {
-      return;
-    }
-    setState(() => _receivingHashes.add(hashKey));
-    try {
-      await sl<AutoReceiveTxWorker>().autoReceiveTransactionHash(hash);
-      if (!mounted || !context.mounted) {
-        return;
-      }
-      final String addr = _senderAddress.isNotEmpty
-          ? _senderAddress
-          : (kSelectedAddress ?? '');
-      if (addr.isNotEmpty) {
-        _tryReadProvider<PendingTransactionsBloc>(
-          context,
-        )?.add(InfiniteListRefreshRequested(address: Address.parse(addr)));
-      }
-      final List<String> allAddresses = kDefaultAddressList
-          .whereType<String>()
-          .toList();
-      if (allAddresses.isNotEmpty) {
-        _tryReadProvider<MultipleBalanceBloc>(
-          context,
-        )?.add(MultipleBalanceFetch(addresses: allAddresses));
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _receivingHashes.remove(hashKey));
-      }
-    }
-  }
-
-  Widget _buildPendingReceiveRow(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-    AccountBlock block,
-  ) {
-    final String symbol = block.token?.symbol ?? kZnnCoin.symbol;
-    final int decimals = block.token?.decimals ?? kZnnCoin.decimals;
-    final String amt = uiPrefs.hideBalances
-        ? '•••• $symbol'
-        : '${_formatRaw(block.amount, decimals)} $symbol';
-    final String timeAgo = _formatRelativeTime(
-      context,
-      block.confirmationTimestampMs,
-    );
-    final bool isReceiving = _receivingHashes.contains(block.hash.toString());
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            flex: 3,
-            child: Text(
-              _shorten(block.address.toString()),
-              overflow: TextOverflow.ellipsis,
-              style: tokens.monoStyle(color: tokens.textSecondary),
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Text(
-              amt,
-              textAlign: TextAlign.right,
-              style: tokens.monoStyle(
-                fontWeight: FontWeight.w500,
-                color: tokens.textPrimary,
-              ),
-            ),
-          ),
-          SizedBox(
-            width: 60,
-            child: Text(
-              timeAgo,
-              textAlign: TextAlign.right,
-              style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
-            ),
-          ),
-          const SizedBox(width: 14),
-          SyriusPillButton(
-            label: isReceiving ? context.l10n.receiving : context.l10n.receive,
-            compact: true,
-            height: 26,
-            isLoading: isReceiving,
-            onPressed: isReceiving
-                ? null
-                : () => unawaited(_receiveSingleBlock(context, block.hash)),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildTokenSelector(
     SyriusThemeTokens tokens,
     List<Token> options, {
@@ -2925,7 +2314,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
             _recipientController.text.trim() == summary.recipient) {
           _amountController.clear();
           _recipientController.clear();
-          _lookalikeDismissed = false;
+          _lookalikeDismissedNotifier.value = false;
         }
       });
     } else if (state.status == SendTransactionStatus.failure) {
@@ -2954,18 +2343,50 @@ class _TransferTabChildState extends State<TransferTabChild> {
   LookalikeAddressMatch? _detectLookalikeAddress(
     BuildContext context,
     String typed,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
+    AppUiPreferencesNotifier uiPrefs, {
+    bool skipValidationCheck = false,
+  }) {
+    final String trimmed = typed.trim();
+    if (trimmed.length != Address.addressLength || !trimmed.startsWith('z1')) {
+      return null;
+    }
+    if (!skipValidationCheck && InputValidators.checkAddress(trimmed) != null) {
+      return null;
+    }
     final LatestTransactionsBloc? txBloc =
         _tryReadProvider<LatestTransactionsBloc>(context);
-    return detectLookalikeAddress(
-      candidate: typed,
+    final List<AccountBlock> txData =
+        txBloc?.state.data ?? const <AccountBlock>[];
+    final bool cacheStale =
+        !identical(txData, _lastLookalikeTxData) ||
+        txData.length != _lastLookalikeTxLength ||
+        _uiPrefsVersion != _lastLookalikeUiPrefsVersion ||
+        kDefaultAddressList.length != _lastLookalikeOwnCount ||
+        kAddressLabelMap.length != _lastLookalikeLabelsCount;
+    if (cacheStale) {
+      _lookalikeCache.clear();
+      _lastLookalikeTxData = txData;
+      _lastLookalikeTxLength = txData.length;
+      _lastLookalikeUiPrefsVersion = _uiPrefsVersion;
+      _lastLookalikeOwnCount = kDefaultAddressList.length;
+      _lastLookalikeLabelsCount = kAddressLabelMap.length;
+    } else if (_lookalikeCache.containsKey(trimmed)) {
+      return _lookalikeCache[trimmed];
+    }
+    final LookalikeAddressMatch? match = detectLookalikeAddress(
+      candidate: trimmed,
       ownAddresses: kDefaultAddressList,
       contacts: uiPrefs.contacts,
       recentRecipients: uiPrefs.recentRecipientAddresses(limit: 50),
-      transactionHistory: txBloc?.state.data ?? const <AccountBlock>[],
+      transactionHistory: txData,
       addressLabels: kAddressLabelMap,
     );
+    if (_lookalikeCache.length >= _kLookalikeCacheMaxEntries &&
+        _lookalikeCache.isNotEmpty) {
+      _lookalikeCache.remove(_lookalikeCache.keys.first);
+    }
+    _lookalikeCache[trimmed] = match;
+    return match;
   }
 
   List<MapEntry<String, String>> _buildRecentRecipients(
@@ -3013,40 +2434,21 @@ class _TransferTabChildState extends State<TransferTabChild> {
     }
   }
 
-  bool _readAutoReceivePref() {
-    try {
-      return sharedPrefsService?.get(
-                kAutoReceiveKey,
-                defaultValue: kAutoReceiveDefaultValue,
-              )
-              as bool? ??
-          kAutoReceiveDefaultValue;
-    } on Object catch (_) {
-      return kAutoReceiveDefaultValue;
+  List<Token> _memoizeReceiveTokens(List<Token> allTokens) {
+    if (identical(allTokens, _cachedAllTokensInput) &&
+        allTokens.length == _cachedAllTokensLength &&
+        _cachedSortedReceiveTokens != null) {
+      return _cachedSortedReceiveTokens!;
     }
-  }
-
-  List<Token> _readReceiveTokens(
-    BuildContext context, {
-    required List<Token> fallback,
-  }) {
-    try {
-      final AllTokensState allTokensState = context
-          .watch<AllTokensBloc>()
-          .state;
-      if (allTokensState is AllTokensPopulated &&
-          allTokensState.data.isNotEmpty) {
-        final Map<String, Token> merged = <String, Token>{
-          for (final Token t in kDualCoin) t.tokenStandard.toString(): t,
-          for (final Token t in allTokensState.data)
-            t.tokenStandard.toString(): t,
-        };
-        return sortAssets(merged.values.toList());
-      }
-    } on Object catch (_) {
-      // Fallback when AllTokensBloc is not provided in isolated widget tests.
-    }
-    return fallback;
+    final Map<String, Token> merged = <String, Token>{
+      for (final Token t in kDualCoin) t.tokenStandard.toString(): t,
+      for (final Token t in allTokens) t.tokenStandard.toString(): t,
+    };
+    final List<Token> sorted = sortAssets(merged.values.toList());
+    _cachedAllTokensInput = allTokens;
+    _cachedAllTokensLength = allTokens.length;
+    _cachedSortedReceiveTokens = sorted;
+    return sorted;
   }
 
   static BigInt _tryExtractDecimals(String text, int decimals) {
@@ -3138,4 +2540,1960 @@ class _PendingSendSummary {
   final String? requestId;
 
   String? get effectiveRequestId => requestId ?? trackerId;
+}
+
+T? _tryReadTransferProvider<T>(BuildContext context) {
+  try {
+    return Provider.of<T>(context, listen: false);
+  } on Object {
+    return null;
+  }
+}
+
+String? _validateAddressFast(BuildContext context, String address) {
+  if (address.isEmpty) {
+    return null;
+  }
+  if (address.length != Address.addressLength || !address.startsWith('z1')) {
+    return context.l10n.invalidAddress;
+  }
+  return InputValidators.checkAddress(address, l10n: context.l10n);
+}
+
+/// ChangeNotifier holding a value that only notifies listeners when the new
+/// value differs (`!=`), and supports silent sync during parent rebuilds.
+class _DistinctValueNotifier<T> extends ChangeNotifier {
+  _DistinctValueNotifier(this._value);
+
+  T _value;
+
+  T get value => _value;
+
+  set value(T next) {
+    if (_value == next) {
+      return;
+    }
+    _value = next;
+    notifyListeners();
+  }
+
+  void setValue(T next, {required bool notify}) {
+    if (_value == next) {
+      return;
+    }
+    _value = next;
+    if (notify) {
+      notifyListeners();
+    }
+  }
+}
+
+/// Const decimal amount formatter matching
+/// [FormatUtils.getAmountTextInputFormatters] without per-keystroke rebuilds.
+class _DecimalAmountInputFormatter extends TextInputFormatter {
+  const _DecimalAmountInputFormatter();
+
+  static final RegExp _allowedPattern = RegExp(r'^\d*\.?\d*?$');
+  static final RegExp _deniedLeadingZeroPattern = RegExp(r'^0\d+');
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final String text = newValue.text;
+    if (text.isEmpty) {
+      return newValue;
+    }
+    if (!_allowedPattern.hasMatch(text) ||
+        _deniedLeadingZeroPattern.hasMatch(text)) {
+      return oldValue;
+    }
+    return newValue;
+  }
+}
+
+/// Scoped sync warning banner watching [NodeSyncStatusCubit] only when
+/// `behind > 2`.
+class _NodeBehindBanner extends StatelessWidget {
+  const _NodeBehindBanner({required this.builder});
+
+  final Widget Function(BuildContext context, int behind) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final NodeSyncStatusCubit? syncCubit =
+        _tryReadTransferProvider<NodeSyncStatusCubit>(context);
+    if (syncCubit == null) {
+      return const SizedBox.shrink();
+    }
+    return BlocSelector<NodeSyncStatusCubit, NodeSyncStatusState, int>(
+      bloc: syncCubit,
+      selector: (NodeSyncStatusState state) {
+        final int behind = _TransferTabChildState._blocksBehindFromState(state);
+        return behind > 2 ? behind : 0;
+      },
+      builder: (BuildContext context, int behind) {
+        if (behind <= 2) {
+          return const SizedBox.shrink();
+        }
+        return builder(context, behind);
+      },
+    );
+  }
+}
+
+/// Scoped boolean selector for submit CTAs watching whether the node is > 2
+/// momentums behind.
+class _NodeBehindSelector extends StatelessWidget {
+  const _NodeBehindSelector({required this.builder});
+
+  final Widget Function(BuildContext context, {required bool isNodeBehind})
+  builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final NodeSyncStatusCubit? syncCubit =
+        _tryReadTransferProvider<NodeSyncStatusCubit>(context);
+    if (syncCubit == null) {
+      return builder(context, isNodeBehind: false);
+    }
+    return BlocSelector<NodeSyncStatusCubit, NodeSyncStatusState, bool>(
+      bloc: syncCubit,
+      selector: (NodeSyncStatusState state) =>
+          _TransferTabChildState._blocksBehindFromState(state) > 2,
+      builder: (BuildContext context, bool isBehind) =>
+          builder(context, isNodeBehind: isBehind),
+    );
+  }
+}
+
+/// Scoped fiat spot-price selector that rebuilds only when ZNN/QSR prices
+/// change.
+class _OptionalTransferFiatSelector extends StatelessWidget {
+  const _OptionalTransferFiatSelector({required this.builder});
+
+  final Widget Function(BuildContext context, FiatPriceService? fiatService)
+  builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final FiatPriceService? fiat = _tryReadTransferProvider<FiatPriceService>(
+      context,
+    );
+    if (fiat == null) {
+      return builder(context, null);
+    }
+    return Selector<FiatPriceService, (double?, double?)>(
+      selector: (_, FiatPriceService service) =>
+          (service.znnUsd, service.qsrUsd),
+      builder: (BuildContext context, _, _) =>
+          builder(context, context.read<FiatPriceService>()),
+    );
+  }
+}
+
+class _SendUiPrefsSlice {
+  const _SendUiPrefsSlice({
+    required this.hideBalances,
+    required this.showFiatValues,
+    required this.contacts,
+    required this.recipientLastUsedMs,
+  });
+
+  final bool hideBalances;
+  final bool showFiatValues;
+  final Map<String, String> contacts;
+  final Map<String, int> recipientLastUsedMs;
+
+  bool differsFrom(_SendUiPrefsSlice other) =>
+      hideBalances != other.hideBalances ||
+      showFiatValues != other.showFiatValues ||
+      !mapEquals(contacts, other.contacts) ||
+      !mapEquals(recipientLastUsedMs, other.recipientLastUsedMs);
+}
+
+class _ZapUiPrefsSlice {
+  const _ZapUiPrefsSlice({
+    required this.hideBalances,
+    required this.showFiatValues,
+    required this.contacts,
+  });
+
+  final bool hideBalances;
+  final bool showFiatValues;
+  final Map<String, String> contacts;
+
+  bool differsFrom(_ZapUiPrefsSlice other) =>
+      hideBalances != other.hideBalances ||
+      showFiatValues != other.showFiatValues ||
+      !mapEquals(contacts, other.contacts);
+}
+
+typedef _LookalikeDetector =
+    LookalikeAddressMatch? Function(
+      BuildContext context,
+      String typed, {
+      bool skipValidation,
+    });
+
+typedef _LookalikeWarningBuilder =
+    Widget Function(
+      BuildContext context,
+      SyriusThemeTokens tokens,
+      LookalikeAddressMatch match,
+      String typed,
+    );
+
+typedef _TokenSelectorBuilder =
+    Widget Function(
+      SyriusThemeTokens tokens,
+      List<Token> options, {
+      required Token selected,
+      required ValueChanged<Token> onSelected,
+    });
+
+/// Keystroke-isolated Send form view using distinct leaf notifiers so typing
+/// never rebuilds the surrounding tab, pending receives, or unaffected fields.
+class _SendFormView extends StatefulWidget {
+  const _SendFormView({
+    required this.effectiveSender,
+    required this.accountInfo,
+    required this.selectedToken,
+    required this.availableTokens,
+    required this.recipientController,
+    required this.amountController,
+    required this.lookalikeDismissedNotifier,
+    required this.isSending,
+    required this.sendDialogOpen,
+    required this.hideBalances,
+    required this.showFiatValues,
+    required this.recentEntries,
+    required this.onTokenSelected,
+    required this.detectLookalike,
+    required this.buildAddressBookOptions,
+    required this.buildLookalikeWarning,
+    required this.buildTokenSelector,
+    required this.onConfirmAndSend,
+  });
+
+  final String effectiveSender;
+  final AccountInfo? accountInfo;
+  final Token selectedToken;
+  final List<Token> availableTokens;
+  final TextEditingController recipientController;
+  final TextEditingController amountController;
+  final ValueNotifier<bool> lookalikeDismissedNotifier;
+  final bool isSending;
+  final bool sendDialogOpen;
+  final bool hideBalances;
+  final bool showFiatValues;
+  final List<MapEntry<String, String>> recentEntries;
+  final ValueChanged<Token> onTokenSelected;
+  final _LookalikeDetector detectLookalike;
+  final List<SyriusPopupMenuOption<String>> Function(String currentRecipient)
+  buildAddressBookOptions;
+  final _LookalikeWarningBuilder buildLookalikeWarning;
+  final _TokenSelectorBuilder buildTokenSelector;
+  final void Function(
+    BuildContext context, {
+    required String fromAddress,
+    required String toAddress,
+    required String amountText,
+    required Token token,
+    required String? knownLabel,
+  })
+  onConfirmAndSend;
+
+  @override
+  State<_SendFormView> createState() => _SendFormViewState();
+}
+
+class _SendFormViewState extends State<_SendFormView> {
+  final _DistinctValueNotifier<(String?, bool, bool, String?)>
+  _recipientFieldNotifier =
+      _DistinctValueNotifier<(String?, bool, bool, String?)>((
+        null,
+        false,
+        true,
+        null,
+      ));
+  final _DistinctValueNotifier<(LookalikeAddressMatch?, String, String?)>
+  _lookalikeOrRecentNotifier =
+      _DistinctValueNotifier<(LookalikeAddressMatch?, String, String?)>((
+        null,
+        '',
+        null,
+      ));
+  final _DistinctValueNotifier<String?> _knownLabelNotifier =
+      _DistinctValueNotifier<String?>(null);
+  final _DistinctValueNotifier<String?> _amountFieldNotifier =
+      _DistinctValueNotifier<String?>(null);
+  final _DistinctValueNotifier<double?> _typedAmountNumNotifier =
+      _DistinctValueNotifier<double?>(null);
+  final _DistinctValueNotifier<(String, bool)> _submitStateNotifier =
+      _DistinctValueNotifier<(String, bool)>(('', false));
+
+  String _lastRecipient = '';
+  String? _lastRecipientError;
+  LookalikeAddressMatch? _lastLookalike;
+  String _lastAmountText = '';
+  String? _lastAmountError;
+  bool _updatingLookalikeDismissed = false;
+
+  BigInt get _available =>
+      widget.accountInfo?.getBalance(widget.selectedToken.tokenStandard) ??
+      BigInt.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.recipientController.addListener(_onRecipientChanged);
+    widget.amountController.addListener(_onAmountChanged);
+    widget.lookalikeDismissedNotifier.addListener(_onLookalikeDismissedChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _recomputeAll(notify: false);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SendFormView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.recipientController, widget.recipientController)) {
+      oldWidget.recipientController.removeListener(_onRecipientChanged);
+      widget.recipientController.addListener(_onRecipientChanged);
+    }
+    if (!identical(oldWidget.amountController, widget.amountController)) {
+      oldWidget.amountController.removeListener(_onAmountChanged);
+      widget.amountController.addListener(_onAmountChanged);
+    }
+    if (!identical(
+      oldWidget.lookalikeDismissedNotifier,
+      widget.lookalikeDismissedNotifier,
+    )) {
+      oldWidget.lookalikeDismissedNotifier.removeListener(
+        _onLookalikeDismissedChanged,
+      );
+      widget.lookalikeDismissedNotifier.addListener(
+        _onLookalikeDismissedChanged,
+      );
+    }
+    _recomputeAll(notify: false);
+  }
+
+  @override
+  void dispose() {
+    widget.recipientController.removeListener(_onRecipientChanged);
+    widget.amountController.removeListener(_onAmountChanged);
+    widget.lookalikeDismissedNotifier.removeListener(
+      _onLookalikeDismissedChanged,
+    );
+    _recipientFieldNotifier.dispose();
+    _lookalikeOrRecentNotifier.dispose();
+    _knownLabelNotifier.dispose();
+    _amountFieldNotifier.dispose();
+    _typedAmountNumNotifier.dispose();
+    _submitStateNotifier.dispose();
+    super.dispose();
+  }
+
+  void _onRecipientChanged() {
+    if (!mounted) {
+      return;
+    }
+    if (widget.lookalikeDismissedNotifier.value) {
+      _updatingLookalikeDismissed = true;
+      widget.lookalikeDismissedNotifier.value = false;
+      _updatingLookalikeDismissed = false;
+    }
+    _recomputeRecipient(notify: true);
+    _recomputeSubmit(notify: true);
+  }
+
+  void _onLookalikeDismissedChanged() {
+    if (!mounted || _updatingLookalikeDismissed) {
+      return;
+    }
+    _recomputeRecipient(notify: true);
+    _recomputeSubmit(notify: true);
+  }
+
+  void _onAmountChanged() {
+    if (!mounted) {
+      return;
+    }
+    _recomputeAmount(notify: true);
+    _recomputeSubmit(notify: true);
+  }
+
+  void _recomputeAll({required bool notify}) {
+    _recomputeRecipient(notify: notify);
+    _recomputeAmount(notify: notify);
+    _recomputeSubmit(notify: notify);
+  }
+
+  String? _resolveKnownLabel(AppUiPreferencesNotifier uiPrefs, String addr) {
+    if (addr.isEmpty) {
+      return null;
+    }
+    return uiPrefs.contactLabelFor(addr) ??
+        (kAddressLabelMap.containsKey(addr) &&
+                kDefaultAddressList.contains(addr)
+            ? kAddressLabelMap[addr]
+            : null);
+  }
+
+  void _recomputeRecipient({required bool notify}) {
+    final String recipient = widget.recipientController.text.trim();
+    final String? recipientError = _validateAddressFast(context, recipient);
+    final LookalikeAddressMatch? lookalike =
+        widget.lookalikeDismissedNotifier.value ||
+            recipient.isEmpty ||
+            recipientError != null
+        ? null
+        : widget.detectLookalike(context, recipient, skipValidation: true);
+
+    _lastRecipient = recipient;
+    _lastRecipientError = recipientError;
+    _lastLookalike = lookalike;
+
+    final AppUiPreferencesNotifier uiPrefs = context
+        .read<AppUiPreferencesNotifier>();
+    final String? knownLabel = _resolveKnownLabel(uiPrefs, recipient);
+    final String? selectedContactKey = knownLabel != null ? recipient : null;
+
+    String? activeRecentKey;
+    if (lookalike == null && recipient.isNotEmpty) {
+      for (final MapEntry<String, String> entry in widget.recentEntries) {
+        if (entry.key == recipient) {
+          activeRecentKey = recipient;
+          break;
+        }
+      }
+    }
+
+    String? knownLabelWithRecency;
+    if (knownLabel != null && lookalike == null) {
+      final int? lastSentMs = uiPrefs.lastUsedTimestampFor(recipient);
+      if (lastSentMs != null) {
+        final String ago = _TransferTabChildState._formatDurationAgo(
+          context,
+          lastSentMs,
+        );
+        knownLabelWithRecency = '$knownLabel. ${context.l10n.lastSentAgo(ago)}';
+      } else {
+        knownLabelWithRecency = knownLabel;
+      }
+    }
+
+    final (String?, bool, bool, String?) fieldVal = (
+      recipientError,
+      lookalike != null,
+      recipient.isEmpty,
+      selectedContactKey,
+    );
+    final (LookalikeAddressMatch?, String, String?) bannerVal = (
+      lookalike,
+      lookalike != null ? recipient : '',
+      activeRecentKey,
+    );
+
+    _recipientFieldNotifier.setValue(fieldVal, notify: notify);
+    _lookalikeOrRecentNotifier.setValue(bannerVal, notify: notify);
+    _knownLabelNotifier.setValue(knownLabelWithRecency, notify: notify);
+  }
+
+  void _recomputeAmount({required bool notify}) {
+    final String amountText = widget.amountController.text.trim();
+    final String? amountError = amountText.isNotEmpty
+        ? InputValidators.correctValue(
+            amountText,
+            _available,
+            widget.selectedToken.decimals,
+            BigInt.zero,
+            l10n: context.l10n,
+          )
+        : null;
+    final double? parsed = amountText.isNotEmpty
+        ? double.tryParse(amountText)
+        : null;
+    final double? positiveNum = parsed != null && parsed > 0 ? parsed : null;
+
+    _lastAmountText = amountText;
+    _lastAmountError = amountError;
+
+    _amountFieldNotifier.setValue(amountError, notify: notify);
+    _typedAmountNumNotifier.setValue(positiveNum, notify: notify);
+  }
+
+  void _recomputeSubmit({required bool notify}) {
+    final bool canSubmit =
+        widget.accountInfo != null &&
+        _lastRecipient.isNotEmpty &&
+        _lastAmountText.isNotEmpty &&
+        _lastRecipientError == null &&
+        _lastAmountError == null &&
+        _lastLookalike == null &&
+        !widget.isSending &&
+        !widget.sendDialogOpen;
+    final (String, bool) next = (_lastAmountText, canSubmit);
+    _submitStateNotifier.setValue(next, notify: notify);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final BigInt available = _available;
+    final String formattedAvailable = widget.hideBalances
+        ? '••••'
+        : _TransferTabChildState._formatRaw(
+            available,
+            widget.selectedToken.decimals,
+          );
+
+    final Widget form = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        ListenableBuilder(
+          listenable: _recipientFieldNotifier,
+          builder: (BuildContext context, _) {
+            final (
+              String? recipientError,
+              bool hasLookalike,
+              bool isEmpty,
+              String? selectedContactKey,
+            ) = _recipientFieldNotifier.value;
+            final List<SyriusPopupMenuOption<String>> contactOptions = widget
+                .buildAddressBookOptions(selectedContactKey ?? '');
+            return TextField(
+              key: const Key('send_recipient_field'),
+              controller: widget.recipientController,
+              style: tokens.monoStyle(
+                fontSize: 13.5,
+                color: tokens.textPrimary,
+              ),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: tokens.surfaceSubtle,
+                hintText: context.l10n.recipientAddress,
+                errorText: recipientError,
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(
+                    color: hasLookalike ? tokens.warning : tokens.border,
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(
+                    color: hasLookalike ? tokens.warning : tokens.borderStrong,
+                  ),
+                ),
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (contactOptions.isNotEmpty)
+                      SyriusPopupMenuButton<String>(
+                        tooltip: context.l10n.contacts,
+                        options: contactOptions,
+                        onSelected: (String addr) {
+                          widget.lookalikeDismissedNotifier.value = false;
+                          widget.recipientController.text = addr;
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            Icons.menu_book_outlined,
+                            size: 16,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                      ),
+                    if (isEmpty)
+                      IconButton(
+                        iconSize: 16,
+                        tooltip: context.l10n.pasteFromClipboard,
+                        color: tokens.textMuted,
+                        onPressed: () async {
+                          final ClipboardData? clip = await Clipboard.getData(
+                            Clipboard.kTextPlain,
+                          );
+                          if (clip?.text != null && mounted) {
+                            widget.lookalikeDismissedNotifier.value = false;
+                            widget.recipientController.text = clip!.text!
+                                .trim();
+                          }
+                        },
+                        icon: const Icon(Icons.content_paste_rounded),
+                      )
+                    else
+                      IconButton(
+                        iconSize: 16,
+                        tooltip: context.l10n.clear,
+                        color: tokens.textMuted,
+                        onPressed: () {
+                          widget.lookalikeDismissedNotifier.value = false;
+                          widget.recipientController.clear();
+                        },
+                        icon: const Icon(Icons.close),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        ListenableBuilder(
+          listenable: _lookalikeOrRecentNotifier,
+          builder: (BuildContext context, _) {
+            final (
+              LookalikeAddressMatch? lookalike,
+              String matchedTyped,
+              String? activeRecentKey,
+            ) = _lookalikeOrRecentNotifier.value;
+            if (lookalike != null) {
+              return Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: widget.buildLookalikeWarning(
+                  context,
+                  tokens,
+                  lookalike,
+                  matchedTyped,
+                ),
+              );
+            }
+            if (widget.recentEntries.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  Text(
+                    context.l10n.recent,
+                    style: TextStyle(fontSize: 12, color: tokens.textMuted),
+                  ),
+                  ...widget.recentEntries.map((MapEntry<String, String> entry) {
+                    return SyriusPillButton(
+                      label: entry.value,
+                      compact: true,
+                      height: 27,
+                      highlighted: entry.key == activeRecentKey,
+                      onPressed: () {
+                        widget.lookalikeDismissedNotifier.value = false;
+                        widget.recipientController.text = entry.key;
+                      },
+                    );
+                  }),
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: ListenableBuilder(
+                listenable: _amountFieldNotifier,
+                builder: (BuildContext context, _) {
+                  return TextField(
+                    key: const Key('send_amount_field'),
+                    controller: widget.amountController,
+                    inputFormatters: const <TextInputFormatter>[
+                      _DecimalAmountInputFormatter(),
+                    ],
+                    style: tokens.monoStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w500,
+                      color: tokens.textPrimary,
+                    ),
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: tokens.surfaceSubtle,
+                      hintText: '0.0',
+                      errorText: _amountFieldNotifier.value,
+                      suffixIcon: Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            backgroundColor: Colors.transparent,
+                            foregroundColor: tokens.znnInk,
+                            minimumSize: const Size(40, 32),
+                          ),
+                          onPressed: available > BigInt.zero
+                              ? () {
+                                  widget.amountController.text = available
+                                      .addDecimals(
+                                        widget.selectedToken.decimals,
+                                      );
+                                }
+                              : null,
+                          child: Text(
+                            context.l10n.max,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.znnInk,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 170,
+              child: widget.buildTokenSelector(
+                tokens,
+                widget.availableTokens,
+                selected: widget.selectedToken,
+                onSelected: widget.onTokenSelected,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: RichText(
+                text: TextSpan(
+                  style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+                  children: <InlineSpan>[
+                    TextSpan(text: '${context.l10n.available} '),
+                    TextSpan(
+                      text:
+                          '$formattedAvailable ${widget.selectedToken.symbol}',
+                      style: tokens.monoStyle(color: tokens.textPrimary),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (widget.showFiatValues)
+              _OptionalTransferFiatSelector(
+                builder: (BuildContext context, FiatPriceService? fiatService) {
+                  if (fiatService == null) {
+                    return const SizedBox.shrink();
+                  }
+                  return ListenableBuilder(
+                    listenable: _typedAmountNumNotifier,
+                    builder: (BuildContext context, _) {
+                      final double? typedNum = _typedAmountNumNotifier.value;
+                      if (typedNum == null) {
+                        return const SizedBox.shrink();
+                      }
+                      final double? typedUsd = fiatService.usdValueForDecimal(
+                        tokenStandard: widget.selectedToken.tokenStandard,
+                        coinAmount: typedNum,
+                      );
+                      if (typedUsd == null) {
+                        return const SizedBox.shrink();
+                      }
+                      return Text(
+                        FiatPriceService.formatUsd(
+                          typedUsd,
+                          approximate: true,
+                          hidden: widget.hideBalances,
+                        ),
+                        style: tokens.monoStyle(color: tokens.textMuted),
+                      );
+                    },
+                  );
+                },
+              ),
+          ],
+        ),
+        ListenableBuilder(
+          listenable: _knownLabelNotifier,
+          builder: (BuildContext context, _) {
+            final String? labelText = _knownLabelNotifier.value;
+            if (labelText == null) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.info_outline, size: 14, color: tokens.textMuted),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      labelText,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 16),
+        KeyedSubtree(
+          key: const Key('send_submit_button'),
+          child: _NodeBehindSelector(
+            builder: (BuildContext context, {required bool isNodeBehind}) {
+              return ListenableBuilder(
+                listenable: _submitStateNotifier,
+                builder: (BuildContext context, _) {
+                  final (String amountText, bool canSubmit) =
+                      _submitStateNotifier.value;
+                  return SyriusGradientButton(
+                    expanded: true,
+                    height: 46,
+                    fontSize: 16,
+                    isLoading: widget.isSending,
+                    icon: isNodeBehind ? null : Icons.arrow_upward_rounded,
+                    label: isNodeBehind
+                        ? context.l10n.waitingForNode
+                        : amountText.isNotEmpty
+                        ? '${context.l10n.send} $amountText '
+                              '${widget.selectedToken.symbol}'
+                        : context.l10n.send,
+                    onPressed: canSubmit && !isNodeBehind
+                        ? () {
+                            final String liveRecipient = widget
+                                .recipientController
+                                .text
+                                .trim();
+                            final String liveAmount = widget
+                                .amountController
+                                .text
+                                .trim();
+                            final AppUiPreferencesNotifier prefs = context
+                                .read<AppUiPreferencesNotifier>();
+                            widget.onConfirmAndSend(
+                              context,
+                              fromAddress: widget.effectiveSender,
+                              toAddress: liveRecipient,
+                              amountText: liveAmount,
+                              token: widget.selectedToken,
+                              knownLabel: _resolveKnownLabel(
+                                prefs,
+                                liveRecipient,
+                              ),
+                            );
+                          }
+                        : null,
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    );
+
+    final LatestTransactionsBloc? txBloc =
+        _tryReadTransferProvider<LatestTransactionsBloc>(context);
+    if (txBloc == null) {
+      return form;
+    }
+    return BlocListener<
+      LatestTransactionsBloc,
+      InfiniteListState<AccountBlock>
+    >(
+      bloc: txBloc,
+      listenWhen:
+          (
+            InfiniteListState<AccountBlock> prev,
+            InfiniteListState<AccountBlock> curr,
+          ) => !identical(prev.data, curr.data),
+      listener: (BuildContext context, _) {
+        if (_lastRecipient.length == Address.addressLength) {
+          _recomputeRecipient(notify: true);
+          _recomputeSubmit(notify: true);
+        }
+      },
+      child: form,
+    );
+  }
+}
+
+/// Keystroke-isolated Zap form view using distinct leaf notifiers.
+class _ZapFormView extends StatefulWidget {
+  const _ZapFormView({
+    required this.effectiveSender,
+    required this.accountInfo,
+    required this.addressController,
+    required this.znnController,
+    required this.qsrController,
+    required this.messageController,
+    required this.lookalikeDismissedNotifier,
+    required this.isZapping,
+    required this.zapDialogOpen,
+    required this.isSending,
+    required this.loadingZapCandidates,
+    required this.networkZapCandidatesCount,
+    required this.hideBalances,
+    required this.showFiatValues,
+    required this.isZnnCompletedForDraft,
+    required this.isQsrCompletedForDraft,
+    required this.onClearZapCompletion,
+    required this.onClearZnnCompletion,
+    required this.onClearQsrCompletion,
+    required this.onPickRandomAlien,
+    required this.detectLookalike,
+    required this.buildAddressBookOptions,
+    required this.buildLookalikeWarning,
+    required this.onConfirmAndZap,
+  });
+
+  final String effectiveSender;
+  final AccountInfo? accountInfo;
+  final TextEditingController addressController;
+  final TextEditingController znnController;
+  final TextEditingController qsrController;
+  final TextEditingController messageController;
+  final ValueNotifier<bool> lookalikeDismissedNotifier;
+  final bool isZapping;
+  final bool zapDialogOpen;
+  final bool isSending;
+  final bool loadingZapCandidates;
+  final int networkZapCandidatesCount;
+  final bool hideBalances;
+  final bool showFiatValues;
+  final bool Function(String sender, String target, String trimmedMsg)
+  isZnnCompletedForDraft;
+  final bool Function(String sender, String target, String trimmedMsg)
+  isQsrCompletedForDraft;
+  final VoidCallback onClearZapCompletion;
+  final VoidCallback onClearZnnCompletion;
+  final VoidCallback onClearQsrCompletion;
+  final ValueChanged<BuildContext> onPickRandomAlien;
+  final _LookalikeDetector detectLookalike;
+  final List<SyriusPopupMenuOption<String>> Function(String currentRecipient)
+  buildAddressBookOptions;
+  final _LookalikeWarningBuilder buildLookalikeWarning;
+  final void Function(
+    BuildContext context, {
+    required String fromAddress,
+    required String toAddress,
+    required BigInt znnAmount,
+    required BigInt qsrAmount,
+    required List<String> amountParts,
+    required String? zapUsdText,
+    required String message,
+    required String? knownLabel,
+  })
+  onConfirmAndZap;
+
+  @override
+  State<_ZapFormView> createState() => _ZapFormViewState();
+}
+
+class _ZapFormViewState extends State<_ZapFormView> {
+  final _DistinctValueNotifier<(String?, bool, bool, String?)>
+  _targetFieldNotifier = _DistinctValueNotifier<(String?, bool, bool, String?)>(
+    (null, false, false, null),
+  );
+  final _DistinctValueNotifier<(LookalikeAddressMatch?, String)>
+  _lookalikeNotifier = _DistinctValueNotifier<(LookalikeAddressMatch?, String)>(
+    (null, ''),
+  );
+  final _DistinctValueNotifier<String?> _znnErrorNotifier =
+      _DistinctValueNotifier<String?>(null);
+  final _DistinctValueNotifier<String?> _qsrErrorNotifier =
+      _DistinctValueNotifier<String?>(null);
+  final _DistinctValueNotifier<int> _msgBytesNotifier =
+      _DistinctValueNotifier<int>(0);
+  final _DistinctValueNotifier<(bool, bool, BigInt, BigInt, String, bool)>
+  _summaryNotifier =
+      _DistinctValueNotifier<(bool, bool, BigInt, BigInt, String, bool)>((
+        false,
+        false,
+        BigInt.zero,
+        BigInt.zero,
+        '',
+        false,
+      ));
+
+  String _lastTarget = '';
+  String? _lastTargetError;
+  LookalikeAddressMatch? _lastLookalike;
+  bool _updatingLookalikeDismissed = false;
+  bool _truncatingMessage = false;
+
+  BigInt get _availableZnn =>
+      widget.accountInfo?.getBalance(kZnnCoin.tokenStandard) ?? BigInt.zero;
+
+  BigInt get _availableQsr =>
+      widget.accountInfo?.getBalance(kQsrCoin.tokenStandard) ?? BigInt.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.addressController.addListener(_onAddressChanged);
+    widget.znnController.addListener(_onZnnChanged);
+    widget.qsrController.addListener(_onQsrChanged);
+    widget.messageController.addListener(_onMessageChanged);
+    widget.lookalikeDismissedNotifier.addListener(_onLookalikeDismissedChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _recomputeAll(notify: false);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ZapFormView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.addressController, widget.addressController)) {
+      oldWidget.addressController.removeListener(_onAddressChanged);
+      widget.addressController.addListener(_onAddressChanged);
+    }
+    if (!identical(oldWidget.znnController, widget.znnController)) {
+      oldWidget.znnController.removeListener(_onZnnChanged);
+      widget.znnController.addListener(_onZnnChanged);
+    }
+    if (!identical(oldWidget.qsrController, widget.qsrController)) {
+      oldWidget.qsrController.removeListener(_onQsrChanged);
+      widget.qsrController.addListener(_onQsrChanged);
+    }
+    if (!identical(oldWidget.messageController, widget.messageController)) {
+      oldWidget.messageController.removeListener(_onMessageChanged);
+      widget.messageController.addListener(_onMessageChanged);
+    }
+    if (!identical(
+      oldWidget.lookalikeDismissedNotifier,
+      widget.lookalikeDismissedNotifier,
+    )) {
+      oldWidget.lookalikeDismissedNotifier.removeListener(
+        _onLookalikeDismissedChanged,
+      );
+      widget.lookalikeDismissedNotifier.addListener(
+        _onLookalikeDismissedChanged,
+      );
+    }
+    _recomputeAll(notify: false);
+  }
+
+  @override
+  void dispose() {
+    widget.addressController.removeListener(_onAddressChanged);
+    widget.znnController.removeListener(_onZnnChanged);
+    widget.qsrController.removeListener(_onQsrChanged);
+    widget.messageController.removeListener(_onMessageChanged);
+    widget.lookalikeDismissedNotifier.removeListener(
+      _onLookalikeDismissedChanged,
+    );
+    _targetFieldNotifier.dispose();
+    _lookalikeNotifier.dispose();
+    _znnErrorNotifier.dispose();
+    _qsrErrorNotifier.dispose();
+    _msgBytesNotifier.dispose();
+    _summaryNotifier.dispose();
+    super.dispose();
+  }
+
+  void _onAddressChanged() {
+    if (!mounted) {
+      return;
+    }
+    if (widget.lookalikeDismissedNotifier.value) {
+      _updatingLookalikeDismissed = true;
+      widget.lookalikeDismissedNotifier.value = false;
+      _updatingLookalikeDismissed = false;
+    }
+    widget.onClearZapCompletion();
+    _recomputeTarget(notify: true);
+    _recomputeAmountsAndSummary(notify: true);
+  }
+
+  void _onLookalikeDismissedChanged() {
+    if (!mounted || _updatingLookalikeDismissed) {
+      return;
+    }
+    _recomputeTarget(notify: true);
+    _recomputeAmountsAndSummary(notify: true);
+  }
+
+  void _onZnnChanged() {
+    if (!mounted) {
+      return;
+    }
+    widget.onClearZnnCompletion();
+    _recomputeAmountsAndSummary(notify: true);
+  }
+
+  void _onQsrChanged() {
+    if (!mounted) {
+      return;
+    }
+    widget.onClearQsrCompletion();
+    _recomputeAmountsAndSummary(notify: true);
+  }
+
+  void _onMessageChanged() {
+    if (!mounted || _truncatingMessage) {
+      return;
+    }
+    final String value = widget.messageController.text;
+    final String truncated = ZapMessageCodec.truncateToMaxBytes(value);
+    if (truncated != value) {
+      _truncatingMessage = true;
+      widget.messageController.value = TextEditingValue(
+        text: truncated,
+        selection: TextSelection.collapsed(offset: truncated.length),
+      );
+      _truncatingMessage = false;
+    }
+    widget.onClearZapCompletion();
+    _msgBytesNotifier.value = ZapMessageCodec.utf8ByteLength(
+      widget.messageController.text,
+    );
+    _recomputeAmountsAndSummary(notify: true);
+  }
+
+  void _recomputeAll({required bool notify}) {
+    _recomputeTarget(notify: notify);
+    final int byteLen = ZapMessageCodec.utf8ByteLength(
+      widget.messageController.text,
+    );
+    _msgBytesNotifier.setValue(byteLen, notify: notify);
+    _recomputeAmountsAndSummary(notify: notify);
+  }
+
+  String? _resolveKnownLabel(AppUiPreferencesNotifier uiPrefs, String addr) {
+    if (addr.isEmpty) {
+      return null;
+    }
+    return uiPrefs.contactLabelFor(addr) ??
+        (kAddressLabelMap.containsKey(addr) &&
+                kDefaultAddressList.contains(addr)
+            ? kAddressLabelMap[addr]
+            : null);
+  }
+
+  void _recomputeTarget({required bool notify}) {
+    final String target = widget.addressController.text.trim();
+    final String? targetError = _validateAddressFast(context, target);
+    final LookalikeAddressMatch? lookalike =
+        widget.lookalikeDismissedNotifier.value ||
+            target.isEmpty ||
+            targetError != null
+        ? null
+        : widget.detectLookalike(context, target, skipValidation: true);
+
+    _lastTarget = target;
+    _lastTargetError = targetError;
+    _lastLookalike = lookalike;
+
+    final AppUiPreferencesNotifier uiPrefs = context
+        .read<AppUiPreferencesNotifier>();
+    final String? selectedContactKey =
+        _resolveKnownLabel(uiPrefs, target) != null ? target : null;
+
+    final (String?, bool, bool, String?) fieldVal = (
+      targetError,
+      lookalike != null,
+      target.isNotEmpty,
+      selectedContactKey,
+    );
+    final (LookalikeAddressMatch?, String) lookalikeVal = (
+      lookalike,
+      lookalike != null ? target : '',
+    );
+
+    _targetFieldNotifier.setValue(fieldVal, notify: notify);
+    _lookalikeNotifier.setValue(lookalikeVal, notify: notify);
+  }
+
+  void _recomputeAmountsAndSummary({required bool notify}) {
+    final String znnTxt = widget.znnController.text.trim();
+    final String qsrTxt = widget.qsrController.text.trim();
+    final String trimmedMsg = widget.messageController.text.trim();
+    final bool znnCompleted = widget.isZnnCompletedForDraft(
+      widget.effectiveSender,
+      _lastTarget,
+      trimmedMsg,
+    );
+    final bool qsrCompleted = widget.isQsrCompletedForDraft(
+      widget.effectiveSender,
+      _lastTarget,
+      trimmedMsg,
+    );
+
+    final String? znnError = znnTxt.isNotEmpty && !znnCompleted
+        ? InputValidators.correctValue(
+            znnTxt,
+            _availableZnn,
+            kZnnCoin.decimals,
+            BigInt.zero,
+            l10n: context.l10n,
+          )
+        : null;
+    final String? qsrError = qsrTxt.isNotEmpty && !qsrCompleted
+        ? InputValidators.correctValue(
+            qsrTxt,
+            _availableQsr,
+            kQsrCoin.decimals,
+            BigInt.zero,
+            l10n: context.l10n,
+          )
+        : null;
+
+    final BigInt znnAmount = znnTxt.isNotEmpty && znnError == null
+        ? _TransferTabChildState._tryExtractDecimals(znnTxt, kZnnCoin.decimals)
+        : BigInt.zero;
+    final BigInt qsrAmount = qsrTxt.isNotEmpty && qsrError == null
+        ? _TransferTabChildState._tryExtractDecimals(qsrTxt, kQsrCoin.decimals)
+        : BigInt.zero;
+
+    final bool pendingZnn = znnAmount > BigInt.zero && !znnCompleted;
+    final bool pendingQsr = qsrAmount > BigInt.zero && !qsrCompleted;
+    final bool validTarget = _lastTarget.isNotEmpty && _lastTargetError == null;
+    final bool canZapWithoutSync =
+        widget.accountInfo != null &&
+        validTarget &&
+        _lastLookalike == null &&
+        znnError == null &&
+        qsrError == null &&
+        (pendingZnn || pendingQsr) &&
+        !widget.isZapping &&
+        !widget.zapDialogOpen &&
+        !widget.isSending;
+
+    final List<String> parts = <String>[
+      if (pendingZnn) '$znnTxt ZNN',
+      if (pendingQsr) '$qsrTxt QSR',
+    ];
+    final String ctaLabelNoSync = parts.isEmpty
+        ? context.l10n.zap
+        : '${context.l10n.zap} ${parts.join(' + ')}';
+
+    final (bool, bool, BigInt, BigInt, String, bool) summaryVal = (
+      pendingZnn,
+      pendingQsr,
+      pendingZnn ? znnAmount : BigInt.zero,
+      pendingQsr ? qsrAmount : BigInt.zero,
+      ctaLabelNoSync,
+      canZapWithoutSync,
+    );
+
+    _znnErrorNotifier.setValue(znnError, notify: notify);
+    _qsrErrorNotifier.setValue(qsrError, notify: notify);
+    _summaryNotifier.setValue(summaryVal, notify: notify);
+  }
+
+  String? _formatZapUsd(
+    FiatPriceService? fiatService, {
+    required bool pendingZnn,
+    required bool pendingQsr,
+    required BigInt znnAmount,
+    required BigInt qsrAmount,
+  }) {
+    if (!widget.showFiatValues ||
+        fiatService == null ||
+        (!pendingZnn && !pendingQsr)) {
+      return null;
+    }
+    final double? zapUsd = fiatService.totalDualCoinUsd(
+      znnRaw: pendingZnn ? znnAmount : BigInt.zero,
+      qsrRaw: pendingQsr ? qsrAmount : BigInt.zero,
+    );
+    if (zapUsd == null) {
+      return null;
+    }
+    return FiatPriceService.formatUsd(
+      zapUsd,
+      approximate: true,
+      hidden: widget.hideBalances,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    final Widget form = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Text(
+              context.l10n.randomAlien.toUpperCase(),
+              style: tokens.microLabelStyle(),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                context.l10n.receivedInLastSevenDaysFound(
+                  widget.networkZapCandidatesCount,
+                ),
+                textAlign: TextAlign.right,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: tokens.textMuted),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: ListenableBuilder(
+                listenable: _targetFieldNotifier,
+                builder: (BuildContext context, _) {
+                  final (
+                    String? targetError,
+                    bool hasLookalike,
+                    bool hasTarget,
+                    String? selectedContactKey,
+                  ) = _targetFieldNotifier.value;
+                  final List<SyriusPopupMenuOption<String>> contactOptions =
+                      widget.buildAddressBookOptions(selectedContactKey ?? '');
+                  return TextField(
+                    key: const Key('zap_recipient_field'),
+                    controller: widget.addressController,
+                    enabled: !widget.isZapping,
+                    style: tokens.monoStyle(color: tokens.textPrimary),
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: tokens.surfaceSubtle,
+                      hintText: context.l10n.recipientAddress,
+                      errorText: targetError,
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(
+                          color: hasLookalike ? tokens.warning : tokens.border,
+                        ),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(
+                          color: hasLookalike
+                              ? tokens.warning
+                              : tokens.borderStrong,
+                        ),
+                      ),
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          if (contactOptions.isNotEmpty)
+                            SyriusPopupMenuButton<String>(
+                              tooltip: context.l10n.contacts,
+                              options: contactOptions,
+                              onSelected: (String addr) {
+                                widget.lookalikeDismissedNotifier.value = false;
+                                widget.onClearZapCompletion();
+                                widget.addressController.text = addr;
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Icon(
+                                  Icons.menu_book_outlined,
+                                  size: 16,
+                                  color: tokens.textMuted,
+                                ),
+                              ),
+                            ),
+                          if (hasTarget)
+                            IconButton(
+                              iconSize: 15,
+                              tooltip: context.l10n.copyAddress,
+                              color: tokens.textMuted,
+                              onPressed: () => unawaited(
+                                Clipboard.setData(
+                                  ClipboardData(
+                                    text: widget.addressController.text.trim(),
+                                  ),
+                                ),
+                              ),
+                              icon: const Icon(Icons.copy_rounded),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            SyriusPillButton(
+              label: context.l10n.pickAnother,
+              icon: Icons.casino_outlined,
+              height: 44,
+              isLoading: widget.loadingZapCandidates,
+              onPressed: widget.isZapping
+                  ? null
+                  : () => widget.onPickRandomAlien(context),
+            ),
+          ],
+        ),
+        ListenableBuilder(
+          listenable: _lookalikeNotifier,
+          builder: (BuildContext context, _) {
+            final (LookalikeAddressMatch? zapLookalike, String matchedTyped) =
+                _lookalikeNotifier.value;
+            if (zapLookalike == null) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: widget.buildLookalikeWarning(
+                context,
+                tokens,
+                zapLookalike,
+                matchedTyped,
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: ListenableBuilder(
+                listenable: _znnErrorNotifier,
+                builder: (BuildContext context, _) {
+                  return TextField(
+                    key: const Key('zap_znn_field'),
+                    controller: widget.znnController,
+                    enabled: !widget.isZapping,
+                    inputFormatters: const <TextInputFormatter>[
+                      _DecimalAmountInputFormatter(),
+                    ],
+                    style: tokens.monoStyle(
+                      fontSize: 18,
+                      color: tokens.textPrimary,
+                    ),
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: tokens.surfaceSubtle,
+                      errorText: _znnErrorNotifier.value,
+                      prefixIcon: const Padding(
+                        padding: EdgeInsets.all(10),
+                        child: SyriusTokenAvatar(symbol: 'ZNN', size: 22),
+                      ),
+                      suffixText: 'ZNN',
+                      suffixStyle: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.znnInk,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: ListenableBuilder(
+                listenable: _qsrErrorNotifier,
+                builder: (BuildContext context, _) {
+                  return TextField(
+                    key: const Key('zap_qsr_field'),
+                    controller: widget.qsrController,
+                    enabled: !widget.isZapping,
+                    inputFormatters: const <TextInputFormatter>[
+                      _DecimalAmountInputFormatter(),
+                    ],
+                    style: tokens.monoStyle(
+                      fontSize: 18,
+                      color: tokens.textPrimary,
+                    ),
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: tokens.surfaceSubtle,
+                      errorText: _qsrErrorNotifier.value,
+                      prefixIcon: const Padding(
+                        padding: EdgeInsets.all(10),
+                        child: SyriusTokenAvatar(symbol: 'QSR', size: 22),
+                      ),
+                      suffixText: 'QSR',
+                      suffixStyle: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.qsrInk,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Stack(
+          children: <Widget>[
+            TextField(
+              controller: widget.messageController,
+              enabled: !widget.isZapping,
+              maxLines: 3,
+              style: TextStyle(fontSize: 13.5, color: tokens.textPrimary),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: tokens.surfaceSubtle,
+                hintText: context.l10n.youGotZappedHaveAGreatDay,
+              ),
+            ),
+            Positioned(
+              right: 12,
+              bottom: 8,
+              child: ListenableBuilder(
+                listenable: _msgBytesNotifier,
+                builder: (BuildContext context, _) {
+                  return Text(
+                    '${_msgBytesNotifier.value}/$kZapMaxMessageBytes',
+                    style: tokens.monoStyle(
+                      fontSize: 11.5,
+                      color: tokens.textMuted,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        ListenableBuilder(
+          listenable: _summaryNotifier,
+          builder: (BuildContext context, _) {
+            final (
+              bool pendingZnn,
+              bool pendingQsr,
+              BigInt znnAmount,
+              BigInt qsrAmount,
+              _,
+              _,
+            ) = _summaryNotifier.value;
+            return Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    pendingZnn && pendingQsr
+                        ? context.l10n.twoBlocksOnePerCoin
+                        : context.l10n.oneBlockWithOptionalMessage,
+                    style: TextStyle(fontSize: 13, color: tokens.textSecondary),
+                  ),
+                ),
+                if (widget.showFiatValues)
+                  _OptionalTransferFiatSelector(
+                    builder:
+                        (BuildContext context, FiatPriceService? fiatService) {
+                          final String? zapUsdText = _formatZapUsd(
+                            fiatService,
+                            pendingZnn: pendingZnn,
+                            pendingQsr: pendingQsr,
+                            znnAmount: znnAmount,
+                            qsrAmount: qsrAmount,
+                          );
+                          if (zapUsdText == null) {
+                            return const SizedBox.shrink();
+                          }
+                          return Text(
+                            zapUsdText,
+                            style: tokens.monoStyle(color: tokens.textMuted),
+                          );
+                        },
+                  ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(
+                Icons.info_outline,
+                size: 14,
+                color: tokens.textMuted,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                context.l10n.pickedFromWhatYourNodeReports,
+                style: TextStyle(fontSize: 12, color: tokens.textMuted),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        _NodeBehindSelector(
+          builder: (BuildContext context, {required bool isNodeBehind}) {
+            return ListenableBuilder(
+              listenable: _summaryNotifier,
+              builder: (BuildContext context, _) {
+                final (
+                  bool pendingZnn,
+                  bool pendingQsr,
+                  BigInt znnAmount,
+                  BigInt qsrAmount,
+                  String ctaLabelNoSync,
+                  bool canZapWithoutSync,
+                ) = _summaryNotifier.value;
+                return SyriusGradientButton(
+                  key: const Key('zap_submit_button'),
+                  expanded: true,
+                  height: 46,
+                  fontSize: 16,
+                  icon: isNodeBehind ? null : Icons.bolt_rounded,
+                  label: isNodeBehind
+                      ? context.l10n.waitingForNode
+                      : ctaLabelNoSync,
+                  isLoading: widget.isZapping,
+                  onPressed: canZapWithoutSync && !isNodeBehind
+                      ? () {
+                          final String liveTarget = widget
+                              .addressController
+                              .text
+                              .trim();
+                          final String liveZnnTxt = widget.znnController.text
+                              .trim();
+                          final String liveQsrTxt = widget.qsrController.text
+                              .trim();
+                          final String liveMsg = widget.messageController.text
+                              .trim();
+                          final List<String> parts = <String>[
+                            if (pendingZnn) '$liveZnnTxt ZNN',
+                            if (pendingQsr) '$liveQsrTxt QSR',
+                          ];
+                          final FiatPriceService? fiatService =
+                              _tryReadTransferProvider<FiatPriceService>(
+                                context,
+                              );
+                          final AppUiPreferencesNotifier prefs = context
+                              .read<AppUiPreferencesNotifier>();
+                          widget.onConfirmAndZap(
+                            context,
+                            fromAddress: widget.effectiveSender,
+                            toAddress: liveTarget,
+                            znnAmount: pendingZnn ? znnAmount : BigInt.zero,
+                            qsrAmount: pendingQsr ? qsrAmount : BigInt.zero,
+                            amountParts: parts,
+                            zapUsdText: _formatZapUsd(
+                              fiatService,
+                              pendingZnn: pendingZnn,
+                              pendingQsr: pendingQsr,
+                              znnAmount: znnAmount,
+                              qsrAmount: qsrAmount,
+                            ),
+                            message: liveMsg,
+                            knownLabel: _resolveKnownLabel(prefs, liveTarget),
+                          );
+                        }
+                      : null,
+                );
+              },
+            );
+          },
+        ),
+      ],
+    );
+
+    final LatestTransactionsBloc? txBloc =
+        _tryReadTransferProvider<LatestTransactionsBloc>(context);
+    if (txBloc == null) {
+      return form;
+    }
+    return BlocListener<
+      LatestTransactionsBloc,
+      InfiniteListState<AccountBlock>
+    >(
+      bloc: txBloc,
+      listenWhen:
+          (
+            InfiniteListState<AccountBlock> prev,
+            InfiniteListState<AccountBlock> curr,
+          ) => !identical(prev.data, curr.data),
+      listener: (BuildContext context, _) {
+        if (_lastTarget.length == Address.addressLength) {
+          _recomputeTarget(notify: true);
+          _recomputeAmountsAndSummary(notify: true);
+        }
+      },
+      child: form,
+    );
+  }
+}
+
+/// Isolated pending-receives card rendering rows lazily with a bounded
+/// [ListView.separated] instead of eagerly building all rows on every form
+/// change.
+class _ToReceiveCard extends StatefulWidget {
+  const _ToReceiveCard({
+    required this.senderAddress,
+    required this.showEmptyState,
+  });
+
+  final String senderAddress;
+  final bool showEmptyState;
+
+  @override
+  State<_ToReceiveCard> createState() => _ToReceiveCardState();
+}
+
+class _ToReceiveCardState extends State<_ToReceiveCard> {
+  static const double _kPendingRowHeight = 52;
+  static const double _kPendingListMaxHeight = 360;
+
+  final Set<String> _receivingHashes = <String>{};
+
+  bool _readAutoReceivePref() {
+    try {
+      return sharedPrefsService?.get(
+                kAutoReceiveKey,
+                defaultValue: kAutoReceiveDefaultValue,
+              )
+              as bool? ??
+          kAutoReceiveDefaultValue;
+    } on Object catch (_) {
+      return kAutoReceiveDefaultValue;
+    }
+  }
+
+  Future<void> _receiveSingleBlock(BuildContext context, Hash hash) async {
+    final String hashKey = hash.toString();
+    if (_receivingHashes.contains(hashKey) ||
+        !sl.isRegistered<AutoReceiveTxWorker>()) {
+      return;
+    }
+    setState(() => _receivingHashes.add(hashKey));
+    try {
+      await sl<AutoReceiveTxWorker>().autoReceiveTransactionHash(hash);
+      if (!mounted || !context.mounted) {
+        return;
+      }
+      final String addr = widget.senderAddress.isNotEmpty
+          ? widget.senderAddress
+          : (kSelectedAddress ?? '');
+      if (addr.isNotEmpty) {
+        _tryReadTransferProvider<PendingTransactionsBloc>(
+          context,
+        )?.add(InfiniteListRefreshRequested(address: Address.parse(addr)));
+      }
+      final List<String> allAddresses = kDefaultAddressList
+          .whereType<String>()
+          .toList();
+      if (allAddresses.isNotEmpty) {
+        _tryReadTransferProvider<MultipleBalanceBloc>(
+          context,
+        )?.add(MultipleBalanceFetch(addresses: allAddresses));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _receivingHashes.remove(hashKey));
+      }
+    }
+  }
+
+  Widget _buildPendingReceiveRow(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    AccountBlock block, {
+    required bool hideBalances,
+  }) {
+    final String symbol = block.token?.symbol ?? kZnnCoin.symbol;
+    final int decimals = block.token?.decimals ?? kZnnCoin.decimals;
+    final String formatted = _TransferTabChildState._formatRaw(
+      block.amount,
+      decimals,
+    );
+    final String amt = hideBalances ? '•••• $symbol' : '$formatted $symbol';
+    final String timeAgo = _TransferTabChildState._formatRelativeTime(
+      context,
+      block.confirmationTimestampMs,
+    );
+    final bool isReceiving =
+        _receivingHashes.isNotEmpty &&
+        _receivingHashes.contains(block.hash.toString());
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            flex: 3,
+            child: Text(
+              _TransferTabChildState._shorten(block.address.toString()),
+              overflow: TextOverflow.ellipsis,
+              style: tokens.monoStyle(color: tokens.textSecondary),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              amt,
+              textAlign: TextAlign.right,
+              style: tokens.monoStyle(
+                fontWeight: FontWeight.w500,
+                color: tokens.textPrimary,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 60,
+            child: Text(
+              timeAgo,
+              textAlign: TextAlign.right,
+              style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
+            ),
+          ),
+          const SizedBox(width: 14),
+          SyriusPillButton(
+            label: isReceiving ? context.l10n.receiving : context.l10n.receive,
+            compact: true,
+            height: 26,
+            isLoading: isReceiving,
+            onPressed: isReceiving
+                ? null
+                : () => unawaited(_receiveSingleBlock(context, block.hash)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool autoReceiveEnabled = _readAutoReceivePref();
+
+    return BlocBuilder<
+      PendingTransactionsBloc,
+      InfiniteListState<AccountBlock>
+    >(
+      buildWhen:
+          (
+            InfiniteListState<AccountBlock> prev,
+            InfiniteListState<AccountBlock> curr,
+          ) =>
+              !identical(prev.data, curr.data) ||
+              prev.status != curr.status ||
+              prev.hasReachedMax != curr.hasReachedMax,
+      builder: (BuildContext context, InfiniteListState<AccountBlock> state) {
+        final List<AccountBlock> pending = state.data ?? const <AccountBlock>[];
+        if (pending.isEmpty) {
+          if (!widget.showEmptyState) {
+            return const SizedBox.shrink();
+          }
+          return SyriusCard(
+            child: SyriusInlineEmptyStrip(
+              leadingTitle: context.l10n.toReceive,
+              message: context.l10n.noneYet,
+            ),
+          );
+        }
+
+        final double listHeight = min(
+          _kPendingListMaxHeight,
+          pending.length * _kPendingRowHeight,
+        );
+
+        return SyriusCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
+                child: Row(
+                  children: <Widget>[
+                    Text(
+                      context.l10n.toReceive,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${pending.length}',
+                      style: tokens.monoStyle(
+                        fontSize: 12,
+                        color: tokens.textMuted,
+                      ),
+                    ),
+                    const Spacer(),
+                    SyriusPillButton(
+                      label: autoReceiveEnabled
+                          ? context.l10n.autoReceiveOn
+                          : context.l10n.autoReceiveOff,
+                      compact: true,
+                      onPressed: () {
+                        final bool next = !autoReceiveEnabled;
+                        if (sharedPrefsService != null) {
+                          unawaited(
+                            sharedPrefsService!.put(kAutoReceiveKey, next),
+                          );
+                        }
+                        setState(() {});
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SyriusDivider(),
+              Selector<AppUiPreferencesNotifier, bool>(
+                selector: (_, AppUiPreferencesNotifier prefs) =>
+                    prefs.hideBalances,
+                builder: (BuildContext context, bool hideBalances, _) {
+                  return SizedBox(
+                    height: listHeight,
+                    child: ListView.separated(
+                      padding: EdgeInsets.zero,
+                      itemCount: pending.length,
+                      separatorBuilder: (_, _) => const SyriusDivider(),
+                      itemBuilder: (BuildContext context, int index) =>
+                          _buildPendingReceiveRow(
+                            context,
+                            tokens,
+                            pending[index],
+                            hideBalances: hideBalances,
+                          ),
+                    ),
+                  );
+                },
+              ),
+              if (!state.hasReachedMax) ...<Widget>[
+                const SyriusDivider(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Center(
+                    child: SyriusGhostButton(
+                      label: context.l10n.seeMore,
+                      onPressed: () {
+                        final String addr = widget.senderAddress.isNotEmpty
+                            ? widget.senderAddress
+                            : (kSelectedAddress ?? '');
+                        if (addr.isNotEmpty) {
+                          context.read<PendingTransactionsBloc>().add(
+                            InfiniteListMoreRequested(
+                              address: Address.parse(addr),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
 }
