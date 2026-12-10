@@ -625,14 +625,20 @@ void main() {
           getWalletFile: () => mockFile,
         );
       },
-      act: (KeyStoreFileBloc bloc) => bloc.add(
-        KeyStoreFileCreateRequested(
-          mnemonic: Mnemonic.generateMnemonic(128),
-          password: 'StrongPass1!',
-          walletName: 'DuplicateName',
-        ),
-      ),
-      wait: const Duration(milliseconds: 500),
+      act: (KeyStoreFileBloc bloc) async {
+        final Future<KeyStoreFileState> terminal = bloc.stream.firstWhere(
+          (KeyStoreFileState s) =>
+              s is KeyStoreFileFailure || s is KeyStoreFileSuccess,
+        );
+        bloc.add(
+          KeyStoreFileCreateRequested(
+            mnemonic: Mnemonic.generateMnemonic(128),
+            password: 'StrongPass1!',
+            walletName: 'DuplicateName',
+          ),
+        );
+        await terminal;
+      },
       expect: () => <Matcher>[
         isA<KeyStoreFileLoading>(),
         isA<KeyStoreFileFailure>().having(

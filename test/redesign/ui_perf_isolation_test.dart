@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:lottie/lottie.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -12,6 +15,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 import '../../tool/benchmark/support/benchmark_app_harness.dart';
 import '../../tool/benchmark/support/benchmark_fake_ws_client.dart';
@@ -27,7 +31,88 @@ Widget _wrapApp(Widget child) {
   );
 }
 
+File _writeQrPng(Directory dir, String fileName, String payload) {
+  final QrCode qrCode = QrCode.fromData(
+    data: payload,
+    errorCorrectLevel: QrErrorCorrectLevel.M,
+  );
+  final QrImage qrImage = QrImage(qrCode);
+  const int moduleSize = 6;
+  const int quietModules = 4;
+  final int totalModules = qrImage.moduleCount + quietModules * 2;
+  final int dim = totalModules * moduleSize;
+  final img.Image canvas = img.Image(width: dim, height: dim);
+  img.fill(canvas, color: img.ColorRgb8(255, 255, 255));
+  for (int row = 0; row < qrImage.moduleCount; row += 1) {
+    for (int col = 0; col < qrImage.moduleCount; col += 1) {
+      if (qrImage.isDark(row, col)) {
+        final int x0 = (col + quietModules) * moduleSize;
+        final int y0 = (row + quietModules) * moduleSize;
+        img.fillRect(
+          canvas,
+          x1: x0,
+          y1: y0,
+          x2: x0 + moduleSize - 1,
+          y2: y0 + moduleSize - 1,
+          color: img.ColorRgb8(0, 0, 0),
+        );
+      }
+    }
+  }
+  final File file = File('${dir.path}/$fileName')
+    ..writeAsBytesSync(img.encodePng(canvas));
+  return file;
+}
+
 void main() {
+  group('Stage 3 Real Isolate Offload Helpers', () {
+    test('decodeQrCodeFromPngFileInIsolate decodes a real QR PNG and handles '
+        'invalid PNG bytes cleanly on a worker isolate', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'syrius_qr_isolate_test_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      const String expectedUri =
+          'wc:a1b2c3d4e5f60718293a4b5c6d7e8f90@2'
+          '?relay-protocol=irn&symKey=0123456789abcdef';
+      final File qrPng = _writeQrPng(tempDir, 'wc_qr.png', expectedUri);
+      final String? decoded = await decodeQrCodeFromPngFileInIsolate(
+        qrPng.path,
+      );
+      expect(decoded, expectedUri);
+
+      final File invalidPng = File('${tempDir.path}/not_a_png.png')
+        ..writeAsBytesSync(const <int>[0, 1, 2, 3, 4]);
+      final String? decodedInvalid = await decodeQrCodeFromPngFileInIsolate(
+        invalidPng.path,
+      );
+      expect(decodedInvalid, isNull);
+    });
+
+    test('import base-address isolate helpers derive exact Bech32 base address '
+        'on a worker isolate without unsendable closure captures', () async {
+      final String mnemonic = Mnemonic.generateMnemonic(128);
+      final KeyStore reference = KeyStore.fromMnemonic(mnemonic);
+      final String expectedAddress =
+          (await (await reference.getAccount()).getAddress()).toString();
+
+      final String fromDecrypt = await deriveDecryptBaseAddressInIsolate(
+        mnemonic,
+      );
+      final String fromSeedChoice = await deriveSeedChoiceBaseAddressInIsolate(
+        mnemonic,
+      );
+
+      expect(fromDecrypt, expectedAddress);
+      expect(fromSeedChoice, expectedAddress);
+    });
+  });
+
   group('Stage 3 UI Repaint & Blur Isolation', () {
     testWidgets(
       'SyriusHeroBanner isolates animated light-field in RepaintBoundary '
@@ -174,140 +259,163 @@ void main() {
       await BenchmarkAppHarness.closeSharedHive();
     });
 
-    testWidgets(
-      'deadline auto-lock timer avoids per-event Timer reallocation, fires '
-      'on inactivity, and respects HTLC suppression',
-      (WidgetTester tester) async {
-        tester.view.physicalSize = const Size(1280, 800);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.reset);
+    testWidgets('deadline auto-lock timer uses monotonic elapsed time, avoids '
+        'per-event Timer reallocation, recovers from hung HTLC check timeout, '
+        'and respects HTLC suppression', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
 
-        final BenchmarkAppHarness harness = await BenchmarkAppHarness.create(
-          fixtures: fixtures,
-          syntheticLatency: Duration.zero,
-          useZeroUnreceived: true,
-        );
+      final BenchmarkAppHarness harness = await BenchmarkAppHarness.create(
+        fixtures: fixtures,
+        syntheticLatency: Duration.zero,
+        useZeroUnreceived: true,
+      );
 
-        final _MockHtlcSwapSyncService mockHtlc = _MockHtlcSwapSyncService();
-        bool hasIncomingHtlc = true;
-        when(
-          mockHtlc.hasActiveIncomingSwaps,
-        ).thenAnswer((_) async => hasIncomingHtlc);
-        await tester.runAsync(() async {
-          if (harness.htlcSwapSyncService.isRunning) {
-            await harness.htlcSwapSyncService.stop();
-          }
-        });
-        if (app.sl.isRegistered<HtlcSwapSyncService>()) {
-          await app.sl.unregister<HtlcSwapSyncService>();
+      final _MockHtlcSwapSyncService mockHtlc = _MockHtlcSwapSyncService();
+      int htlcMode = 0; // 0 = active incoming, 1 = hung timeout, 2 = clear.
+      when(mockHtlc.hasActiveIncomingSwaps).thenAnswer((_) {
+        if (htlcMode == 0) {
+          return Future<bool>.value(true);
         }
-        app.sl.registerSingleton<HtlcSwapSyncService>(mockHtlc);
+        if (htlcMode == 1) {
+          return Completer<bool>().future;
+        }
+        return Future<bool>.value(false);
+      });
+      await tester.runAsync(() async {
+        if (harness.htlcSwapSyncService.isRunning) {
+          await harness.htlcSwapSyncService.stop();
+        }
+      });
+      if (app.sl.isRegistered<HtlcSwapSyncService>()) {
+        await app.sl.unregister<HtlcSwapSyncService>();
+      }
+      app.sl.registerSingleton<HtlcSwapSyncService>(mockHtlc);
 
-        final LockBloc lockBloc = LockBloc();
-        final int? prevAutoLockMinutes = kAutoLockWalletMinutes;
-        kAutoLockWalletMinutes = 1;
-        DateTime fakeNow = DateTime(2026, 12, 10, 12);
-        final List<Duration> scheduledDelays = <Duration>[];
+      final LockBloc lockBloc = LockBloc();
+      final int? prevAutoLockMinutes = kAutoLockWalletMinutes;
+      kAutoLockWalletMinutes = 1;
+      Duration fakeElapsed = Duration.zero;
+      final List<Duration> scheduledDelays = <Duration>[];
 
-        try {
-          await runZoned<Future<void>>(
-            () async {
-              await tester.pumpWidget(
-                harness.buildShellApp(
-                  home: MainAppContainer(autoLockNow: () => fakeNow),
-                  lockBloc: lockBloc,
+      try {
+        await runZoned<Future<void>>(
+          () async {
+            await tester.pumpWidget(
+              harness.buildShellApp(
+                home: MainAppContainer(
+                  autoLockElapsed: () => fakeElapsed,
+                  htlcCheckTimeout: const Duration(seconds: 5),
                 ),
-              );
-              await harness.pumpUntilRpcSettled(
-                tester,
-                step: const Duration(milliseconds: 50),
-                maxSteps: 10,
-              );
+                lockBloc: lockBloc,
+              ),
+            );
+            await harness.pumpUntilRpcSettled(
+              tester,
+              step: const Duration(milliseconds: 50),
+              maxSteps: 10,
+            );
 
-              // Arm timer with first reset event at T=0s.
+            // Arm timer with first reset event at T=0s.
+            lockBloc.add(const LockTimerResetRequested());
+            await tester.pump();
+            expect(scheduledDelays, <Duration>[const Duration(minutes: 1)]);
+
+            // Burst 100 consecutive reset events at T=20s: must allocate 0
+            // new timers.
+            fakeElapsed += const Duration(seconds: 20);
+            for (int i = 0; i < 100; i += 1) {
               lockBloc.add(const LockTimerResetRequested());
-              await tester.pump();
-              expect(scheduledDelays, <Duration>[const Duration(minutes: 1)]);
+            }
+            await tester.pump();
+            expect(scheduledDelays.length, 1);
 
-              // Burst 100 consecutive reset events at T=20s: must allocate 0
-              // new timers.
-              fakeNow = fakeNow.add(const Duration(seconds: 20));
-              for (int i = 0; i < 100; i += 1) {
-                lockBloc.add(const LockTimerResetRequested());
-              }
-              await tester.pump();
-              expect(scheduledDelays.length, 1);
+            // First deadline fires at T=60s -> detects activity at T=20s
+            // (elapsed=40s < 60s) and reschedules one-shot for remaining 20s.
+            fakeElapsed += const Duration(seconds: 40);
+            await tester.pump(const Duration(minutes: 1));
+            await tester.pump();
+            expect(kCurrentPage, isNot(Tabs.lock));
+            expect(scheduledDelays, <Duration>[
+              const Duration(minutes: 1),
+              const Duration(seconds: 20),
+            ]);
 
-              // First deadline fires at T=60s -> detects activity at T=20s
-              // (elapsed=40s < 60s) and reschedules one-shot for remaining 20s.
-              fakeNow = fakeNow.add(const Duration(seconds: 40));
-              await tester.pump(const Duration(minutes: 1));
-              await tester.pump();
-              expect(kCurrentPage, isNot(Tabs.lock));
-              expect(scheduledDelays, <Duration>[
-                const Duration(minutes: 1),
-                const Duration(seconds: 20),
-              ]);
+            // Rescheduled deadline fires at T=80s while incoming HTLC is
+            // active -> stays unlocked and re-arms full 1m timer.
+            fakeElapsed += const Duration(seconds: 20);
+            await tester.pump(const Duration(seconds: 20));
+            await tester.pump();
+            expect(kCurrentPage, isNot(Tabs.lock));
+            expect(scheduledDelays, <Duration>[
+              const Duration(minutes: 1),
+              const Duration(seconds: 20),
+              const Duration(minutes: 1),
+            ]);
 
-              // Rescheduled deadline fires at T=80s while incoming HTLC is
-              // active -> stays unlocked and re-arms full 1m timer.
-              fakeNow = fakeNow.add(const Duration(seconds: 20));
-              await tester.pump(const Duration(seconds: 20));
-              await tester.pump();
-              expect(kCurrentPage, isNot(Tabs.lock));
-              expect(scheduledDelays, <Duration>[
-                const Duration(minutes: 1),
-                const Duration(seconds: 20),
-                const Duration(minutes: 1),
-              ]);
+            // Hung HTLC check hits bounded timeout -> does NOT strand timer;
+            // fails safe and re-arms another 1m timer.
+            htlcMode = 1;
+            fakeElapsed += const Duration(minutes: 1);
+            await tester.pump(const Duration(minutes: 1));
+            fakeElapsed += const Duration(seconds: 5);
+            await tester.pump(const Duration(seconds: 5));
+            await tester.pump();
+            expect(kCurrentPage, isNot(Tabs.lock));
+            expect(scheduledDelays, <Duration>[
+              const Duration(minutes: 1),
+              const Duration(seconds: 20),
+              const Duration(minutes: 1),
+              const Duration(minutes: 1),
+            ]);
 
-              // Clear HTLC -> next deadline at T=140s locks the wallet.
-              hasIncomingHtlc = false;
-              fakeNow = fakeNow.add(const Duration(minutes: 1));
-              await tester.pump(const Duration(minutes: 1));
-              await tester.pump();
-              expect(kCurrentPage, Tabs.lock);
-            },
-            zoneSpecification: ZoneSpecification(
-              createTimer:
-                  (
-                    Zone self,
-                    ZoneDelegate parent,
-                    Zone zone,
-                    Duration duration,
-                    void Function() f,
-                  ) {
-                    if (duration == const Duration(minutes: 1) ||
-                        duration == const Duration(seconds: 20)) {
-                      scheduledDelays.add(duration);
-                    }
-                    return parent.createTimer(zone, duration, f);
-                  },
-              createPeriodicTimer:
-                  (
-                    Zone self,
-                    ZoneDelegate parent,
-                    Zone zone,
-                    Duration period,
-                    void Function(Timer) f,
-                  ) {
-                    if (period == const Duration(minutes: 1)) {
-                      scheduledDelays.add(period);
-                    }
-                    return parent.createPeriodicTimer(zone, period, f);
-                  },
-            ),
-          );
-        } finally {
-          kAutoLockWalletMinutes = prevAutoLockMinutes;
-          await tester.pumpWidget(const SizedBox.shrink());
-          await tester.pump(const Duration(milliseconds: 500));
-          unawaited(lockBloc.close());
-          await harness.dispose();
-          await tester.pump(const Duration(milliseconds: 500));
-        }
-      },
-    );
+            // Clear HTLC -> next deadline locks the wallet.
+            htlcMode = 2;
+            fakeElapsed += const Duration(minutes: 1);
+            await tester.pump(const Duration(minutes: 1));
+            await tester.pump();
+            expect(kCurrentPage, Tabs.lock);
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer:
+                (
+                  Zone self,
+                  ZoneDelegate parent,
+                  Zone zone,
+                  Duration duration,
+                  void Function() f,
+                ) {
+                  if (duration == const Duration(minutes: 1) ||
+                      duration == const Duration(seconds: 20)) {
+                    scheduledDelays.add(duration);
+                  }
+                  return parent.createTimer(zone, duration, f);
+                },
+            createPeriodicTimer:
+                (
+                  Zone self,
+                  ZoneDelegate parent,
+                  Zone zone,
+                  Duration period,
+                  void Function(Timer) f,
+                ) {
+                  if (period == const Duration(minutes: 1)) {
+                    scheduledDelays.add(period);
+                  }
+                  return parent.createPeriodicTimer(zone, period, f);
+                },
+          ),
+        );
+      } finally {
+        kAutoLockWalletMinutes = prevAutoLockMinutes;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 500));
+        unawaited(lockBloc.close());
+        await harness.dispose();
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+    });
 
     testWidgets(
       'MainAppContainer does not mount SendTransactionBloc listener when '
@@ -376,6 +484,90 @@ void main() {
           expect(tabBarViewRebuilds, 0);
         } finally {
           kWalletInitCompleted = prevWalletInit;
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(milliseconds: 500));
+          await harness.dispose();
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+      },
+    );
+
+    testWidgets(
+      'TransferTabChild preserves lookalike dismissal on cursor movement '
+      'and resets only when trimmed recipient text changes',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 920);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String legitimateL = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String attackerP = 'z1qqjn9cc6qqqqqqqqqqqqqqqqqqqqqqqqjvsww7';
+
+        final BenchmarkAppHarness harness = await BenchmarkAppHarness.create(
+          fixtures: fixtures,
+          syntheticLatency: Duration.zero,
+          useZeroUnreceived: true,
+        );
+
+        try {
+          await harness.uiPrefs.saveContact(legitimateL, 'Alice');
+          await tester.pumpWidget(
+            harness.buildShellApp(
+              home: const Scaffold(body: TransferTabChild()),
+            ),
+          );
+          await harness.pumpUntilRpcSettled(
+            tester,
+            step: const Duration(milliseconds: 50),
+            maxSteps: 10,
+          );
+
+          final Finder recipientFinder = find.byKey(
+            const Key('send_recipient_field'),
+          );
+          await tester.enterText(recipientFinder, attackerP);
+          await tester.pump();
+
+          expect(
+            find.textContaining('Same first and last characters'),
+            findsOneWidget,
+          );
+          final Finder sendAnyway = find.text(
+            'Send to the typed address anyway',
+          );
+          expect(sendAnyway, findsOneWidget);
+          await tester.tap(sendAnyway);
+          await tester.pump();
+
+          // Dismissal hides warning banner.
+          expect(
+            find.textContaining('Same first and last characters'),
+            findsNothing,
+          );
+
+          // Moving cursor/selection without changing trimmed text MUST keep
+          // the lookalike warning dismissed!
+          final TextField field = tester.widget<TextField>(recipientFinder);
+          field.controller!.selection = const TextSelection.collapsed(
+            offset: 5,
+          );
+          await tester.pump();
+          expect(
+            find.textContaining('Same first and last characters'),
+            findsNothing,
+          );
+
+          // Changing text to a different string then back to attackerP resets
+          // dismissal and shows the warning again.
+          await tester.enterText(recipientFinder, attackerP.substring(0, 39));
+          await tester.pump();
+          await tester.enterText(recipientFinder, attackerP);
+          await tester.pump();
+          expect(
+            find.textContaining('Same first and last characters'),
+            findsOneWidget,
+          );
+        } finally {
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump(const Duration(milliseconds: 500));
           await harness.dispose();

@@ -124,8 +124,8 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
             .toList();
         if (Mnemonic.validateMnemonic(words)) {
           final String joinedMnemonic = words.join(' ');
-          final String baseAddr = await Isolate.run<String>(
-            () => _deriveBaseAddressFromMnemonic(joinedMnemonic),
+          final String baseAddr = await _deriveBaseAddressInIsolate(
+            joinedMnemonic,
           );
           final WalletFileMetadata? existing = await duplicateFinder(baseAddr);
           if (existing != null) {
@@ -256,6 +256,10 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   static WalletFile? _defaultGetWalletFile() => kWalletFile;
 
   static String? _defaultGetWalletPath() => kWalletPath;
+
+  static Future<String> _deriveBaseAddressInIsolate(String mnemonic) {
+    return Isolate.run<String>(() => _deriveBaseAddressFromMnemonic(mnemonic));
+  }
 
   static Future<String> _deriveBaseAddressFromMnemonic(String mnemonic) async {
     final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);

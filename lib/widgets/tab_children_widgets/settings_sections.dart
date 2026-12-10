@@ -6457,6 +6457,16 @@ class _RenameWalletDialogState extends State<_RenameWalletDialog> {
   }
 }
 
+/// Decodes a QR code from the PNG image at [imagePath] on a worker isolate so
+/// PNG decoding and zxing scanning do not block the UI isolate.
+///
+/// Kept as a top-level function so the `Isolate.run` closure cannot capture a
+/// widget `State` (`this`).
+@visibleForTesting
+Future<String?> decodeQrCodeFromPngFileInIsolate(String imagePath) {
+  return Isolate.run<String?>(() => _decodeQrCodeFromPngFile(imagePath));
+}
+
 String? _decodeQrCodeFromPngFile(String imagePath) {
   final Uint8List bytes = File(imagePath).readAsBytesSync();
   final img.Image? image = img.decodePng(bytes);
@@ -6601,8 +6611,8 @@ class _ConnectWalletLinkDialogState extends State<_ConnectWalletLinkDialog> {
       }
 
       final String imagePath = imageFile.absolute.path;
-      final String? decodedText = await Isolate.run<String?>(
-        () => _decodeQrCodeFromPngFile(imagePath),
+      final String? decodedText = await decodeQrCodeFromPngFileInIsolate(
+        imagePath,
       );
       if (!mounted) {
         return;

@@ -994,15 +994,21 @@ class MainAppContainer extends StatefulWidget {
   const MainAppContainer({
     super.key,
     this.redirectedFromWalletSuccess = false,
-    @visibleForTesting this.autoLockNow,
+    @visibleForTesting this.autoLockElapsed,
+    @visibleForTesting this.htlcCheckTimeout,
   });
 
   /// Whether navigation arrived immediately after wallet onboarding succeeded.
   final bool redirectedFromWalletSuccess;
 
-  /// Optional clock override for deterministic auto-lock deadline testing.
+  /// Optional monotonic elapsed-time override for deterministic auto-lock
+  /// deadline testing.
   @visibleForTesting
-  final DateTime Function()? autoLockNow;
+  final Duration Function()? autoLockElapsed;
+
+  /// Optional timeout override for the auto-lock HTLC swap check.
+  @visibleForTesting
+  final Duration? htlcCheckTimeout;
 
   /// Named route identifier for [MainAppContainer].
   static const String route = 'main-app-container';
@@ -1028,8 +1034,11 @@ class _MainAppContainerState extends State<MainAppContainer>
   late final MobilePrivacyScreenService _privacyScreenService =
       resolveMobilePrivacyScreenService(capabilities: _capabilities);
 
+  static const Duration _defaultHtlcCheckTimeout = Duration(seconds: 8);
+
   Timer? _navigateToLockTimer;
-  DateTime? _lastActivityAt;
+  final Stopwatch _autoLockStopwatch = Stopwatch()..start();
+  Duration? _lastActivityElapsed;
   Duration? _autoLockInterval;
   bool _hadActivitySinceSchedule = false;
   DateTime? _backgroundedAt;
@@ -1470,19 +1479,27 @@ class _MainAppContainerState extends State<MainAppContainer>
     if (_capabilities.isMobile) {
       return Selector<AppUiPreferencesNotifier, String>(
         selector: (_, AppUiPreferencesNotifier prefs) => prefs.selectedExplorer,
-        builder: (_, String selectedExplorer, _) => MobileAppShell(
-          network: WalletNetwork.zenon(
-            rpcUrl: kCurrentNode ?? '',
-            chainIdentifier: kNodeChainId ?? getChainIdentifier(),
-            explorerUrl: selectedExplorer,
-          ),
-          onLockPressed: _lockNow,
-          onRefreshRequested: _refreshCurrentDataAsync,
-          onNodeChanged: () =>
-              unawaited(_nodeSyncStatusCubit.resetForNodeSwitch()),
-          onChangeAutoLockTime: _onChangeAutoLockTime,
-          mobilePrivacyScreenService: _privacyScreenService,
-        ),
+        builder: (_, String selectedExplorer, _) =>
+            ValueListenableBuilder<NodeConnectionSnapshot>(
+              valueListenable: NodeUtils.connectionStateListenable,
+              builder: (_, NodeConnectionSnapshot snapshot, _) =>
+                  MobileAppShell(
+                    network: WalletNetwork.zenon(
+                      rpcUrl: snapshot.currentNode ?? kCurrentNode ?? '',
+                      chainIdentifier:
+                          snapshot.connectedNodeChainId ??
+                          kNodeChainId ??
+                          snapshot.clientChainId,
+                      explorerUrl: selectedExplorer,
+                    ),
+                    onLockPressed: _lockNow,
+                    onRefreshRequested: _refreshCurrentDataAsync,
+                    onNodeChanged: () =>
+                        unawaited(_nodeSyncStatusCubit.resetForNodeSwitch()),
+                    onChangeAutoLockTime: _onChangeAutoLockTime,
+                    mobilePrivacyScreenService: _privacyScreenService,
+                  ),
+            ),
       );
     }
 
@@ -2023,11 +2040,12 @@ class _MainAppContainerState extends State<MainAppContainer>
     _navigateToLockTimer?.cancel();
     _navigateToLockTimer = null;
     _autoLockInterval = null;
-    _lastActivityAt = null;
+    _lastActivityElapsed = null;
     _hadActivitySinceSchedule = false;
   }
 
-  DateTime _now() => widget.autoLockNow?.call() ?? DateTime.now();
+  Duration _elapsedMonotonic() =>
+      widget.autoLockElapsed?.call() ?? _autoLockStopwatch.elapsed;
 
   void _startAutoLockTimer({bool forceActive = false}) {
     _cancelAutoLockTimer();
@@ -2038,7 +2056,7 @@ class _MainAppContainerState extends State<MainAppContainer>
     if (interval == null) {
       return;
     }
-    _lastActivityAt = _now();
+    _lastActivityElapsed = _elapsedMonotonic();
     _hadActivitySinceSchedule = false;
     _scheduleAutoLockOneShot(interval, interval: interval);
   }
@@ -2053,7 +2071,7 @@ class _MainAppContainerState extends State<MainAppContainer>
       _cancelAutoLockTimer();
       return;
     }
-    _lastActivityAt = _now();
+    _lastActivityElapsed = _elapsedMonotonic();
     final Timer? existing = _navigateToLockTimer;
     if (existing != null &&
         existing.isActive &&
@@ -2090,9 +2108,9 @@ class _MainAppContainerState extends State<MainAppContainer>
       return;
     }
     if (_hadActivitySinceSchedule) {
-      final DateTime now = _now();
-      final DateTime lastActivity = _lastActivityAt ?? now;
-      final Duration elapsed = now.difference(lastActivity);
+      final Duration nowElapsed = _elapsedMonotonic();
+      final Duration lastActivity = _lastActivityElapsed ?? nowElapsed;
+      final Duration elapsed = nowElapsed - lastActivity;
       if (elapsed < interval) {
         final Duration remaining = elapsed.isNegative
             ? interval
@@ -2101,9 +2119,23 @@ class _MainAppContainerState extends State<MainAppContainer>
         return;
       }
     }
-    final bool hasActiveIncomingSwaps =
-        sl.isRegistered<HtlcSwapSyncService>() &&
-        await sl<HtlcSwapSyncService>().hasActiveIncomingSwaps();
+    bool hasActiveIncomingSwaps = false;
+    bool htlcCheckFailed = false;
+    if (sl.isRegistered<HtlcSwapSyncService>()) {
+      try {
+        hasActiveIncomingSwaps = await sl<HtlcSwapSyncService>()
+            .hasActiveIncomingSwaps()
+            .timeout(widget.htlcCheckTimeout ?? _defaultHtlcCheckTimeout);
+      } on Object catch (error, stackTrace) {
+        htlcCheckFailed = true;
+        Logger('MainAppContainer').log(
+          Level.WARNING,
+          'Auto-lock HTLC swap check failed or timed out; re-arming timer',
+          error,
+          stackTrace,
+        );
+      }
+    }
     final bool timerStillCurrent =
         mounted && identical(_navigateToLockTimer, firedTimer);
     if (!timerStillCurrent) {
@@ -2115,10 +2147,9 @@ class _MainAppContainerState extends State<MainAppContainer>
       return;
     }
     if (_hadActivitySinceSchedule) {
-      final DateTime postAwaitNow = _now();
-      final Duration postAwaitElapsed = postAwaitNow.difference(
-        _lastActivityAt ?? postAwaitNow,
-      );
+      final Duration postAwaitNow = _elapsedMonotonic();
+      final Duration postAwaitElapsed =
+          postAwaitNow - (_lastActivityElapsed ?? postAwaitNow);
       if (postAwaitElapsed < latestInterval) {
         final Duration remaining = postAwaitElapsed.isNegative
             ? latestInterval
@@ -2126,6 +2157,12 @@ class _MainAppContainerState extends State<MainAppContainer>
         _scheduleAutoLockOneShot(remaining, interval: latestInterval);
         return;
       }
+    }
+    if (htlcCheckFailed) {
+      if (kCurrentPage != Tabs.lock) {
+        _scheduleAutoLockOneShot(latestInterval, interval: latestInterval);
+      }
+      return;
     }
     if (shouldAutoLockOnTimer(
       hasActiveIncomingSwaps: hasActiveIncomingSwaps,

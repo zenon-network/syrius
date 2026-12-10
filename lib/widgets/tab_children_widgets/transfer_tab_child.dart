@@ -1918,25 +1918,34 @@ class _TransferTabChildState extends State<TransferTabChild> {
         const int sampleBatches = 4;
         final int span = max(1, height - minHeight);
 
-        final List<DetailedMomentumList> pages =
-            await Future.wait<DetailedMomentumList>(
-              List<Future<DetailedMomentumList>>.generate(sampleBatches, (
+        final List<DetailedMomentumList?> pages =
+            await Future.wait<DetailedMomentumList?>(
+              List<Future<DetailedMomentumList?>>.generate(sampleBatches, (
                 int i,
-              ) {
+              ) async {
                 final int startHeight = max(
                   1,
                   height - batchSize - ((span * i) ~/ sampleBatches),
                 );
-                return client.ledger.getDetailedMomentumsByHeight(
-                  startHeight,
-                  batchSize,
-                );
+                try {
+                  return await client.ledger.getDetailedMomentumsByHeight(
+                    startHeight,
+                    batchSize,
+                  );
+                } on Object {
+                  return null;
+                }
               }),
             );
         if (!mounted) {
           return;
         }
-        for (final DetailedMomentumList page in pages) {
+        bool anyPageSucceeded = false;
+        for (final DetailedMomentumList? page in pages) {
+          if (page == null) {
+            continue;
+          }
+          anyPageSucceeded = true;
           final List<DetailedMomentum> momentums =
               page.list ?? const <DetailedMomentum>[];
           for (final DetailedMomentum dm in momentums) {
@@ -1953,7 +1962,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
             }
           }
         }
-        networkDiscoverySucceeded = true;
+        networkDiscoverySucceeded = anyPageSucceeded;
       } on Object {
         // Keep _zapCandidatesLoaded false when network discovery fails with no
         // local candidates so returning online can retry discovery cleanly.
@@ -2837,6 +2846,7 @@ class _SendFormViewState extends State<_SendFormView> {
   String _lastRecipient = '';
   String? _lastRecipientError;
   LookalikeAddressMatch? _lastLookalike;
+  String _lastRecipientText = '';
   String _lastAmountText = '';
   String? _lastAmountError;
   bool _updatingLookalikeDismissed = false;
@@ -2848,6 +2858,7 @@ class _SendFormViewState extends State<_SendFormView> {
   @override
   void initState() {
     super.initState();
+    _lastRecipientText = widget.recipientController.text.trim();
     widget.recipientController.addListener(_onRecipientChanged);
     widget.amountController.addListener(_onAmountChanged);
     widget.lookalikeDismissedNotifier.addListener(_onLookalikeDismissedChanged);
@@ -2864,6 +2875,7 @@ class _SendFormViewState extends State<_SendFormView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.recipientController, widget.recipientController)) {
       oldWidget.recipientController.removeListener(_onRecipientChanged);
+      _lastRecipientText = widget.recipientController.text.trim();
       widget.recipientController.addListener(_onRecipientChanged);
     }
     if (!identical(oldWidget.amountController, widget.amountController)) {
@@ -2904,6 +2916,11 @@ class _SendFormViewState extends State<_SendFormView> {
     if (!mounted) {
       return;
     }
+    final String trimmed = widget.recipientController.text.trim();
+    if (trimmed == _lastRecipientText) {
+      return;
+    }
+    _lastRecipientText = trimmed;
     if (widget.lookalikeDismissedNotifier.value) {
       _updatingLookalikeDismissed = true;
       widget.lookalikeDismissedNotifier.value = false;
@@ -3534,9 +3551,12 @@ class _ZapFormViewState extends State<_ZapFormView> {
   BigInt get _availableQsr =>
       widget.accountInfo?.getBalance(kQsrCoin.tokenStandard) ?? BigInt.zero;
 
+  String _lastZapRecipientText = '';
+
   @override
   void initState() {
     super.initState();
+    _lastZapRecipientText = widget.addressController.text.trim();
     widget.addressController.addListener(_onAddressChanged);
     widget.znnController.addListener(_onZnnChanged);
     widget.qsrController.addListener(_onQsrChanged);
@@ -3555,6 +3575,7 @@ class _ZapFormViewState extends State<_ZapFormView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.addressController, widget.addressController)) {
       oldWidget.addressController.removeListener(_onAddressChanged);
+      _lastZapRecipientText = widget.addressController.text.trim();
       widget.addressController.addListener(_onAddressChanged);
     }
     if (!identical(oldWidget.znnController, widget.znnController)) {
@@ -3605,6 +3626,11 @@ class _ZapFormViewState extends State<_ZapFormView> {
     if (!mounted) {
       return;
     }
+    final String trimmed = widget.addressController.text.trim();
+    if (trimmed == _lastZapRecipientText) {
+      return;
+    }
+    _lastZapRecipientText = trimmed;
     if (widget.lookalikeDismissedNotifier.value) {
       _updatingLookalikeDismissed = true;
       widget.lookalikeDismissedNotifier.value = false;

@@ -2220,6 +2220,18 @@ void main() {
             await tester.enterText(find.byType(TextFormField), 'GoodPass1!');
             await tester.pump();
             await tester.tap(find.text('Continue'));
+            for (int i = 0; i < 80; i += 1) {
+              if (find
+                  .byType(ImportWalletPasswordScreen)
+                  .evaluate()
+                  .isNotEmpty) {
+                break;
+              }
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 25)),
+              );
+              await tester.pump(const Duration(milliseconds: 50));
+            }
             await _pumpTransition(tester);
 
             expect(find.byType(ImportWalletPasswordScreen), findsOneWidget);

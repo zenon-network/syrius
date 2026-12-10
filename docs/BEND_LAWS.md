@@ -350,7 +350,10 @@ pure helpers are wired live into Syrius production code:
   `PillarQsrDepositSummary`, `computePillarQsrDepositSummary` (shared by
   `PillarQsrManagementStep` and `SentinelQsrManagementStep`)
 - `lib/rearchitecture/features/lock/utils/auto_lock_utils.dart`:
-  `shouldAutoLockOnTimer` (used by `_MainAppContainerState._createAutoLockTimer`)
+  `shouldAutoLockOnTimer` (used by
+  `_MainAppContainerState._onAutoLockDeadlineReached`; the monotonic one-shot
+  deadline reschedule and bounded HTLC-check timeout guard sit outside the pure
+  decision predicate)
 - `lib/rearchitecture/features/pillars/utils/pillar_momentum_utils.dart`:
   `computeMomentumUptimePercentage`
 - `lib/rearchitecture/features/pillars/utils/pillar_rules_utils.dart`:

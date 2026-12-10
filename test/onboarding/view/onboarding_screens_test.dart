@@ -68,6 +68,22 @@ Future<void> _pumpUntilDecryptFailure(
   }
 }
 
+Future<void> _pumpUntilFound(
+  WidgetTester tester,
+  Finder finder, {
+  int maxAttempts = 240,
+}) async {
+  for (int i = 0; i < maxAttempts; i += 1) {
+    if (finder.evaluate().isNotEmpty) {
+      return;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
 void main() {
   setUpAll(() {
     registerFallbackValue(
@@ -340,6 +356,7 @@ void main() {
         await tester.tap(
           find.byKey(const Key('import_wallet_continue_button')),
         );
+        await _pumpUntilFound(tester, find.byType(ImportWalletPasswordScreen));
         await tester.pumpAndSettle();
 
         expect(find.byType(ImportWalletPasswordScreen), findsOneWidget);
@@ -715,8 +732,8 @@ void main() {
         await tester.enterText(find.byType(TextFormField), 'GoodPass1!');
         await tester.pump();
         await tester.tap(find.text('Continue'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
+        await _pumpUntilFound(tester, find.byType(ImportWalletPasswordScreen));
+        await tester.pumpAndSettle();
 
         expect(find.byType(ImportWalletPasswordScreen), findsOneWidget);
         expect(find.text('Create a wallet password'), findsOneWidget);
@@ -792,6 +809,10 @@ void main() {
         await tester.tap(
           find.byKey(const Key('import_wallet_continue_button')),
         );
+        await _pumpUntilFound(
+          tester,
+          find.text('This wallet is already on this computer (Main).'),
+        );
         await tester.pumpAndSettle();
 
         expect(find.byType(ImportWalletPasswordScreen), findsNothing);
@@ -846,8 +867,10 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'GoodPass1!');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilFound(
+            tester,
+            find.text('This wallet is already on this computer (Vault).'),
+          );
 
           expect(find.byType(ImportWalletPasswordScreen), findsNothing);
           expect(
