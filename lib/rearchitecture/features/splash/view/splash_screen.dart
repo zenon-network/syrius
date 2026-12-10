@@ -3,10 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
@@ -22,7 +21,6 @@ class SplashScreen extends StatelessWidget {
     this._resetWalletFlow = false,
     this._deleteCacheFlow = false,
     this._splashBloc,
-    this._compositionFuture,
     this._initApp,
     super.key,
   });
@@ -33,7 +31,6 @@ class SplashScreen extends StatelessWidget {
   final bool _resetWalletFlow;
   final bool _deleteCacheFlow;
   final SplashBloc? _splashBloc;
-  final Future<LottieComposition>? _compositionFuture;
   final Future<void> Function(BuildContext context)? _initApp;
 
   @override
@@ -46,7 +43,6 @@ class SplashScreen extends StatelessWidget {
 
     final Widget view = _View(
       flow: flow,
-      compositionFuture: _compositionFuture,
       initApp: _initApp ?? InitUtils.initApp,
     );
 
@@ -60,104 +56,36 @@ class SplashScreen extends StatelessWidget {
 }
 
 class _View extends StatefulWidget {
-  const _View({
-    required this._flow,
-    required this._initApp,
-    this._compositionFuture,
-  });
+  const _View({required this._flow, required this._initApp});
 
   final SplashFlow _flow;
   final Future<void> Function(BuildContext context) _initApp;
-  final Future<LottieComposition>? _compositionFuture;
 
   @override
   State<_View> createState() => _ViewState();
 }
 
 class _ViewState extends State<_View> {
-  late final Future<LottieComposition> _composition;
   final FocusNode _focusNode = FocusNode();
-  Timer? _initTimer;
-  PerfSpan? _introWaitSpan;
-  bool _initScheduled = false;
   bool _flowStarted = false;
-
-  Future<LottieComposition> _loadSplashComposition() {
-    final Future<LottieComposition> future =
-        widget._compositionFuture ??
-        AssetLottie('assets/lottie/ic_anim_splash.json').load();
-    if (!kPerfTraceEnabled) {
-      return future;
-    }
-    final PerfSpan? lottieSpan = PerfTrace.startAsyncSpan('splash_lottie_load');
-    return future.whenComplete(() => lottieSpan?.finish());
-  }
 
   @override
   void initState() {
     super.initState();
-    _composition = _loadSplashComposition();
-    if (widget._flow == SplashFlow.resetWallet) {
-      // Do not delay wallet reset / auto-erase behind the splash animation
-      // timer: begin erasing local wallet files immediately on mount.
-      _initScheduled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) {
-          return;
-        }
-        _startSplashFlow();
-      });
-    } else {
-      unawaited(_scheduleInitializationOnLoad());
-    }
-  }
-
-  Future<void> _scheduleInitializationOnLoad() async {
-    try {
-      final LottieComposition composition = await _composition;
-      if (!mounted || _initScheduled || _flowStarted) {
+    // Start initialization immediately on mount (zero artificial sleep) while
+    // rendering the lightweight pure-Flutter vector splash animation.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
         return;
       }
-      _initScheduled = true;
-      if (kPerfTraceEnabled) {
-        _introWaitSpan = PerfTrace.startAsyncSpan(
-          'splash_intro_wait',
-          args: <String, Object?>{
-            'composition_duration_ms': composition.duration.inMilliseconds,
-          },
-        );
-      }
-      _initTimer = Timer(composition.duration, () {
-        _finishIntroWaitSpan();
-        if (!mounted) {
-          return;
-        }
-        _startSplashFlow();
-      });
-    } on Object catch (_) {
-      if (!mounted || _initScheduled || _flowStarted) {
-        return;
-      }
-      _initScheduled = true;
       _startSplashFlow();
-    }
-  }
-
-  void _finishIntroWaitSpan() {
-    if (!kPerfTraceEnabled) {
-      return;
-    }
-    _introWaitSpan?.finish();
-    _introWaitSpan = null;
+    });
   }
 
   void _skipIntro() {
     if (_flowStarted) {
       return;
     }
-    _initTimer?.cancel();
-    _finishIntroWaitSpan();
-    _initScheduled = true;
     _startSplashFlow();
   }
 
@@ -206,37 +134,14 @@ class _ViewState extends State<_View> {
             child: Stack(
               fit: StackFit.expand,
               children: <Widget>[
-                Positioned.fill(
+                const Positioned.fill(
                   child: Hero(
                     tag: kSplashBrandHeroTag,
                     child: Material(
                       color: Colors.black,
-                      child: FutureBuilder<LottieComposition>(
-                        future: _composition,
-                        builder:
-                            (
-                              BuildContext context,
-                              AsyncSnapshot<LottieComposition> snapshot,
-                            ) {
-                              final LottieComposition? composition =
-                                  snapshot.data;
-                              if (composition != null) {
-                                return Lottie(
-                                  composition: composition,
-                                  repeat: false,
-                                  fit: BoxFit.cover,
-                                );
-                              }
-                              return const Center(
-                                child: SizedBox.square(
-                                  dimension: 24,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Color(0xFF4FD166),
-                                  ),
-                                ),
-                              );
-                            },
+                      child: SyriusSplashAnimation(
+                        brightness: Brightness.dark,
+                        backgroundColor: Colors.black,
                       ),
                     ),
                   ),
@@ -373,8 +278,6 @@ class _ViewState extends State<_View> {
 
   @override
   void dispose() {
-    _initTimer?.cancel();
-    _finishIntroWaitSpan();
     _focusNode.dispose();
     super.dispose();
   }

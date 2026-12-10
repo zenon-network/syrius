@@ -1,3 +1,7 @@
+// Async dart:io checks are used intentionally so post-first-frame legacy
+// hydrated_bloc cleanup never blocks the UI isolate during cold startup.
+// ignore_for_file: avoid_slow_async_io
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -293,10 +297,149 @@ bool isLegacyHiveBoxSyriusExclusive(File file) {
   return inspection.liveStringKeys.every(_isSyriusHydratedStorageKey);
 }
 
-/// Best-effort cleanup of legacy plaintext `hydrated_bloc` Hive files left on
-/// disk by earlier releases (`<cache>/hydrated_bloc` and, only per file whose
-/// live keys are exclusively Syrius bloc storage keys, the shared desktop temp
-/// directory).
+Future<_HiveBoxInspection?> _inspectLegacyHiveBoxFileAsync(File file) async {
+  try {
+    if (await FileSystemEntity.type(file.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
+    final RandomAccessFile raf = await file.open();
+    try {
+      final int fileLength = await raf.length();
+      if (fileLength < 8) {
+        return null;
+      }
+      const int chunkSize = 64 * 1024;
+      Uint8List buffer = Uint8List(0);
+      int bufferFileStart = 0;
+
+      Future<Uint8List?> readAt(int pos, int count) async {
+        if (count == 0) {
+          return Uint8List(0);
+        }
+        if (pos + count > fileLength) {
+          return null;
+        }
+        if (pos >= bufferFileStart &&
+            pos + count <= bufferFileStart + buffer.length) {
+          final int rel = pos - bufferFileStart;
+          return Uint8List.sublistView(buffer, rel, rel + count);
+        }
+        await raf.setPosition(pos);
+        final int toRead = count > chunkSize ? count : chunkSize;
+        final Uint8List readBytes = await raf.read(toRead);
+        bufferFileStart = pos;
+        buffer = readBytes;
+        if (readBytes.length < count) {
+          return null;
+        }
+        return Uint8List.sublistView(buffer, 0, count);
+      }
+
+      final Set<String> liveStringKeys = <String>{};
+      final Set<int> liveUintKeys = <int>{};
+      int offset = 0;
+      int framesRead = 0;
+      while (offset + 8 <= fileLength && framesRead < _kMaxHiveInspectFrames) {
+        final Uint8List? header = await readAt(offset, 5);
+        if (header == null || header.length < 5) {
+          return null;
+        }
+        final int frameLength = ByteData.sublistView(
+          header,
+          0,
+          4,
+        ).getUint32(0, Endian.little);
+        if (frameLength < 8 || offset + frameLength > fileLength) {
+          return null;
+        }
+        final int keyType = header[4];
+        if (keyType == _kHiveKeyTypeUint) {
+          // 4-byte length + 1-byte keyType + 4-byte uint32 key + 4-byte CRC.
+          if (frameLength < 13) {
+            return null;
+          }
+          final Uint8List? uintKeyBytes = await readAt(offset + 5, 4);
+          if (uintKeyBytes == null || uintKeyBytes.length != 4) {
+            return null;
+          }
+          final int uintKey = ByteData.sublistView(
+            uintKeyBytes,
+          ).getUint32(0, Endian.little);
+          final bool isDeleted = frameLength == 13;
+          if (isDeleted) {
+            liveUintKeys.remove(uintKey);
+          } else {
+            liveUintKeys.add(uintKey);
+          }
+        } else if (keyType == _kHiveKeyTypeUtf8String) {
+          // 4-byte length + 1-byte keyType + 1-byte keyLen + key + 4-byte CRC.
+          if (frameLength < 10) {
+            return null;
+          }
+          final Uint8List? keyLenBytes = await readAt(offset + 5, 1);
+          if (keyLenBytes == null || keyLenBytes.isEmpty) {
+            return null;
+          }
+          final int keyLen = keyLenBytes[0];
+          if (10 + keyLen > frameLength) {
+            return null;
+          }
+          final Uint8List? keyBytes = await readAt(offset + 6, keyLen);
+          if (keyBytes == null || keyBytes.length != keyLen) {
+            return null;
+          }
+          final String key;
+          try {
+            key = utf8.decode(keyBytes);
+          } on FormatException {
+            return null;
+          }
+          final bool isDeleted = 10 + keyLen == frameLength;
+          if (isDeleted) {
+            liveStringKeys.remove(key);
+          } else {
+            liveStringKeys.add(key);
+          }
+        } else {
+          return null;
+        }
+        offset += frameLength;
+        framesRead += 1;
+      }
+      if (framesRead == 0 || offset != fileLength) {
+        // Do not authorize deletion from an incomplete, capped, or truncated
+        // scan: unread bytes could contain foreign writes or tombstones.
+        return null;
+      }
+      return _HiveBoxInspection(
+        liveStringKeys: liveStringKeys,
+        liveUintKeys: liveUintKeys,
+      );
+    } finally {
+      await raf.close();
+    }
+  } on Object {
+    return null;
+  }
+}
+
+Future<bool> _isLegacyHiveBoxSyriusExclusiveAsync(File file) async {
+  final _HiveBoxInspection? inspection = await _inspectLegacyHiveBoxFileAsync(
+    file,
+  );
+  if (inspection == null ||
+      inspection.liveUintKeys.isNotEmpty ||
+      inspection.liveStringKeys.isEmpty) {
+    return false;
+  }
+  return inspection.liveStringKeys.every(_isSyriusHydratedStorageKey);
+}
+
+/// Best-effort async cleanup of legacy plaintext `hydrated_bloc` Hive files
+/// left on disk by earlier releases (`<cache>/hydrated_bloc` and, only per file
+/// whose live keys are exclusively Syrius bloc storage keys, the shared desktop
+/// temp directory).
 Future<void> purgeLegacyPlaintextHydratedStorage({
   required PlatformCapabilities capabilities,
   required ZnnPaths paths,
@@ -306,7 +449,7 @@ Future<void> purgeLegacyPlaintextHydratedStorage({
   final Directory cacheHydratedDir = Directory(
     path.join(paths.cache.path, 'hydrated_bloc'),
   );
-  _deleteLegacyHydratedFilesInDirectory(
+  await _deleteLegacyHydratedFilesInDirectoryAsync(
     cacheHydratedDir,
     deleteEmptyDirectory: true,
   );
@@ -315,22 +458,24 @@ Future<void> purgeLegacyPlaintextHydratedStorage({
     try {
       final Directory tempDir =
           await (getTempDirectory ?? getTemporaryDirectory)();
-      _purgeSyriusOwnedLegacyHydratedFilesInSharedTemp(tempDir);
+      await _purgeSyriusOwnedLegacyHydratedFilesInSharedTempAsync(tempDir);
     } on Object {
       // Best-effort cleanup when temp directory lookup fails.
     }
   }
 }
 
-void _purgeSyriusOwnedLegacyHydratedFilesInSharedTemp(Directory directory) {
-  if (!directory.existsSync()) {
+Future<void> _purgeSyriusOwnedLegacyHydratedFilesInSharedTempAsync(
+  Directory directory,
+) async {
+  if (!await directory.exists()) {
     return;
   }
   bool deletedAnyDataFile = false;
   bool unverifiedDataFileRemains = false;
   for (final String fileName in _kLegacyHydratedBoxDataFileNames) {
     final File file = File(path.join(directory.path, fileName));
-    final FileSystemEntityType entityType = FileSystemEntity.typeSync(
+    final FileSystemEntityType entityType = await FileSystemEntity.type(
       file.path,
       followLinks: false,
     );
@@ -338,12 +483,12 @@ void _purgeSyriusOwnedLegacyHydratedFilesInSharedTemp(Directory directory) {
       continue;
     }
     if (entityType != FileSystemEntityType.file ||
-        !isLegacyHiveBoxSyriusExclusive(file)) {
+        !await _isLegacyHiveBoxSyriusExclusiveAsync(file)) {
       unverifiedDataFileRemains = true;
       continue;
     }
     try {
-      file.deleteSync();
+      await file.delete();
       deletedAnyDataFile = true;
     } on Object {
       unverifiedDataFileRemains = true;
@@ -352,9 +497,9 @@ void _purgeSyriusOwnedLegacyHydratedFilesInSharedTemp(Directory directory) {
   if (deletedAnyDataFile && !unverifiedDataFileRemains) {
     final File lockFile = File(path.join(directory.path, 'hydrated_box.lock'));
     try {
-      if (FileSystemEntity.typeSync(lockFile.path, followLinks: false) ==
+      if (await FileSystemEntity.type(lockFile.path, followLinks: false) ==
           FileSystemEntityType.file) {
-        lockFile.deleteSync();
+        await lockFile.delete();
       }
     } on Object {
       // Best-effort cleanup.
@@ -362,19 +507,19 @@ void _purgeSyriusOwnedLegacyHydratedFilesInSharedTemp(Directory directory) {
   }
 }
 
-void _deleteLegacyHydratedFilesInDirectory(
+Future<void> _deleteLegacyHydratedFilesInDirectoryAsync(
   Directory directory, {
   required bool deleteEmptyDirectory,
-}) {
-  if (!directory.existsSync()) {
+}) async {
+  if (!await directory.exists()) {
     return;
   }
   for (final String fileName in _kLegacyHydratedBoxFileNames) {
     final File file = File(path.join(directory.path, fileName));
     try {
-      if (FileSystemEntity.typeSync(file.path, followLinks: false) ==
+      if (await FileSystemEntity.type(file.path, followLinks: false) ==
           FileSystemEntityType.file) {
-        file.deleteSync();
+        await file.delete();
       }
     } on Object {
       // Best-effort cleanup.
@@ -382,8 +527,8 @@ void _deleteLegacyHydratedFilesInDirectory(
   }
   if (deleteEmptyDirectory) {
     try {
-      if (directory.listSync().isEmpty) {
-        directory.deleteSync();
+      if (await directory.list().isEmpty) {
+        await directory.delete();
       }
     } on Object {
       // Best-effort cleanup.

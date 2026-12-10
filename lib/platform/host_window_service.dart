@@ -99,7 +99,6 @@ final class DesktopHostWindowService implements HostWindowService {
     await windowManager.waitUntilReadyToShow().then((_) async {
       await windowManager.setTitle('s y r i u s');
       await windowManager.setMinimumSize(const Size(1200, 600));
-      await windowManager.show();
 
       if (prefs != null) {
         final double? windowSizeWidth = prefs.get(kWindowSizeWidthKey);
@@ -128,6 +127,8 @@ final class DesktopHostWindowService implements HostWindowService {
           await windowManager.maximize();
         }
       }
+
+      await windowManager.show();
     });
   }
 

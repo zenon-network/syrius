@@ -1,3 +1,7 @@
+// Async dart:io checks are used intentionally to keep startup and unlock
+// paths non-blocking on the UI isolate.
+// ignore_for_file: avoid_slow_async_io
+
 import 'dart:async';
 import 'dart:io';
 
@@ -34,34 +38,59 @@ class InitUtils {
   static const String legacyHtlcSwapOwnerWalletPathKey =
       'legacy_htlc_swap_owner_wallet_path';
 
-  /// Initializes display settings, preferences, node configuration, and Hive
-  /// boxes before unlocking the wallet.
+  /// Initializes display settings, preferences, node configuration, and
+  /// critical startup Hive boxes before unlocking the wallet.
   static Future<void> initApp(BuildContext context) async {
     WidgetUtils.setThemeMode(context);
     WidgetUtils.setTextScale(context);
     _setAutoEraseWalletNumAttempts();
-    await _setAutoLockWalletTimeInterval();
-    await resolveMobilePrivacyScreenService().applyPersistedSetting();
-
-    final PerfSpan? walletPathSpan = PerfTrace.startAsyncSpan(
-      'init_wallet_path',
-    );
-    try {
-      await WalletUtils.setWalletPath();
-    } finally {
-      walletPathSpan?.finish();
-    }
-
-    await _setNumUnlockFailedAttempts();
-    await recordLegacyHtlcSwapOwnerIfNeeded();
+    _setChainId();
     if (sl.isRegistered<AppUiPreferencesNotifier>()) {
       sl<AppUiPreferencesNotifier>().loadFromPrefs();
     }
-    _setChainId();
+
+    final Future<void> autoLockFuture = _setAutoLockWalletTimeInterval();
+    final Future<void> privacyScreenFuture = resolveMobilePrivacyScreenService()
+        .applyPersistedSetting();
+    final Future<void> nodesBoxFuture = Hive.isBoxOpen(kNodesBox)
+        ? Future<void>.value()
+        : Hive.openBox<String>(kNodesBox).then((_) {});
+    final Future<void> walletPathFuture = () async {
+      final PerfSpan? walletPathSpan = PerfTrace.startAsyncSpan(
+        'init_wallet_path',
+      );
+      try {
+        await WalletUtils.setWalletPath();
+      } finally {
+        walletPathSpan?.finish();
+      }
+    }();
+
+    await Future.wait<void>(<Future<void>>[
+      autoLockFuture,
+      privacyScreenFuture,
+      nodesBoxFuture,
+      walletPathFuture,
+    ]);
+
+    await Future.wait<void>(<Future<void>>[
+      _setNumUnlockFailedAttempts(),
+      recordLegacyHtlcSwapOwnerIfNeeded(),
+    ]);
 
     final PerfSpan? setNodeSpan = PerfTrace.startAsyncSpan('init_set_node');
     try {
-      await NodeUtils.setNode();
+      final PlatformCapabilities caps = platformCapabilities;
+      final Object? rawSavedNode = sharedPrefsService?.get(kSelectedNodeKey);
+      if (caps.supportsEmbeddedNode && rawSavedNode == kEmbeddedNode) {
+        // Decouple embedded-node localhost probe and isolate spawn from
+        // Splash -> Lock routing: record kCurrentNode synchronously and let
+        // unlock's NodeUtils.ensureSelectedNodeStarted() perform the probed
+        // localhost check and launch.
+        NodeUtils.setCurrentNode(kEmbeddedNode);
+      } else {
+        await NodeUtils.setNode();
+      }
     } finally {
       setNodeSpan?.finish();
     }
@@ -75,14 +104,9 @@ class InitUtils {
       loadDbNodesSpan?.finish();
     }
 
-    final PerfSpan? hiveBoxesSpan = PerfTrace.startAsyncSpan('init_hive_boxes');
-    try {
-      await _openFavoriteTokensBox();
-      await _openNotificationsBox();
-      await _openRecipientBox();
-    } finally {
-      hiveBoxesSpan?.finish();
-    }
+    // kFavoriteTokensBox is lazily opened on unlock / demand,
+    // kNotificationsBox is opened lazily by HiveNotificationsRepository,
+    // and kRecipientAddressBox is unused and no longer eagerly opened.
   }
 
   static bool _hasLegacyHtlcSwapFiles({Directory? cacheDirectory}) {
@@ -96,6 +120,22 @@ class InitUtils {
     return legacyFile.existsSync() || legacyBackup.existsSync();
   }
 
+  static Future<bool> _hasLegacyHtlcSwapFilesAsync({
+    Directory? cacheDirectory,
+  }) async {
+    final File legacyFile = File(
+      p.join(
+        (cacheDirectory ?? znnDefaultPaths.cache).path,
+        kHtlcSwapsDatabase,
+      ),
+    );
+    if (await legacyFile.exists()) {
+      return true;
+    }
+    final File legacyBackup = File('${legacyFile.path}.rekey-backup');
+    return await legacyBackup.exists();
+  }
+
   /// Records the active pre-upgrade wallet path as the sole owner of a legacy
   /// single-wallet `htlc_swaps.sqlite` file (and its `.rekey-backup` if a
   /// previous migration crashed partway) so newly added wallets that happen to
@@ -107,7 +147,7 @@ class InitUtils {
     if (sharedPrefsService == null) {
       return;
     }
-    if (!_hasLegacyHtlcSwapFiles(cacheDirectory: cacheDirectory)) {
+    if (!await _hasLegacyHtlcSwapFilesAsync(cacheDirectory: cacheDirectory)) {
       if (sharedPrefsService!.get(legacyHtlcSwapOwnerWalletPathKey) != null) {
         await sharedPrefsService!.put(legacyHtlcSwapOwnerWalletPathKey, null);
       }
@@ -135,6 +175,20 @@ class InitUtils {
     if (!_hasLegacyHtlcSwapFiles(cacheDirectory: cacheDirectory)) {
       return false;
     }
+    return _isLegacyHtlcOwnerMatch(walletPath: walletPath);
+  }
+
+  static Future<bool> _shouldAllowLegacyHtlcMigrationAsync({
+    String? walletPath,
+    Directory? cacheDirectory,
+  }) async {
+    if (!await _hasLegacyHtlcSwapFilesAsync(cacheDirectory: cacheDirectory)) {
+      return false;
+    }
+    return _isLegacyHtlcOwnerMatch(walletPath: walletPath);
+  }
+
+  static bool _isLegacyHtlcOwnerMatch({String? walletPath}) {
     final Object? recordedOwner = sharedPrefsService?.get(
       legacyHtlcSwapOwnerWalletPathKey,
     );
@@ -311,53 +365,95 @@ class InitUtils {
     try {
       final bool canReuseWebSocketBefore =
           NodeUtils.isWebSocketConnectedToCurrentNode();
+      final bool hasLoadedAddresses = kDefaultAddressList.any(
+        (String? a) => a != null && a.isNotEmpty,
+      );
       await teardownWalletSession(
         closeWalletFile: false,
+        preserveAddressesSnapshot: hasLoadedAddresses,
         preserveWebSocket: canReuseWebSocketBefore,
       );
-      await ZenonAddressUtils.setAddresses(kWalletFile);
-      await ZenonAddressUtils.setAddressLabels();
+
+      // Open addresses and labels Hive boxes in parallel, then populate
+      // addresses/labels/default and emit a single consolidated snapshot.
+      await Future.wait<void>(<Future<void>>[
+        if (!Hive.isBoxOpen(kAddressesBox))
+          Hive.openBox<dynamic>(kAddressesBox).then((_) {}),
+        if (!Hive.isBoxOpen(kAddressLabelsBox))
+          Hive.openBox<dynamic>(kAddressLabelsBox).then((_) {}),
+      ]);
+      await ZenonAddressUtils.setAddresses(kWalletFile, snapshot: false);
+      await ZenonAddressUtils.setAddressLabels(snapshot: false);
       await ZenonAddressUtils.setDefaultAddress();
+      await ZenonAddressUtils.snapshotActiveWalletAddresses();
+
       if (sl.isRegistered<IWeb3WalletService>()) {
         sl<IWeb3WalletService>().registerAccountsIfNeeded();
       }
-      await NodeUtils.ensureSelectedNodeStarted();
-      await initializeWebSocketForActiveWallet();
+
+      // Preserve strict security ordering: record legacy HTLC swap owner
+      // BEFORE swapStorage.open() so another wallet cannot hijack legacy swaps.
+      await recordLegacyHtlcSwapOwnerIfNeeded();
       final String walletBaseAddress = WalletUtils.baseAddress.toString();
-      final bool allowLegacyMigration = shouldAllowLegacyHtlcMigration();
-      final HtlcSwapLocalStorageApi swapStorage = sl<HtlcSwapLocalStorageApi>();
-      await swapStorage.open(
-        cipherKey,
-        walletId: walletBaseAddress,
-        allowLegacyMigration: allowLegacyMigration,
-        onDatabaseQuarantined: notifySwapDatabaseQuarantined,
-      );
-      if (allowLegacyMigration) {
-        await recordLegacyHtlcSwapOwnerIfNeeded();
-      }
-      await sl<LegacyHtlcSwapsMigrator>().migrateIfNeeded(
-        walletBaseAddress: walletBaseAddress,
-        encryptionKey: legacyHiveEncryptionKey ?? cipherKey,
-      );
-      final WalletFile? activeWallet = kWalletFile;
-      if (activeWallet != null &&
-          activeWallet.htlcDbKey == null &&
-          walletPassword != null &&
-          File(activeWallet.walletPath).existsSync()) {
-        final List<int> newDbKey = WalletFile.generateRandomHtlcDbKey();
-        await swapStorage.beginRekey(
-          oldEncryptionKey: cipherKey,
-          newEncryptionKey: newDbKey,
+      final bool allowLegacyMigration =
+          await _shouldAllowLegacyHtlcMigrationAsync();
+
+      // Overlap network/node startup with local SQLCipher swap DB open,
+      // legacy swap migration, and deferred post-unlock box setup.
+      final Future<void> networkFuture = () async {
+        await NodeUtils.ensureSelectedNodeStarted();
+        await initializeWebSocketForActiveWallet();
+      }();
+
+      final Future<void> swapStorageFuture = () async {
+        final HtlcSwapLocalStorageApi swapStorage =
+            sl<HtlcSwapLocalStorageApi>();
+        await swapStorage.open(
+          cipherKey,
+          walletId: walletBaseAddress,
+          allowLegacyMigration: allowLegacyMigration,
+          onDatabaseQuarantined: notifySwapDatabaseQuarantined,
         );
-        try {
-          await activeWallet.persistHtlcDbKey(walletPassword, newDbKey);
-        } on Object {
-          await swapStorage.rollbackRekey(cipherKey);
-          rethrow;
+        if (allowLegacyMigration) {
+          await recordLegacyHtlcSwapOwnerIfNeeded();
         }
-        await swapStorage.commitRekey();
-      }
-      await _setWalletVersion();
+        await sl<LegacyHtlcSwapsMigrator>().migrateIfNeeded(
+          walletBaseAddress: walletBaseAddress,
+          encryptionKey: legacyHiveEncryptionKey ?? cipherKey,
+        );
+        final WalletFile? activeWallet = kWalletFile;
+        if (activeWallet != null &&
+            activeWallet.htlcDbKey == null &&
+            walletPassword != null &&
+            await File(activeWallet.walletPath).exists()) {
+          final List<int> newDbKey = WalletFile.generateRandomHtlcDbKey();
+          await swapStorage.beginRekey(
+            oldEncryptionKey: cipherKey,
+            newEncryptionKey: newDbKey,
+          );
+          try {
+            await activeWallet.persistHtlcDbKey(walletPassword, newDbKey);
+          } on Object {
+            await swapStorage.rollbackRekey(cipherKey);
+            rethrow;
+          }
+          await swapStorage.commitRekey();
+        }
+      }();
+
+      final Future<void> postUnlockBoxesFuture = () async {
+        if (!Hive.isBoxOpen(kFavoriteTokensBox)) {
+          await Hive.openBox<dynamic>(kFavoriteTokensBox);
+        }
+        await _setWalletVersion();
+      }();
+
+      await Future.wait<void>(<Future<void>>[
+        networkFuture,
+        swapStorageFuture,
+        postUnlockBoxesFuture,
+      ]);
+
       sl<HtlcSwapSyncService>().start();
       kWalletInitCompleted = true;
     } finally {
@@ -415,15 +511,6 @@ class InitUtils {
       ),
     );
   }
-
-  static Future<void> _openFavoriteTokensBox() =>
-      Hive.openBox<dynamic>(kFavoriteTokensBox);
-
-  static Future<void> _openNotificationsBox() =>
-      Hive.openBox<dynamic>(kNotificationsBox);
-
-  static Future<void> _openRecipientBox() =>
-      Hive.openBox<dynamic>(kRecipientAddressBox);
 
   static Future<void> _setWalletVersion() =>
       sharedPrefsService!.put(kWalletVersionKey, kWalletVersion);

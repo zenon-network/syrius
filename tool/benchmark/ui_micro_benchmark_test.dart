@@ -160,7 +160,14 @@ void main() {
         try {
           await runZoned<Future<void>>(
             () async {
-              await tester.pumpWidget(const app.MyApp());
+              int virtualClockUs = 0;
+              await tester.pumpWidget(
+                app.MyApp(
+                  // Benchmark uses deterministic virtual clock between bursts.
+                  // ignore: invalid_use_of_visible_for_testing_member
+                  activityClockMicroseconds: () => virtualClockUs,
+                ),
+              );
               await tester.pump();
 
               // Route directly to unlocked MainAppContainer inside MyApp so
@@ -191,6 +198,10 @@ void main() {
                 await gesture.addPointer(location: const Offset(300, 300));
                 await tester.pump();
 
+                // Advance the monotonic virtual clock past the throttle window
+                // right before the measured burst so addPointer's hover-enter
+                // setup does not consume the burst's leading-edge event.
+                virtualClockUs += const Duration(seconds: 4).inMicroseconds;
                 observer.reset();
                 autoLockTimerRecreations = 0;
 

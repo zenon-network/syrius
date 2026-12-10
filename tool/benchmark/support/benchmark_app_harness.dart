@@ -510,6 +510,7 @@ class BenchmarkAppHarness {
           kAutoReceiveKey: true,
           kAutoLockWalletMinutesKey: autoLockMinutes,
           kEnableClipboardWatcherKey: false,
+          kSelectedNodeKey: fakeWs.url,
         });
     app.sharedPrefsService = prefs;
 

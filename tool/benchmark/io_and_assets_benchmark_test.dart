@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:lottie/lottie.dart';
 import 'package:path/path.dart' as path;
-import 'package:zenon_syrius_wallet_flutter/utils/syrius_log_sink.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/syrius_log_writer.dart';
 
 import 'support/benchmark_fake_ws_client.dart';
 
@@ -23,6 +23,10 @@ const List<String> _kLottieAssets = <String>[
   'assets/lottie/ic_anim_sentinel.json',
   'assets/lottie/ic_anim_zts.json',
 ];
+
+const Set<String> _kRemovedLottieAssets = <String>{
+  'assets/lottie/ic_anim_splash.json',
+};
 
 List<LogRecord> _buildRealisticLogRecords(int count) {
   const List<({Level level, String loggerName, String message})>
@@ -108,7 +112,7 @@ void main() {
     });
 
     test('Logger microbenchmark (1,000 realistic records x $_kLoggerIterations '
-        '+ 1 warmup via SyriusFileLogSink)', () async {
+        '+ 1 warmup via SyriusLogWriter)', () async {
       final List<LogRecord> records = _buildRealisticLogRecords(
         _kLoggerLinesPerIteration,
       );
@@ -122,14 +126,14 @@ void main() {
           path.join(tempRoot.path, 'iter_${iter + 1}'),
         )..createSync(recursive: true);
 
-        final SyriusFileLogSink sink = SyriusFileLogSink(
+        final SyriusLogWriter writer = SyriusLogWriter(
           logDirectory: logDir,
-          nowMillis: () => 1760000000000,
+          now: () => DateTime.fromMillisecondsSinceEpoch(1760000000000),
         );
 
         final Stopwatch sw = Stopwatch()..start();
-        records.forEach(sink.writeRecord);
-        await sink.flush();
+        records.forEach(writer.writeRecord);
+        await writer.flushAndClose();
         sw.stop();
 
         if (iter >= 0) {
@@ -139,13 +143,13 @@ void main() {
               : 0.0;
           elapsedMsSamples.add(elapsedMs);
           linesPerSecSamples.add(linesPerSec);
-          lastBytesWritten = sink.totalBytesWritten;
-          lastRotations = sink.rotationCount;
+          lastBytesWritten = writer.totalBytesWritten;
+          lastRotations = writer.rotationCount;
         }
 
         // Verify sensitive secrets were redacted on disk on first measured run.
         if (iter == 0) {
-          final String written = sink.currentLogFile.readAsStringSync();
+          final String written = writer.currentLogFile.readAsStringSync();
           expect(written, isNot(contains('deadbeefcafebabe1234')));
           expect(written, isNot(contains('alpha beta gamma delta')));
           expect(written, isNot(contains('supersecret999')));
@@ -177,6 +181,19 @@ void main() {
 
       for (final String assetPath in _kLottieAssets) {
         final File file = File(assetPath);
+        if (!file.existsSync() && _kRemovedLottieAssets.contains(assetPath)) {
+          assetReports.add(<String, dynamic>{
+            'path': assetPath,
+            'removed': true,
+            'size_bytes': 0,
+            'embedded_image_count': 0,
+            'json_decode_ms': statsSummary(const <double>[0]),
+            'lottie_parse_ms': statsSummary(const <double>[0]),
+            'lottie_load_ms': statsSummary(const <double>[0]),
+            'total_ms': statsSummary(const <double>[0]),
+          });
+          continue;
+        }
         expect(
           file.existsSync(),
           isTrue,

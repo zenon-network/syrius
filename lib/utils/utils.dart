@@ -25,7 +25,7 @@ export 'password_strength_utils.dart';
 export 'perf_trace.dart';
 export 'plasma_tier_utils.dart';
 export 'release_update_service.dart';
-export 'syrius_log_sink.dart';
+export 'syrius_log_writer.dart';
 export 'toast_utils.dart';
 export 'utils.dart';
 export 'wallet_connect_request_utils.dart';

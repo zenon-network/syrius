@@ -5,7 +5,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:layout/layout.dart';
-import 'package:lottie/lottie.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
@@ -869,8 +868,7 @@ void main() {
         WidgetTester tester,
       ) async {
         _configureViewport(tester, spec);
-        final Completer<LottieComposition> compositionCompleter =
-            Completer<LottieComposition>();
+        final Completer<void> initCompleter = Completer<void>();
         final SplashBloc bloc = SplashBloc(
           getWalletPath: () => null,
           getSelectedNode: () => null,
@@ -882,8 +880,7 @@ void main() {
               _buildPhoneApp(
                 SplashScreen(
                   splashBloc: bloc,
-                  compositionFuture: compositionCompleter.future,
-                  initApp: (_) async {},
+                  initApp: (_) => initCompleter.future,
                 ),
               ),
             );

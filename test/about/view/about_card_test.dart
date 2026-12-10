@@ -61,6 +61,7 @@ void main() {
   Widget buildSubject({
     Future<void> Function(String path)? onOpenPath,
     void Function(String url)? onOpenUrl,
+    Future<String?> Function()? loadLocalIpAddress,
   }) {
     return MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -73,6 +74,8 @@ void main() {
             bloc: mockBloc,
             onOpenPath: onOpenPath,
             onOpenUrl: onOpenUrl,
+            loadLocalIpAddress:
+                loadLocalIpAddress ?? () async => app_global.kLocalIpAddress,
           ),
         ),
       ),
@@ -296,6 +299,40 @@ void main() {
           ),
           findsNothing,
         );
+      },
+    );
+
+    testWidgets(
+      'lazily resolves and caches kLocalIpAddress on mount when unset',
+      (WidgetTester tester) async {
+        int ipLookups = 0;
+        whenListen<AboutState>(
+          mockBloc,
+          const Stream<AboutState>.empty(),
+          initialState: AboutPopulated(nodeInfo: createNodeInfo()),
+        );
+
+        await tester.pumpWidget(
+          buildSubject(
+            loadLocalIpAddress: () async {
+              ipLookups += 1;
+              return '192.168.1.42';
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(ipLookups, 1);
+        expect(app_global.kLocalIpAddress, '192.168.1.42');
+
+        await tester.scrollUntilVisible(
+          find.text('Client local IP address'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(find.text('Client local IP address'));
+        await tester.pumpAndSettle();
+        expect(find.text('192.168.1.42'), findsOneWidget);
       },
     );
   });

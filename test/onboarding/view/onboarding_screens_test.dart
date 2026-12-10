@@ -56,6 +56,18 @@ void _configureDesktopViewport(WidgetTester tester) {
   addTearDown(tester.view.reset);
 }
 
+Future<void> _pumpUntilDecryptFailure(
+  WidgetTester tester,
+  DecryptWalletFileBloc bloc,
+) async {
+  for (int i = 0; i < 100 && bloc.state is! DecryptWalletFileFailure; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
+}
+
 void main() {
   setUpAll(() {
     registerFallbackValue(
@@ -437,8 +449,7 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'pass');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilDecryptFailure(tester, bloc);
 
           expect(
             find.text('Wallet file is too large to be a valid keystore file'),
@@ -477,8 +488,7 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'pass');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilDecryptFailure(tester, bloc);
 
           expect(find.text('Wallet file does not exist'), findsOneWidget);
         } finally {
@@ -519,8 +529,7 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'pass');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilDecryptFailure(tester, bloc);
 
           expect(find.text('Not a valid keystore file'), findsOneWidget);
         } finally {
@@ -555,8 +564,7 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'pass');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilDecryptFailure(tester, bloc);
 
           expect(
             find.text('Selected wallet path is not a regular file'),

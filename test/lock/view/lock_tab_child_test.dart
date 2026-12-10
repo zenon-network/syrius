@@ -1,9 +1,7 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lottie/lottie.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -558,18 +556,11 @@ void main() {
 
     testWidgets(
       'SplashScreen -> LockTabChild Hero flight keeps SplashWellBanner '
-      'OverflowBox constraints normalized at 1400x800',
+      'layout normalized at 1400x800',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1400, 800);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
-
-        final LottieComposition? composition = await tester.runAsync(
-          () => LottieComposition.fromBytes(
-            File('assets/lottie/ic_anim_splash.json').readAsBytesSync(),
-          ),
-        );
-        expect(composition, isNotNull);
 
         final WalletUnlockBloc unlockBloc = WalletUnlockBloc(
           afterUnlockCallback: (_) async {},
@@ -590,13 +581,7 @@ void main() {
               theme: AppTheme.darkTheme,
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: SplashScreen(
-                splashBloc: splashBloc,
-                compositionFuture: Future<LottieComposition>.value(
-                  composition!,
-                ),
-                initApp: (_) async {},
-              ),
+              home: SplashScreen(splashBloc: splashBloc, initApp: (_) async {}),
               routes: <String, WidgetBuilder>{
                 MainAppContainer.route: (_) => Scaffold(
                   body: LockTabChild(
@@ -604,20 +589,11 @@ void main() {
                     () {},
                     unlockBloc: unlockBloc,
                     discoverWallets: () async => const <WalletFileMetadata>[],
-                    splashCompositionFuture: Future<LottieComposition>.value(
-                      composition,
-                    ),
                   ),
                 ),
               },
             ),
           );
-          await tester.pump();
-          await tester.pump();
-
-          // Tap SplashScreen to skip intro and trigger Hero flight into
-          // LockTabChild at full 1400x800 viewport size.
-          await tester.tap(find.byType(SplashScreen));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 50));
           await tester.pump(const Duration(milliseconds: 120));
@@ -625,7 +601,7 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.byType(LockTabChild), findsOneWidget);
-          expect(find.byType(Lottie), findsOneWidget);
+          expect(find.byType(SyriusSplashAnimation), findsOneWidget);
         } finally {
           await splashBloc.close();
           await unlockBloc.close();
@@ -1180,19 +1156,17 @@ void main() {
         );
 
         try {
-          // 1) Before Lottie loads (fallback banner active): at most one
-          // wordmark renders and SyriusAmbientBackdrop hides its header.
-          final Completer<LottieComposition> pendingLottie =
-              Completer<LottieComposition>();
+          // 1) LockTabChild brand well uses the pure-Flutter
+          // SyriusSplashAnimation with a single wordmark and hides
+          // SyriusAmbientBackdrop's top-left SYRIUS header.
           await tester.pumpWidget(
             _buildTestApp(
               LockTabChild(
                 (_) async {},
                 () {},
-                key: const Key('lock_wordmark_fallback'),
+                key: const Key('lock_wordmark_well'),
                 unlockBloc: bloc,
                 discoverWallets: () async => const <WalletFileMetadata>[],
-                splashCompositionFuture: pendingLottie.future,
               ),
             ),
           );
@@ -1203,40 +1177,12 @@ void main() {
                 find.byType(SyriusAmbientBackdrop),
               );
           expect(lockBackdrop.showBrandHeader, isFalse);
+          expect(find.byType(SyriusSplashAnimation), findsOneWidget);
           expect(find.text('SYRIUS'), findsNothing);
           expect(find.text('S Y R I U S'), findsNothing);
           expect(findAnySyriusWordmark(), findsOneWidget);
 
-          // 2) After Lottie composition loads: zero text wordmarks (only the
-          // animated brand well) and zero duplicate top-left SYRIUS header.
-          final LottieComposition? composition = await tester.runAsync(
-            () => LottieComposition.fromBytes(
-              File('assets/lottie/ic_anim_splash.json').readAsBytesSync(),
-            ),
-          );
-          expect(composition, isNotNull);
-
-          await tester.pumpWidget(
-            _buildTestApp(
-              LockTabChild(
-                (_) async {},
-                () {},
-                key: const Key('lock_wordmark_loaded'),
-                unlockBloc: bloc,
-                discoverWallets: () async => const <WalletFileMetadata>[],
-                splashCompositionFuture: Future<LottieComposition>.value(
-                  composition!,
-                ),
-              ),
-            ),
-          );
-          await tester.pump();
-          await tester.pump();
-
-          expect(find.byType(Lottie), findsOneWidget);
-          expect(findAnySyriusWordmark(), findsNothing);
-
-          // 3) Onboarding entry screen (AccessWalletScreen): exactly one
+          // 2) Onboarding entry screen (AccessWalletScreen): exactly one
           // SYRIUS wordmark from SyriusAmbientBackdrop and no spaced duplicate.
           await tester.pumpWidget(_buildTestApp(const AccessWalletScreen()));
           await tester.pump();

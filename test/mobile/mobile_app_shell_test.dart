@@ -22,6 +22,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/notifiers.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -494,6 +495,7 @@ void main() {
     LatestTransactionsBloc? latest,
     PendingTransactionsBloc? pending,
     DelegationStatsBloc? delegationStats,
+    Future<List<WalletFileEntry>> Function()? listWalletFiles,
   }) async {
     tester.view.physicalSize = viewport;
     tester.view.devicePixelRatio = 1.0;
@@ -519,6 +521,8 @@ void main() {
                 applyNativeFlag: ({required bool enabled}) async {},
               ),
           onShareText: onShareText,
+          listWalletFiles:
+              listWalletFiles ?? () async => const <WalletFileEntry>[],
         ),
         balance: balance,
         latest: latest,

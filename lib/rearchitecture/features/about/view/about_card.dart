@@ -21,12 +21,14 @@ class AboutCard extends StatelessWidget {
     @visibleForTesting this._bloc,
     @visibleForTesting this._onOpenPath,
     @visibleForTesting this._onOpenUrl,
+    @visibleForTesting this._loadLocalIpAddress,
     super.key,
   });
 
   final AboutBloc? _bloc;
   final Future<void> Function(String path)? _onOpenPath;
   final void Function(String url)? _onOpenUrl;
+  final Future<String?> Function()? _loadLocalIpAddress;
 
   @override
   Widget build(BuildContext context) {
@@ -34,22 +36,69 @@ class AboutCard extends StatelessWidget {
     if (injectedBloc != null) {
       return BlocProvider<AboutBloc>.value(
         value: injectedBloc,
-        child: _View(onOpenPath: _onOpenPath, onOpenUrl: _onOpenUrl),
+        child: _View(
+          onOpenPath: _onOpenPath,
+          onOpenUrl: _onOpenUrl,
+          loadLocalIpAddress: _loadLocalIpAddress,
+        ),
       );
     }
 
     return BlocProvider<AboutBloc>(
       create: (_) => AboutBloc(zenon: zenon!)..add(const AboutRequested()),
-      child: _View(onOpenPath: _onOpenPath, onOpenUrl: _onOpenUrl),
+      child: _View(
+        onOpenPath: _onOpenPath,
+        onOpenUrl: _onOpenUrl,
+        loadLocalIpAddress: _loadLocalIpAddress,
+      ),
     );
   }
 }
 
-class _View extends StatelessWidget {
-  const _View({required this._onOpenPath, required this._onOpenUrl});
+class _View extends StatefulWidget {
+  const _View({
+    required this._onOpenPath,
+    required this._onOpenUrl,
+    this._loadLocalIpAddress,
+  });
 
   final Future<void> Function(String path)? _onOpenPath;
   final void Function(String url)? _onOpenUrl;
+  final Future<String?> Function()? _loadLocalIpAddress;
+
+  @override
+  State<_View> createState() => _ViewState();
+}
+
+class _ViewState extends State<_View> {
+  String? _localIpAddress;
+
+  @override
+  void initState() {
+    super.initState();
+    _localIpAddress = kLocalIpAddress;
+    if (_localIpAddress == null) {
+      unawaited(_resolveLocalIpAddress());
+    }
+  }
+
+  Future<void> _resolveLocalIpAddress() async {
+    try {
+      final String? resolved =
+          await (widget._loadLocalIpAddress ??
+              () => NetworkUtils.getLocalIpAddress(InternetAddressType.IPv4))();
+      if (resolved != null && resolved.isNotEmpty) {
+        kLocalIpAddress = resolved;
+        if (mounted) {
+          setState(() {
+            _localIpAddress = resolved;
+          });
+        }
+      }
+    } on Object {
+      // Keep '-' fallback when local interface inspection fails.
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -72,8 +121,9 @@ class _View extends StatelessWidget {
                 AboutFailure(:final SyriusException exception) => _Populated(
                   nodeInfo: const AboutNodeInfo(),
                   nodeError: exception,
-                  onOpenPath: _onOpenPath,
-                  onOpenUrl: _onOpenUrl,
+                  localIpAddress: _localIpAddress ?? kLocalIpAddress,
+                  onOpenPath: widget._onOpenPath,
+                  onOpenUrl: widget._onOpenUrl,
                 ),
                 AboutPopulated(
                   :final AboutNodeInfo nodeInfo,
@@ -82,8 +132,9 @@ class _View extends StatelessWidget {
                   _Populated(
                     nodeInfo: nodeInfo,
                     nodeError: nodeError,
-                    onOpenPath: _onOpenPath,
-                    onOpenUrl: _onOpenUrl,
+                    localIpAddress: _localIpAddress ?? kLocalIpAddress,
+                    onOpenPath: widget._onOpenPath,
+                    onOpenUrl: widget._onOpenUrl,
                   ),
               };
             },
@@ -99,11 +150,13 @@ class _Populated extends StatelessWidget {
     required this._nodeInfo,
     required this._onOpenPath,
     required this._onOpenUrl,
+    this._localIpAddress,
     this._nodeError,
   });
 
   final AboutNodeInfo _nodeInfo;
   final SyriusException? _nodeError;
+  final String? _localIpAddress;
   final Future<void> Function(String path)? _onOpenPath;
   final void Function(String url)? _onOpenUrl;
 
@@ -209,7 +262,7 @@ class _Populated extends StatelessWidget {
         ),
         CustomExpandablePanel(
           context.l10n.clientLocalIpAddress,
-          _buildTextRow(context, kLocalIpAddress ?? '-'),
+          _buildTextRow(context, _localIpAddress ?? '-'),
         ),
         CustomExpandablePanel(
           context.l10n.clientOperatingSystem,

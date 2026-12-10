@@ -5,5 +5,6 @@ export 'syrius_modal.dart';
 export 'syrius_navigation_rail.dart';
 export 'syrius_notification_drawer.dart';
 export 'syrius_quick_nav.dart';
+export 'syrius_splash_animation.dart';
 export 'syrius_status_strip.dart';
 export 'syrius_surface.dart';
