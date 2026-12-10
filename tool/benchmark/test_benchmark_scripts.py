@@ -33,11 +33,14 @@ def _make_sample_snapshot(
     branch: str = "develop",
     access_ready_med: float = 2600.0,
     access_ready_p95: float = 2850.0,
+    intro_wait_med: float = 1867.0,
+    lock_ready_med: float = 2640.0,
     first_frame_med: float = 420.0,
     splash_lottie_med: float = 650.0,
     splash_init_med: float = 480.0,
     wall_med: float = 2800.0,
     rss_med: float = 240.0,
+    footprint_med: float = 1600.0,
     lib_hand_loc: int = 153809,
     lib_hand_files: int = 892,
     direct_deps: int = 69,
@@ -52,19 +55,24 @@ def _make_sample_snapshot(
     s1_n5_rpcs: int = 31,
     s1_n5_dups: int = 7,
     s2_rpcs: int = 44,
-    s2_wall: float = 340.0,
+    s2_dups: int = 9,
+    s2_wall: float = 240.0,
     s3_unlocked_rpm: float = 8.0,
     s3_locked_rpm: float = 6.0,
     s3_htlc_qpm: float = 24.0,
     pointer_cpu_ms: float = 42.0,
     pointer_events: int = 540,
     timer_recreations: int = 540,
+    idle_frames: int = 120,
     idle_build_p95: float = 6.4,
     logger_ms: float = 1200.0,
     logger_lps: float = 833.0,
-    splash_decode_ms: float = 180.0,
-    welcome_decode_ms: float = 240.0,
+    splash_decode_ms: float = 620.0,
+    welcome_decode_ms: float = 112.0,
 ) -> dict:
+    net_access_med = round(max(0.0, access_ready_med - intro_wait_med), 3)
+    net_access_p95 = round(max(0.0, access_ready_p95 - intro_wait_med), 3)
+    net_lock_med = round(max(0.0, lock_ready_med - intro_wait_med), 3)
     return {
         "schema_version": "1.0",
         "generated_at_utc": "2026-12-10T00:00:00Z",
@@ -119,6 +127,11 @@ def _make_sample_snapshot(
                         "total": {"files": 5, "loc": 1200},
                     },
                 },
+                "scopes_excluding_benchmarks": {
+                    "tool": {"files": 1, "loc": 119},
+                    "integration_test": {"files": 38, "loc": 4529},
+                },
+                "pre_pr_develop_reference": codebase_metrics.PRE_PR_DEVELOP_REFERENCE,
                 "rearchitecture_features": {"folder_count": 115, "folders": []},
             },
             "dependencies": {
@@ -170,13 +183,15 @@ def _make_sample_snapshot(
             },
         },
         "cold_start": {
-            "config": {"mode": "release", "exit_after": "access_ready", "runs": 7, "warmup": 1},
-            "bundle_size_mb": bundle_mib,
+            "config": {"mode": "release", "exit_after": "access_ready", "runs": 7, "warmup": 1, "seed_returning_user": False},
+            "bundle_size_mib": bundle_mib,
             "summary": {
                 "successful_runs": 7,
                 "failed_runs": 0,
                 "wall_clock_ms": {"n": 7, "median": wall_med, "p95": wall_med + 100, "min": wall_med - 50, "max": wall_med + 150, "mean": wall_med},
-                "peak_rss_mb": {"n": 7, "median": rss_med, "p95": rss_med + 10, "min": rss_med - 5, "max": rss_med + 12, "mean": rss_med},
+                "net_cold_start_ms": {"n": 7, "median": net_access_med, "p95": net_access_p95, "min": max(0.0, net_access_med - 50), "max": net_access_p95 + 20, "mean": net_access_med},
+                "peak_rss_mib": {"n": 7, "median": rss_med, "p95": rss_med + 10, "min": rss_med - 5, "max": rss_med + 12, "mean": rss_med},
+                "peak_memory_footprint_mib": {"n": 7, "median": footprint_med, "p95": footprint_med + 20, "min": footprint_med - 10, "max": footprint_med + 25, "mean": footprint_med},
                 "milestones_ms": {
                     "main_start": {"n": 7, "median": 0.0, "p95": 0.0, "min": 0.0, "max": 0.0, "mean": 0.0},
                     "run_app": {"n": 7, "median": 180.0, "p95": 200.0, "min": 170.0, "max": 205.0, "mean": 182.0},
@@ -185,11 +200,40 @@ def _make_sample_snapshot(
                 },
                 "spans_ms": {
                     "splash_lottie_load": {"n": 7, "median": splash_lottie_med, "p95": splash_lottie_med + 40, "min": splash_lottie_med - 20, "max": splash_lottie_med + 50, "mean": splash_lottie_med},
+                    "splash_intro_wait": {"n": 7, "median": intro_wait_med, "p95": intro_wait_med + 5, "min": intro_wait_med - 2, "max": intro_wait_med + 8, "mean": intro_wait_med},
                     "splash_init_app": {"n": 7, "median": splash_init_med, "p95": splash_init_med + 30, "min": splash_init_med - 15, "max": splash_init_med + 40, "mean": splash_init_med},
                 },
                 "derived_ms": {
                     "main_to_first_frame": {"n": 7, "median": first_frame_med, "p95": first_frame_med + 30, "min": first_frame_med - 10, "max": first_frame_med + 40, "mean": first_frame_med},
                     "main_to_access_ready": {"n": 7, "median": access_ready_med, "p95": access_ready_p95, "min": access_ready_med - 50, "max": access_ready_p95 + 20, "mean": access_ready_med},
+                    "net_main_to_access_ready": {"n": 7, "median": net_access_med, "p95": net_access_p95, "min": max(0.0, net_access_med - 50), "max": net_access_p95 + 20, "mean": net_access_med},
+                    "net_cold_start_ms": {"n": 7, "median": net_access_med, "p95": net_access_p95, "min": max(0.0, net_access_med - 50), "max": net_access_p95 + 20, "mean": net_access_med},
+                },
+            },
+            "runs": [],
+        },
+        "cold_start_returning_user": {
+            "config": {"mode": "release", "exit_after": "lock_ready", "runs": 7, "warmup": 1, "seed_returning_user": True},
+            "bundle_size_mib": bundle_mib,
+            "summary": {
+                "successful_runs": 7,
+                "failed_runs": 0,
+                "wall_clock_ms": {"n": 7, "median": wall_med + 40, "p95": wall_med + 120, "min": wall_med - 20, "max": wall_med + 160, "mean": wall_med + 40},
+                "net_cold_start_ms": {"n": 7, "median": net_lock_med, "p95": net_lock_med + 40, "min": max(0.0, net_lock_med - 30), "max": net_lock_med + 60, "mean": net_lock_med},
+                "peak_rss_mib": {"n": 7, "median": rss_med + 5, "p95": rss_med + 12, "min": rss_med, "max": rss_med + 15, "mean": rss_med + 5},
+                "peak_memory_footprint_mib": {"n": 7, "median": footprint_med + 10, "p95": footprint_med + 25, "min": footprint_med, "max": footprint_med + 30, "mean": footprint_med + 10},
+                "milestones_ms": {
+                    "main_start": {"n": 7, "median": 0.0, "p95": 0.0, "min": 0.0, "max": 0.0, "mean": 0.0},
+                    "lock_ready": {"n": 7, "median": lock_ready_med, "p95": lock_ready_med + 40, "min": lock_ready_med - 30, "max": lock_ready_med + 60, "mean": lock_ready_med},
+                },
+                "spans_ms": {
+                    "splash_lottie_load": {"n": 7, "median": splash_lottie_med, "p95": splash_lottie_med + 40, "min": splash_lottie_med - 20, "max": splash_lottie_med + 50, "mean": splash_lottie_med},
+                    "splash_intro_wait": {"n": 7, "median": intro_wait_med, "p95": intro_wait_med + 5, "min": intro_wait_med - 2, "max": intro_wait_med + 8, "mean": intro_wait_med},
+                },
+                "derived_ms": {
+                    "main_to_lock_ready": {"n": 7, "median": lock_ready_med, "p95": lock_ready_med + 40, "min": lock_ready_med - 30, "max": lock_ready_med + 60, "mean": lock_ready_med},
+                    "net_main_to_lock_ready": {"n": 7, "median": net_lock_med, "p95": net_lock_med + 40, "min": max(0.0, net_lock_med - 30), "max": net_lock_med + 60, "mean": net_lock_med},
+                    "net_cold_start_ms": {"n": 7, "median": net_lock_med, "p95": net_lock_med + 40, "min": max(0.0, net_lock_med - 30), "max": net_lock_med + 60, "mean": net_lock_med},
                 },
             },
             "runs": [],
@@ -203,21 +247,21 @@ def _make_sample_snapshot(
                         "n1": {
                             "immediate_rpc_count": 14,
                             "immediate_duplicate_rpc_count": 1,
-                            "immediate_wall_ms": {"n": 10, "min": 115, "median": 120, "p95": 130, "max": 132, "mean": 121},
+                            "immediate_sim_ms": {"n": 10, "min": 115, "median": 120, "p95": 130, "max": 132, "mean": 121},
                             "post_5s_sweep_total_rpc_count": 15,
                             "post_5s_sweep_duplicate_rpc_count": 2,
                         },
                         "n5": {
                             "immediate_rpc_count": s1_n5_rpcs - 5,
                             "immediate_duplicate_rpc_count": max(0, s1_n5_dups - 5),
-                            "immediate_wall_ms": {"n": 10, "min": s1_n5_wall - 10, "median": s1_n5_wall, "p95": s1_n5_wall + 15, "max": s1_n5_wall + 20, "mean": s1_n5_wall},
+                            "immediate_sim_ms": {"n": 10, "min": s1_n5_wall - 10, "median": s1_n5_wall, "p95": s1_n5_wall + 15, "max": s1_n5_wall + 20, "mean": s1_n5_wall},
                             "post_5s_sweep_total_rpc_count": s1_n5_rpcs,
                             "post_5s_sweep_duplicate_rpc_count": s1_n5_dups,
                         },
                         "n10": {
                             "immediate_rpc_count": 41,
                             "immediate_duplicate_rpc_count": 3,
-                            "immediate_wall_ms": {"n": 10, "min": 350, "median": 370, "p95": 395, "max": 400, "mean": 372},
+                            "immediate_sim_ms": {"n": 10, "min": 350, "median": 370, "p95": 395, "max": 400, "mean": 372},
                             "post_5s_sweep_total_rpc_count": 51,
                             "post_5s_sweep_duplicate_rpc_count": 13,
                         },
@@ -226,14 +270,14 @@ def _make_sample_snapshot(
                         "address_switch_rpc_count": 12,
                         "tab_roundtrip_rpc_count": s2_rpcs - 12,
                         "total_rpc_count": s2_rpcs,
-                        "total_duplicate_rpc_count": 9,
-                        "total_wall_ms": {"n": 10, "min": s2_wall - 10, "median": s2_wall, "p95": s2_wall + 20, "max": s2_wall + 25, "mean": s2_wall},
+                        "total_duplicate_rpc_count": s2_dups,
+                        "total_sim_ms": {"n": 10, "min": s2_wall - 10, "median": s2_wall, "p95": s2_wall + 20, "max": s2_wall + 25, "mean": s2_wall},
                     },
                     "s3_background_idle_poll_budget": {
                         "unlocked_rpcs_per_min": s3_unlocked_rpm,
                         "locked_rpcs_per_min": s3_locked_rpm,
-                        "htlc_sqlcipher_queries_per_min_unlocked": s3_htlc_qpm,
-                        "htlc_sqlcipher_queries_per_min_locked": s3_htlc_qpm,
+                        "htlc_sync_repo_reads_per_min_unlocked": s3_htlc_qpm,
+                        "htlc_sync_repo_reads_per_min_locked": s3_htlc_qpm,
                     },
                 },
             },
@@ -266,21 +310,25 @@ def _make_sample_snapshot(
                     },
                     "lottie_decode": {
                         "total_size_bytes": 47675939,
-                        "total_lottie_parse_median_ms": splash_decode_ms + welcome_decode_ms,
+                        "total_lottie_load_median_ms": splash_decode_ms + welcome_decode_ms,
                         "assets": [
                             {
                                 "path": "assets/lottie/ic_anim_splash.json",
                                 "size_bytes": 9987754,
-                                "json_decode_ms": {"n": 10, "min": 25, "median": 30, "p95": 35, "max": 37, "mean": 30},
-                                "lottie_parse_ms": {"n": 10, "min": 140, "median": 150, "p95": 165, "max": 170, "mean": 151},
-                                "total_ms": {"n": 10, "min": splash_decode_ms - 10, "median": splash_decode_ms, "p95": splash_decode_ms + 15, "max": splash_decode_ms + 20, "mean": splash_decode_ms},
+                                "embedded_image_count": 56,
+                                "json_decode_ms": {"n": 5, "min": 11, "median": 12, "p95": 15, "max": 17, "mean": 13},
+                                "lottie_parse_ms": {"n": 5, "min": 20, "median": 23, "p95": 28, "max": 29, "mean": 24},
+                                "lottie_load_ms": {"n": 5, "min": splash_decode_ms - 10, "median": splash_decode_ms, "p95": splash_decode_ms + 15, "max": splash_decode_ms + 20, "mean": splash_decode_ms},
+                                "total_ms": {"n": 5, "min": splash_decode_ms - 10, "median": splash_decode_ms, "p95": splash_decode_ms + 15, "max": splash_decode_ms + 20, "mean": splash_decode_ms},
                             },
                             {
                                 "path": "assets/lottie/ic_anim_welcome.json",
                                 "size_bytes": 17861056,
-                                "json_decode_ms": {"n": 10, "min": 90, "median": 100, "p95": 115, "max": 120, "mean": 101},
-                                "lottie_parse_ms": {"n": 10, "min": 130, "median": 140, "p95": 155, "max": 160, "mean": 141},
-                                "total_ms": {"n": 10, "min": welcome_decode_ms - 10, "median": welcome_decode_ms, "p95": welcome_decode_ms + 15, "max": welcome_decode_ms + 20, "mean": welcome_decode_ms},
+                                "embedded_image_count": 0,
+                                "json_decode_ms": {"n": 5, "min": 35, "median": 40, "p95": 44, "max": 45, "mean": 40},
+                                "lottie_parse_ms": {"n": 5, "min": 90, "median": 94, "p95": 98, "max": 99, "mean": 94},
+                                "lottie_load_ms": {"n": 5, "min": welcome_decode_ms - 10, "median": welcome_decode_ms, "p95": welcome_decode_ms + 15, "max": welcome_decode_ms + 20, "mean": welcome_decode_ms},
+                                "total_ms": {"n": 5, "min": welcome_decode_ms - 10, "median": welcome_decode_ms, "p95": welcome_decode_ms + 15, "max": welcome_decode_ms + 20, "mean": welcome_decode_ms},
                             },
                         ],
                     },
@@ -291,11 +339,13 @@ def _make_sample_snapshot(
                 "data": {
                     "suite": "ui_frame_timing",
                     "scenarios": {
-                        "dashboard_idle_120": {
-                            "frame_count": 120,
-                            "build_ms": {"n": 120, "min": 1.1, "median": 3.2, "p95": idle_build_p95, "max": 9.8, "mean": 3.5},
-                            "raster_ms": {"n": 120, "min": 1.5, "median": 4.0, "p95": 7.1, "max": 11.2, "mean": 4.3},
-                            "total_ms": {"n": 120, "min": 2.6, "median": 7.2, "p95": 13.5, "max": 19.0, "mean": 7.8},
+                        "dashboard_idle_2s": {
+                            "frame_count": idle_frames,
+                            "window_ms": 2000,
+                            "spontaneous_fps": round(idle_frames / 2.0, 2),
+                            "build_ms": {"n": idle_frames, "min": 1.1, "median": 3.2, "p95": idle_build_p95, "max": 9.8, "mean": 3.5},
+                            "raster_ms": {"n": idle_frames, "min": 1.5, "median": 4.0, "p95": 7.1, "max": 11.2, "mean": 4.3},
+                            "total_ms": {"n": idle_frames, "min": 2.6, "median": 7.2, "p95": 13.5, "max": 19.0, "mean": 7.8},
                             "dropped_frames": 2,
                             "dropped_frame_pct": 1.67,
                         },
@@ -359,9 +409,11 @@ class TestStatsAndParsers(unittest.TestCase):
         self.assertAlmostEqual(parsed["user_s"], 1.35)
         self.assertAlmostEqual(parsed["sys_s"], 0.42)
         self.assertEqual(parsed["max_rss_bytes"], 268435456)
-        self.assertEqual(parsed["peak_rss_mb"], 256.0)
+        self.assertEqual(parsed["peak_rss_mib"], 256.0)
+        self.assertNotIn("peak_rss_mb", parsed)
         self.assertEqual(parsed["peak_memory_footprint_bytes"], 209715200)
-        self.assertEqual(parsed["peak_memory_footprint_mb"], 200.0)
+        self.assertEqual(parsed["peak_memory_footprint_mib"], 200.0)
+        self.assertNotIn("peak_memory_footprint_mb", parsed)
         self.assertEqual(parsed["page_reclaims"], 512)
         self.assertEqual(parsed["page_faults"], 4)
 
@@ -371,7 +423,8 @@ class TestStatsAndParsers(unittest.TestCase):
             [SYRIUS_PERF] {"type":"milestone","name":"main_start","t_us":0}
             flutter: [SYRIUS_PERF] {"type":"span","name":"binding_init","start_us":100,"dur_us":15000}
             [SYRIUS_PERF] {"type":"span","name":"splash_lottie_load","start_us":200000,"dur_us":650000}
-            [SYRIUS_PERF] {"type":"span","name":"splash_init_app","start_us":850000,"dur_us":420000}
+            [SYRIUS_PERF] {"type":"span","name":"splash_intro_wait","start_us":850000,"dur_us":1867000}
+            [SYRIUS_PERF] {"type":"span","name":"splash_init_app","start_us":2717000,"dur_us":420000}
             [SYRIUS_PERF] {"type":"milestone","name":"run_app","t_us":180000}
             [SYRIUS_PERF] {"type":"milestone","name":"first_frame","t_us":420000}
             [SYRIUS_PERF] {"type":"milestone","name":"access_ready","t_us":2600000}
@@ -380,7 +433,7 @@ class TestStatsAndParsers(unittest.TestCase):
             """
         )
         parsed = bench_utils.parse_syrius_perf_lines(stdout)
-        self.assertEqual(parsed["event_count"], 7)
+        self.assertEqual(parsed["event_count"], 8)
         self.assertEqual(parsed["parse_errors"], 1)
         self.assertEqual(parsed["milestones_ms"]["main_start"], 0.0)
         self.assertEqual(parsed["milestones_ms"]["run_app"], 180.0)
@@ -388,8 +441,11 @@ class TestStatsAndParsers(unittest.TestCase):
         self.assertEqual(parsed["milestones_ms"]["access_ready"], 2600.0)
         self.assertEqual(parsed["spans_ms"]["binding_init"], 15.0)
         self.assertEqual(parsed["spans_ms"]["splash_lottie_load"], 650.0)
+        self.assertEqual(parsed["spans_ms"]["splash_intro_wait"], 1867.0)
         self.assertEqual(parsed["spans_ms"]["splash_init_app"], 420.0)
         self.assertEqual(parsed["derived_ms"]["main_to_access_ready"], 2600.0)
+        self.assertEqual(parsed["derived_ms"]["net_main_to_access_ready"], 733.0)
+        self.assertEqual(parsed["derived_ms"]["net_cold_start_ms"], 733.0)
         self.assertEqual(parsed["derived_ms"]["run_app_to_first_frame"], 240.0)
         self.assertEqual(parsed["derived_ms"]["first_frame_to_access_ready"], 2180.0)
 
@@ -426,8 +482,11 @@ class TestStatsAndParsers(unittest.TestCase):
             os.symlink("A", fw_dir / "Versions" / "Current")
             os.symlink("Versions/Current/Resources", fw_dir / "Resources")
 
-            bundle = bench_utils.measure_macos_app_bundle(app)
+            bundle = bench_utils.measure_macos_app_bundle(app, repo_root=Path(td))
             self.assertTrue(bundle["exists"])
+            self.assertEqual(bundle["path"], "s y r i u s.app")
+            self.assertFalse(bundle["path"].startswith("/"))
+            self.assertFalse(bundle["flutter_assets"]["path"].startswith("/"))
             self.assertEqual(bundle["file_count"], 4)
             self.assertEqual(bundle["total_bytes"], 175_000)
             self.assertEqual(bundle["flutter_assets"]["bytes"], 125_000)
@@ -435,6 +494,21 @@ class TestStatsAndParsers(unittest.TestCase):
             self.assertTrue(bundle["flutter_vector_icons_fonts"]["present"])
             self.assertEqual(bundle["flutter_vector_icons_fonts"]["file_count"], 2)
             self.assertEqual(bundle["flutter_vector_icons_fonts"]["bytes"], 120_000)
+
+    def test_encode_hive_frame_and_seed_returning_user_home(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            wallet_path = run_cold_start.seed_synthetic_returning_user_home(home)
+            self.assertTrue(wallet_path.is_file())
+            keystore = json.loads(wallet_path.read_text(encoding="utf-8"))
+            self.assertEqual(keystore["walletType"], "keyStore")
+            self.assertTrue(keystore["crypto"]["cipherData"].startswith("0x"))
+            ks_box = home / "Library" / "znn" / "syrius" / "key_store_box.hive"
+            prefs_box = home / "Library" / "znn" / "syrius" / "shared_prefs_box.hive"
+            self.assertTrue(ks_box.is_file())
+            self.assertTrue(prefs_box.is_file())
+            self.assertIn(str(wallet_path).encode("utf-8"), ks_box.read_bytes())
+            self.assertIn(b"selected_node_key", prefs_box.read_bytes())
 
 
 class TestCodebaseMetrics(unittest.TestCase):
@@ -660,9 +734,10 @@ class TestColdStartRunner(unittest.TestCase):
             script = textwrap.dedent(
                 f"""\
                 #!/bin/sh
-                echo "$HOME" >> "{homes_log}"
+                echo "$HOME|$CFFIXED_USER_HOME" >> "{homes_log}"
                 echo '[SYRIUS_PERF] {{"type":"milestone","name":"main_start","t_us":0}}'
                 echo '[SYRIUS_PERF] {{"type":"span","name":"splash_lottie_load","start_us":100000,"dur_us":320000}}'
+                echo '[SYRIUS_PERF] {{"type":"span","name":"splash_intro_wait","start_us":420000,"dur_us":500000}}'
                 echo '[SYRIUS_PERF] {{"type":"milestone","name":"first_frame","t_us":250000}}'
                 echo '[SYRIUS_PERF] {{"type":"milestone","name":"access_ready","t_us":1200000}}'
                 exit 0
@@ -681,6 +756,8 @@ class TestColdStartRunner(unittest.TestCase):
                 app_path_override=app,
             )
             self.assertTrue(result["ok"])
+            self.assertFalse(result["config"]["app_path"].startswith("/"))
+            self.assertFalse(result["config"]["binary_path"].startswith("/"))
             self.assertEqual(len(result["warmup_runs"]), 1)
             self.assertEqual(len(result["runs"]), 3)
             self.assertEqual(result["summary"]["successful_runs"], 3)
@@ -689,18 +766,50 @@ class TestColdStartRunner(unittest.TestCase):
                 result["summary"]["milestones_ms"]["access_ready"]["median"], 1200.0
             )
             self.assertEqual(
+                result["summary"]["net_cold_start_ms"]["median"], 700.0
+            )
+            self.assertEqual(
                 result["summary"]["spans_ms"]["splash_lottie_load"]["median"], 320.0
             )
             if Path("/usr/bin/time").exists():
-                self.assertIsNotNone(result["summary"]["peak_rss_mb"])
-                self.assertGreater(result["summary"]["peak_rss_mb"]["median"], 0.0)
+                self.assertIsNotNone(result["summary"]["peak_rss_mib"])
+                self.assertGreater(result["summary"]["peak_rss_mib"]["median"], 0.0)
 
-            seen_homes = [line.strip() for line in homes_log.read_text().splitlines() if line.strip()]
-            # 1 warmup + 3 measured = 4 unique isolated HOME directories, all cleaned up
-            self.assertEqual(len(seen_homes), 4)
-            self.assertEqual(len(set(seen_homes)), 4)
-            for h in seen_homes:
+            seen_pairs = [
+                line.strip().split("|")
+                for line in homes_log.read_text().splitlines()
+                if line.strip()
+            ]
+            # 1 warmup + 3 measured = 4 unique isolated HOME/CFFIXED_USER_HOME directories, all cleaned up
+            self.assertEqual(len(seen_pairs), 4)
+            seen_homes = [p[0] for p in seen_pairs]
+            for h, cf_home in seen_pairs:
+                self.assertEqual(h, cf_home)
                 self.assertFalse(Path(h).exists(), f"Temp HOME was not cleaned up: {h}")
+            self.assertEqual(len(set(seen_homes)), 4)
+
+    def test_missing_target_milestone_marks_run_not_ok(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            script = textwrap.dedent(
+                """\
+                #!/bin/sh
+                echo '[SYRIUS_PERF] {"type":"milestone","name":"main_start","t_us":0}'
+                exit 0
+                """
+            )
+            app = self._create_fake_app(root, script)
+            sample = run_cold_start.run_single_iteration(
+                run_cold_start.binary_path_for_app(app),
+                run_label="missing_milestone",
+                run_index=1,
+                is_warmup=False,
+                timeout_s=5.0,
+                exit_after="access_ready",
+                tmp_base=root,
+            )
+            self.assertFalse(sample["target_milestone_seen"])
+            self.assertFalse(sample["ok"])
 
     def test_timeout_uses_sigkill_and_cleans_temp_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -736,6 +845,31 @@ class TestColdStartRunner(unittest.TestCase):
 
 
 class TestCompareBaseline(unittest.TestCase):
+    def test_integer_goal_targets_match_met_predicate(self) -> None:
+        # Lower-is-better: floor(baseline * 0.5) must satisfy ✅ Met, target+1 must not.
+        for baseline in range(2, 101):
+            label = compare_baseline.format_goal_status(
+                float(baseline), None, unit="int", decimals=0, goal_pct=-50.0
+            )
+            target_int = int(label.replace("Target <= ", "").replace(",", ""))
+            self.assertTrue(
+                compare_baseline.format_goal_status(
+                    float(baseline), float(target_int), unit="int", decimals=0, goal_pct=-50.0
+                ).startswith("✅ Met"),
+                f"Expected target {target_int} to meet -50% for baseline {baseline}",
+            )
+            self.assertFalse(
+                compare_baseline.format_goal_status(
+                    float(baseline), float(target_int + 1), unit="int", decimals=0, goal_pct=-50.0
+                ).startswith("✅ Met"),
+                f"Expected {target_int + 1} NOT to meet -50% for baseline {baseline}",
+            )
+        # Higher-is-better: ceil(baseline * 2) must satisfy ✅ Met.
+        label_hi = compare_baseline.format_goal_status(
+            2152.4, None, higher_is_better=True, unit="lines/s", decimals=0, goal_pct=-50.0
+        )
+        self.assertEqual(label_hi, "Target >= 4,305 lines/s")
+
     def test_baseline_only_scorecard(self) -> None:
         base0 = _make_sample_snapshot()
         md = compare_baseline.render_report(base0)
@@ -744,15 +878,38 @@ class TestCompareBaseline(unittest.TestCase):
         self.assertIn("| Metric | Baseline | Goal (-50%) |", md)
         self.assertIn("## Codebase Trimming Table", md)
         self.assertIn("| Metric | Baseline |", md)
-        self.assertIn("Target <= 1,300.0 ms", md)
+        # Net cold start: 2600 - 1867 = 733.0 ms -> Target <= 366.5 ms
+        self.assertIn("Net `main_start` → `access_ready` excl. intro wait (median) | 733.0 ms | Target <= 366.5 ms", md)
+        # Gross cold start is tracked (no reg.)
+        self.assertIn("Gross `main_start` → `access_ready` incl. intro wait (median) | 2,600.0 ms | Track (no reg.)", md)
+        # Peak Memory Footprint headline with -50% goal
+        self.assertIn("Peak Memory Footprint (median) | 1,600.0 MiB | Target <= 800.0 MiB", md)
+        # Returning-user lock_ready net cold start
+        self.assertIn("Net `main_start` → `lock_ready` excl. intro wait (median) | 773.0 ms | Target <= 386.5 ms", md)
+        # Integer target floor: 31 -> Target <= 15 (not 16)
+        self.assertIn("| RPC S1 (N=5): Total RPC Calls (incl. 5s sweep) | 31 | Target <= 15 |", md)
+        # Honest RPC simulated latency + S2 duplicate RPC goal
+        self.assertIn("Simulated latency @ 20 ms/RPC", md)
+        self.assertIn("| RPC S2: Address Switch & Tab Round-Trip Duplicate RPCs | 9 | Target <= 4 |", md)
+        # HTLC sync repo reads relabel
+        self.assertIn("Idle HTLC Sync Repo Reads/min (Unlocked, 0 swaps)", md)
+        self.assertNotIn("SQLCipher Queries/min", md)
+        # Spontaneous idle frames goal
+        self.assertIn("Idle Dashboard Spontaneous Frames (2s) | 120 | Target <= 60", md)
+        # Pre-PR develop reference & Methodology section
         self.assertIn("153,809", md)
-        self.assertIn("### Cold-Start Spans & Milestones Breakdown", md)
+        self.assertIn("develop@6f8a7d227", md)
+        self.assertIn("### Cold-Start Spans & Milestones Breakdown (First-Run)", md)
+        self.assertIn("### Cold-Start Spans & Milestones Breakdown (Returning-User `lock_ready`)", md)
         self.assertIn("#### Process Wall-Clock & Memory", md)
         self.assertIn("### RPC Scenarios Breakdown (S1 / S2 / S3)", md)
         self.assertIn("### Profile UI Frame Timings (`--profile` macOS)", md)
+        self.assertIn("60 Hz reference frame budget", md)
         self.assertIn("### UI Micro-Benchmarks Breakdown", md)
         self.assertIn("### Logger & Lottie Decode Micro-Benchmarks", md)
         self.assertIn("### Lottie Assets Size Breakdown", md)
+        self.assertIn("## Methodology & Limitations", md)
+        self.assertIn("CFFIXED_USER_HOME", md)
         self.assertIn("## How to Reproduce", md)
         self.assertIn("flutter drive -d macos --profile", md)
         self.assertNotIn("| — |", md)
@@ -763,7 +920,7 @@ class TestCompareBaseline(unittest.TestCase):
         pr_base = _make_sample_snapshot(
             commit="111111111",
             branch="perf/syrius-speedup-and-trim",
-            access_ready_med=1800.0,
+            access_ready_med=2367.0,  # net = 500.0
             s1_n5_rpcs=20,
             lib_hand_loc=148000,
             assets_mb=12.0,
@@ -772,7 +929,8 @@ class TestCompareBaseline(unittest.TestCase):
         pr_head = _make_sample_snapshot(
             commit="222222222",
             branch="perf/syrius-speedup-and-trim",
-            access_ready_med=1170.0,  # -55.0% vs baseline -> Met
+            access_ready_med=2196.85,  # net = 329.85 -> -55.0% vs 733.0 -> Met
+            footprint_med=700.0,  # -56.2% vs 1600.0 -> Met
             s1_n5_rpcs=11,  # -64.5% vs baseline -> Met
             s3_locked_rpm=0.0,  # -100% -> Met
             lib_hand_loc=138000,
@@ -787,6 +945,7 @@ class TestCompareBaseline(unittest.TestCase):
         self.assertIn("| Metric | Baseline | PR Base | This PR | PR Delta | Cumulative vs. Baseline | Goal (-50%) |", md)
         self.assertIn("-55.0%", md)
         self.assertIn("✅ Met (-55.0%)", md)
+        self.assertIn("✅ Met (-56.2%)", md)
         self.assertIn("✅ Met (-64.5%)", md)
         self.assertIn("| RPC S1 (N=5): Total RPC Calls (incl. 5s sweep) | 31 | 20 | 11 | -45.0% | -64.5% | ✅ Met (-64.5%) |", md)
         self.assertIn("| RPC S1 (N=5): Duplicate RPC Calls (incl. 5s sweep) | 7 |", md)
@@ -803,7 +962,7 @@ class TestCompareBaseline(unittest.TestCase):
             out = root / "report.md"
             p0.write_text(json.dumps(_make_sample_snapshot()), encoding="utf-8")
             p1.write_text(
-                json.dumps(_make_sample_snapshot(access_ready_med=1250.0, lib_hand_loc=140000)),
+                json.dumps(_make_sample_snapshot(access_ready_med=2219.5, lib_hand_loc=140000)),
                 encoding="utf-8",
             )
             rc = compare_baseline.main(
@@ -864,8 +1023,9 @@ class TestRunAllOrchestrator(unittest.TestCase):
             )
             self.assertEqual(res["status"], "ok")
             self.assertEqual(res["parse_errors"], 0)
+            self.assertNotIn("records", res)
             self.assertEqual(res["data"]["suite"], "ui_frame_timing")
-            self.assertIn("dashboard_idle_120", res["data"]["scenarios"])
+            self.assertIn("dashboard_idle_2s", res["data"]["scenarios"])
             self.assertIn("pointer_burst_500", res["data"]["scenarios"])
             self.assertIn("dashboard_scroll_200", res["data"]["scenarios"])
 
@@ -883,8 +1043,12 @@ class TestRunAllOrchestrator(unittest.TestCase):
                 "record_count": 1,
                 "parse_errors": 0,
                 "data": sample["benchmarks"][suite_key]["data"],
-                "records": [sample["benchmarks"][suite_key]["data"]],
             }
+
+        def fake_cold_start(repo_root, **kwargs):
+            if kwargs.get("seed_returning_user"):
+                return {**sample["cold_start_returning_user"], "ok": True, "bundle": {"exists": True}}
+            return {**sample["cold_start"], "ok": True, "bundle": {"exists": True}}
 
         with tempfile.TemporaryDirectory() as td:
             out_json = Path(td) / "baseline.json"
@@ -893,7 +1057,7 @@ class TestRunAllOrchestrator(unittest.TestCase):
                 mock.patch.object(
                     run_all,
                     "run_cold_start_benchmark",
-                    return_value={**sample["cold_start"], "ok": True},
+                    side_effect=fake_cold_start,
                 ),
                 mock.patch.object(
                     run_all,
@@ -920,7 +1084,11 @@ class TestRunAllOrchestrator(unittest.TestCase):
             self.assertEqual(rc, 0)
             written = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertTrue(written["ok"])
+            self.assertNotIn("environment", written["codebase_metrics"])
+            self.assertNotIn("bundle", written["cold_start"])
+            self.assertNotIn("bundle", written["cold_start_returning_user"])
             self.assertEqual(written["benchmarks"]["rpc"]["status"], "ok")
+            self.assertNotIn("records", written["benchmarks"]["rpc"])
             self.assertEqual(written["benchmarks"]["ui_micro"]["status"], "ok")
             self.assertEqual(written["benchmarks"]["io_and_assets"]["status"], "ok")
             self.assertEqual(written["benchmarks"]["ui_frame_timing"]["status"], "skipped")
@@ -928,6 +1096,7 @@ class TestRunAllOrchestrator(unittest.TestCase):
             md_text = out_md.read_text(encoding="utf-8")
             self.assertIn("## Performance Delta Table", md_text)
             self.assertIn("## Codebase Trimming Table", md_text)
+            self.assertIn("## Methodology & Limitations", md_text)
 
 
 if __name__ == "__main__":

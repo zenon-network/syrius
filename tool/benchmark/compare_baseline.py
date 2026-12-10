@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -83,12 +84,19 @@ def _codebase_section(snap: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {}
 
 
-def _cold_start_section(snap: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _cold_start_section(
+    snap: Optional[Dict[str, Any]],
+    *,
+    section_key: str = "cold_start",
+) -> Dict[str, Any]:
     if not snap:
         return {}
-    if isinstance(snap.get("cold_start"), dict):
-        return snap["cold_start"]
-    if "summary" in snap and "runs" in snap:
+    if isinstance(snap.get(section_key), dict):
+        sec = snap[section_key]
+        if sec.get("status") == "skipped":
+            return {}
+        return sec
+    if section_key == "cold_start" and "summary" in snap and "runs" in snap:
         return snap
     return {}
 
@@ -135,9 +143,13 @@ def _find_node_by_aliases(root: Any, aliases: Sequence[str]) -> Optional[Any]:
 
 
 def _extract_cold_milestone(
-    snap: Optional[Dict[str, Any]], milestone: str, stat: str = "median"
+    snap: Optional[Dict[str, Any]],
+    milestone: str,
+    stat: str = "median",
+    *,
+    section_key: str = "cold_start",
 ) -> Optional[float]:
-    cs = _cold_start_section(snap)
+    cs = _cold_start_section(snap, section_key=section_key)
     summary = cs.get("summary")
     if not isinstance(summary, dict):
         return None
@@ -147,25 +159,88 @@ def _extract_cold_milestone(
     return _as_stat_value(_dig(summary, "milestones_ms", milestone), stat)
 
 
-def _extract_cold_span(
-    snap: Optional[Dict[str, Any]], span: str, stat: str = "median"
+def _extract_cold_net(
+    snap: Optional[Dict[str, Any]],
+    milestone: str,
+    stat: str = "median",
+    *,
+    section_key: str = "cold_start",
 ) -> Optional[float]:
-    cs = _cold_start_section(snap)
+    cs = _cold_start_section(snap, section_key=section_key)
+    summary = cs.get("summary")
+    if not isinstance(summary, dict):
+        return None
+    for candidate in (
+        _dig(summary, "derived_ms", f"net_main_to_{milestone}"),
+        _dig(summary, "derived_ms", "net_cold_start_ms"),
+        summary.get("net_cold_start_ms"),
+    ):
+        val = _as_stat_value(candidate, stat)
+        if val is not None:
+            return val
+    gross = _extract_cold_milestone(
+        snap, milestone, stat, section_key=section_key
+    )
+    intro = _extract_cold_span(
+        snap, "splash_intro_wait", stat, section_key=section_key
+    )
+    if gross is not None and intro is not None:
+        return round(max(0.0, gross - intro), 3)
+    return None
+
+
+def _extract_cold_span(
+    snap: Optional[Dict[str, Any]],
+    span: str,
+    stat: str = "median",
+    *,
+    section_key: str = "cold_start",
+) -> Optional[float]:
+    cs = _cold_start_section(snap, section_key=section_key)
     return _as_stat_value(_dig(cs, "summary", "spans_ms", span), stat)
 
 
 def _extract_cold_wall(
-    snap: Optional[Dict[str, Any]], stat: str = "median"
+    snap: Optional[Dict[str, Any]],
+    stat: str = "median",
+    *,
+    section_key: str = "cold_start",
 ) -> Optional[float]:
-    cs = _cold_start_section(snap)
+    cs = _cold_start_section(snap, section_key=section_key)
     return _as_stat_value(_dig(cs, "summary", "wall_clock_ms"), stat)
 
 
 def _extract_cold_rss(
-    snap: Optional[Dict[str, Any]], stat: str = "median"
+    snap: Optional[Dict[str, Any]],
+    stat: str = "median",
+    *,
+    section_key: str = "cold_start",
 ) -> Optional[float]:
-    cs = _cold_start_section(snap)
-    return _as_stat_value(_dig(cs, "summary", "peak_rss_mb"), stat)
+    cs = _cold_start_section(snap, section_key=section_key)
+    summary = cs.get("summary")
+    if not isinstance(summary, dict):
+        return None
+    return _as_stat_value(
+        _first_present(summary, "peak_rss_mib", "peak_rss_mb"), stat
+    )
+
+
+def _extract_cold_footprint(
+    snap: Optional[Dict[str, Any]],
+    stat: str = "median",
+    *,
+    section_key: str = "cold_start",
+) -> Optional[float]:
+    cs = _cold_start_section(snap, section_key=section_key)
+    summary = cs.get("summary")
+    if not isinstance(summary, dict):
+        return None
+    return _as_stat_value(
+        _first_present(
+            summary, "peak_memory_footprint_mib", "peak_memory_footprint_mb"
+        ),
+        stat,
+    )
 
 
 def _extract_bundle_metric(
@@ -177,7 +252,11 @@ def _extract_bundle_metric(
     if not isinstance(bundle, dict) or not bundle.get("exists", True):
         return None
     if metric == "total_mib":
-        return _first_number(bundle.get("total_mib"), cs.get("bundle_size_mb"))
+        return _first_number(
+            bundle.get("total_mib"),
+            cs.get("bundle_size_mib"),
+            cs.get("bundle_size_mb"),
+        )
     if metric == "flutter_assets_mib":
         return _first_number(_dig(bundle, "flutter_assets", "mib"))
     if metric == "flutter_vector_icons_mib":
@@ -300,7 +379,15 @@ def _extract_lottie_decode_ms(
     if not isinstance(entry, dict):
         return None
     val = _find_node_by_aliases(
-        entry, ("total_ms", "lottie_parse_ms", "decode_ms", "parse_ms", "duration_ms")
+        entry,
+        (
+            "lottie_load_ms",
+            "total_ms",
+            "lottie_parse_ms",
+            "decode_ms",
+            "parse_ms",
+            "duration_ms",
+        ),
     )
     return _as_stat_value(val, stat)
 
@@ -320,7 +407,7 @@ def format_value(val: Optional[float], unit: str, decimals: int = 1) -> str:
         return f"{val:,.0f} lines/s"
     if unit == "RPC/min":
         return f"{val:,.1f} /min"
-    if unit == "q/min":
+    if unit in ("q/min", "reads/min"):
         return f"{val:,.1f} /min"
     if unit == "%":
         return f"{val:,.{decimals}f}%"
@@ -385,11 +472,16 @@ def format_goal_status(
         return "—"
 
     if head is None:
+        is_integer_unit = unit in ("int", "lines/s") or decimals == 0
         if higher_is_better:
             factor = 1.0 / max(1e-9, 1.0 + (goal_pct / 100.0))
             target = baseline * factor
+            if is_integer_unit:
+                target = float(math.ceil(target - 1e-12))
             return f"Target >= {format_value(target, unit, decimals)}"
         target = baseline * (1.0 + (goal_pct / 100.0))
+        if is_integer_unit:
+            target = float(math.floor(target + 1e-12))
         return f"Target <= {format_value(target, unit, decimals)}"
 
     diff, pct = compute_delta(baseline, head)
@@ -500,6 +592,19 @@ def _build_performance_delta_rows(
         or _dig(_cold_start_section(head), "config", "exit_after")
         or "access_ready"
     )
+    returning_milestone = (
+        _dig(
+            _cold_start_section(baseline, section_key="cold_start_returning_user"),
+            "config",
+            "exit_after",
+        )
+        or _dig(
+            _cold_start_section(head, section_key="cold_start_returning_user"),
+            "config",
+            "exit_after",
+        )
+        or "lock_ready"
+    )
 
     MetricSpec = Tuple[
         str,
@@ -511,23 +616,31 @@ def _build_performance_delta_rows(
     ]
     specs: List[MetricSpec] = [
         (
-            f"Cold Start: `main_start` → `{exit_milestone}` (median)",
+            f"Cold Start (First-Run): Net `main_start` → `{exit_milestone}` excl. intro wait (median)",
+            lambda s: _extract_cold_net(s, exit_milestone, "median"),
+            "ms",
+            1,
+            False,
+            True,
+        ),
+        (
+            f"Cold Start (First-Run): Net `main_start` → `{exit_milestone}` excl. intro wait (p95)",
+            lambda s: _extract_cold_net(s, exit_milestone, "p95"),
+            "ms",
+            1,
+            False,
+            True,
+        ),
+        (
+            f"Cold Start (First-Run): Gross `main_start` → `{exit_milestone}` incl. intro wait (median)",
             lambda s: _extract_cold_milestone(s, exit_milestone, "median"),
             "ms",
             1,
             False,
-            True,
-        ),
-        (
-            f"Cold Start: `main_start` → `{exit_milestone}` (p95)",
-            lambda s: _extract_cold_milestone(s, exit_milestone, "p95"),
-            "ms",
-            1,
             False,
-            True,
         ),
         (
-            "Cold Start: `main_start` → `first_frame` (median)",
+            "Cold Start (First-Run): `main_start` → `first_frame` (median)",
             lambda s: _extract_cold_milestone(s, "first_frame", "median"),
             "ms",
             1,
@@ -535,7 +648,7 @@ def _build_performance_delta_rows(
             True,
         ),
         (
-            "Cold Start: `splash_lottie_load` span (median)",
+            "Cold Start (First-Run): `splash_lottie_load` span (median)",
             lambda s: _extract_cold_span(s, "splash_lottie_load", "median"),
             "ms",
             1,
@@ -543,7 +656,7 @@ def _build_performance_delta_rows(
             True,
         ),
         (
-            "Cold Start: `splash_init_app` span (median)",
+            "Cold Start (First-Run): `splash_init_app` span (median)",
             lambda s: _extract_cold_span(s, "splash_init_app", "median"),
             "ms",
             1,
@@ -551,15 +664,15 @@ def _build_performance_delta_rows(
             True,
         ),
         (
-            "Cold Start: Outer Wall-Clock (median)",
+            "Cold Start (First-Run): Outer Wall-Clock incl. intro wait (median)",
             lambda s: _extract_cold_wall(s, "median"),
             "ms",
             1,
             False,
-            True,
+            False,
         ),
         (
-            "Cold Start: Peak RSS (median)",
+            "Cold Start (First-Run): Peak RSS (median)",
             lambda s: _extract_cold_rss(s, "median"),
             "MiB",
             1,
@@ -567,9 +680,58 @@ def _build_performance_delta_rows(
             False,
         ),
         (
-            "RPC S1 (N=5, 20ms RTT): Immediate Unlock Wall-Clock (median)",
+            "Cold Start (First-Run): Peak Memory Footprint (median)",
+            lambda s: _extract_cold_footprint(s, "median"),
+            "MiB",
+            1,
+            False,
+            True,
+        ),
+        (
+            f"Cold Start (Returning-User): Net `main_start` → `{returning_milestone}` excl. intro wait (median)",
+            lambda s: _extract_cold_net(
+                s,
+                returning_milestone,
+                "median",
+                section_key="cold_start_returning_user",
+            ),
+            "ms",
+            1,
+            False,
+            True,
+        ),
+        (
+            f"Cold Start (Returning-User): Gross `main_start` → `{returning_milestone}` incl. intro wait (median)",
+            lambda s: _extract_cold_milestone(
+                s,
+                returning_milestone,
+                "median",
+                section_key="cold_start_returning_user",
+            ),
+            "ms",
+            1,
+            False,
+            False,
+        ),
+        (
+            "Cold Start (Returning-User): Peak Memory Footprint (median)",
+            lambda s: _extract_cold_footprint(
+                s,
+                "median",
+                section_key="cold_start_returning_user",
+            ),
+            "MiB",
+            1,
+            False,
+            False,
+        ),
+        (
+            "RPC S1 (N=5): Immediate Unlock Simulated latency @ 20 ms/RPC (median)",
             lambda s: _extract_rpc_s1(
-                s, 5, ("immediate_wall_ms", "wall_clock_ms", "wall_ms"), "median"
+                s,
+                5,
+                ("immediate_sim_ms", "immediate_wall_ms", "wall_clock_ms", "wall_ms"),
+                "median",
             ),
             "ms",
             1,
@@ -629,17 +791,30 @@ def _build_performance_delta_rows(
             True,
         ),
         (
-            "RPC S2: Address Switch & Tab Round-Trip Wall-Clock (median)",
+            "RPC S2: Address Switch & Tab Round-Trip Duplicate RPCs",
             lambda s: _extract_rpc_scenario(
                 s,
                 ("s2_address_switch_and_tab_roundtrip", "s2", "s2_tab_round_trip"),
-                ("total_wall_ms", "wall_clock_ms", "wall_ms"),
+                ("total_duplicate_rpc_count", "duplicate_rpc_calls"),
+                "median",
+            ),
+            "int",
+            0,
+            False,
+            True,
+        ),
+        (
+            "RPC S2: Address Switch & Tab Round-Trip Simulated latency @ 20 ms/RPC (median)",
+            lambda s: _extract_rpc_scenario(
+                s,
+                ("s2_address_switch_and_tab_roundtrip", "s2", "s2_tab_round_trip"),
+                ("total_sim_ms", "total_wall_ms", "wall_clock_ms", "wall_ms"),
                 "median",
             ),
             "ms",
             1,
             False,
-            True,
+            False,
         ),
         (
             "RPC S3: Idle Unlocked Background RPC Rate",
@@ -668,18 +843,19 @@ def _build_performance_delta_rows(
             True,
         ),
         (
-            "RPC S3: Idle HTLC SQLCipher Queries/min (Unlocked, 0 swaps)",
+            "RPC S3: Idle HTLC Sync Repo Reads/min (Unlocked, 0 swaps)",
             lambda s: _extract_rpc_scenario(
                 s,
                 ("s3_background_idle_poll_budget", "s3", "s3_idle_poll"),
                 (
+                    "htlc_sync_repo_reads_per_min_unlocked",
                     "htlc_sqlcipher_queries_per_min_unlocked",
                     "htlc_sqlcipher_queries_per_min",
                     "sqlcipher_queries_per_min",
                 ),
                 "median",
             ),
-            "q/min",
+            "reads/min",
             1,
             False,
             True,
@@ -737,17 +913,30 @@ def _build_performance_delta_rows(
             True,
         ),
         (
+            "UI Profile (`--profile`): Idle Dashboard Spontaneous Frames (2s)",
+            lambda s: _extract_profile_frame(
+                s,
+                ("dashboard_idle_2s", "dashboard_idle_120", "idle_dashboard", "dashboard_idle"),
+                ("frame_count",),
+                "median",
+            ),
+            "int",
+            0,
+            False,
+            True,
+        ),
+        (
             "UI Profile (`--profile`): Idle Dashboard Frame Build p95",
             lambda s: _extract_profile_frame(
                 s,
-                ("dashboard_idle_120", "idle_dashboard", "dashboard_idle"),
+                ("dashboard_idle_2s", "dashboard_idle_120", "idle_dashboard", "dashboard_idle"),
                 ("build_ms", "build_p95_ms"),
                 "p95",
             ),
             "ms",
             2,
             False,
-            True,
+            False,
         ),
         (
             "UI Profile (`--profile`): Pointer-Burst Frame Build p95",
@@ -760,7 +949,7 @@ def _build_performance_delta_rows(
             "ms",
             2,
             False,
-            True,
+            False,
         ),
         (
             "UI Profile (`--profile`): Dashboard Scroll Frame Build p95",
@@ -773,7 +962,7 @@ def _build_performance_delta_rows(
             "ms",
             2,
             False,
-            True,
+            False,
         ),
         (
             "I/O Logger: 1,000 Redacted Log Lines (median)",
@@ -802,7 +991,7 @@ def _build_performance_delta_rows(
             True,
         ),
         (
-            "Assets Lottie: `ic_anim_splash.json` Decode (median)",
+            "Assets Lottie: `ic_anim_splash.json` Full `AssetLottie.load` (median)",
             lambda s: _extract_lottie_decode_ms(s, "ic_anim_splash.json", "median"),
             "ms",
             1,
@@ -810,7 +999,7 @@ def _build_performance_delta_rows(
             True,
         ),
         (
-            "Assets Lottie: `ic_anim_welcome.json` Decode (median)",
+            "Assets Lottie: `ic_anim_welcome.json` Full `AssetLottie.load` (median)",
             lambda s: _extract_lottie_decode_ms(s, "ic_anim_welcome.json", "median"),
             "ms",
             1,
@@ -915,6 +1104,20 @@ def _build_codebase_trimming_rows(
             0,
         ),
         (
+            "Hand-written Dart LOC (`tool/`, excl. `tool/benchmark/`)",
+            lambda s: _first_number(
+                _dig(
+                    _codebase_section(s),
+                    "dart",
+                    "scopes_excluding_benchmarks",
+                    "tool",
+                    "loc",
+                )
+            ),
+            "int",
+            0,
+        ),
+        (
             "Generated Dart LOC (`lib/`)",
             lambda s: _first_number(
                 _dig(_codebase_section(s), "dart", "scopes", "lib", "generated", "loc")
@@ -971,9 +1174,12 @@ def _build_codebase_trimming_rows(
             0,
         ),
         (
-            "`assets/` total size (MB)",
-            lambda s: _first_number(_dig(_codebase_section(s), "assets", "total_mb")),
-            "MB",
+            "`assets/` total size (MiB)",
+            lambda s: _first_number(
+                _dig(_codebase_section(s), "assets", "total_mib"),
+                _dig(_codebase_section(s), "assets", "total_mb"),
+            ),
+            "MiB",
             2,
         ),
         (
@@ -983,11 +1189,12 @@ def _build_codebase_trimming_rows(
             0,
         ),
         (
-            "`assets/lottie/` total size (MB)",
+            "`assets/lottie/` total size (MiB)",
             lambda s: _first_number(
-                _dig(_codebase_section(s), "assets", "by_subdir", "assets/lottie", "mb")
+                _dig(_codebase_section(s), "assets", "by_subdir", "assets/lottie", "mib"),
+                _dig(_codebase_section(s), "assets", "by_subdir", "assets/lottie", "mb"),
             ),
-            "MB",
+            "MiB",
             2,
         ),
         (
@@ -1039,18 +1246,21 @@ def _ordered_union_keys(*dicts: Dict[str, Any]) -> List[str]:
     return keys
 
 
-def _render_cold_start_breakdown(
+def _render_single_cold_start_breakdown(
     baseline: Dict[str, Any],
     head: Optional[Dict[str, Any]],
+    *,
+    section_key: str,
+    heading: str,
 ) -> Optional[str]:
-    cs0 = _cold_start_section(baseline)
-    cs1 = _cold_start_section(head)
+    cs0 = _cold_start_section(baseline, section_key=section_key)
+    cs1 = _cold_start_section(head, section_key=section_key)
     s0 = cs0.get("summary") if isinstance(cs0.get("summary"), dict) else {}
     s1 = cs1.get("summary") if isinstance(cs1.get("summary"), dict) else {}
     if not s0 and not s1:
         return None
 
-    sections: List[str] = ["### Cold-Start Spans & Milestones Breakdown"]
+    sections: List[str] = [heading]
 
     cfg0 = cs0.get("config") if isinstance(cs0.get("config"), dict) else {}
     if cfg0 and head is None:
@@ -1059,19 +1269,32 @@ def _render_cold_start_breakdown(
         warmup = cfg0.get("warmup")
         exit_after = cfg0.get("exit_after", "access_ready")
         ok_runs = s0.get("successful_runs")
+        seed_note = (
+            ", synthetic dummy keystore seeded per run"
+            if cfg0.get("seed_returning_user")
+            else ""
+        )
         sections.append(
-            f"\n_Config: macOS `--{mode}`, `exit_after={exit_after}`, "
+            f"\n_Config: macOS `--{mode}`, `exit_after={exit_after}`{seed_note}, "
             f"{ok_runs}/{runs} measured runs succeeded (+{warmup} discarded warmup)._"
         )
 
     proc_rows: List[List[str]] = []
-    for label, key, unit, dec in (
-        ("Outer wall-clock (`ms`)", "wall_clock_ms", "ms", 1),
-        ("Peak RSS (`MiB`)", "peak_rss_mb", "MiB", 1),
-        ("Peak memory footprint (`MiB`)", "peak_memory_footprint_mb", "MiB", 1),
+    for label, keys, unit, dec in (
+        ("Outer wall-clock incl. intro wait (`ms`)", ("wall_clock_ms",), "ms", 1),
+        ("Net cold start excl. intro wait (`ms`)", ("net_cold_start_ms",), "ms", 1),
+        ("Peak RSS (`MiB`)", ("peak_rss_mib", "peak_rss_mb"), "MiB", 1),
+        (
+            "Peak memory footprint (`MiB`)",
+            ("peak_memory_footprint_mib", "peak_memory_footprint_mb"),
+            "MiB",
+            1,
+        ),
     ):
-        st0 = s0.get(key) if isinstance(s0.get(key), dict) else {}
-        st1 = s1.get(key) if isinstance(s1.get(key), dict) else {}
+        raw0 = _first_present(s0, *keys)
+        raw1 = _first_present(s1, *keys)
+        st0 = raw0 if isinstance(raw0, dict) else {}
+        st1 = raw1 if isinstance(raw1, dict) else {}
         med0, p95_0 = _as_stat_value(st0, "median"), _as_stat_value(st0, "p95")
         med1, p95_1 = _as_stat_value(st1, "median"), _as_stat_value(st1, "p95")
         if med0 is None and med1 is None:
@@ -1166,6 +1389,30 @@ def _render_cold_start_breakdown(
     return "\n".join(sections)
 
 
+def _render_cold_start_breakdown(
+    baseline: Dict[str, Any],
+    head: Optional[Dict[str, Any]],
+) -> Optional[str]:
+    blocks: List[str] = []
+    first_run = _render_single_cold_start_breakdown(
+        baseline,
+        head,
+        section_key="cold_start",
+        heading="### Cold-Start Spans & Milestones Breakdown (First-Run)",
+    )
+    if first_run:
+        blocks.append(first_run)
+    returning = _render_single_cold_start_breakdown(
+        baseline,
+        head,
+        section_key="cold_start_returning_user",
+        heading="### Cold-Start Spans & Milestones Breakdown (Returning-User `lock_ready`)",
+    )
+    if returning:
+        blocks.append(returning)
+    return "\n\n".join(blocks) if blocks else None
+
+
 def _render_rpc_breakdown(
     baseline: Dict[str, Any],
     head: Optional[Dict[str, Any]],
@@ -1191,8 +1438,14 @@ def _render_rpc_breakdown(
             r1 = s1_1.get(nk) if isinstance(s1_1, dict) and isinstance(s1_1.get(nk), dict) else {}
             if not r0 and not r1:
                 continue
-            w0 = _as_stat_value(_first_present(r0, "immediate_wall_ms", "wall_clock_ms"), "median")
-            wp0 = _as_stat_value(_first_present(r0, "immediate_wall_ms", "wall_clock_ms"), "p95")
+            w0 = _as_stat_value(
+                _first_present(r0, "immediate_sim_ms", "immediate_wall_ms", "wall_clock_ms"),
+                "median",
+            )
+            wp0 = _as_stat_value(
+                _first_present(r0, "immediate_sim_ms", "immediate_wall_ms", "wall_clock_ms"),
+                "p95",
+            )
             imm0 = _as_stat_value(r0.get("immediate_rpc_count"), "median")
             tot0 = _as_stat_value(
                 _first_present(r0, "post_5s_sweep_total_rpc_count", "total_rpc_calls"),
@@ -1203,7 +1456,10 @@ def _render_rpc_breakdown(
                 "median",
             )
             if head is not None:
-                w1 = _as_stat_value(_first_present(r1, "immediate_wall_ms", "wall_clock_ms"), "median")
+                w1 = _as_stat_value(
+                    _first_present(r1, "immediate_sim_ms", "immediate_wall_ms", "wall_clock_ms"),
+                    "median",
+                )
                 tot1 = _as_stat_value(
                     _first_present(r1, "post_5s_sweep_total_rpc_count", "total_rpc_calls"),
                     "median",
@@ -1237,18 +1493,18 @@ def _render_rpc_breakdown(
                     ]
                 )
         if s1_rows:
-            sections.append("\n#### S1 — Post-Unlock → Dashboard Populated\n")
+            sections.append("\n#### S1 — Post-Unlock → Dashboard Populated (Simulated @ 20 ms/RPC)\n")
             if head is not None:
                 sections.append(
                     _render_md_table(
-                        ["Addresses", "Base Wall", "PR Wall", "Wall Delta", "Base RPCs", "PR RPCs", "RPC Delta", "Base Dups", "PR Dups"],
+                        ["Addresses", "Base Sim Lat", "PR Sim Lat", "Sim Delta", "Base RPCs", "PR RPCs", "RPC Delta", "Base Dups", "PR Dups"],
                         s1_rows,
                     )
                 )
             else:
                 sections.append(
                     _render_md_table(
-                        ["Addresses", "Wall Med", "Wall p95", "Immediate RPCs", "Total RPCs (+5s)", "Duplicate RPCs (+5s)"],
+                        ["Addresses", "Sim Lat Med", "Sim Lat p95", "Immediate RPCs", "Total RPCs (+5s)", "Duplicate RPCs (+5s)"],
                         s1_rows,
                     )
                 )
@@ -1260,20 +1516,49 @@ def _render_rpc_breakdown(
     s3_1 = _find_node_by_aliases(d1, ("s3_background_idle_poll_budget", "s3")) or {}
 
     s23_specs = [
-        ("S2: Address Switch RPCs", s2_0, s2_1, "address_switch_rpc_count", "int", 0),
-        ("S2: Tab Round-Trip RPCs", s2_0, s2_1, "tab_roundtrip_rpc_count", "int", 0),
-        ("S2: Total RPCs", s2_0, s2_1, "total_rpc_count", "int", 0),
-        ("S2: Duplicate RPCs", s2_0, s2_1, "total_duplicate_rpc_count", "int", 0),
-        ("S2: Total Wall-Clock (median)", s2_0, s2_1, "total_wall_ms", "ms", 1),
-        ("S3: Unlocked Idle RPCs/min", s3_0, s3_1, "unlocked_rpcs_per_min", "RPC/min", 1),
-        ("S3: Locked Idle RPCs/min", s3_0, s3_1, "locked_rpcs_per_min", "RPC/min", 1),
-        ("S3: HTLC SQLCipher Queries/min (Unlocked)", s3_0, s3_1, "htlc_sqlcipher_queries_per_min_unlocked", "q/min", 1),
-        ("S3: HTLC SQLCipher Queries/min (Locked)", s3_0, s3_1, "htlc_sqlcipher_queries_per_min_locked", "q/min", 1),
+        ("S2: Address Switch RPCs", s2_0, s2_1, ("address_switch_rpc_count",), "int", 0),
+        ("S2: Tab Round-Trip RPCs", s2_0, s2_1, ("tab_roundtrip_rpc_count",), "int", 0),
+        ("S2: Total RPCs", s2_0, s2_1, ("total_rpc_count",), "int", 0),
+        ("S2: Duplicate RPCs", s2_0, s2_1, ("total_duplicate_rpc_count",), "int", 0),
+        (
+            "S2: Total Simulated latency @ 20 ms/RPC (median)",
+            s2_0,
+            s2_1,
+            ("total_sim_ms", "total_wall_ms"),
+            "ms",
+            1,
+        ),
+        ("S3: Unlocked Idle RPCs/min", s3_0, s3_1, ("unlocked_rpcs_per_min",), "RPC/min", 1),
+        ("S3: Locked Idle RPCs/min", s3_0, s3_1, ("locked_rpcs_per_min",), "RPC/min", 1),
+        (
+            "S3: HTLC Sync Repo Reads/min (Unlocked)",
+            s3_0,
+            s3_1,
+            (
+                "htlc_sync_repo_reads_per_min_unlocked",
+                "htlc_sqlcipher_queries_per_min_unlocked",
+            ),
+            "reads/min",
+            1,
+        ),
+        (
+            "S3: HTLC Sync Repo Reads/min (Locked)",
+            s3_0,
+            s3_1,
+            (
+                "htlc_sync_repo_reads_per_min_locked",
+                "htlc_sqlcipher_queries_per_min_locked",
+            ),
+            "reads/min",
+            1,
+        ),
     ]
     s23_rows: List[List[str]] = []
-    for label, src0, src1, key, unit, dec in s23_specs:
-        v0 = _as_stat_value(src0.get(key) if isinstance(src0, dict) else None, "median")
-        v1 = _as_stat_value(src1.get(key) if isinstance(src1, dict) else None, "median")
+    for label, src0, src1, keys, unit, dec in s23_specs:
+        raw0 = _first_present(src0, *keys) if isinstance(src0, dict) else None
+        raw1 = _first_present(src1, *keys) if isinstance(src1, dict) else None
+        v0 = _as_stat_value(raw0, "median")
+        v1 = _as_stat_value(raw1, "median")
         if v0 is None and v1 is None:
             continue
         if head is not None:
@@ -1281,7 +1566,7 @@ def _render_rpc_breakdown(
                 [label, format_value(v0, unit, dec), format_value(v1, unit, dec), format_delta(v0, v1)]
             )
         else:
-            p95_0 = _as_stat_value(src0.get(key) if isinstance(src0, dict) else None, "p95")
+            p95_0 = _as_stat_value(raw0, "p95")
             s23_rows.append(
                 [label, format_value(v0, unit, dec), format_value(p95_0, unit, dec)]
             )
@@ -1294,6 +1579,7 @@ def _render_rpc_breakdown(
 
     s2_steps0 = s2_0.get("per_step_rpc_sample") if isinstance(s2_0, dict) else None
     s2_steps1 = s2_1.get("per_step_rpc_sample") if isinstance(s2_1, dict) else None
+    s2_sim0 = s2_0.get("per_step_sim_ms_sample") if isinstance(s2_0, dict) else None
     if isinstance(s2_steps0, dict) or isinstance(s2_steps1, dict):
         step_keys = _ordered_union_keys(
             s2_steps0 if isinstance(s2_steps0, dict) else {},
@@ -1308,11 +1594,27 @@ def _render_rpc_breakdown(
                     [f"`{sk}`", format_value(sv0, "int", 0), format_value(sv1, "int", 0), format_delta(sv0, sv1)]
                 )
             else:
-                step_rows.append([f"`{sk}`", format_value(sv0, "int", 0)])
+                if isinstance(s2_sim0, dict) and sk in s2_sim0:
+                    step_rows.append(
+                        [
+                            f"`{sk}`",
+                            format_value(sv0, "int", 0),
+                            format_value(_first_number(s2_sim0.get(sk)), "ms", 1),
+                        ]
+                    )
+                else:
+                    step_rows.append([f"`{sk}`", format_value(sv0, "int", 0)])
         if step_rows:
             sections.append("\n#### S2 Per-Step RPC Sample\n")
             if head is not None:
                 sections.append(_render_md_table(["Step", "Baseline RPCs", "This PR RPCs", "Delta"], step_rows))
+            elif step_rows and len(step_rows[0]) == 3:
+                sections.append(
+                    _render_md_table(
+                        ["Step", "RPCs", "Simulated Latency @ 20 ms/RPC"],
+                        step_rows,
+                    )
+                )
             else:
                 sections.append(_render_md_table(["Step", "RPCs"], step_rows))
 
@@ -1393,10 +1695,15 @@ def _render_profile_frame_breakdown(
         )
     else:
         table = _render_md_table(
-            ["Scenario", "Frames", "Build p50", "Build p95", "Build Max", "Raster p50", "Raster p95", "Total p95", "Total Max", "Dropped (>16.67ms)"],
+            ["Scenario", "Frames", "Build p50", "Build p95", "Build Max", "Raster p50", "Raster p95", "Total p95", "Total Max", "Dropped (>16.67ms, 60 Hz)"],
             rows,
         )
-    return f"### Profile UI Frame Timings (`--profile` macOS)\n\n{table}"
+    note = (
+        "_Dropped frames use the 60 Hz reference frame budget (`16.67 ms`); "
+        "`dashboard_idle_2s` observes spontaneous frames over a real-time 2s window "
+        "without synthetic `tester.pump()` calls._"
+    )
+    return f"### Profile UI Frame Timings (`--profile` macOS)\n\n{note}\n\n{table}"
 
 
 def _render_ui_micro_breakdown(
@@ -1526,22 +1833,24 @@ def _render_io_assets_breakdown(
     lkeys = _ordered_union_keys(lm0, lm1)
     if lkeys:
         lrows: List[List[str]] = []
+        mib_div = 1024.0 * 1024.0
         for name in lkeys:
             a0 = lm0.get(name, {})
             a1 = lm1.get(name, {})
             sz0 = _first_number(a0.get("size_bytes"))
             sz1 = _first_number(a1.get("size_bytes"))
+            img0 = _first_number(a0.get("embedded_image_count"))
             j0 = _as_stat_value(a0.get("json_decode_ms"), "median")
             p0 = _as_stat_value(a0.get("lottie_parse_ms"), "median")
-            t0 = _as_stat_value(a0.get("total_ms"), "median")
-            t0_p95 = _as_stat_value(a0.get("total_ms"), "p95")
+            t0 = _as_stat_value(_first_present(a0, "lottie_load_ms", "total_ms"), "median")
+            t0_p95 = _as_stat_value(_first_present(a0, "lottie_load_ms", "total_ms"), "p95")
             if head is not None:
-                t1 = _as_stat_value(a1.get("total_ms"), "median")
+                t1 = _as_stat_value(_first_present(a1, "lottie_load_ms", "total_ms"), "median")
                 lrows.append(
                     [
                         f"`{name}`",
-                        format_value(sz0 / 1_000_000.0 if sz0 is not None else None, "MB", 2),
-                        format_value(sz1 / 1_000_000.0 if sz1 is not None else None, "MB", 2),
+                        format_value(sz0 / mib_div if sz0 is not None else None, "MiB", 2),
+                        format_value(sz1 / mib_div if sz1 is not None else None, "MiB", 2),
                         format_delta(sz0, sz1),
                         format_value(t0, "ms", 1),
                         format_value(t1, "ms", 1),
@@ -1552,25 +1861,26 @@ def _render_io_assets_breakdown(
                 lrows.append(
                     [
                         f"`{name}`",
-                        format_value(sz0 / 1_000_000.0 if sz0 is not None else None, "MB", 2),
+                        format_value(sz0 / mib_div if sz0 is not None else None, "MiB", 2),
+                        format_value(img0, "int", 0) if img0 is not None else "—",
                         format_value(j0, "ms", 1),
                         format_value(p0, "ms", 1),
                         format_value(t0, "ms", 1),
                         format_value(t0_p95, "ms", 1),
                     ]
                 )
-        sections.append("\n#### Lottie Asset Decode Micro-Benchmark\n")
+        sections.append("\n#### Lottie Asset Decode Micro-Benchmark (`AssetLottie.load` incl. embedded images)\n")
         if head is not None:
             sections.append(
                 _render_md_table(
-                    ["Asset", "Base Size", "PR Size", "Size Delta", "Base Total Med", "PR Total Med", "Decode Delta"],
+                    ["Asset", "Base Size", "PR Size", "Size Delta", "Base Load Med", "PR Load Med", "Decode Delta"],
                     lrows,
                 )
             )
         else:
             sections.append(
                 _render_md_table(
-                    ["Asset", "Size (MB)", "JSON Decode Med", "Lottie Parse Med", "Total Med", "Total p95"],
+                    ["Asset", "Size (MiB)", "Embedded Images", "JSON Decode Med", "Lottie Parse Med", "Full Load Med", "Full Load p95"],
                     lrows,
                 )
             )
@@ -1713,6 +2023,20 @@ def render_report(
                     [[r[0], r[1]] for r in trim_rows],
                 )
             )
+        dev_ref = _dig(_codebase_section(baseline), "dart", "pre_pr_develop_reference")
+        if isinstance(dev_ref, dict):
+            ref_commit = dev_ref.get("commit", "6f8a7d227")
+            ref_lib_hand = _dig(dev_ref, "scopes", "lib", "hand_written") or {}
+            ref_lib_gen = _dig(dev_ref, "scopes", "lib", "generated") or {}
+            ref_tool_hand = _dig(dev_ref, "scopes", "tool", "hand_written") or {}
+            parts.append(
+                f"\n_Pre-Stage-1 `develop@{ref_commit}` reference (before adding opt-in "
+                f"perf tracing and `tool/benchmark/`): `{ref_lib_hand.get('loc', 153809):,}` "
+                f"hand-written LOC across `{ref_lib_hand.get('files', 892):,}` files in `lib/`, "
+                f"`{ref_lib_gen.get('loc', 17097):,}` generated LOC across "
+                f"`{ref_lib_gen.get('files', 31):,}` files in `lib/`, and "
+                f"`{ref_tool_hand.get('loc', 119):,}` hand-written LOC in `tool/`._"
+            )
     else:
         parts.append("_No codebase metrics found in input JSON._")
 
@@ -1736,9 +2060,19 @@ def render_report(
     parts.extend(
         [
             "",
+            "## Methodology & Limitations",
+            "",
+            "- **Debug JIT micro-benchmarks vs. `--release` / `--profile` AOT**: `rpc`, `ui_micro`, and `io_and_assets` run under `flutter test` (Dart VM JIT, headless `TestWidgetsFlutterBinding`, no GPU rasterization). Their timings are intended for deterministic before/after relative deltas; real AOT CPU/memory and Metal GPU frame timings come from `--release` cold-start runs and `--profile` `flutter drive`.",
+            "- **Net vs. Gross cold start**: `SplashScreen` holds a fixed `Timer(composition.duration)` (~1,867 ms for `ic_anim_splash.json`). The `-50%` cold-start goal targets **Net Cold Start** (`main_start -> access_ready` / `lock_ready` minus `splash_intro_wait`), while **Gross Cold Start** and **Outer Wall-Clock** remain tracked headline rows.",
+            "- **Simulated RPC clock**: RPC scenarios (`S1`, `S2`, `S3`) run against `BenchmarkFakeWsClient` under Flutter's `FakeAsync` clock with synthetic `20 ms/RPC` delay and zero network/TLS/DNS jitter. Latency rows are labeled `Simulated latency @ 20 ms/RPC`; primary S2 goals target RPC and duplicate counts.",
+            "- **Warm OS disk / page cache**: Cold-start measurements discard 1 warmup launch and run 7 sequential launches on a live workstation; dyld shared cache and asset pages are warm in OS RAM (measuring warm-cache process cold start rather than post-reboot cold disk reads).",
+            "- **macOS isolation limits (`HOME` + `CFFIXED_USER_HOME`)**: Each cold-start run sets both `HOME` and `CFFIXED_USER_HOME` to a fresh `tempfile.mkdtemp` directory (isolating `~/Library/znn`, `NSHomeDirectory()`, and Application Support). macOS Keychain items, `NSUserDefaults` (`cfprefsd`), and host `TMPDIR` are not sandboxed per run.",
+            "- **Returning-user unlock boundary**: The returning-user cold-start suite (`--exit-after lock_ready`) generates a synthetic non-secret dummy keystore and Hive preferences at benchmark time inside each isolated temp `HOME` to measure startup through `LockTabChild` wallet discovery and first paint. Interactive Argon2id password entry and live node unlock are not automated in the cold-start binary runner (post-unlock RPC fan-out is measured in `rpc_benchmark_test.dart` S1).",
+            "- **Frame budget & binary units**: `--profile` dropped-frame counts use the **60 Hz reference frame budget (`16.67 ms`)** (120 Hz ProMotion displays have an `8.33 ms` refresh interval). Memory, `.app` bundle, and asset tables use binary **MiB** (`1,048,576` bytes); SI **MB** (`1,000,000` bytes) is explicitly labeled `MB (SI)` where shown.",
+            "",
             "## How to Reproduce",
             "",
-            "Run the complete benchmark suite on any branch (macOS `--release` cold start + codebase/bundle metrics + RPC + UI micro + logger/Lottie + macOS `--profile` Metal frame timings):",
+            "Run the complete benchmark suite on any branch (macOS `--release` first-run + returning-user cold start, codebase/bundle metrics, RPC, UI micro, logger/Lottie, and macOS `--profile` Metal frame timings):",
             "",
             "```bash",
             "# Capture a fresh snapshot on the current branch and compare against the committed baseline:",
@@ -1756,8 +2090,11 @@ def render_report(
             "Run individual benchmark components:",
             "",
             "```bash",
-            "# 1. Isolated macOS --release cold-start benchmark (1 warmup + 7 measured runs, peak RSS, bundle size):",
+            "# 1a. Isolated macOS --release first-run cold-start benchmark (1 warmup + 7 measured runs):",
             "python3 tool/benchmark/run_cold_start.py --mode release --runs 7 --warmup 1 --exit-after access_ready --verbose",
+            "",
+            "# 1b. Isolated macOS --release returning-user cold-start benchmark (synthetic dummy keystore -> lock_ready):",
+            "python3 tool/benchmark/run_cold_start.py --mode release --runs 7 --warmup 1 --exit-after lock_ready --returning-user --verbose",
             "",
             "# 2. Codebase, dependency, asset, and macOS .app bundle metrics:",
             "python3 tool/benchmark/codebase_metrics.py --auto-app-path",
@@ -1768,7 +2105,7 @@ def render_report(
             "# 4. UI micro-benchmarks (pointer burst LockBloc/timer churn + 5 widget rebuild scenarios):",
             "flutter test -r expanded tool/benchmark/ui_micro_benchmark_test.dart",
             "",
-            "# 5. Logger & Lottie asset decode micro-benchmarks:",
+            "# 5. Logger (SyriusFileLogSink) & Lottie (AssetLottie.load) micro-benchmarks:",
             "flutter test -r expanded tool/benchmark/io_and_assets_benchmark_test.dart",
             "",
             "# 6. Real macOS --profile Metal UI frame timings via flutter drive:",

@@ -19,7 +19,7 @@ void main() {
       expect(kPerfTraceLinePrefix, '[SYRIUS_PERF] ');
     });
 
-    test('disabled PerfTrace facade is a zero-allocation no-op', () async {
+    test('disabled PerfTrace facade is a zero-allocation no-op', () {
       PerfTrace.markProcessStart();
       final int syncToken = PerfTrace.beginSync('binding_init');
       expect(syncToken, -1);
@@ -32,15 +32,6 @@ void main() {
       expect(PerfTrace.maybeExitAfter('first_frame'), isFalse);
       expect(PerfTrace.maybeExitAfter('access_ready'), isFalse);
       expect(PerfTrace.maybeExitAfter(''), isFalse);
-
-      final int syncValue = PerfTrace.traceSync<int>('sync_op', () => 42);
-      expect(syncValue, 42);
-
-      final String asyncValue = await PerfTrace.traceAsync<String>(
-        'async_op',
-        () async => 'done',
-      );
-      expect(asyncValue, 'done');
     });
   });
 
@@ -113,19 +104,12 @@ void main() {
           exitProcess: (int _) => fail('exit should not be called'),
         )..markProcessStart();
 
-        final int syncResult = recorder.traceSync<int>('binding_init', () {
-          return 7;
-        });
-        expect(syncResult, 7);
+        final int syncStart = recorder.beginSync('binding_init');
+        recorder.endSync('binding_init', syncStart);
 
-        final String asyncResult = await recorder.traceAsync<String>(
-          'splash_init_app',
-          () async {
-            await Future<void>.delayed(const Duration(milliseconds: 1));
-            return 'ready';
-          },
-        );
-        expect(asyncResult, 'ready');
+        final PerfSpan asyncSpan = recorder.startAsyncSpan('splash_init_app');
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+        asyncSpan.finish();
 
         recorder.startAsyncSpan('unlock_decrypt')
           ..finish()
@@ -164,35 +148,6 @@ void main() {
         expect(accessReady['t_us'], greaterThanOrEqualTo(0));
       },
     );
-
-    test('finishes spans even when traced actions throw', () async {
-      final List<String> lines = <String>[];
-      final PerfTraceRecorder recorder = PerfTraceRecorder(
-        sink: lines.add,
-        flushSink: () async {},
-        exitProcess: (int _) {},
-      );
-
-      expect(
-        () => recorder.traceSync<void>(
-          'failing_sync',
-          () => throw StateError('boom-sync'),
-        ),
-        throwsStateError,
-      );
-
-      await expectLater(
-        recorder.traceAsync<void>(
-          'failing_async',
-          () async => throw StateError('boom-async'),
-        ),
-        throwsStateError,
-      );
-
-      expect(lines, hasLength(2));
-      expect(_decodePerfLine(lines[0])['name'], 'failing_sync');
-      expect(_decodePerfLine(lines[1])['name'], 'failing_async');
-    });
 
     test('swallows sink exceptions without crashing caller', () {
       final PerfTraceRecorder recorder = PerfTraceRecorder(

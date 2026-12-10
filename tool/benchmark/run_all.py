@@ -27,6 +27,7 @@ from codebase_metrics import collect_codebase_metrics  # noqa: E402
 from compare_baseline import render_report  # noqa: E402
 from run_cold_start import (  # noqa: E402
     DEFAULT_EXIT_AFTER,
+    DEFAULT_RETURNING_EXIT_AFTER,
     DEFAULT_RUNS,
     DEFAULT_TIMEOUT_S,
     DEFAULT_WARMUP,
@@ -149,7 +150,6 @@ def run_dart_benchmark_suite(
         "record_count": len(records),
         "parse_errors": parse_errors,
         "data": merged_data,
-        "records": records,
     }
     if error_msg:
         result["error"] = error_msg
@@ -163,6 +163,14 @@ def run_dart_benchmark_suite(
     return result
 
 
+def _strip_duplicate_bundle(cold_start_dict: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(cold_start_dict, dict):
+        return cold_start_dict
+    trimmed = dict(cold_start_dict)
+    trimmed.pop("bundle", None)
+    return trimmed
+
+
 def run_all_benchmarks(
     repo_root: Path,
     *,
@@ -170,17 +178,20 @@ def run_all_benchmarks(
     runs: int = DEFAULT_RUNS,
     warmup: int = DEFAULT_WARMUP,
     exit_after: str = DEFAULT_EXIT_AFTER,
+    returning_exit_after: str = DEFAULT_RETURNING_EXIT_AFTER,
     cold_start_timeout_s: float = DEFAULT_TIMEOUT_S,
     test_timeout_s: float = DEFAULT_TEST_TIMEOUT_S,
     skip_build: bool = False,
     skip_cold_start: bool = False,
+    skip_returning_user: bool = False,
     skip_dart_tests: bool = False,
     skip_profile_ui: bool = False,
     znn_data_dir: Optional[str] = None,
     app_path_override: Optional[Path] = None,
+    returning_app_path_override: Optional[Path] = None,
     verbose: bool = False,
 ) -> Dict[str, Any]:
-    """Run all Stage 1 benchmarks and assemble a unified JSON snapshot."""
+    """Run all Stage 1 benchmarks and assemble a unified deduplicated JSON snapshot."""
     failures: List[str] = []
     started_utc = (
         dt.datetime.now(dt.timezone.utc)
@@ -189,14 +200,15 @@ def run_all_benchmarks(
         .replace("+00:00", "Z")
     )
 
-    # 1. Cold-start benchmark first so the built .app bundle exists for codebase_metrics.
+    # 1a. First-run cold-start benchmark (`access_ready`).
     cold_start_result: Optional[Dict[str, Any]] = None
     if skip_cold_start:
         cold_start_result = {"status": "skipped", "ok": True}
     else:
         if verbose:
             print(
-                f"[run_all] Running cold-start benchmark (mode={mode}, runs={runs}, warmup={warmup}) ...",
+                f"[run_all] Running first-run cold-start benchmark "
+                f"(mode={mode}, exit_after={exit_after}, runs={runs}, warmup={warmup}) ...",
                 file=sys.stderr,
             )
         cold_start_result = run_cold_start_benchmark(
@@ -209,12 +221,49 @@ def run_all_benchmarks(
             skip_build=skip_build,
             znn_data_dir=znn_data_dir,
             app_path_override=app_path_override,
+            seed_returning_user=False,
             verbose=verbose,
         )
         if not cold_start_result.get("ok"):
             failures.append(
                 cold_start_result.get("error")
-                or "cold_start benchmark had failed or timed-out runs"
+                or "cold_start (first-run) benchmark had failed or timed-out runs"
+            )
+
+    # 1b. Returning-user cold-start benchmark (`lock_ready`, synthetic dummy keystore).
+    returning_cold_start_result: Optional[Dict[str, Any]] = None
+    if skip_cold_start or skip_returning_user:
+        returning_cold_start_result = {"status": "skipped", "ok": True}
+    elif skip_build and returning_app_path_override is None:
+        returning_cold_start_result = {
+            "status": "skipped",
+            "ok": True,
+            "reason": "skip_build enabled without --returning-app-path",
+        }
+    else:
+        if verbose:
+            print(
+                f"[run_all] Running returning-user cold-start benchmark "
+                f"(mode={mode}, exit_after={returning_exit_after}, runs={runs}, warmup={warmup}) ...",
+                file=sys.stderr,
+            )
+        returning_cold_start_result = run_cold_start_benchmark(
+            repo_root,
+            mode=mode,
+            runs=runs,
+            warmup=warmup,
+            exit_after=returning_exit_after,
+            timeout_s=cold_start_timeout_s,
+            skip_build=skip_build,
+            znn_data_dir=znn_data_dir,
+            app_path_override=returning_app_path_override or app_path_override,
+            seed_returning_user=True,
+            verbose=verbose,
+        )
+        if not returning_cold_start_result.get("ok"):
+            failures.append(
+                returning_cold_start_result.get("error")
+                or "cold_start_returning_user benchmark had failed or timed-out runs"
             )
 
     # 2. Codebase, asset, dependency, bundle, and environment metrics.
@@ -228,12 +277,21 @@ def run_all_benchmarks(
 
     if verbose:
         print("[run_all] Collecting codebase metrics ...", file=sys.stderr)
-    codebase_result = collect_codebase_metrics(
+    codebase_raw = collect_codebase_metrics(
         repo_root,
         app_path=resolved_app,
         auto_app_path=resolved_app is None,
         include_toolchain=True,
     )
+    environment = codebase_raw.get("environment")
+    codebase_result = {k: v for k, v in codebase_raw.items() if k != "environment"}
+
+    # Deduplicate full bundle payload (already stored in codebase_metrics.app_bundle).
+    if codebase_result.get("app_bundle") is not None:
+        cold_start_result = _strip_duplicate_bundle(cold_start_result)
+        returning_cold_start_result = _strip_duplicate_bundle(
+            returning_cold_start_result
+        )
 
     # 3. Flutter/Dart benchmark suites.
     benchmarks: Dict[str, Dict[str, Any]] = {}
@@ -244,7 +302,6 @@ def run_all_benchmarks(
                 "status": "skipped",
                 "command": list(command),
                 "data": {},
-                "records": [],
             }
             continue
 
@@ -263,9 +320,10 @@ def run_all_benchmarks(
         "schema_version": SCHEMA_VERSION,
         "generated_at_utc": started_utc,
         "ok": len(failures) == 0,
-        "environment": codebase_result["environment"],
+        "environment": environment,
         "codebase_metrics": codebase_result,
         "cold_start": cold_start_result,
+        "cold_start_returning_user": returning_cold_start_result,
         "benchmarks": benchmarks,
         "failures": failures,
     }
@@ -326,7 +384,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--exit-after",
         default=DEFAULT_EXIT_AFTER,
-        help=f"SYRIUS_PERF_EXIT_AFTER milestone (default: {DEFAULT_EXIT_AFTER}).",
+        help=f"First-run SYRIUS_PERF_EXIT_AFTER milestone (default: {DEFAULT_EXIT_AFTER}).",
+    )
+    parser.add_argument(
+        "--returning-exit-after",
+        default=DEFAULT_RETURNING_EXIT_AFTER,
+        help=f"Returning-user SYRIUS_PERF_EXIT_AFTER milestone (default: {DEFAULT_RETURNING_EXIT_AFTER}).",
     )
     parser.add_argument(
         "--cold-start-timeout",
@@ -348,7 +411,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-cold-start",
         action="store_true",
-        help="Skip the cold-start benchmark step.",
+        help="Skip both first-run and returning-user cold-start benchmarks.",
+    )
+    parser.add_argument(
+        "--skip-returning-user",
+        action="store_true",
+        help="Skip the returning-user (`lock_ready`) cold-start benchmark.",
     )
     parser.add_argument(
         "--skip-dart-tests",
@@ -369,7 +437,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--app-path",
         type=Path,
         default=None,
-        help="Optional explicit macOS .app path.",
+        help="Optional explicit macOS .app path for first-run cold start.",
+    )
+    parser.add_argument(
+        "--returning-app-path",
+        type=Path,
+        default=None,
+        help="Optional explicit macOS .app path for returning-user (`lock_ready`) cold start.",
     )
     parser.add_argument(
         "--verbose",
@@ -390,14 +464,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         runs=args.runs,
         warmup=args.warmup,
         exit_after=args.exit_after,
+        returning_exit_after=args.returning_exit_after,
         cold_start_timeout_s=args.cold_start_timeout,
         test_timeout_s=args.test_timeout,
         skip_build=args.skip_build,
         skip_cold_start=args.skip_cold_start,
+        skip_returning_user=args.skip_returning_user,
         skip_dart_tests=args.skip_dart_tests,
         skip_profile_ui=args.skip_profile_ui,
         znn_data_dir=args.znn_data_dir,
         app_path_override=args.app_path,
+        returning_app_path_override=args.returning_app_path,
         verbose=args.verbose,
     )
 

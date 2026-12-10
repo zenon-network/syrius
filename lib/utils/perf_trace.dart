@@ -186,34 +186,6 @@ class PerfTraceRecorder {
     return PerfSpan._(name: name, startUs: startUs, recorder: this, task: task);
   }
 
-  /// Executes synchronous [action] wrapped in a trace span named [name].
-  T traceSync<T>(
-    String name,
-    T Function() action, {
-    Map<String, Object?>? args,
-  }) {
-    final int startUs = beginSync(name, args: args);
-    try {
-      return action();
-    } finally {
-      endSync(name, startUs, args: args);
-    }
-  }
-
-  /// Executes asynchronous [action] wrapped in a trace span named [name].
-  Future<T> traceAsync<T>(
-    String name,
-    Future<T> Function() action, {
-    Map<String, Object?>? args,
-  }) async {
-    final PerfSpan span = startAsyncSpan(name, args: args);
-    try {
-      return await action();
-    } finally {
-      span.finish(args: args);
-    }
-  }
-
   /// Emits a point-in-time milestone event.
   void milestone(String name, {Map<String, Object?>? args}) {
     final int tUs = elapsedMicroseconds;
@@ -324,32 +296,6 @@ abstract final class PerfTrace {
       return null;
     }
     return _activeRecorder().startAsyncSpan(name, args: args);
-  }
-
-  /// Executes synchronous [action] under span [name] when tracing is enabled;
-  /// otherwise runs [action] directly without overhead.
-  static T traceSync<T>(
-    String name,
-    T Function() action, {
-    Map<String, Object?>? args,
-  }) {
-    if (!kPerfTraceEnabled) {
-      return action();
-    }
-    return _activeRecorder().traceSync<T>(name, action, args: args);
-  }
-
-  /// Executes asynchronous [action] under span [name] when tracing is enabled;
-  /// otherwise runs [action] directly without overhead.
-  static Future<T> traceAsync<T>(
-    String name,
-    Future<T> Function() action, {
-    Map<String, Object?>? args,
-  }) {
-    if (!kPerfTraceEnabled) {
-      return action();
-    }
-    return _activeRecorder().traceAsync<T>(name, action, args: args);
   }
 
   /// Emits a point-in-time milestone when [kPerfTraceEnabled] is `true`.

@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -25,16 +26,24 @@ from bench_utils import (  # noqa: E402
     measure_macos_app_bundle,
     parse_syrius_perf_lines,
     parse_time_l_output,
+    to_repo_relative_path,
+    write_hive_box,
 )
 
 SCHEMA_VERSION = "1.0"
 APP_BUNDLE_NAME = "s y r i u s.app"
 APP_BINARY_NAME = "s y r i u s"
 DEFAULT_EXIT_AFTER = "access_ready"
+DEFAULT_RETURNING_EXIT_AFTER = "lock_ready"
 DEFAULT_RUNS = 7
 DEFAULT_WARMUP = 1
 DEFAULT_TIMEOUT_S = 45.0
 DEFAULT_COOLDOWN_S = 0.25
+
+# Synthetic non-secret placeholder values matching EncryptedFile schema for
+# returning-user lock-screen cold-start discovery (`WalletFile.peekMetadata`).
+_SYNTHETIC_BASE_ADDRESS = "z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7"
+_SYNTHETIC_NODE_URL = "wss://bench.invalid:35998"
 
 
 def default_app_path(repo_root: Path, mode: str) -> Path:
@@ -52,6 +61,59 @@ def default_app_path(repo_root: Path, mode: str) -> Path:
 
 def binary_path_for_app(app_path: Path) -> Path:
     return app_path / "Contents" / "MacOS" / APP_BINARY_NAME
+
+
+def seed_synthetic_returning_user_home(
+    temp_home: Path,
+    *,
+    znn_data_dir: Optional[str] = None,
+) -> Path:
+    """Seed an isolated HOME with a synthetic dummy keystore and Hive prefs.
+
+    Generated fresh inside each run's temporary HOME so no secrets are ever
+    committed to git and the returning-user startup path routes cleanly from
+    SplashScreen into LockTabChild without launching the embedded node.
+    """
+    root_name = znn_data_dir if znn_data_dir else "znn"
+    znn_root = temp_home / "Library" / root_name
+    wallet_dir = znn_root / "wallet"
+    cache_dir = znn_root / "syrius"
+    wallet_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    wallet_path = wallet_dir / "bench_returning_wallet.json"
+    synthetic_keystore = {
+        "baseAddress": _SYNTHETIC_BASE_ADDRESS,
+        "walletType": "keyStore",
+        "crypto": {
+            "argon2Params": {
+                "salt": "0x00112233445566778899aabbccddeeff",
+            },
+            "cipherData": (
+                "0x000102030405060708090a0b0c0d0e0f"
+                "101112131415161718191a1b1c1d1e1f"
+            ),
+            "cipherName": "aes-256-gcm",
+            "kdf": "argon2.IDKey",
+            "nonce": "0x0102030405060708090a0b0c",
+        },
+        "timestamp": 1760000000,
+        "version": 1,
+    }
+    wallet_path.write_text(
+        json.dumps(synthetic_keystore, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    write_hive_box(
+        cache_dir / "key_store_box.hive",
+        [(0, str(wallet_path))],
+    )
+    write_hive_box(
+        cache_dir / "shared_prefs_box.hive",
+        [("selected_node_key", _SYNTHETIC_NODE_URL)],
+    )
+    return wallet_path
 
 
 def build_macos_app(
@@ -133,23 +195,31 @@ def run_single_iteration(
     timeout_s: float,
     exit_after: str,
     seed_home: Optional[Path] = None,
+    seed_returning_user: bool = False,
+    znn_data_dir: Optional[str] = None,
     keep_temp: bool = False,
     time_binary: str = "/usr/bin/time",
     tmp_base: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Execute one isolated cold-start run wrapped with `/usr/bin/time -l`."""
-    base_dir = tmp_base or Path("/tmp")
-    temp_home = base_dir / f"syrius_cold_bench_{os.getpid()}_{run_label}"
-    if temp_home.exists():
-        shutil.rmtree(temp_home, ignore_errors=True)
-    temp_home.mkdir(parents=True, exist_ok=True)
+    temp_home = Path(
+        tempfile.mkdtemp(
+            prefix=f"syrius_cold_bench_{run_label}_",
+            dir=str(tmp_base) if tmp_base is not None else None,
+        )
+    )
 
     try:
         if seed_home is not None and seed_home.is_dir():
             shutil.copytree(seed_home, temp_home, dirs_exist_ok=True)
+        if seed_returning_user:
+            seed_synthetic_returning_user_home(
+                temp_home, znn_data_dir=znn_data_dir
+            )
 
         env = os.environ.copy()
         env["HOME"] = str(temp_home)
+        env["CFFIXED_USER_HOME"] = str(temp_home)
         # Keep host TMPDIR intact so purgeLegacyPlaintextHydratedStorage exercises
         # the real desktop startup path when ZNN_DATA_DIRECTORY is empty.
 
@@ -198,7 +268,8 @@ def run_single_iteration(
         target_seen = (
             bool(exit_after) and exit_after in perf["milestones_ms"]
         )
-        ok = (not timed_out) and (returncode == 0)
+        target_ok = (not exit_after) or target_seen
+        ok = (not timed_out) and (returncode == 0) and target_ok
 
         sample: Dict[str, Any] = {
             "run_label": run_label,
@@ -208,12 +279,15 @@ def run_single_iteration(
             "timed_out": timed_out,
             "returncode": returncode,
             "wall_clock_ms": wall_clock_ms,
+            "net_cold_start_ms": perf["derived_ms"].get("net_cold_start_ms"),
             "peak_rss_bytes": time_l.get("max_rss_bytes"),
-            "peak_rss_mb": time_l.get("peak_rss_mb"),
+            "peak_rss_mib": time_l.get("peak_rss_mib"),
             "peak_memory_footprint_bytes": time_l.get(
                 "peak_memory_footprint_bytes"
             ),
-            "peak_memory_footprint_mb": time_l.get("peak_memory_footprint_mb"),
+            "peak_memory_footprint_mib": time_l.get(
+                "peak_memory_footprint_mib"
+            ),
             "time_l": time_l,
             "target_milestone": exit_after or None,
             "target_milestone_seen": target_seen,
@@ -245,9 +319,11 @@ def aggregate_cold_start_runs(
         "successful_runs": len(ok_runs),
         "failed_runs": len(failed_runs),
         "wall_clock_ms": None,
-        "peak_rss_mb": None,
+        "net_cold_start_ms": None,
+        "peak_rss_mib": None,
         "peak_rss_bytes": None,
-        "peak_memory_footprint_mb": None,
+        "peak_memory_footprint_mib": None,
+        "peak_memory_footprint_bytes": None,
         "milestones_ms": {},
         "spans_ms": {},
         "derived_ms": {},
@@ -260,13 +336,21 @@ def aggregate_cold_start_runs(
         [float(r["wall_clock_ms"]) for r in ok_runs]
     )
 
-    rss_mb_vals = [
-        float(r["peak_rss_mb"])
+    net_vals = [
+        float(r["net_cold_start_ms"])
         for r in ok_runs
-        if r.get("peak_rss_mb") is not None
+        if r.get("net_cold_start_ms") is not None
     ]
-    if rss_mb_vals:
-        summary["peak_rss_mb"] = compute_stats(rss_mb_vals)
+    if net_vals:
+        summary["net_cold_start_ms"] = compute_stats(net_vals)
+
+    rss_mib_vals = [
+        float(r["peak_rss_mib"])
+        for r in ok_runs
+        if r.get("peak_rss_mib") is not None
+    ]
+    if rss_mib_vals:
+        summary["peak_rss_mib"] = compute_stats(rss_mib_vals)
 
     rss_byte_vals = [
         float(r["peak_rss_bytes"])
@@ -276,13 +360,23 @@ def aggregate_cold_start_runs(
     if rss_byte_vals:
         summary["peak_rss_bytes"] = compute_stats(rss_byte_vals, decimals=0)
 
-    fp_mb_vals = [
-        float(r["peak_memory_footprint_mb"])
+    fp_mib_vals = [
+        float(r["peak_memory_footprint_mib"])
         for r in ok_runs
-        if r.get("peak_memory_footprint_mb") is not None
+        if r.get("peak_memory_footprint_mib") is not None
     ]
-    if fp_mb_vals:
-        summary["peak_memory_footprint_mb"] = compute_stats(fp_mb_vals)
+    if fp_mib_vals:
+        summary["peak_memory_footprint_mib"] = compute_stats(fp_mib_vals)
+
+    fp_byte_vals = [
+        float(r["peak_memory_footprint_bytes"])
+        for r in ok_runs
+        if r.get("peak_memory_footprint_bytes") is not None
+    ]
+    if fp_byte_vals:
+        summary["peak_memory_footprint_bytes"] = compute_stats(
+            fp_byte_vals, decimals=0
+        )
 
     # Preserve first-seen insertion order of milestones, spans, and derived metrics.
     milestone_keys: List[str] = []
@@ -342,6 +436,7 @@ def run_cold_start_benchmark(
     znn_data_dir: Optional[str] = None,
     app_path_override: Optional[Path] = None,
     seed_home: Optional[Path] = None,
+    seed_returning_user: bool = False,
     keep_temp: bool = False,
     verbose: bool = False,
 ) -> Dict[str, Any]:
@@ -352,7 +447,27 @@ def run_cold_start_benchmark(
         else default_app_path(repo_root, mode)
     )
     binary_path = binary_path_for_app(app_path)
+    app_path_rel = to_repo_relative_path(app_path, repo_root)
+    binary_path_rel = to_repo_relative_path(binary_path, repo_root)
+    seed_home_rel = (
+        to_repo_relative_path(seed_home, repo_root) if seed_home else None
+    )
     warnings: List[str] = []
+
+    config_block: Dict[str, Any] = {
+        "mode": mode,
+        "runs": runs,
+        "warmup": warmup,
+        "exit_after": exit_after,
+        "timeout_s": timeout_s,
+        "cooldown_s": cooldown_s,
+        "skip_build": skip_build,
+        "znn_data_dir": znn_data_dir,
+        "seed_home": seed_home_rel,
+        "seed_returning_user": seed_returning_user,
+        "app_path": app_path_rel,
+        "binary_path": binary_path_rel,
+    }
 
     if skip_build:
         build_info: Dict[str, Any] = {"skipped": True, "returncode": 0}
@@ -373,20 +488,12 @@ def run_cold_start_benchmark(
                 .replace("+00:00", "Z"),
                 "ok": False,
                 "error": f"flutter build macos failed with exit code {build_info['returncode']}",
-                "config": {
-                    "mode": mode,
-                    "runs": runs,
-                    "warmup": warmup,
-                    "exit_after": exit_after,
-                    "timeout_s": timeout_s,
-                    "skip_build": skip_build,
-                    "znn_data_dir": znn_data_dir,
-                    "app_path": str(app_path),
-                    "binary_path": str(binary_path),
-                },
+                "config": config_block,
                 "build": build_info,
                 "bundle": None,
-                "bundle_size_mb": None,
+                "bundle_size_bytes": None,
+                "bundle_size_mib": None,
+                "bundle_size_si_mb": None,
                 "summary": None,
                 "warmup_runs": [],
                 "runs": [],
@@ -401,35 +508,28 @@ def run_cold_start_benchmark(
             .isoformat()
             .replace("+00:00", "Z"),
             "ok": False,
-            "error": f"Built binary not found at: {binary_path}",
-            "config": {
-                "mode": mode,
-                "runs": runs,
-                "warmup": warmup,
-                "exit_after": exit_after,
-                "timeout_s": timeout_s,
-                "skip_build": skip_build,
-                "znn_data_dir": znn_data_dir,
-                "app_path": str(app_path),
-                "binary_path": str(binary_path),
-            },
+            "error": f"Built binary not found at: {binary_path_rel}",
+            "config": config_block,
             "build": build_info,
-            "bundle": measure_macos_app_bundle(app_path),
-            "bundle_size_mb": None,
+            "bundle": measure_macos_app_bundle(app_path, repo_root=repo_root),
+            "bundle_size_bytes": None,
+            "bundle_size_mib": None,
+            "bundle_size_si_mb": None,
             "summary": None,
             "warmup_runs": [],
             "runs": [],
             "warnings": warnings,
         }
 
-    bundle = measure_macos_app_bundle(app_path)
+    bundle = measure_macos_app_bundle(app_path, repo_root=repo_root)
     warmup_runs: List[Dict[str, Any]] = []
     measured_runs: List[Dict[str, Any]] = []
 
     for i in range(warmup):
         if verbose:
             print(
-                f"[cold-start] Warmup {i + 1}/{warmup} ...", file=sys.stderr
+                f"[cold-start] Warmup {i + 1}/{warmup} ({exit_after}) ...",
+                file=sys.stderr,
             )
         sample = run_single_iteration(
             binary_path,
@@ -439,6 +539,8 @@ def run_cold_start_benchmark(
             timeout_s=timeout_s,
             exit_after=exit_after,
             seed_home=seed_home,
+            seed_returning_user=seed_returning_user,
+            znn_data_dir=znn_data_dir,
             keep_temp=keep_temp,
         )
         warmup_runs.append(sample)
@@ -447,7 +549,10 @@ def run_cold_start_benchmark(
 
     for i in range(runs):
         if verbose:
-            print(f"[cold-start] Run {i + 1}/{runs} ...", file=sys.stderr)
+            print(
+                f"[cold-start] Run {i + 1}/{runs} ({exit_after}) ...",
+                file=sys.stderr,
+            )
         sample = run_single_iteration(
             binary_path,
             run_label=f"run_{i + 1}",
@@ -456,14 +561,18 @@ def run_cold_start_benchmark(
             timeout_s=timeout_s,
             exit_after=exit_after,
             seed_home=seed_home,
+            seed_returning_user=seed_returning_user,
+            znn_data_dir=znn_data_dir,
             keep_temp=keep_temp,
         )
         measured_runs.append(sample)
         if verbose:
             target_ms = sample["milestones_ms"].get(exit_after)
+            net_ms = sample.get("net_cold_start_ms")
             print(
                 f"[cold-start]   ok={sample['ok']} wall={sample['wall_clock_ms']}ms "
-                f"{exit_after}={target_ms}ms rss={sample['peak_rss_mb']}MiB",
+                f"{exit_after}={target_ms}ms net={net_ms}ms "
+                f"rss={sample['peak_rss_mib']}MiB fp={sample['peak_memory_footprint_mib']}MiB",
                 file=sys.stderr,
             )
         if cooldown_s > 0 and i + 1 < runs:
@@ -476,17 +585,15 @@ def run_cold_start_benchmark(
             warnings.append(
                 "No [SYRIUS_PERF] events observed in successful runs; verify SYRIUS_PERF_TRACE=true."
             )
-        elif exit_after and not any(
-            r["target_milestone_seen"] for r in measured_runs if r["ok"]
-        ):
-            warnings.append(
-                f"Target milestone '{exit_after}' was not observed in [SYRIUS_PERF] events."
-            )
+    if exit_after and any(not r["target_milestone_seen"] for r in measured_runs):
+        warnings.append(
+            f"Target milestone '{exit_after}' was missing in one or more measured runs."
+        )
 
     overall_ok = summary["successful_runs"] > 0 and summary["failed_runs"] == 0
     if summary["successful_runs"] > 0 and summary["failed_runs"] > 0:
         warnings.append(
-            f"{summary['failed_runs']}/{runs} measured runs failed or timed out."
+            f"{summary['failed_runs']}/{runs} measured runs failed, timed out, or missed '{exit_after}'."
         )
 
     return {
@@ -496,23 +603,11 @@ def run_cold_start_benchmark(
         .isoformat()
         .replace("+00:00", "Z"),
         "ok": overall_ok,
-        "config": {
-            "mode": mode,
-            "runs": runs,
-            "warmup": warmup,
-            "exit_after": exit_after,
-            "timeout_s": timeout_s,
-            "cooldown_s": cooldown_s,
-            "skip_build": skip_build,
-            "znn_data_dir": znn_data_dir,
-            "seed_home": str(seed_home.resolve()) if seed_home else None,
-            "app_path": str(app_path),
-            "binary_path": str(binary_path),
-        },
+        "config": config_block,
         "build": build_info,
         "bundle": bundle,
         "bundle_size_bytes": bundle.get("total_bytes"),
-        "bundle_size_mb": bundle.get("total_mib"),
+        "bundle_size_mib": bundle.get("total_mib"),
         "bundle_size_si_mb": bundle.get("total_mb"),
         "summary": summary,
         "warmup_runs": warmup_runs,
@@ -589,9 +684,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional directory template copied into each isolated HOME before launch.",
     )
     parser.add_argument(
+        "--returning-user",
+        action="store_true",
+        help="Seed a synthetic dummy keystore and Hive prefs in each isolated HOME (for --exit-after lock_ready).",
+    )
+    parser.add_argument(
         "--keep-temp",
         action="store_true",
-        help="Keep per-run /tmp/syrius_cold_bench_* directories for debugging.",
+        help="Keep per-run temporary HOME directories for debugging.",
     )
     parser.add_argument(
         "--out",
@@ -635,6 +735,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         znn_data_dir=args.znn_data_dir,
         app_path_override=args.app_path,
         seed_home=args.seed_home,
+        seed_returning_user=args.returning_user,
         keep_temp=args.keep_temp,
         verbose=args.verbose,
     )

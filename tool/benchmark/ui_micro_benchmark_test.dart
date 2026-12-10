@@ -116,6 +116,7 @@ void main() {
   final BenchmarkFixtures sharedFixtures = BenchmarkFixtures();
   final Map<String, dynamic> results = <String, dynamic>{
     'suite': 'ui_micro',
+    'warmup_iterations': 1,
     'iterations': _kIterations,
     'widget_rebuilds': <String, dynamic>{},
   };
@@ -180,7 +181,7 @@ void main() {
                   .widget<KeyboardListener>(find.byType(KeyboardListener).first)
                   .focusNode;
 
-              for (int iter = 0; iter < _kIterations; iter += 1) {
+              for (int iter = -1; iter < _kIterations; iter += 1) {
                 rootKeyFocus.requestFocus();
                 await tester.pump();
 
@@ -228,12 +229,15 @@ void main() {
                 await gesture.removePointer();
                 await tester.pump();
 
-                eventsSamples.add(observer.lockResetEvents);
-                emissionsSamples.add(observer.lockResetEmissions);
-                timerSamples.add(autoLockTimerRecreations);
-                burstCpuMsSamples.add(sw.elapsedMicroseconds / 1000.0);
+                if (iter >= 0) {
+                  eventsSamples.add(observer.lockResetEvents);
+                  emissionsSamples.add(observer.lockResetEmissions);
+                  timerSamples.add(autoLockTimerRecreations);
+                  burstCpuMsSamples.add(sw.elapsedMicroseconds / 1000.0);
+                }
 
                 expect(tester.takeException(), isNull);
+                expect(harness.fakeWs.unhandledMethods, isEmpty);
                 expect(observer.lockResetEvents, greaterThan(0));
               }
             },
@@ -347,7 +351,7 @@ void main() {
               .first;
           expect(dashList, findsOneWidget);
 
-          for (int iter = 0; iter < _kIterations; iter += 1) {
+          for (int iter = -1; iter < _kIterations; iter += 1) {
             final _RebuildSample sample = await _measureRebuilds(() async {
               for (int step = 0; step < 5; step += 1) {
                 await tester.drag(dashList, const Offset(0, -450));
@@ -358,8 +362,10 @@ void main() {
                 await tester.pump(const Duration(milliseconds: 16));
               }
             });
-            dashCpu.add(sample.cpuMs);
-            dashRebuilds.add(sample.widgetRebuilds);
+            if (iter >= 0) {
+              dashCpu.add(sample.cpuMs);
+              dashRebuilds.add(sample.widgetRebuilds);
+            }
             expect(tester.takeException(), isNull);
           }
 
@@ -389,7 +395,7 @@ void main() {
           expect(recipientText.length, 40);
           expect(amountText.length, 8);
 
-          for (int iter = 0; iter < _kIterations; iter += 1) {
+          for (int iter = -1; iter < _kIterations; iter += 1) {
             await tester.enterText(recipientField, '');
             await tester.enterText(amountField, '');
             await tester.pump();
@@ -398,8 +404,10 @@ void main() {
               await _typeProgressively(tester, recipientField, recipientText);
               await _typeProgressively(tester, amountField, amountText);
             });
-            transferCpu.add(sample.cpuMs);
-            transferRebuilds.add(sample.widgetRebuilds);
+            if (iter >= 0) {
+              transferCpu.add(sample.cpuMs);
+              transferRebuilds.add(sample.widgetRebuilds);
+            }
             expect(tester.takeException(), isNull);
           }
 
@@ -429,7 +437,7 @@ void main() {
           expect(pillarsSearch, findsOneWidget);
           expect(pillarsList, findsOneWidget);
 
-          for (int iter = 0; iter < _kIterations; iter += 1) {
+          for (int iter = -1; iter < _kIterations; iter += 1) {
             await tester.enterText(pillarsSearch, '');
             await tester.pump();
 
@@ -470,8 +478,10 @@ void main() {
                 }
               }
             });
-            pillarsCpu.add(sample.cpuMs);
-            pillarsRebuilds.add(sample.widgetRebuilds);
+            if (iter >= 0) {
+              pillarsCpu.add(sample.cpuMs);
+              pillarsRebuilds.add(sample.widgetRebuilds);
+            }
             expect(tester.takeException(), isNull);
           }
 
@@ -511,7 +521,7 @@ void main() {
           expect(tokensSearch, findsOneWidget);
           expect(tokensList, findsOneWidget);
 
-          for (int iter = 0; iter < _kIterations; iter += 1) {
+          for (int iter = -1; iter < _kIterations; iter += 1) {
             await tester.enterText(tokensSearch, '');
             await tester.pump(const Duration(milliseconds: 400));
 
@@ -525,10 +535,13 @@ void main() {
               await tester.enterText(tokensSearch, '');
               await tester.pump(const Duration(milliseconds: 400));
             });
-            tokensCpu.add(sample.cpuMs);
-            tokensRebuilds.add(sample.widgetRebuilds);
+            if (iter >= 0) {
+              tokensCpu.add(sample.cpuMs);
+              tokensRebuilds.add(sample.widgetRebuilds);
+            }
             expect(tester.takeException(), isNull);
           }
+          expect(harness.fakeWs.unhandledMethods, isEmpty);
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump(const Duration(milliseconds: 500));
@@ -566,7 +579,7 @@ void main() {
       final List<double> settingsCpu = <double>[];
       final List<int> settingsRebuilds = <int>[];
 
-      for (int iter = 0; iter < _kIterations; iter += 1) {
+      for (int iter = -1; iter < _kIterations; iter += 1) {
         final BenchmarkAppHarness harness = await BenchmarkAppHarness.create(
           fixtures: sharedFixtures,
           syntheticLatency: Duration.zero,
@@ -594,9 +607,12 @@ void main() {
               maxSteps: 15,
             );
           });
-          settingsCpu.add(sample.cpuMs);
-          settingsRebuilds.add(sample.widgetRebuilds);
+          if (iter >= 0) {
+            settingsCpu.add(sample.cpuMs);
+            settingsRebuilds.add(sample.widgetRebuilds);
+          }
           expect(find.byType(SettingsTabChild), findsOneWidget);
+          expect(harness.fakeWs.unhandledMethods, isEmpty);
           expect(tester.takeException(), isNull);
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());

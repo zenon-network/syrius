@@ -771,6 +771,7 @@ class BenchmarkFakeWsClient extends WsClient {
   final Map<String, int> _callsByMethod = <String, int>{};
   final Map<String, int> _callsByDedupKey = <String, int>{};
   final List<RpcCallRecord> _records = <RpcCallRecord>[];
+  final List<String> _unhandledMethods = <String>[];
   int _subscriptionCounter = 0;
 
   static final Stopwatch _wallStopwatch = Stopwatch()..start();
@@ -836,8 +837,35 @@ class BenchmarkFakeWsClient extends WsClient {
   int elapsedSinceUs(int originUs) =>
       _totalRpcCalls == 0 ? 0 : max(0, _lastEndUs - originUs);
 
+  /// Elapsed simulated span in microseconds from [originUs] to the latest
+  /// completion timestamp among records added at or after [startRecordIndex]
+  /// (or 0 if no records were added since [startRecordIndex]).
+  int elapsedForRecordsSince({
+    required int startRecordIndex,
+    required int originUs,
+  }) {
+    if (startRecordIndex >= _records.length) {
+      return 0;
+    }
+    int maxEndUs = originUs;
+    for (int i = startRecordIndex; i < _records.length; i += 1) {
+      final int endUs = _records[i].endUs;
+      if (endUs > maxEndUs) {
+        maxEndUs = endUs;
+      }
+    }
+    return max(0, maxEndUs - originUs);
+  }
+
   /// Ordered list of recorded RPC invocations.
   List<RpcCallRecord> get records => List<RpcCallRecord>.unmodifiable(_records);
+
+  /// Unhandled RPC method names observed since construction or [resetMetrics].
+  List<String> get unhandledMethods =>
+      List<String>.unmodifiable(_unhandledMethods);
+
+  /// Count of unhandled RPC method invocations observed since [resetMetrics].
+  int get unhandledMethodCount => _unhandledMethods.length;
 
   /// Current timestamp in microseconds from the active clock.
   int nowUs() => _nowUsProvider();
@@ -853,6 +881,7 @@ class BenchmarkFakeWsClient extends WsClient {
     _callsByMethod.clear();
     _callsByDedupKey.clear();
     _records.clear();
+    _unhandledMethods.clear();
   }
 
   /// Returns a JSON-serializable snapshot of recorded RPC metrics.
@@ -864,6 +893,7 @@ class BenchmarkFakeWsClient extends WsClient {
     'cumulative_rpc_us': cumulativeRpcUs,
     'calls_by_method': callsByMethod,
     'duplicates_by_key': duplicateCallsByKey,
+    'unhandled_method_count': unhandledMethodCount,
   };
 
   /// Broadcast stream of simulated server push messages.
@@ -1259,6 +1289,7 @@ class BenchmarkFakeWsClient extends WsClient {
         return false;
 
       default:
+        _unhandledMethods.add(method);
         throw UnsupportedError(
           'BenchmarkFakeWsClient: unhandled RPC method "$method" '
           'with params $params',

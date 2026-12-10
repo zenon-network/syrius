@@ -762,6 +762,8 @@ class BenchmarkAppHarness {
 
   /// Pumps frames in [step] increments until `fakeWs.inFlight` drops to 0 and
   /// stays settled for [settleSteps] consecutive frames, bounded by [maxSteps].
+  ///
+  /// Throws a [StateError] if RPC activity fails to settle within [maxSteps].
   Future<void> pumpUntilRpcSettled(
     WidgetTester tester, {
     Duration step = const Duration(milliseconds: 20),
@@ -769,16 +771,26 @@ class BenchmarkAppHarness {
     int maxSteps = 80,
   }) async {
     int quietSteps = 0;
+    bool settled = false;
     for (int i = 0; i < maxSteps; i += 1) {
       await tester.pump(step);
       if (fakeWs.inFlight == 0) {
         quietSteps += 1;
         if (quietSteps >= settleSteps) {
+          settled = true;
           break;
         }
       } else {
         quietSteps = 0;
       }
+    }
+    if (!settled) {
+      throw StateError(
+        'BenchmarkAppHarness.pumpUntilRpcSettled did not settle within '
+        '$maxSteps steps (step=$step, inFlight=${fakeWs.inFlight}, '
+        'totalRpcCalls=${fakeWs.totalRpcCalls}, '
+        'unhandledMethods=${fakeWs.unhandledMethods}).',
+      );
     }
   }
 

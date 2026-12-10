@@ -1,9 +1,8 @@
 import 'dart:async';
-import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -37,6 +36,14 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+export 'package:zenon_syrius_wallet_flutter/utils/syrius_log_sink.dart'
+    show
+        SyriusFileLogSink,
+        kMaxLogFileBytes,
+        kMaxLogFiles,
+        pruneSyriusLogDirectory,
+        redactSensitiveLogText;
+
 /// Global Zenon SDK client instance registered during app startup.
 Zenon? zenon;
 
@@ -60,84 +67,6 @@ final FlutterLocalNotificationsPlugin localNotificationsPlugin =
 /// Backwards-compatible alias for [localNotificationsPlugin].
 FlutterLocalNotificationsPlugin get desktopNotificationsPlugin =>
     localNotificationsPlugin;
-
-/// Maximum number of rotated Syrius log files retained on disk.
-const int kMaxLogFiles = 5;
-
-/// Maximum size (in bytes) of a single Syrius log file before rotation.
-const int kMaxLogFileBytes = 512 * 1024;
-
-final RegExp _wcUriLogPattern = RegExp(
-  r'''wc:[^\s"'}\],]+''',
-  caseSensitive: false,
-);
-final RegExp _syriusUriQueryLogPattern = RegExp(
-  r'''(syrius://[^\s?"'}\],]+)\?[^\s"'}\]]+''',
-  caseSensitive: false,
-);
-final RegExp _sensitiveJsonLogPattern = RegExp(
-  r'''("(?:cipherData|ciphertext|mnemonic|entropy|password|passphrase|privateKey|secretKey|seed|symKey|nonce|salt)"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|\[[^\]]*\]|\{[^}]*\}|[^\s,}]+)''',
-  caseSensitive: false,
-);
-final RegExp _sensitiveQueryLogPattern = RegExp(
-  r'''(\b(?:symKey|password|passphrase|mnemonic|entropy|seed|privateKey|secretKey)=)[^\s&"'}\],]+''',
-  caseSensitive: false,
-);
-
-/// Redacts sensitive wallet secrets, encrypted keystore JSON fields, and
-/// WalletConnect / deep-link URIs before log entries are emitted to console or
-/// disk.
-@visibleForTesting
-String redactSensitiveLogText(String input) {
-  return input
-      .replaceAll(_wcUriLogPattern, 'wc:[REDACTED]')
-      .replaceAllMapped(
-        _syriusUriQueryLogPattern,
-        (Match match) => '${match.group(1)}?[REDACTED]',
-      )
-      .replaceAllMapped(
-        _sensitiveJsonLogPattern,
-        (Match match) => '${match.group(1)}"[REDACTED]"',
-      )
-      .replaceAllMapped(
-        _sensitiveQueryLogPattern,
-        (Match match) => '${match.group(1)}[REDACTED]',
-      );
-}
-
-/// Removes older `syrius-*.log` files in [logDirectory] so at most [maxFiles]
-/// remain on disk.
-@visibleForTesting
-void pruneSyriusLogDirectory(
-  Directory logDirectory, {
-  int maxFiles = kMaxLogFiles,
-}) {
-  if (!logDirectory.existsSync() || maxFiles < 0) {
-    return;
-  }
-  try {
-    final List<File> logFiles =
-        logDirectory.listSync().whereType<File>().where((File file) {
-          final String name = path.basename(file.path);
-          return name.startsWith('syrius-') && name.endsWith('.log');
-        }).toList()..sort(
-          (File a, File b) =>
-              path.basename(b.path).compareTo(path.basename(a.path)),
-        );
-    if (logFiles.length <= maxFiles) {
-      return;
-    }
-    for (final File stale in logFiles.skip(maxFiles)) {
-      try {
-        stale.deleteSync();
-      } on Object {
-        // Best-effort log rotation cleanup.
-      }
-    }
-  } on Object {
-    // Best-effort log rotation cleanup.
-  }
-}
 
 /// Root navigator key used for global navigation outside build contexts.
 final GlobalKey<NavigatorState> globalNavigatorKey =
@@ -237,56 +166,13 @@ Future<void> main() async {
     Hive.init(znnPaths.cache.path);
 
     // Setup logger with redaction and bounded file rotation
-    final Directory syriusLogDir = Directory(
-      path.join(znnPaths.cache.path, 'log'),
+    final SyriusFileLogSink fileLogSink = SyriusFileLogSink(
+      logDirectory: Directory(path.join(znnPaths.cache.path, 'log')),
+      mirrorToConsole: kDebugMode,
     );
-    if (!syriusLogDir.existsSync()) {
-      syriusLogDir.createSync(recursive: true);
-    }
-    pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
-    int logRotationSequence = 0;
-    File currentLogFile = File(
-      '${syriusLogDir.path}${path.separator}'
-      'syrius-${DateTime.now().millisecondsSinceEpoch}-'
-      '$logRotationSequence.log',
-    );
-    int currentLogBytes = 0;
-    Future<void> logWriteChain = Future<void>.value();
 
     Logger.root.level = kDebugMode ? Level.ALL : Level.WARNING;
-    Logger.root.onRecord.listen((LogRecord record) {
-      final String rawLine =
-          '${record.level.name} ${record.loggerName} ${record.message} '
-          '${record.time}: ${record.error} ${record.stackTrace}\n';
-      final String sanitizedLine = redactSensitiveLogText(rawLine);
-      if (kDebugMode) {
-        print(sanitizedLine);
-      }
-      final int lineBytes = utf8.encode(sanitizedLine).length;
-      logWriteChain = logWriteChain.then((_) async {
-        try {
-          if (currentLogBytes + lineBytes > kMaxLogFileBytes) {
-            logRotationSequence += 1;
-            currentLogFile = File(
-              '${syriusLogDir.path}${path.separator}'
-              'syrius-${DateTime.now().millisecondsSinceEpoch}-'
-              '$logRotationSequence.log',
-            );
-            currentLogBytes = 0;
-            pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
-          }
-          await currentLogFile.writeAsString(
-            sanitizedLine,
-            mode: FileMode.append,
-            flush: true,
-          );
-          currentLogBytes += lineBytes;
-        } on Object {
-          // Avoid crashing the app if log storage is full or temporarily
-          // locked.
-        }
-      });
-    });
+    Logger.root.onRecord.listen(fileLogSink.writeRecord);
   } finally {
     PerfTrace.endSync('hive_and_logger_init', hiveAndLoggerSpan);
   }

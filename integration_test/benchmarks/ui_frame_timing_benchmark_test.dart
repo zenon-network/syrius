@@ -170,6 +170,7 @@ void main() {
     final Map<String, dynamic> payload = <String, dynamic>{
       'suite': 'ui_frame_timing',
       'frame_budget_ms': _kFrameBudgetMs,
+      'frame_budget_reference': '60 Hz reference budget (16.67 ms/frame)',
       'scenarios': scenarios,
     };
     binding.reportData = <String, dynamic>{'bench_json': payload};
@@ -225,13 +226,27 @@ void main() {
       }
       await _flushTimings(tester);
 
-      // (a) 120 idle frames on Dashboard (capturing persistent animations).
+      // (a) 2-second real-time idle window on Dashboard without forcing
+      //     synthetic tester.pump() calls so spontaneous idle repaint churn
+      //     (e.g. persistent ambient/dot animations) is genuinely detected.
       recorder.clear();
-      for (int i = 0; i < 160 && recorder.count < 120; i += 1) {
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-      await _flushTimings(tester);
-      scenarios['dashboard_idle_120'] = recorder.summarize();
+      const Duration idleWindow = Duration(seconds: 2);
+      final Stopwatch idleSw = Stopwatch()..start();
+      await Future<void>.delayed(idleWindow);
+      idleSw.stop();
+      // Allow any in-flight FrameTiming callbacks to flush without pumping a
+      // synthetic frame.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final double elapsedSec = idleSw.elapsedMicroseconds / 1000000.0;
+      final double spontaneousFps = elapsedSec > 0
+          ? double.parse((recorder.count / elapsedSec).toStringAsFixed(2))
+          : 0.0;
+      scenarios['dashboard_idle_2s'] = recorder.summarize(
+        extra: <String, dynamic>{
+          'window_ms': idleSw.elapsedMilliseconds,
+          'spontaneous_fps': spontaneousFps,
+        },
+      );
 
       // (b) 500 pointer hover/move burst over MyApp root.
       final Size viewport = tester.getSize(find.byType(MaterialApp));
@@ -431,6 +446,7 @@ void main() {
       expect(find.byType(SettingsTabChild), findsOneWidget);
       scenarios['settings_open'] = recorder.summarize();
 
+      expect(harness.fakeWs.unhandledMethods, isEmpty);
       expect(tester.takeException(), isNull);
     } finally {
       recorder.detach();

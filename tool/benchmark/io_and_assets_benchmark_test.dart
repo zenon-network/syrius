@@ -1,17 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/painting.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:lottie/lottie.dart';
 import 'package:path/path.dart' as path;
-import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
+import 'package:zenon_syrius_wallet_flutter/utils/syrius_log_sink.dart';
 
 import 'support/benchmark_fake_ws_client.dart';
 
 const int _kLoggerIterations = 10;
 const int _kLoggerLinesPerIteration = 1000;
-const int _kLottieIterations = 10;
+const int _kLottieIterations = 5;
 
 const List<String> _kLottieAssets = <String>[
   'assets/lottie/ic_anim_splash.json',
@@ -22,36 +24,63 @@ const List<String> _kLottieAssets = <String>[
   'assets/lottie/ic_anim_zts.json',
 ];
 
-List<String> _buildRealisticLogLines(int count) {
-  const String l0 =
-      'INFO NodeUtils Connected to wss://my.hc1node.com:35998 height=3281904 '
-      '2026-12-09T18:00:00.000Z: null null\n';
-  const String l1 =
-      'WARNING Web3WalletService Pairing URI received: '
-      'wc:a1b2c3d4e5f67890@2?relay-protocol=irn&symKey=deadbeefcafebabe1234 '
-      '2026-12-09T18:00:01.000Z: null null\n';
-  const String l2 =
-      'WARNING DeepLinkRouter Incoming URI '
-      'syrius://pay?symKey=supersecret999&password=hunter2 '
-      'address=z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d '
-      '2026-12-09T18:00:02.000Z: null null\n';
-  const String l3 =
-      'WARNING WalletFile Keystore payload '
-      '{"mnemonic":"alpha beta gamma delta","privateKey":"0xabcdef123456", '
-      '"cipherData":"0x9988776655443322","nonce":"0x11223344","salt":"0x55"} '
-      '2026-12-09T18:00:03.000Z: null null\n';
-  const String l4 =
-      'INFO AutoReceiveTxWorker Checked 5 addresses unreceived=0 '
-      'passphrase=shouldnotleak&seed=1234567890abcdef '
-      '2026-12-09T18:00:04.000Z: null null\n';
-  const List<String> templates = <String>[l0, l1, l2, l3, l4];
-  return List<String>.generate(
-    count,
-    (int i) =>
-        '[line:${i.toString().padLeft(4, '0')}] '
-        '${templates[i % templates.length]}',
-    growable: false,
-  );
+List<LogRecord> _buildRealisticLogRecords(int count) {
+  const List<({Level level, String loggerName, String message})>
+  templates = <({Level level, String loggerName, String message})>[
+    (
+      level: Level.INFO,
+      loggerName: 'NodeUtils',
+      message: 'Connected to wss://my.hc1node.com:35998 height=3281904',
+    ),
+    (
+      level: Level.WARNING,
+      loggerName: 'Web3WalletService',
+      message:
+          'Pairing URI received: '
+          'wc:a1b2c3d4e5f6@2?relay-protocol=irn&symKey=deadbeefcafebabe1234',
+    ),
+    (
+      level: Level.WARNING,
+      loggerName: 'DeepLinkRouter',
+      message:
+          'Incoming URI '
+          'syrius://pay?symKey=supersecret999&password=hunter2 '
+          'address=z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
+    ),
+    (
+      level: Level.WARNING,
+      loggerName: 'WalletFile',
+      message:
+          'Keystore payload '
+          '{"mnemonic":"alpha beta gamma delta", '
+          '"privateKey":"0xabcdef123456", '
+          '"cipherData":"0x9988776655443322", "nonce":"0x11223344", '
+          '"salt":"0x55"}',
+    ),
+    (
+      level: Level.INFO,
+      loggerName: 'AutoReceiveTxWorker',
+      message:
+          'Checked 5 addresses unreceived=0 '
+          'passphrase=shouldnotleak&seed=1234567890abcdef',
+    ),
+  ];
+  return List<LogRecord>.generate(count, (int i) {
+    final ({Level level, String loggerName, String message}) tpl =
+        templates[i % templates.length];
+    return LogRecord(
+      tpl.level,
+      '[line:${i.toString().padLeft(4, '0')}] ${tpl.message}',
+      tpl.loggerName,
+    );
+  }, growable: false);
+}
+
+void _clearLottieAndImageCaches(String assetPath) {
+  Lottie.cache.clear();
+  PaintingBinding.instance.imageCache.clear();
+  PaintingBinding.instance.imageCache.clearLiveImages();
+  rootBundle.evict(assetPath);
 }
 
 void main() {
@@ -78,106 +107,73 @@ void main() {
       }
     });
 
-    test(
-      'Logger microbenchmark (1,000 realistic lines x $_kLoggerIterations)',
-      () async {
-        final List<String> lines = _buildRealisticLogLines(
-          _kLoggerLinesPerIteration,
+    test('Logger microbenchmark (1,000 realistic records x $_kLoggerIterations '
+        '+ 1 warmup via SyriusFileLogSink)', () async {
+      final List<LogRecord> records = _buildRealisticLogRecords(
+        _kLoggerLinesPerIteration,
+      );
+      final List<double> elapsedMsSamples = <double>[];
+      final List<double> linesPerSecSamples = <double>[];
+      int lastBytesWritten = 0;
+      int lastRotations = 0;
+
+      for (int iter = -1; iter < _kLoggerIterations; iter += 1) {
+        final Directory logDir = Directory(
+          path.join(tempRoot.path, 'iter_${iter + 1}'),
+        )..createSync(recursive: true);
+
+        final SyriusFileLogSink sink = SyriusFileLogSink(
+          logDirectory: logDir,
+          nowMillis: () => 1760000000000,
         );
-        final List<double> elapsedMsSamples = <double>[];
-        final List<double> linesPerSecSamples = <double>[];
-        int lastBytesWritten = 0;
-        int lastRotations = 0;
 
-        for (int iter = 0; iter < _kLoggerIterations; iter += 1) {
-          final Directory logDir = Directory(
-            path.join(tempRoot.path, 'iter_$iter'),
-          )..createSync(recursive: true);
+        final Stopwatch sw = Stopwatch()..start();
+        records.forEach(sink.writeRecord);
+        await sink.flush();
+        sw.stop();
 
-          int logRotationSequence = 0;
-          File currentLogFile = File(
-            '${logDir.path}${path.separator}'
-            'syrius-1760000000000-$logRotationSequence.log',
-          );
-          int currentLogBytes = 0;
-          int totalBytesWritten = 0;
-          int rotations = 0;
-          Future<void> logWriteChain = Future<void>.value();
-
-          final Stopwatch sw = Stopwatch()..start();
-
-          // Exact current Syrius logger hot path from `lib/main.dart:234-264`.
-          for (final String rawLine in lines) {
-            // Benchmark intentionally exercises production redaction helper.
-            // ignore: invalid_use_of_visible_for_testing_member
-            final String sanitizedLine = app.redactSensitiveLogText(rawLine);
-            final int lineBytes = utf8.encode(sanitizedLine).length;
-            logWriteChain = logWriteChain.then((_) async {
-              if (currentLogBytes + lineBytes > app.kMaxLogFileBytes) {
-                logRotationSequence += 1;
-                rotations += 1;
-                currentLogFile = File(
-                  '${logDir.path}${path.separator}'
-                  'syrius-1760000000000-$logRotationSequence.log',
-                );
-                currentLogBytes = 0;
-                // Benchmark intentionally exercises production prune helper.
-                // ignore: invalid_use_of_visible_for_testing_member
-                app.pruneSyriusLogDirectory(
-                  logDir,
-                  maxFiles: app.kMaxLogFiles - 1,
-                );
-              }
-              await currentLogFile.writeAsString(
-                sanitizedLine,
-                mode: FileMode.append,
-                flush: true,
-              );
-              currentLogBytes += lineBytes;
-              totalBytesWritten += lineBytes;
-            });
-          }
-          await logWriteChain;
-          sw.stop();
-
+        if (iter >= 0) {
           final double elapsedMs = sw.elapsedMicroseconds / 1000.0;
           final double linesPerSec = elapsedMs > 0
               ? (_kLoggerLinesPerIteration * 1000.0) / elapsedMs
               : 0.0;
           elapsedMsSamples.add(elapsedMs);
           linesPerSecSamples.add(linesPerSec);
-          lastBytesWritten = totalBytesWritten;
-          lastRotations = rotations;
-
-          // Verify sensitive secrets were redacted on disk on first iteration.
-          if (iter == 0) {
-            final String written = currentLogFile.readAsStringSync();
-            expect(written, isNot(contains('deadbeefcafebabe1234')));
-            expect(written, isNot(contains('alpha beta gamma delta')));
-            expect(written, isNot(contains('supersecret999')));
-            expect(written, isNot(contains('shouldnotleak')));
-            expect(written, contains('[REDACTED]'));
-          }
-
-          logDir.deleteSync(recursive: true);
+          lastBytesWritten = sink.totalBytesWritten;
+          lastRotations = sink.rotationCount;
         }
 
-        results['logger_1000_lines'] = <String, dynamic>{
-          'iterations': _kLoggerIterations,
-          'lines_per_iteration': _kLoggerLinesPerIteration,
-          'elapsed_ms': statsSummary(elapsedMsSamples),
-          'lines_per_sec': statsSummary(linesPerSecSamples),
-          'total_bytes_written': lastBytesWritten,
-          'rotations_per_iteration': lastRotations,
-        };
-      },
-    );
+        // Verify sensitive secrets were redacted on disk on first measured run.
+        if (iter == 0) {
+          final String written = sink.currentLogFile.readAsStringSync();
+          expect(written, isNot(contains('deadbeefcafebabe1234')));
+          expect(written, isNot(contains('alpha beta gamma delta')));
+          expect(written, isNot(contains('supersecret999')));
+          expect(written, isNot(contains('shouldnotleak')));
+          expect(written, contains('[REDACTED]'));
+        }
 
-    test('Lottie asset decode microbenchmark '
-        '(${_kLottieAssets.length} assets x $_kLottieIterations)', () async {
+        logDir.deleteSync(recursive: true);
+      }
+
+      results['logger_1000_lines'] = <String, dynamic>{
+        'warmup_iterations': 1,
+        'iterations': _kLoggerIterations,
+        'lines_per_iteration': _kLoggerLinesPerIteration,
+        'elapsed_ms': statsSummary(elapsedMsSamples),
+        'lines_per_sec': statsSummary(linesPerSecSamples),
+        'total_bytes_written': lastBytesWritten,
+        'rotations_per_iteration': lastRotations,
+      };
+    });
+
+    test('Lottie full asset decode microbenchmark '
+        '(${_kLottieAssets.length} assets x $_kLottieIterations + 1 warmup via '
+        'AssetLottie.load)', () async {
       final List<Map<String, dynamic>> assetReports = <Map<String, dynamic>>[];
       int totalSizeBytes = 0;
-      double totalLottieMedianMs = 0;
+      double totalLottieLoadMedianMs = 0;
+      double totalLottieParseMedianMs = 0;
 
       for (final String assetPath in _kLottieAssets) {
         final File file = File(assetPath);
@@ -190,15 +186,28 @@ void main() {
         final int sizeBytes = preloadedBytes.length;
         totalSizeBytes += sizeBytes;
 
-        // Warmup parse once to stabilize JIT/decoder caches before sampling.
-        final LottieComposition warmupComp = await LottieComposition.fromBytes(
-          preloadedBytes,
-        );
+        // Warmup once via full AssetLottie.load() to stabilize JIT/image codecs.
+        _clearLottieAndImageCaches(assetPath);
+        final LottieComposition warmupComp = await AssetLottie(
+          assetPath,
+        ).load();
         expect(warmupComp.duration, greaterThan(Duration.zero));
+        final int embeddedImageCount = warmupComp.images.length;
+        final int warmupDecodedCount = warmupComp.images.values
+            .where((LottieImageAsset img) => img.loadedImage != null)
+            .length;
+        expect(
+          warmupDecodedCount,
+          embeddedImageCount,
+          reason:
+              'Expected AssetLottie($assetPath).load() to decode all '
+              '$embeddedImageCount embedded images.',
+        );
+        _clearLottieAndImageCaches(assetPath);
 
         final List<double> jsonDecodeMs = <double>[];
         final List<double> lottieParseMs = <double>[];
-        final List<double> totalMs = <double>[];
+        final List<double> lottieLoadMs = <double>[];
 
         for (int iter = 0; iter < _kLottieIterations; iter += 1) {
           final Stopwatch jsonSw = Stopwatch()..start();
@@ -207,36 +216,54 @@ void main() {
           expect(decodedJson, isA<Map<String, dynamic>>());
           jsonDecodeMs.add(jsonSw.elapsedMicroseconds / 1000.0);
 
-          final Stopwatch totalSw = Stopwatch()..start();
-          final Uint8List diskBytes = file.readAsBytesSync();
-          final Stopwatch lottieSw = Stopwatch()..start();
-          final LottieComposition composition =
-              await LottieComposition.fromBytes(diskBytes);
-          lottieSw.stop();
-          totalSw.stop();
+          final Stopwatch parseSw = Stopwatch()..start();
+          final LottieComposition parsedComp =
+              await LottieComposition.fromBytes(preloadedBytes);
+          parseSw.stop();
+          expect(parsedComp.duration, greaterThan(Duration.zero));
+          lottieParseMs.add(parseSw.elapsedMicroseconds / 1000.0);
 
-          expect(composition.duration, greaterThan(Duration.zero));
-          lottieParseMs.add(lottieSw.elapsedMicroseconds / 1000.0);
-          totalMs.add(totalSw.elapsedMicroseconds / 1000.0);
+          _clearLottieAndImageCaches(assetPath);
+          final Stopwatch loadSw = Stopwatch()..start();
+          final LottieComposition loadedComp = await AssetLottie(
+            assetPath,
+          ).load();
+          loadSw.stop();
+
+          expect(loadedComp.duration, greaterThan(Duration.zero));
+          final int decodedImages = loadedComp.images.values
+              .where((LottieImageAsset img) => img.loadedImage != null)
+              .length;
+          expect(decodedImages, embeddedImageCount);
+          lottieLoadMs.add(loadSw.elapsedMicroseconds / 1000.0);
+          _clearLottieAndImageCaches(assetPath);
         }
 
-        final Map<String, dynamic> lottieStats = statsSummary(lottieParseMs);
-        totalLottieMedianMs += lottieStats['median'] as double;
+        final Map<String, dynamic> parseStats = statsSummary(lottieParseMs);
+        final Map<String, dynamic> loadStats = statsSummary(lottieLoadMs);
+        totalLottieParseMedianMs += parseStats['median'] as double;
+        totalLottieLoadMedianMs += loadStats['median'] as double;
 
         assetReports.add(<String, dynamic>{
           'path': assetPath,
           'size_bytes': sizeBytes,
+          'embedded_image_count': embeddedImageCount,
           'json_decode_ms': statsSummary(jsonDecodeMs),
-          'lottie_parse_ms': lottieStats,
-          'total_ms': statsSummary(totalMs),
+          'lottie_parse_ms': parseStats,
+          'lottie_load_ms': loadStats,
+          'total_ms': loadStats,
         });
       }
 
       results['lottie_decode'] = <String, dynamic>{
+        'warmup_iterations': 1,
         'iterations': _kLottieIterations,
         'total_size_bytes': totalSizeBytes,
         'total_lottie_parse_median_ms': double.parse(
-          totalLottieMedianMs.toStringAsFixed(3),
+          totalLottieParseMedianMs.toStringAsFixed(3),
+        ),
+        'total_lottie_load_median_ms': double.parse(
+          totalLottieLoadMedianMs.toStringAsFixed(3),
         ),
         'assets': assetReports,
       };

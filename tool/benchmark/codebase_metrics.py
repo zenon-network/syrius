@@ -32,6 +32,32 @@ DART_SCOPES = ("lib", "test", "integration_test", "tool")
 DEFAULT_RELEASE_APP_REL = Path(
     "build/macos/Build/Products/Release/s y r i u s.app"
 )
+PRE_PR_DEVELOP_REFERENCE: Dict[str, Any] = {
+    "commit": "6f8a7d227",
+    "branch": "develop",
+    "note": (
+        "Pre-Stage-1 develop reference prior to opt-in perf tracing and "
+        "tool/benchmark harness additions."
+    ),
+    "scopes": {
+        "lib": {
+            "hand_written": {"files": 892, "loc": 153809},
+            "generated": {"files": 31, "loc": 17097},
+        },
+        "test": {
+            "hand_written": {"files": 240, "loc": 121138},
+            "generated": {"files": 0, "loc": 0},
+        },
+        "integration_test": {
+            "hand_written": {"files": 38, "loc": 4529},
+            "generated": {"files": 8, "loc": 610},
+        },
+        "tool": {
+            "hand_written": {"files": 1, "loc": 119},
+            "generated": {"files": 0, "loc": 0},
+        },
+    },
+}
 
 
 def _run_cmd(
@@ -105,6 +131,8 @@ def collect_dart_metrics(repo_root: Path) -> Dict[str, Any]:
     total_hand_loc = 0
     total_gen_files = 0
     total_gen_loc = 0
+    tool_excl_bench = {"files": 0, "loc": 0}
+    integration_excl_bench = {"files": 0, "loc": 0}
 
     for scope in DART_SCOPES:
         scope_dir = repo_root / scope
@@ -142,6 +170,14 @@ def collect_dart_metrics(repo_root: Path) -> Dict[str, Any]:
                         )
                         b_entry["files"] += 1
                         b_entry["loc"] += loc
+                    elif scope == "tool" and not rel_posix.startswith("tool/benchmark/"):
+                        tool_excl_bench["files"] += 1
+                        tool_excl_bench["loc"] += loc
+                    elif scope == "integration_test" and not rel_posix.startswith(
+                        "integration_test/benchmarks/"
+                    ):
+                        integration_excl_bench["files"] += 1
+                        integration_excl_bench["loc"] += loc
 
         total_hand_files += hand_files
         total_hand_loc += hand_loc
@@ -179,6 +215,11 @@ def collect_dart_metrics(repo_root: Path) -> Dict[str, Any]:
 
     return {
         "scopes": by_scope,
+        "scopes_excluding_benchmarks": {
+            "tool": tool_excl_bench,
+            "integration_test": integration_excl_bench,
+        },
+        "pre_pr_develop_reference": PRE_PR_DEVELOP_REFERENCE,
         "totals": {
             "hand_written": {"files": total_hand_files, "loc": total_hand_loc},
             "generated": {
@@ -544,7 +585,9 @@ def collect_codebase_metrics(
             resolved_app = default_app.resolve()
 
     app_bundle = (
-        measure_macos_app_bundle(resolved_app) if resolved_app is not None else None
+        measure_macos_app_bundle(resolved_app, repo_root=repo_root)
+        if resolved_app is not None
+        else None
     )
 
     return {

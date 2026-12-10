@@ -140,6 +140,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   bool _biometricInProgress = false;
   String? _biometricNotice;
   int _biometricLoadGeneration = 0;
+  bool _lockReadyReported = false;
 
   @override
   void initState() {
@@ -151,7 +152,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     _splashComposition =
         widget.splashCompositionFuture ??
         AssetLottie('assets/lottie/ic_anim_splash.json').load();
-    unawaited(_loadWallets());
+    unawaited(_loadWallets(reportLockReady: true));
     unawaited(_loadBiometricAvailability());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
@@ -187,15 +188,6 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
         unawaited(updateService.checkNow());
       }
     });
-    if (kPerfTraceEnabled) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) {
-          return;
-        }
-        PerfTrace.milestone('lock_ready');
-        PerfTrace.maybeExitAfter('lock_ready');
-      });
-    }
   }
 
   Future<List<WalletFileMetadata>> _fetchWallets() async {
@@ -220,7 +212,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     return await WalletUtils.discoverWallets();
   }
 
-  Future<void> _loadWallets() async {
+  Future<void> _loadWallets({bool reportLockReady = false}) async {
     try {
       final List<WalletFileMetadata> wallets = await _fetchWallets();
       if (!mounted) {
@@ -231,6 +223,21 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       });
     } on Object catch (_) {
       // Fall back silently to kWalletPath / kSelectedAddress.
+    } finally {
+      if (kPerfTraceEnabled &&
+          reportLockReady &&
+          !_lockReadyReported &&
+          mounted) {
+        _lockReadyReported = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) {
+            return;
+          }
+          PerfTrace.milestone('lock_ready');
+          PerfTrace.maybeExitAfter('lock_ready');
+        });
+        WidgetsBinding.instance.ensureVisualUpdate();
+      }
     }
   }
 

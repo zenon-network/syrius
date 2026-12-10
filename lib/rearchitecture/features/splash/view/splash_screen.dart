@@ -78,6 +78,7 @@ class _ViewState extends State<_View> {
   late final Future<LottieComposition> _composition;
   final FocusNode _focusNode = FocusNode();
   Timer? _initTimer;
+  PerfSpan? _introWaitSpan;
   bool _initScheduled = false;
   bool _flowStarted = false;
 
@@ -118,7 +119,16 @@ class _ViewState extends State<_View> {
         return;
       }
       _initScheduled = true;
+      if (kPerfTraceEnabled) {
+        _introWaitSpan = PerfTrace.startAsyncSpan(
+          'splash_intro_wait',
+          args: <String, Object?>{
+            'composition_duration_ms': composition.duration.inMilliseconds,
+          },
+        );
+      }
       _initTimer = Timer(composition.duration, () {
+        _finishIntroWaitSpan();
         if (!mounted) {
           return;
         }
@@ -133,11 +143,20 @@ class _ViewState extends State<_View> {
     }
   }
 
+  void _finishIntroWaitSpan() {
+    if (!kPerfTraceEnabled) {
+      return;
+    }
+    _introWaitSpan?.finish();
+    _introWaitSpan = null;
+  }
+
   void _skipIntro() {
     if (_flowStarted) {
       return;
     }
     _initTimer?.cancel();
+    _finishIntroWaitSpan();
     _initScheduled = true;
     _startSplashFlow();
   }
@@ -355,6 +374,7 @@ class _ViewState extends State<_View> {
   @override
   void dispose() {
     _initTimer?.cancel();
+    _finishIntroWaitSpan();
     _focusNode.dispose();
     super.dispose();
   }

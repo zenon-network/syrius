@@ -8,8 +8,10 @@ import math
 import os
 import re
 import statistics
+import struct
+import zlib
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 PERF_PREFIX = "[SYRIUS_PERF]"
 BENCH_JSON_PREFIX = "[BENCH_JSON]"
@@ -45,6 +47,67 @@ def find_repo_root(start: Optional[Path] = None) -> Path:
         if (parent / "pubspec.yaml").is_file():
             return parent
     return Path.cwd().resolve()
+
+
+def to_repo_relative_path(
+    path: Path,
+    repo_root: Optional[Path] = None,
+) -> str:
+    """Return a repo-relative POSIX path without leaking host-absolute prefixes."""
+    resolved = path.resolve()
+    if repo_root is not None:
+        try:
+            return resolved.relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            pass
+    return resolved.name
+
+
+def encode_hive_frame(key: Union[int, str], value: Union[str, bool]) -> bytes:
+    """Encode a single unencrypted Hive binary frame (key + value + CRC32)."""
+    body = bytearray()
+    if isinstance(key, bool):
+        raise TypeError("Hive frame key cannot be bool")
+    if isinstance(key, int):
+        if key < 0 or key > 0xFFFFFFFF:
+            raise ValueError(f"Hive int key out of uint32 range: {key}")
+        body.append(0)  # FrameKeyType.uintT
+        body.extend(struct.pack("<I", key))
+    elif isinstance(key, str):
+        key_bytes = key.encode("utf-8")
+        if len(key_bytes) > 0xFF:
+            raise ValueError("Hive string key exceeds 255 UTF-8 bytes")
+        body.append(1)  # FrameKeyType.utf8StringT
+        body.append(len(key_bytes))
+        body.extend(key_bytes)
+    else:
+        raise TypeError(f"Unsupported Hive key type: {type(key).__name__}")
+
+    if isinstance(value, bool):
+        body.append(3)  # FrameValueType.boolT
+        body.append(1 if value else 0)
+    elif isinstance(value, str):
+        val_bytes = value.encode("utf-8")
+        body.append(4)  # FrameValueType.stringT
+        body.extend(struct.pack("<I", len(val_bytes)))
+        body.extend(val_bytes)
+    else:
+        raise TypeError(f"Unsupported Hive value type: {type(value).__name__}")
+
+    frame_length = 4 + len(body) + 4
+    prefix_and_body = struct.pack("<I", frame_length) + bytes(body)
+    crc = zlib.crc32(prefix_and_body) & 0xFFFFFFFF
+    return prefix_and_body + struct.pack("<I", crc)
+
+
+def write_hive_box(
+    box_path: Path,
+    entries: Sequence[Tuple[Union[int, str], Union[str, bool]]],
+) -> None:
+    """Write a valid unencrypted Hive `.hive` box file from `(key, value)` pairs."""
+    box_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = b"".join(encode_hive_frame(k, v) for k, v in entries)
+    box_path.write_bytes(payload)
 
 
 def bytes_to_mb(num_bytes: int, decimals: int = 3) -> float:
@@ -137,15 +200,13 @@ def parse_time_l_output(text: str) -> Dict[str, Any]:
 
     if "max_rss_bytes" in parsed:
         rss_bytes = int(parsed["max_rss_bytes"])
-        # Peak RSS in MB uses standard MiB (bytes / 1024^2), matching OS memory tools.
-        parsed["peak_rss_mb"] = bytes_to_mib(rss_bytes, decimals=3)
         parsed["peak_rss_mib"] = bytes_to_mib(rss_bytes, decimals=3)
         parsed["peak_rss_si_mb"] = bytes_to_mb(rss_bytes, decimals=3)
 
     if "peak_memory_footprint_bytes" in parsed:
         fp_bytes = int(parsed["peak_memory_footprint_bytes"])
-        parsed["peak_memory_footprint_mb"] = bytes_to_mib(fp_bytes, decimals=3)
         parsed["peak_memory_footprint_mib"] = bytes_to_mib(fp_bytes, decimals=3)
+        parsed["peak_memory_footprint_si_mb"] = bytes_to_mb(fp_bytes, decimals=3)
 
     return parsed
 
@@ -242,6 +303,22 @@ def parse_syrius_perf_lines(text: str) -> Dict[str, Any]:
         derived_ms["first_frame_to_lock_ready"] = round(
             milestones_ms["lock_ready"] - milestones_ms["first_frame"], 3
         )
+
+    intro_wait_ms = spans_ms.get("splash_intro_wait")
+    if intro_wait_ms is not None:
+        if "main_to_access_ready" in derived_ms:
+            net_access = round(
+                max(0.0, derived_ms["main_to_access_ready"] - intro_wait_ms), 3
+            )
+            derived_ms["net_main_to_access_ready"] = net_access
+            derived_ms["net_cold_start_ms"] = net_access
+        if "main_to_lock_ready" in derived_ms:
+            net_lock = round(
+                max(0.0, derived_ms["main_to_lock_ready"] - intro_wait_ms), 3
+            )
+            derived_ms["net_main_to_lock_ready"] = net_lock
+            if "net_cold_start_ms" not in derived_ms:
+                derived_ms["net_cold_start_ms"] = net_lock
 
     return {
         "events": events,
@@ -359,18 +436,23 @@ def _locate_flutter_assets_dir(app_path: Path) -> Optional[Path]:
     return None
 
 
-def measure_macos_app_bundle(app_path: Path) -> Dict[str, Any]:
+def measure_macos_app_bundle(
+    app_path: Path,
+    *,
+    repo_root: Optional[Path] = None,
+) -> Dict[str, Any]:
     """Measure total macOS .app size, flutter_assets size, and flutter_vector_icons fonts."""
     resolved_app = app_path.resolve()
+    app_rel = to_repo_relative_path(resolved_app, repo_root)
     if not resolved_app.exists() or not resolved_app.is_dir():
         return {
-            "path": str(resolved_app),
+            "path": app_rel,
             "exists": False,
         }
 
     total_files, total_bytes = _walk_unique_regular_files(resolved_app)
     result: Dict[str, Any] = {
-        "path": str(resolved_app),
+        "path": app_rel,
         "exists": True,
         "file_count": total_files,
         "total_bytes": total_bytes,
@@ -381,8 +463,19 @@ def measure_macos_app_bundle(app_path: Path) -> Dict[str, Any]:
     flutter_assets_dir = _locate_flutter_assets_dir(resolved_app)
     if flutter_assets_dir is not None:
         fa_files, fa_bytes = _walk_unique_regular_files(flutter_assets_dir)
+        try:
+            fa_rel = (
+                flutter_assets_dir.relative_to(repo_root.resolve()).as_posix()
+                if repo_root is not None
+                else flutter_assets_dir.relative_to(resolved_app).as_posix()
+            )
+        except ValueError:
+            try:
+                fa_rel = flutter_assets_dir.relative_to(resolved_app).as_posix()
+            except ValueError:
+                fa_rel = flutter_assets_dir.name
         result["flutter_assets"] = {
-            "path": str(flutter_assets_dir),
+            "path": fa_rel,
             "file_count": fa_files,
             **size_dict(fa_bytes),
         }

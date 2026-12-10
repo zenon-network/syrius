@@ -37,7 +37,30 @@ Future<void> _tapNavRailIcon(
     await tester.tap(activeFinder.first);
   }
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 400));
+  for (int i = 0; i < 20; i += 1) {
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+}
+
+Future<({int rpcs, double simMs})> _measureNavStep(
+  WidgetTester tester,
+  BenchmarkAppHarness harness,
+  IconData inactiveIcon,
+  IconData activeIcon,
+) async {
+  final int beforeRpcs = harness.fakeWs.totalRpcCalls;
+  final int startRecord = harness.fakeWs.records.length;
+  final int startUs = harness.fakeWs.nowUs();
+  await _tapNavRailIcon(tester, inactiveIcon, activeIcon);
+  await harness.pumpUntilRpcSettled(tester);
+  final int stepRpcs = harness.fakeWs.totalRpcCalls - beforeRpcs;
+  final double stepSimMs =
+      harness.fakeWs.elapsedForRecordsSince(
+        startRecordIndex: startRecord,
+        originUs: startUs,
+      ) /
+      1000.0;
+  return (rpcs: stepRpcs, simMs: stepSimMs);
 }
 
 void main() {
@@ -138,6 +161,7 @@ void main() {
               }
 
               expect(tester.takeException(), isNull);
+              expect(harness.fakeWs.unhandledMethods, isEmpty);
               expect(immRpc, greaterThan(0));
             } finally {
               await tester.pumpWidget(const SizedBox.shrink());
@@ -152,7 +176,7 @@ void main() {
             'address_count': addressCount,
             'immediate_rpc_count': statsSummary(immediateRpcs),
             'immediate_duplicate_rpc_count': statsSummary(immediateDups),
-            'immediate_wall_ms': statsSummary(immediateWallMs),
+            'immediate_sim_ms': statsSummary(immediateWallMs),
             'post_5s_sweep_total_rpc_count': statsSummary(post5sTotalRpcs),
             'post_5s_sweep_duplicate_rpc_count': statsSummary(post5sDupRpcs),
             'max_in_flight': maxInFlightSample,
@@ -174,14 +198,15 @@ void main() {
       const int addressCount = 5;
       final List<int> addrSwitchRpcs = <int>[];
       final List<int> addrSwitchDups = <int>[];
-      final List<double> addrSwitchWallMs = <double>[];
+      final List<double> addrSwitchSimMs = <double>[];
       final List<int> roundTripRpcs = <int>[];
       final List<int> roundTripDups = <int>[];
-      final List<double> roundTripWallMs = <double>[];
+      final List<double> roundTripSimMs = <double>[];
       final List<int> totalRpcs = <int>[];
       final List<int> totalDups = <int>[];
-      final List<double> totalWallMs = <double>[];
+      final List<double> totalSimMs = <double>[];
       Map<String, int> perStepSample = <String, int>{};
+      Map<String, double> perStepSimMsSample = <String, double>{};
       Map<String, int> methodsSample = <String, int>{};
 
       for (int iter = 0; iter < _kIterations; iter += 1) {
@@ -195,97 +220,108 @@ void main() {
           await tester.pumpWidget(harness.buildShellApp());
           await harness.pumpUntilRpcSettled(tester);
 
-          // Reset counters so S2 measures only address switch + tab hops.
-          harness.fakeWs.resetMetrics();
-          final int totalStartUs = harness.fakeWs.nowUs();
-
-          // Step 1: Dashboard address switch (Address 1 -> Address 2).
-          final int swStartUs = harness.fakeWs.nowUs();
+          // Open the address picker menu before starting the S2 measurement so
+          // the hard-coded 250ms menu-open animation is excluded.
           await tester.tap(
             find.byKey(const Key('dashboard_activity_filter_button')),
           );
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 250));
+
+          // Reset counters so S2 measures only address switch + tab hops.
+          harness.fakeWs.resetMetrics();
+
+          // Step 1: Dashboard address switch (Address 1 -> Address 2).
+          final int swStartRecord = harness.fakeWs.records.length;
+          final int swStartUs = harness.fakeWs.nowUs();
           await tester.tap(find.text('Address 2').last);
           await harness.pumpUntilRpcSettled(tester);
           final int swRpcs = harness.fakeWs.totalRpcCalls;
           final int swDups = harness.fakeWs.duplicateRpcCalls;
-          final double swMs = harness.fakeWs.elapsedSinceUs(swStartUs) / 1000.0;
+          final double swMs =
+              harness.fakeWs.elapsedForRecordsSince(
+                startRecordIndex: swStartRecord,
+                originUs: swStartUs,
+              ) /
+              1000.0;
 
           final int beforeRoundTripRpcs = harness.fakeWs.totalRpcCalls;
           final int beforeRoundTripDups = harness.fakeWs.duplicateRpcCalls;
-          final int rtStartUs = harness.fakeWs.nowUs();
 
           // Step 2: Dashboard -> Pillars (Nodes).
-          final int beforePillars = harness.fakeWs.totalRpcCalls;
-          await _tapNavRailIcon(
+          final ({int rpcs, double simMs}) pillarsStep = await _measureNavStep(
             tester,
+            harness,
             Icons.layers_outlined,
             Icons.layers_rounded,
           );
-          await harness.pumpUntilRpcSettled(tester);
-          final int pillarsRpcs = harness.fakeWs.totalRpcCalls - beforePillars;
 
           // Step 3: Pillars -> Settings.
-          final int beforeSettings = harness.fakeWs.totalRpcCalls;
-          await _tapNavRailIcon(
+          final ({int rpcs, double simMs}) settingsStep = await _measureNavStep(
             tester,
+            harness,
             Icons.settings_outlined,
             Icons.settings_rounded,
           );
-          await harness.pumpUntilRpcSettled(tester);
-          final int settingsRpcs =
-              harness.fakeWs.totalRpcCalls - beforeSettings;
 
           // Step 4: Settings -> Tokens.
-          final int beforeTokens = harness.fakeWs.totalRpcCalls;
-          await _tapNavRailIcon(
+          final ({int rpcs, double simMs}) tokensStep = await _measureNavStep(
             tester,
+            harness,
             Icons.adjust_outlined,
             Icons.adjust_rounded,
           );
-          await harness.pumpUntilRpcSettled(tester);
-          final int tokensRpcs = harness.fakeWs.totalRpcCalls - beforeTokens;
 
           // Step 5: Tokens -> Dashboard.
-          final int beforeDash = harness.fakeWs.totalRpcCalls;
-          await _tapNavRailIcon(
+          final ({int rpcs, double simMs}) dashStep = await _measureNavStep(
             tester,
+            harness,
             Icons.home_outlined,
             Icons.home_rounded,
           );
-          await harness.pumpUntilRpcSettled(tester);
-          final int dashReturnRpcs = harness.fakeWs.totalRpcCalls - beforeDash;
 
           final int rtRpcs = harness.fakeWs.totalRpcCalls - beforeRoundTripRpcs;
           final int rtDups =
               harness.fakeWs.duplicateRpcCalls - beforeRoundTripDups;
-          final double rtMs = harness.fakeWs.elapsedSinceUs(rtStartUs) / 1000.0;
-          final double allMs =
-              harness.fakeWs.elapsedSinceUs(totalStartUs) / 1000.0;
+          final double rtMs =
+              pillarsStep.simMs +
+              settingsStep.simMs +
+              tokensStep.simMs +
+              dashStep.simMs;
+          final double allMs = swMs + rtMs;
 
           addrSwitchRpcs.add(swRpcs);
           addrSwitchDups.add(swDups);
-          addrSwitchWallMs.add(swMs);
+          addrSwitchSimMs.add(swMs);
           roundTripRpcs.add(rtRpcs);
           roundTripDups.add(rtDups);
-          roundTripWallMs.add(rtMs);
+          roundTripSimMs.add(rtMs);
           totalRpcs.add(harness.fakeWs.totalRpcCalls);
           totalDups.add(harness.fakeWs.duplicateRpcCalls);
-          totalWallMs.add(allMs);
+          totalSimMs.add(allMs);
 
           if (iter == _kIterations - 1) {
             perStepSample = <String, int>{
               'address_switch': swRpcs,
-              'pillars': pillarsRpcs,
-              'settings': settingsRpcs,
-              'tokens': tokensRpcs,
-              'dashboard_return': dashReturnRpcs,
+              'pillars': pillarsStep.rpcs,
+              'settings': settingsStep.rpcs,
+              'tokens': tokensStep.rpcs,
+              'dashboard_return': dashStep.rpcs,
+            };
+            perStepSimMsSample = <String, double>{
+              'address_switch': double.parse(swMs.toStringAsFixed(3)),
+              'pillars': double.parse(pillarsStep.simMs.toStringAsFixed(3)),
+              'settings': double.parse(settingsStep.simMs.toStringAsFixed(3)),
+              'tokens': double.parse(tokensStep.simMs.toStringAsFixed(3)),
+              'dashboard_return': double.parse(
+                dashStep.simMs.toStringAsFixed(3),
+              ),
             };
             methodsSample = Map<String, int>.of(harness.fakeWs.callsByMethod);
           }
 
           expect(tester.takeException(), isNull);
+          expect(harness.fakeWs.unhandledMethods, isEmpty);
           expect(harness.fakeWs.totalRpcCalls, greaterThan(0));
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
@@ -299,14 +335,15 @@ void main() {
         'address_count': addressCount,
         'address_switch_rpc_count': statsSummary(addrSwitchRpcs),
         'address_switch_duplicate_rpc_count': statsSummary(addrSwitchDups),
-        'address_switch_wall_ms': statsSummary(addrSwitchWallMs),
+        'address_switch_sim_ms': statsSummary(addrSwitchSimMs),
         'tab_roundtrip_rpc_count': statsSummary(roundTripRpcs),
         'tab_roundtrip_duplicate_rpc_count': statsSummary(roundTripDups),
-        'tab_roundtrip_wall_ms': statsSummary(roundTripWallMs),
+        'tab_roundtrip_sim_ms': statsSummary(roundTripSimMs),
         'total_rpc_count': statsSummary(totalRpcs),
         'total_duplicate_rpc_count': statsSummary(totalDups),
-        'total_wall_ms': statsSummary(totalWallMs),
+        'total_sim_ms': statsSummary(totalSimMs),
         'per_step_rpc_sample': perStepSample,
+        'per_step_sim_ms_sample': perStepSimMsSample,
         'methods_sample': methodsSample,
       };
     });
@@ -379,6 +416,7 @@ void main() {
             harness.htlcSwapRepository.getSwapsByStateCalls;
 
         expect(tester.takeException(), isNull);
+        expect(harness.fakeWs.unhandledMethods, isEmpty);
         expect(unlockedRpcsPerMin, greaterThan(0));
 
         results['s3_background_idle_poll_budget'] = <String, dynamic>{
@@ -387,8 +425,8 @@ void main() {
           'locked_rpcs_per_min': lockedRpcsPerMin,
           'unlocked_methods': unlockedMethods,
           'locked_methods': lockedMethods,
-          'htlc_sqlcipher_queries_per_min_unlocked': htlcQueriesUnlocked,
-          'htlc_sqlcipher_queries_per_min_locked': htlcQueriesLocked,
+          'htlc_sync_repo_reads_per_min_unlocked': htlcQueriesUnlocked,
+          'htlc_sync_repo_reads_per_min_locked': htlcQueriesLocked,
         };
       } finally {
         unawaited(lockBloc.close());
