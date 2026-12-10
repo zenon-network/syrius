@@ -3114,4 +3114,587 @@ void main() {
       },
     );
   });
+
+  group('MacOsKeychainFallbackSecureStorage', () {
+    test(
+      'probes Data Protection Keychain once on macOS, falls back to scoped '
+      'legacy login Keychain on -34018, and reloads keys across cold restarts',
+      () async {
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        final _MemoryStore fallback = _MemoryStore();
+
+        // Launch 1: ad-hoc macOS build hits -34018 on DPK probe, transparently
+        // selects scoped legacy login Keychain without entering fallback store.
+        final MacOsKeychainFallbackSecureStorage macStorage1 =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+        final StickyFallbackSecureStore launch1 = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: macStorage1,
+        );
+
+        await launch1.init();
+        expect(macStorage1.isUsingLegacyLoginKeychain, isTrue);
+        expect(macStorage1.isUsingDataProtectionKeychain, isFalse);
+        expect(launch1.isUsingFallback, isFalse);
+
+        await launch1.set('0.3//keychain', <String, dynamic>{
+          'topic1': 'sym-key-1',
+        });
+        await launch1.set('keychain', <String, dynamic>{
+          'pub1': 'priv-key-1',
+        });
+
+        expect(launch1.isUsingFallback, isFalse);
+        expect(
+          fallback.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isFalse,
+        );
+        expect(darwinFake.dataProtectionEntries, isEmpty);
+        expect(
+          darwinFake
+              .legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                  .macOsServiceName]?['${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain'],
+          isNotNull,
+        );
+        expect(darwinFake.dpkWriteAttempts, equals(1));
+
+        // Launch 2 (cold restart): new adapter probes DPK once -> -34018 ->
+        // reads Launch 1 keys from scoped legacy login Keychain (never empty).
+        final MacOsKeychainFallbackSecureStorage macStorage2 =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+        final StickyFallbackSecureStore launch2 = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: macStorage2,
+        );
+
+        await launch2.init();
+        expect(macStorage2.isUsingLegacyLoginKeychain, isTrue);
+        expect(launch2.isUsingFallback, isFalse);
+        expect(
+          launch2.get('0.3//keychain'),
+          equals(<String, dynamic>{'topic1': 'sym-key-1'}),
+        );
+        expect(
+          launch2.get('keychain'),
+          equals(<String, dynamic>{'pub1': 'priv-key-1'}),
+        );
+      },
+    );
+
+    test(
+      'uses Data Protection Keychain exclusively when signed/entitled and '
+      'cleans up probe key outside CORE_STORAGE_PREFIX',
+      () async {
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: true,
+        );
+        final _MemoryStore fallback = _MemoryStore();
+        final MacOsKeychainFallbackSecureStorage macStorage =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: macStorage,
+        );
+
+        await store.init();
+        expect(macStorage.isUsingDataProtectionKeychain, isTrue);
+        expect(macStorage.isUsingLegacyLoginKeychain, isFalse);
+        expect(store.isUsingFallback, isFalse);
+
+        await store.set('0.3//keychain', <String, dynamic>{
+          'topic1': 'dpk-secret',
+        });
+
+        final Map<String, String>? dpkBucket =
+            darwinFake.dataProtectionEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName];
+        expect(
+          dpkBucket?[MacOsKeychainFallbackSecureStorage.dataProtectionProbeKey],
+          isNull,
+        );
+        expect(
+          dpkBucket?['${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain'],
+          isNotNull,
+        );
+        expect(darwinFake.legacyLoginEntries, isEmpty);
+      },
+    );
+
+    test(
+      'does not downgrade to legacy login Keychain on non-entitlement macOS '
+      'keychain errors and re-probes cleanly once unlocked',
+      () async {
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: true,
+          dpkErrorOverride: PlatformException(
+            code: 'Unexpected security result code',
+            message: 'Code: -25308, Message: User interaction is not allowed.',
+            details: -25308,
+          ),
+        );
+        final _MemoryStore fallback = _MemoryStore();
+        final MacOsKeychainFallbackSecureStorage macStorage =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: macStorage,
+        );
+
+        await store.init();
+        expect(store.isUsingFallback, isTrue);
+        expect(macStorage.isUsingLegacyLoginKeychain, isFalse);
+        expect(macStorage.isUsingDataProtectionKeychain, isFalse);
+
+        // Keychain unlocks -> retry re-probes and lands on Data Protection
+        // tier.
+        darwinFake.dpkErrorOverride = null;
+        expect(await store.retrySecureStorage(), isTrue);
+        expect(store.isUsingFallback, isFalse);
+        expect(macStorage.isUsingDataProtectionKeychain, isTrue);
+        expect(macStorage.isUsingLegacyLoginKeychain, isFalse);
+      },
+    );
+
+    test(
+      'handles flutter_secure_storage_darwin legacy absent-key delete -34018 '
+      'idempotently while failing closed if the entry still exists, and '
+      'recovers duplicate-item (-25299) overwrites and containsKey -34018',
+      () async {
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+          simulateLegacyContainsKeyMinus34018: true,
+          simulateLegacyDuplicateOnOverwrite: true,
+        );
+        final MacOsKeychainFallbackSecureStorage macStorage =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+
+        // Deleting a non-existent key succeeds idempotently despite -34018.
+        await macStorage.delete(key: 'wc@2:core:absent_key');
+        expect(macStorage.isUsingLegacyLoginKeychain, isTrue);
+
+        // Write + overwrite (triggers -25299 -> delete & re-add) + containsKey.
+        await macStorage.write(key: 'wc@2:core:k1', value: '{"v":1}');
+        expect(await macStorage.containsKey(key: 'wc@2:core:k1'), isTrue);
+        expect(await macStorage.containsKey(key: 'wc@2:core:missing'), isFalse);
+
+        await macStorage.write(key: 'wc@2:core:k1', value: '{"v":2}');
+        expect(await macStorage.read(key: 'wc@2:core:k1'), equals('{"v":2}'));
+
+        // If delete throws -34018 while the key STILL exists, it MUST rethrow.
+        darwinFake.failLegacyDeleteEvenWhenPresentWithMinus34018 = true;
+        await expectLater(
+          macStorage.delete(key: 'wc@2:core:k1'),
+          throwsA(isA<PlatformException>()),
+        );
+        expect(await macStorage.read(key: 'wc@2:core:k1'), equals('{"v":2}'));
+
+        // Writing null delegates through delete() and removes cleanly once
+        // delete succeeds.
+        darwinFake.failLegacyDeleteEvenWhenPresentWithMinus34018 = false;
+        await macStorage.write(key: 'wc@2:core:k1', value: null);
+        expect(await macStorage.read(key: 'wc@2:core:k1'), isNull);
+      },
+    );
+
+    test(
+      'migrates pre-existing authoritative:true macOS fallback marker into '
+      'scoped legacy login Keychain on retrySecureStorage while keeping init '
+      'sticky-forever',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': true,
+            'keys': <String>['0.3//keychain', 'keychain'],
+          },
+        );
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'session-topic': 'secret-session-sym-key',
+        });
+        await fallback.set('keychain', <String, dynamic>{
+          'version': StoreVersions.VERSION_KEYCHAIN,
+        });
+
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        final MacOsKeychainFallbackSecureStorage macStorage =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: macStorage,
+        );
+        final GenericStore<String> liveKeyChain = GenericStore<String>(
+          storage: store,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        store.attachedKeyChain = liveKeyChain;
+
+        // init() MUST stay strictly sticky-forever on authoritative markers
+        // (preserving Bend wc_crash_safety laws).
+        await store.init();
+        await liveKeyChain.init();
+        expect(store.isUsingFallback, isTrue);
+        expect(
+          liveKeyChain.get('session-topic'),
+          equals('secret-session-sym-key'),
+        );
+
+        // retrySecureStorage() probes DPK -> -34018 -> binds legacy login
+        // Keychain, migrates all entries, deletes plaintext copies & marker,
+        // and preserves liveKeyChain entries.
+        expect(await store.retrySecureStorage(), isTrue);
+        expect(store.isUsingFallback, isFalse);
+        expect(macStorage.isUsingLegacyLoginKeychain, isTrue);
+        expect(
+          fallback.has(StickyFallbackSecureStore.fallbackFlagKey),
+          isFalse,
+        );
+        expect(
+          fallback.has(StickyFallbackSecureStore.pendingFallbackCleanupKey),
+          isFalse,
+        );
+        expect(fallback.has('0.3//keychain'), isFalse);
+        expect(fallback.has('keychain'), isFalse);
+        expect(
+          liveKeyChain.get('session-topic'),
+          equals('secret-session-sym-key'),
+        );
+        expect(
+          jsonDecode(
+            darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]!['${prefix}0.3//keychain']!,
+          ),
+          equals(<String, dynamic>{'session-topic': 'secret-session-sym-key'}),
+        );
+
+        // Cold restart boots straight into OS keychain with zero fallback.
+        final StickyFallbackSecureStore relaunched = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+        );
+        await relaunched.init();
+        expect(relaunched.isUsingFallback, isFalse);
+        expect(
+          relaunched.get('0.3//keychain'),
+          equals(<String, dynamic>{'session-topic': 'secret-session-sym-key'}),
+        );
+        expect(
+          relaunched.get('keychain'),
+          equals(<String, dynamic>{'version': StoreVersions.VERSION_KEYCHAIN}),
+        );
+      },
+    );
+
+    test(
+      'passes calls straight through with zero macOS probes on non-macOS '
+      'platforms',
+      () async {
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        final MacOsKeychainFallbackSecureStorage storage =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: false,
+            );
+
+        expect(await storage.readAll(), isEmpty);
+        expect(darwinFake.dpkWriteAttempts, equals(0));
+        expect(storage.isUsingDataProtectionKeychain, isFalse);
+        expect(storage.isUsingLegacyLoginKeychain, isFalse);
+      },
+    );
+
+    test(
+      'fails closed when legacy macOS key index is malformed instead of '
+      'pretending keychain is empty, and strips internal index keys from '
+      'readAll()',
+      () async {
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey:
+              '{"not":"a-list"}',
+        };
+        final MacOsKeychainFallbackSecureStorage macStorage =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+
+        await expectLater(macStorage.readAll(), throwsFormatException);
+
+        // When a future plugin version succeeds on legacy readAll(), internal
+        // index/probe keys are still stripped from returned entries.
+        final _MacOsTierFakeStorage futurePluginFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+          simulateLegacyReadAllMinus50: false,
+        );
+        final MacOsKeychainFallbackSecureStorage futureStorage =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: futurePluginFake,
+              isMacOsOverride: true,
+            );
+        await futureStorage.write(key: 'wc@2:core:k1', value: '{"ok":true}');
+        final Map<String, String> all = await futureStorage.readAll();
+        expect(all, equals(<String, String>{'wc@2:core:k1': '{"ok":true}'}));
+        expect(
+          all.containsKey(MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey),
+          isFalse,
+        );
+        await futureStorage.deleteAll();
+        expect(await futureStorage.readAll(), isEmpty);
+      },
+    );
+  });
+}
+
+/// Simulates macOS `flutter_secure_storage_darwin 0.3.2` behavior across the
+/// Data Protection Keychain (`usesDataProtectionKeychain: true`) and legacy
+/// file-based login Keychain (`usesDataProtectionKeychain: false`), scoped by
+/// `accountName` (`kSecAttrService`).
+class _MacOsTierFakeStorage extends FlutterSecureStorage {
+  _MacOsTierFakeStorage({
+    required this.dpkEntitled,
+    this.dpkErrorOverride,
+    this.simulateLegacyReadAllMinus50 = true,
+    this.simulateLegacyContainsKeyMinus34018 = false,
+    this.simulateLegacyDuplicateOnOverwrite = false,
+  });
+
+  bool dpkEntitled;
+  Exception? dpkErrorOverride;
+  bool simulateDarwinAbsentKeyDeleteMinus34018 = true;
+  bool simulateLegacyReadAllMinus50;
+  bool simulateLegacyContainsKeyMinus34018;
+  bool simulateLegacyDuplicateOnOverwrite;
+  bool failLegacyDeleteEvenWhenPresentWithMinus34018 = false;
+  int dpkWriteAttempts = 0;
+
+  final Map<String, Map<String, String>> dataProtectionEntries =
+      <String, Map<String, String>>{};
+  final Map<String, Map<String, String>> legacyLoginEntries =
+      <String, Map<String, String>>{};
+
+  static PlatformException _minus34018() => PlatformException(
+    code: 'Unexpected security result code',
+    message: "Code: -34018, Message: A required entitlement isn't present.",
+    details: -34018,
+  );
+
+  static PlatformException _minus25299() => PlatformException(
+    code: 'Unexpected security result code',
+    message:
+        'Code: -25299, Message: The specified item already exists in the '
+        'keychain.',
+    details: -25299,
+  );
+
+  static PlatformException _minus50() => PlatformException(
+    code: 'Unexpected security result code',
+    message:
+        'Code: -50, Message: One or more parameters passed to a function were '
+        'not valid.',
+    details: -50,
+  );
+
+  bool _usesDpk(AppleOptions? mOptions) =>
+      mOptions is! MacOsOptions || mOptions.usesDataProtectionKeychain;
+
+  String _service(AppleOptions? mOptions) =>
+      mOptions?.accountName ?? AppleOptions.defaultAccountName;
+
+  Map<String, String> _bucket(AppleOptions? mOptions) {
+    final Map<String, Map<String, String>> tier = _usesDpk(mOptions)
+        ? dataProtectionEntries
+        : legacyLoginEntries;
+    return tier.putIfAbsent(_service(mOptions), () => <String, String>{});
+  }
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      await delete(key: key, mOptions: mOptions);
+      return;
+    }
+    if (_usesDpk(mOptions)) {
+      dpkWriteAttempts++;
+      if (dpkErrorOverride != null) {
+        throw dpkErrorOverride!;
+      }
+      if (!dpkEntitled) {
+        throw _minus34018();
+      }
+    } else if (simulateLegacyDuplicateOnOverwrite &&
+        _bucket(mOptions).containsKey(key)) {
+      throw _minus25299();
+    }
+    _bucket(mOptions)[key] = value;
+  }
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (_usesDpk(mOptions)) {
+      if (dpkErrorOverride != null) {
+        throw dpkErrorOverride!;
+      }
+      // Mirrors empirical macOS behavior: unentitled SecItemCopyMatching on
+      // DPK returns errSecItemNotFound (-25300 -> null), NOT -34018.
+      if (!dpkEntitled) {
+        return null;
+      }
+    }
+    return _bucket(mOptions)[key];
+  }
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (_usesDpk(mOptions)) {
+      if (dpkErrorOverride != null) {
+        throw dpkErrorOverride!;
+      }
+      if (!dpkEntitled) {
+        return <String, String>{};
+      }
+    } else if (simulateLegacyReadAllMinus50) {
+      // Mirrors real macOS file-based Keychain behavior in
+      // flutter_secure_storage_darwin 0.3.2: kSecMatchLimitAll +
+      // kSecReturnData = true returns errSecParam (-50).
+      throw _minus50();
+    }
+    return Map<String, String>.from(_bucket(mOptions));
+  }
+
+  @override
+  Future<bool> containsKey({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (_usesDpk(mOptions)) {
+      if (dpkErrorOverride != null) {
+        throw dpkErrorOverride!;
+      }
+      if (!dpkEntitled) {
+        return false;
+      }
+    } else if (simulateLegacyContainsKeyMinus34018) {
+      throw _minus34018();
+    }
+    return _bucket(mOptions).containsKey(key);
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (_usesDpk(mOptions)) {
+      if (dpkErrorOverride != null) {
+        throw dpkErrorOverride!;
+      }
+      if (!dpkEntitled) {
+        throw _minus34018();
+      }
+      _bucket(mOptions).remove(key);
+      return;
+    }
+    if (failLegacyDeleteEvenWhenPresentWithMinus34018) {
+      throw _minus34018();
+    }
+    final bool existed = _bucket(mOptions).remove(key) != null;
+    if (!existed && simulateDarwinAbsentKeyDeleteMinus34018) {
+      throw _minus34018();
+    }
+  }
+
+  @override
+  Future<void> deleteAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (_usesDpk(mOptions)) {
+      if (dpkErrorOverride != null) {
+        throw dpkErrorOverride!;
+      }
+      if (!dpkEntitled) {
+        throw _minus34018();
+      }
+      _bucket(mOptions).clear();
+      return;
+    }
+    final bool hadEntries = _bucket(mOptions).isNotEmpty;
+    _bucket(mOptions).clear();
+    if (!hadEntries && simulateDarwinAbsentKeyDeleteMinus34018) {
+      throw _minus34018();
+    }
+  }
 }

@@ -175,6 +175,8 @@ class Web3WalletService extends IWeb3WalletService {
       ValueNotifier<bool>(false);
   StickyFallbackSecureStore? _attachedSecureStore;
   bool _hasNotifiedFallbackWarning = false;
+  bool _suppressFallbackWarningNotification = false;
+  bool _hasAttemptedStartupSecureStorageRecovery = false;
 
   @override
   ValueListenable<bool> get isUsingInsecureFallbackStorage =>
@@ -190,6 +192,30 @@ class Web3WalletService extends IWeb3WalletService {
     final bool restored = await store.retrySecureStorage();
     _syncFallbackWarningState();
     return restored;
+  }
+
+  Future<void> _attemptStartupSecureStorageRecovery() async {
+    if (_isDisposed || _hasAttemptedStartupSecureStorageRecovery) {
+      return;
+    }
+    _attachSecureStoreFallbackListener();
+    final StickyFallbackSecureStore? store = _attachedSecureStore;
+    if (store == null || !store.isInitialized || !store.isUsingFallback) {
+      return;
+    }
+    _hasAttemptedStartupSecureStorageRecovery = true;
+    try {
+      final bool restored = await store.retrySecureStorage();
+      if (restored) {
+        _logger.info(
+          'Recovered WalletConnect secure store to OS keychain during startup',
+        );
+      }
+    } on Object catch (e) {
+      _logger.warning(
+        'Startup OS keychain recovery attempt failed (${e.runtimeType})',
+      );
+    }
   }
 
   void _attachSecureStoreFallbackListener() {
@@ -231,7 +257,10 @@ class Web3WalletService extends IWeb3WalletService {
     if (_isUsingInsecureFallbackStorage.value != usingFallback) {
       _isUsingInsecureFallbackStorage.value = usingFallback;
     }
-    if (usingFallback && !_hasNotifiedFallbackWarning) {
+    if (usingFallback &&
+        !_suppressFallbackWarningNotification &&
+        (_isInitialized || _hasAttemptedStartupSecureStorageRecovery) &&
+        !_hasNotifiedFallbackWarning) {
       _hasNotifiedFallbackWarning = true;
       _notifyInsecureFallbackActive();
     } else if (!usingFallback) {
@@ -320,91 +349,118 @@ class Web3WalletService extends IWeb3WalletService {
   }
 
   Future<void> _initialize() async {
-    if (!_listenersSubscribed) {
-      _subscribeListeners();
-    }
-    _registerEventEmitters();
-    _registerRequestHandlers();
-    registerAccountsIfNeeded();
+    _suppressFallbackWarningNotification = true;
+    try {
+      if (!_listenersSubscribed) {
+        _subscribeListeners();
+      }
+      _registerEventEmitters();
+      _registerRequestHandlers();
+      registerAccountsIfNeeded();
 
-    await _wcClient!.init();
-    if (_isDisposed || _wcClient == null) {
-      return;
-    }
-    _attachSecureStoreFallbackListener();
+      try {
+        await _wcClient!.init();
+      } on Object {
+        if (!_isDisposed &&
+            _wcClient != null &&
+            !_pendingDisconnectEverything &&
+            !_hasPendingResetMarker()) {
+          await _attemptStartupSecureStorageRecovery();
+        }
+        rethrow;
+      }
+      if (_isDisposed || _wcClient == null) {
+        return;
+      }
+      _attachSecureStoreFallbackListener();
 
-    registerAccountsIfNeeded();
+      registerAccountsIfNeeded();
 
-    final bool hasPendingReset =
-        _pendingDisconnectEverything || _hasPendingResetMarker();
-    await _loadPersistedPendingRelayUnsubscriptions(
-      deferLiveTopicPruning: hasPendingReset,
-    );
-    if (_isDisposed || _wcClient == null) {
-      return;
-    }
-
-    if (hasPendingReset ||
-        _pendingDisconnectEverything ||
-        _hasPendingResetMarker()) {
-      bool forceFullReset = _pendingDisconnectEverything;
-      _pendingDisconnectEverything = false;
-      _hasUnresolvedReset = true;
-      await _runInitializedReset(
-        forceFullReset: forceFullReset,
-        rethrowMarkerWriteError: false,
-        storesReady: true,
+      final bool hasPendingReset =
+          _pendingDisconnectEverything || _hasPendingResetMarker();
+      await _loadPersistedPendingRelayUnsubscriptions(
+        deferLiveTopicPruning: hasPendingReset,
       );
-      while (_pendingDisconnectEverything &&
-          !_isDisposed &&
-          _wcClient != null) {
+      if (_isDisposed || _wcClient == null) {
+        return;
+      }
+
+      if (hasPendingReset ||
+          _pendingDisconnectEverything ||
+          _hasPendingResetMarker()) {
+        bool forceFullReset = _pendingDisconnectEverything;
         _pendingDisconnectEverything = false;
-        forceFullReset = true;
+        _hasUnresolvedReset = true;
         await _runInitializedReset(
           forceFullReset: forceFullReset,
           rethrowMarkerWriteError: false,
           storesReady: true,
         );
+        while (_pendingDisconnectEverything &&
+            !_isDisposed &&
+            _wcClient != null) {
+          _pendingDisconnectEverything = false;
+          forceFullReset = true;
+          await _runInitializedReset(
+            forceFullReset: forceFullReset,
+            rethrowMarkerWriteError: false,
+            storesReady: true,
+          );
+        }
+        if (_isDisposed || _wcClient == null) {
+          return;
+        }
+        if (!_hasUnresolvedReset) {
+          await _attemptStartupSecureStorageRecovery();
+          if (_isDisposed || _wcClient == null) {
+            return;
+          }
+        }
+        _isInitialized = true;
+        if (!_hasUnresolvedReset) {
+          _reloadStores();
+          await _pruneLivePendingRelayUnsubscriptions();
+          await _disconnectUnsupportedSessions();
+          if (!_isDisposed &&
+              _wcClient != null &&
+              !_hasActiveOrPendingReset &&
+              !_needsRelayReconnectAfterRecovery &&
+              _pendingRecoveryRelayReconnect == null &&
+              _hasPendingOrUnconfirmedRelayUnsubscriptions &&
+              _isRelayConnected()) {
+            unawaited(_reconcilePendingRelayUnsubscriptions());
+          }
+          if (!_isDisposed && !_hasActiveOrPendingReset) {
+            unawaited(_drainPendingSessionRequests());
+          }
+        }
+        return;
       }
+
+      await _attemptStartupSecureStorageRecovery();
       if (_isDisposed || _wcClient == null) {
         return;
       }
-      _isInitialized = true;
-      if (!_hasUnresolvedReset) {
-        _reloadStores();
-        await _pruneLivePendingRelayUnsubscriptions();
-        await _disconnectUnsupportedSessions();
-        if (!_isDisposed &&
-            _wcClient != null &&
-            !_hasActiveOrPendingReset &&
-            !_needsRelayReconnectAfterRecovery &&
-            _pendingRecoveryRelayReconnect == null &&
-            _hasPendingOrUnconfirmedRelayUnsubscriptions &&
-            _isRelayConnected()) {
-          unawaited(_reconcilePendingRelayUnsubscriptions());
-        }
-        if (!_isDisposed && !_hasActiveOrPendingReset) {
-          unawaited(_drainPendingSessionRequests());
-        }
-      }
-      return;
-    }
 
-    _isInitialized = true;
-    _reloadStores();
-    await _pruneLivePendingRelayUnsubscriptions();
-    await _disconnectUnsupportedSessions();
-    if (!_isDisposed &&
-        _wcClient != null &&
-        !_hasActiveOrPendingReset &&
-        !_needsRelayReconnectAfterRecovery &&
-        _pendingRecoveryRelayReconnect == null &&
-        _hasPendingOrUnconfirmedRelayUnsubscriptions &&
-        _isRelayConnected()) {
-      unawaited(_reconcilePendingRelayUnsubscriptions());
-    }
-    if (!_isDisposed && !_hasActiveOrPendingReset) {
-      unawaited(_drainPendingSessionRequests());
+      _isInitialized = true;
+      _reloadStores();
+      await _pruneLivePendingRelayUnsubscriptions();
+      await _disconnectUnsupportedSessions();
+      if (!_isDisposed &&
+          _wcClient != null &&
+          !_hasActiveOrPendingReset &&
+          !_needsRelayReconnectAfterRecovery &&
+          _pendingRecoveryRelayReconnect == null &&
+          _hasPendingOrUnconfirmedRelayUnsubscriptions &&
+          _isRelayConnected()) {
+        unawaited(_reconcilePendingRelayUnsubscriptions());
+      }
+      if (!_isDisposed && !_hasActiveOrPendingReset) {
+        unawaited(_drainPendingSessionRequests());
+      }
+    } finally {
+      _suppressFallbackWarningNotification = false;
+      _syncFallbackWarningState();
     }
   }
 
@@ -466,6 +522,9 @@ class Web3WalletService extends IWeb3WalletService {
     _timedOutInFlightApproveCalls.clear();
     _inFlightDisconnectCalls.clear();
     _pendingTimedOutTopicOps.clear();
+    _hasNotifiedFallbackWarning = false;
+    _suppressFallbackWarningNotification = false;
+    _hasAttemptedStartupSecureStorageRecovery = false;
     _pendingResetMarkerPersist = null;
     _initFuture = null;
     _isInitialized = false;

@@ -2,7 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, ValueNotifier, visibleForTesting;
+    show
+        TargetPlatform,
+        ValueListenable,
+        ValueNotifier,
+        defaultTargetPlatform,
+        kIsWeb,
+        visibleForTesting;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logging/logging.dart';
 import 'package:reown_core/crypto/crypto.dart';
@@ -485,6 +492,840 @@ class SafeDisconnectPairing extends Pairing {
   }
 }
 
+enum _MacOsKeychainMode { unresolved, dataProtection, legacyLogin }
+
+/// [FlutterSecureStorage] adapter that probes macOS Data Protection Keychain
+/// (`kSecUseDataProtectionKeychain = true`) once per process and transparently
+/// falls back to the scoped macOS file-based login Keychain
+/// (`usesDataProtectionKeychain: false`) when `errSecMissingEntitlement`
+/// (`-34018`) occurs on ad-hoc / unsigned builds.
+///
+/// Why an upfront per-process probe is required:
+/// - On macOS ad-hoc builds, `SecItemCopyMatching` (`read`/`readAll`) with
+///   `kSecUseDataProtectionKeychain = true` returns `errSecItemNotFound`
+///   (`-25300`, mapped to `null`/`{}`) rather than `-34018`, whereas
+///   `SecItemAdd` (`write`) fails with `-34018`. Waiting for a write failure
+///   would cause cold relaunches to read `{}` from Data Protection Keychain
+///   instead of reading previously saved keys from the legacy login Keychain.
+/// - In `flutter_secure_storage_darwin 0.3.2`, `performDelete()` attempts a
+///   synchronizable delete first, which returns `-34018` on ad-hoc macOS
+///   binaries whenever the target key does not exist. In legacy login Keychain
+///   mode, absent-key `-34018` delete errors are verified with a non-sync
+///   `read()` and treated as idempotent no-ops only when the key is confirmed
+///   absent.
+///
+/// On signed builds with valid `keychain-access-groups` entitlements, the
+/// probe succeeds and Data Protection Keychain is used exclusively. On
+/// non-macOS platforms, all calls pass straight through to the delegate with
+/// zero probing.
+class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
+  /// Creates a [MacOsKeychainFallbackSecureStorage].
+  ///
+  /// Optional [delegate] and [isMacOsOverride] parameters exist solely for
+  /// deterministic unit testing across platforms.
+  MacOsKeychainFallbackSecureStorage({
+    @visibleForTesting FlutterSecureStorage? delegate,
+    @visibleForTesting this.isMacOsOverride,
+  }) : _delegate = delegate ?? _defaultDelegate,
+       super(
+         aOptions: defaultAndroidOptions,
+         iOptions: defaultIosOptions,
+         mOptions: dataProtectionMacOsOptions,
+       );
+
+  /// Dedicated `kSecAttrService` name isolating Syrius WalletConnect entries
+  /// from other Flutter apps in the shared macOS file-based login Keychain.
+  static const String macOsServiceName = 'network.zenon.syrius.walletconnect';
+
+  /// Probe key outside `ReownConstants.CORE_STORAGE_PREFIX` so an interrupted
+  /// probe can never collide with WalletConnect store buckets.
+  @visibleForTesting
+  static const String dataProtectionProbeKey = 'syrius_macos_dpk_probe';
+
+  /// Encrypted key-name index stored in the scoped macOS file-based login
+  /// Keychain outside `ReownConstants.CORE_STORAGE_PREFIX`.
+  ///
+  /// Required because macOS rejects `SecItemCopyMatching` queries that combine
+  /// `kSecMatchLimitAll` with `kSecReturnData = true` on file-based keychains
+  /// (`errSecParam` / `-50`), which `flutter_secure_storage_darwin 0.3.2`
+  /// triggers unconditionally in `readAll()`. Maintaining a write-ahead index
+  /// lets `readAll()` fall back to per-key `read()` calls when `-50` occurs.
+  @visibleForTesting
+  static const String legacyKeyIndexKey = 'syrius_macos_legacy_key_index';
+
+  /// Default Android secure storage options.
+  static const AndroidOptions defaultAndroidOptions = AndroidOptions(
+    resetOnError: false,
+  );
+
+  /// Default iOS secure storage options.
+  static const IOSOptions defaultIosOptions = IOSOptions(
+    accessibility: KeychainAccessibility.first_unlock_this_device,
+  );
+
+  /// Preferred macOS Keychain options using Apple's Data Protection Keychain
+  /// (`usesDataProtectionKeychain` defaults to `true`; requires a code-signed
+  /// binary with `keychain-access-groups`).
+  static const MacOsOptions dataProtectionMacOsOptions = MacOsOptions(
+    accountName: macOsServiceName,
+    accessibility: KeychainAccessibility.first_unlock_this_device,
+  );
+
+  /// Legacy macOS file-based login Keychain options used on ad-hoc / unsigned
+  /// builds when Data Protection Keychain raises `-34018`.
+  ///
+  /// Tradeoff for ad-hoc builds: restarts of the identical binary access items
+  /// silently (same CDHash), while rebuilding or upgrading between unsigned
+  /// binaries triggers one standard macOS Keychain ACL prompt (`Always Allow`).
+  static const MacOsOptions legacyLoginMacOsOptions = MacOsOptions(
+    accountName: macOsServiceName,
+    accessibility: KeychainAccessibility.first_unlock_this_device,
+    usesDataProtectionKeychain: false,
+  );
+
+  static const FlutterSecureStorage _defaultDelegate = FlutterSecureStorage(
+    aOptions: defaultAndroidOptions,
+    iOptions: defaultIosOptions,
+    mOptions: dataProtectionMacOsOptions,
+  );
+
+  static final RegExp _errSecMissingEntitlementStatusPattern = RegExp(
+    r'(?:^|[^0-9])-34018(?:[^0-9]|$)',
+  );
+
+  static final RegExp _errSecDuplicateItemStatusPattern = RegExp(
+    r'(?:^|[^0-9])-25299(?:[^0-9]|$)',
+  );
+
+  static final RegExp _errSecParamStatusPattern = RegExp(
+    r'(?:^|[^0-9])-50(?:[^0-9]|$)',
+  );
+
+  final Logger _logger = Logger('MacOsKeychainFallbackSecureStorage');
+  final FlutterSecureStorage _delegate;
+
+  /// Optional test override forcing macOS or non-macOS behavior regardless of
+  /// host platform.
+  @visibleForTesting
+  final bool? isMacOsOverride;
+  _MacOsKeychainMode _mode = _MacOsKeychainMode.unresolved;
+  Future<_MacOsKeychainMode>? _modeResolution;
+  Future<void> _legacyIndexQueue = Future<void>.value();
+  Set<String>? _cachedLegacyIndex;
+
+  bool get _isMacOs =>
+      isMacOsOverride ??
+      (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS);
+
+  /// Whether macOS operations have resolved to the legacy login Keychain tier.
+  @visibleForTesting
+  bool get isUsingLegacyLoginKeychain =>
+      _mode == _MacOsKeychainMode.legacyLogin;
+
+  /// Whether macOS operations have resolved to the Data Protection Keychain.
+  @visibleForTesting
+  bool get isUsingDataProtectionKeychain =>
+      _mode == _MacOsKeychainMode.dataProtection;
+
+  /// Returns `true` when [error] represents Apple's `errSecMissingEntitlement`
+  /// (`OSStatus -34018`).
+  static bool isMissingEntitlementError(Object error) {
+    if (error is! PlatformException) {
+      return false;
+    }
+    final Object? details = error.details;
+    if (details is num && details.toInt() == -34018) {
+      return true;
+    }
+    final String normalizedCode = error.code.trim().toLowerCase();
+    if (normalizedCode == '-34018' ||
+        normalizedCode == 'errsecmissingentitlement') {
+      return true;
+    }
+    final String combined =
+        '${error.code} ${error.message ?? ''} ${details ?? ''}'.toLowerCase();
+    return _errSecMissingEntitlementStatusPattern.hasMatch(combined) ||
+        combined.contains('errsecmissingentitlement') ||
+        combined.contains('required entitlement');
+  }
+
+  /// Returns `true` when [error] represents Apple's `errSecDuplicateItem`
+  /// (`OSStatus -25299`).
+  static bool isDuplicateItemError(Object error) {
+    if (error is! PlatformException) {
+      return false;
+    }
+    final Object? details = error.details;
+    if (details is num && details.toInt() == -25299) {
+      return true;
+    }
+    final String normalizedCode = error.code.trim().toLowerCase();
+    if (normalizedCode == '-25299' || normalizedCode == 'errsecduplicateitem') {
+      return true;
+    }
+    final String combined =
+        '${error.code} ${error.message ?? ''} ${details ?? ''}'.toLowerCase();
+    return _errSecDuplicateItemStatusPattern.hasMatch(combined) ||
+        combined.contains('errsecduplicateitem');
+  }
+
+  /// Returns `true` when [error] represents Apple's `errSecParam`
+  /// (`OSStatus -50`).
+  static bool isInvalidParameterError(Object error) {
+    if (error is! PlatformException) {
+      return false;
+    }
+    final Object? details = error.details;
+    if (details is num && details.toInt() == -50) {
+      return true;
+    }
+    final String normalizedCode = error.code.trim().toLowerCase();
+    if (normalizedCode == '-50' || normalizedCode == 'errsecparam') {
+      return true;
+    }
+    final String combined =
+        '${error.code} ${error.message ?? ''} ${details ?? ''}'.toLowerCase();
+    return _errSecParamStatusPattern.hasMatch(combined) ||
+        combined.contains('errsecparam');
+  }
+
+  Future<T> _synchronizedLegacyIndex<T>(Future<T> Function() action) {
+    final Completer<T> completer = Completer<T>();
+    _legacyIndexQueue = _legacyIndexQueue.then((_) async {
+      try {
+        completer.complete(await action());
+      } on Object catch (e, s) {
+        completer.completeError(e, s);
+      }
+    });
+    return completer.future;
+  }
+
+  bool _isInternalKey(String key) =>
+      key == legacyKeyIndexKey || key == dataProtectionProbeKey;
+
+  Future<void> _deleteRawLegacyGuarded({
+    required String key,
+    required AppleOptions? effectiveMOptions,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    try {
+      await _delegate.delete(
+        key: key,
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: effectiveMOptions,
+        wOptions: wOptions,
+      );
+    } on Object catch (error) {
+      if (_isLegacyLoginTarget(effectiveMOptions) &&
+          isMissingEntitlementError(error)) {
+        final String? remaining = await _delegate.read(
+          key: key,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        if (remaining == null) {
+          return;
+        }
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _writeRawLegacyWithDuplicateRetry({
+    required String key,
+    required String value,
+    required AppleOptions? effectiveMOptions,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    try {
+      await _delegate.write(
+        key: key,
+        value: value,
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: effectiveMOptions,
+        wOptions: wOptions,
+      );
+    } on Object catch (error) {
+      // On older macOS versions where flutter_secure_storage_darwin's internal
+      // synchronizable containsKey() fails with -34018, write() falls through
+      // to SecItemAdd and raises errSecDuplicateItem (-25299) when updating an
+      // existing legacy login Keychain item. Delete and re-add once.
+      if (_isLegacyLoginTarget(effectiveMOptions) &&
+          isDuplicateItemError(error)) {
+        await _deleteRawLegacyGuarded(
+          key: key,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          effectiveMOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        await _delegate.write(
+          key: key,
+          value: value,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        return;
+      }
+      rethrow;
+    }
+  }
+
+  Future<Set<String>> _loadLegacyIndexLocked({
+    required AppleOptions? effectiveMOptions,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final Set<String>? cached = _cachedLegacyIndex;
+    if (cached != null) {
+      return Set<String>.from(cached);
+    }
+    final String? raw = await _delegate.read(
+      key: legacyKeyIndexKey,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: effectiveMOptions,
+      wOptions: wOptions,
+    );
+    if (raw == null || raw.isEmpty) {
+      final Set<String> empty = <String>{};
+      _cachedLegacyIndex = empty;
+      return Set<String>.from(empty);
+    }
+    final dynamic decoded = jsonDecode(raw);
+    if (decoded is! List<dynamic>) {
+      throw const FormatException(
+        'Malformed macOS legacy Keychain key index (expected JSON list)',
+      );
+    }
+    final Set<String> keys = <String>{};
+    for (final Object? item in decoded) {
+      if (item is! String || item.isEmpty) {
+        throw const FormatException(
+          'Malformed macOS legacy Keychain key index entry',
+        );
+      }
+      if (!_isInternalKey(item)) {
+        keys.add(item);
+      }
+    }
+    _cachedLegacyIndex = Set<String>.from(keys);
+    return keys;
+  }
+
+  Future<void> _persistLegacyIndexLocked({
+    required Set<String> keys,
+    required AppleOptions? effectiveMOptions,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final List<String> sorted =
+        keys.where((String k) => !_isInternalKey(k)).toList()..sort();
+    await _writeRawLegacyWithDuplicateRetry(
+      key: legacyKeyIndexKey,
+      value: jsonEncode(sorted),
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      effectiveMOptions: effectiveMOptions,
+      wOptions: wOptions,
+    );
+    _cachedLegacyIndex = Set<String>.from(sorted);
+  }
+
+  Future<Map<String, String>> _readAllLegacyLocked({
+    required AppleOptions? effectiveMOptions,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    try {
+      final Map<String, String> all = await _delegate.readAll(
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: effectiveMOptions,
+        wOptions: wOptions,
+      );
+      return Map<String, String>.from(all)
+        ..remove(legacyKeyIndexKey)
+        ..remove(dataProtectionProbeKey);
+    } on Object catch (error) {
+      if (!isInvalidParameterError(error)) {
+        rethrow;
+      }
+      final Set<String> indexedKeys = await _loadLegacyIndexLocked(
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        effectiveMOptions: effectiveMOptions,
+        wOptions: wOptions,
+      );
+      final Map<String, String> entries = <String, String>{};
+      for (final String key in indexedKeys) {
+        if (_isInternalKey(key)) {
+          continue;
+        }
+        final String? value = await _delegate.read(
+          key: key,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        if (value != null) {
+          entries[key] = value;
+        }
+      }
+      return entries;
+    }
+  }
+
+  Future<_MacOsKeychainMode> _resolveMacOsMode() {
+    if (_mode != _MacOsKeychainMode.unresolved) {
+      return Future<_MacOsKeychainMode>.value(_mode);
+    }
+    final Future<_MacOsKeychainMode>? inFlight = _modeResolution;
+    if (inFlight != null) {
+      return inFlight;
+    }
+    final Future<_MacOsKeychainMode> probe = _probeMacOsKeychainMode()
+        .whenComplete(() {
+          _modeResolution = null;
+        });
+    _modeResolution = probe;
+    return probe;
+  }
+
+  Future<_MacOsKeychainMode> _probeMacOsKeychainMode() async {
+    const String probeValue = 'ok';
+    try {
+      await _delegate.write(
+        key: dataProtectionProbeKey,
+        value: probeValue,
+        mOptions: dataProtectionMacOsOptions,
+      );
+      final String? readBack = await _delegate.read(
+        key: dataProtectionProbeKey,
+        mOptions: dataProtectionMacOsOptions,
+      );
+      try {
+        await _delegate.delete(
+          key: dataProtectionProbeKey,
+          mOptions: dataProtectionMacOsOptions,
+        );
+      } on Object {
+        // Best-effort cleanup of probe key.
+      }
+      if (readBack != probeValue) {
+        throw StateError(
+          'macOS Data Protection Keychain probe read-back verification failed',
+        );
+      }
+      return _mode = _MacOsKeychainMode.dataProtection;
+    } on Object catch (error) {
+      if (isMissingEntitlementError(error)) {
+        _logger.info(
+          'macOS Data Protection Keychain unavailable '
+          '(errSecMissingEntitlement -34018); '
+          'using scoped macOS login Keychain',
+        );
+        return _mode = _MacOsKeychainMode.legacyLogin;
+      }
+      try {
+        await _delegate.delete(
+          key: dataProtectionProbeKey,
+          mOptions: dataProtectionMacOsOptions,
+        );
+      } on Object {
+        // Best-effort cleanup after non-entitlement probe failure.
+      }
+      rethrow;
+    }
+  }
+
+  Future<AppleOptions?> _effectiveMacOsOptions(AppleOptions? explicit) async {
+    if (explicit != null || !_isMacOs) {
+      return explicit;
+    }
+    final _MacOsKeychainMode resolved = await _resolveMacOsMode();
+    return resolved == _MacOsKeychainMode.legacyLogin
+        ? legacyLoginMacOsOptions
+        : dataProtectionMacOsOptions;
+  }
+
+  bool _isLegacyLoginTarget(AppleOptions? effectiveMOptions) =>
+      _isMacOs &&
+      effectiveMOptions is MacOsOptions &&
+      !effectiveMOptions.usesDataProtectionKeychain;
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      await delete(
+        key: key,
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: mOptions,
+        wOptions: wOptions,
+      );
+      return;
+    }
+    final AppleOptions? effectiveMOptions = await _effectiveMacOsOptions(
+      mOptions,
+    );
+    if (_isLegacyLoginTarget(effectiveMOptions) && !_isInternalKey(key)) {
+      await _synchronizedLegacyIndex(() async {
+        final Set<String> index = await _loadLegacyIndexLocked(
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          effectiveMOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        final bool addedToIndex = index.add(key);
+        if (addedToIndex) {
+          await _persistLegacyIndexLocked(
+            keys: index,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            effectiveMOptions: effectiveMOptions,
+            wOptions: wOptions,
+          );
+        }
+        try {
+          await _writeRawLegacyWithDuplicateRetry(
+            key: key,
+            value: value,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            effectiveMOptions: effectiveMOptions,
+            wOptions: wOptions,
+          );
+        } on Object {
+          if (addedToIndex) {
+            try {
+              final String? existing = await _delegate.read(
+                key: key,
+                iOptions: iOptions,
+                aOptions: aOptions,
+                lOptions: lOptions,
+                webOptions: webOptions,
+                mOptions: effectiveMOptions,
+                wOptions: wOptions,
+              );
+              if (existing == null) {
+                index.remove(key);
+                await _persistLegacyIndexLocked(
+                  keys: index,
+                  iOptions: iOptions,
+                  aOptions: aOptions,
+                  lOptions: lOptions,
+                  webOptions: webOptions,
+                  effectiveMOptions: effectiveMOptions,
+                  wOptions: wOptions,
+                );
+              }
+            } on Object {
+              // Best-effort cleanup of newly indexed key on failed write.
+            }
+          }
+          rethrow;
+        }
+      });
+      return;
+    }
+    await _writeRawLegacyWithDuplicateRetry(
+      key: key,
+      value: value,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      effectiveMOptions: effectiveMOptions,
+      wOptions: wOptions,
+    );
+  }
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final AppleOptions? effectiveMOptions = await _effectiveMacOsOptions(
+      mOptions,
+    );
+    return await _delegate.read(
+      key: key,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: effectiveMOptions,
+      wOptions: wOptions,
+    );
+  }
+
+  @override
+  Future<bool> containsKey({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final AppleOptions? effectiveMOptions = await _effectiveMacOsOptions(
+      mOptions,
+    );
+    try {
+      return await _delegate.containsKey(
+        key: key,
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: effectiveMOptions,
+        wOptions: wOptions,
+      );
+    } on Object catch (error) {
+      if (_isLegacyLoginTarget(effectiveMOptions) &&
+          isMissingEntitlementError(error)) {
+        final String? existing = await _delegate.read(
+          key: key,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        return existing != null;
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final AppleOptions? effectiveMOptions = await _effectiveMacOsOptions(
+      mOptions,
+    );
+    if (_isLegacyLoginTarget(effectiveMOptions) && !_isInternalKey(key)) {
+      await _synchronizedLegacyIndex(() async {
+        await _deleteRawLegacyGuarded(
+          key: key,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          effectiveMOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        try {
+          final Set<String> index = await _loadLegacyIndexLocked(
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            effectiveMOptions: effectiveMOptions,
+            wOptions: wOptions,
+          );
+          if (index.remove(key)) {
+            await _persistLegacyIndexLocked(
+              keys: index,
+              iOptions: iOptions,
+              aOptions: aOptions,
+              lOptions: lOptions,
+              webOptions: webOptions,
+              effectiveMOptions: effectiveMOptions,
+              wOptions: wOptions,
+            );
+          }
+        } on Object catch (e) {
+          _logger.warning(
+            'Deleted macOS legacy Keychain entry $key but failed pruning '
+            'key index (${e.runtimeType})',
+          );
+        }
+      });
+      return;
+    }
+    await _deleteRawLegacyGuarded(
+      key: key,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      effectiveMOptions: effectiveMOptions,
+      wOptions: wOptions,
+    );
+  }
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final AppleOptions? effectiveMOptions = await _effectiveMacOsOptions(
+      mOptions,
+    );
+    if (_isLegacyLoginTarget(effectiveMOptions)) {
+      return await _synchronizedLegacyIndex(
+        () => _readAllLegacyLocked(
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          effectiveMOptions: effectiveMOptions,
+          wOptions: wOptions,
+        ),
+      );
+    }
+    final Map<String, String> all = await _delegate.readAll(
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: effectiveMOptions,
+      wOptions: wOptions,
+    );
+    return Map<String, String>.from(all)
+      ..remove(legacyKeyIndexKey)
+      ..remove(dataProtectionProbeKey);
+  }
+
+  @override
+  Future<void> deleteAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final AppleOptions? effectiveMOptions = await _effectiveMacOsOptions(
+      mOptions,
+    );
+    if (_isLegacyLoginTarget(effectiveMOptions)) {
+      await _synchronizedLegacyIndex(() async {
+        final Set<String> indexedKeys = await _loadLegacyIndexLocked(
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          effectiveMOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        for (final String key in indexedKeys) {
+          await _deleteRawLegacyGuarded(
+            key: key,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            effectiveMOptions: effectiveMOptions,
+            wOptions: wOptions,
+          );
+        }
+        await _deleteRawLegacyGuarded(
+          key: legacyKeyIndexKey,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          effectiveMOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        _cachedLegacyIndex = <String>{};
+      });
+      return;
+    }
+    await _delegate.deleteAll(
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: effectiveMOptions,
+      wOptions: wOptions,
+    );
+  }
+}
+
 /// Secure [IStore] implementation that permanently sticks to its fallback store
 /// once secure storage fails (including when keychain reads succeed but writes
 /// fail, such as unsandboxed macOS environments).
@@ -496,14 +1337,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     Map<String, Map<String, dynamic>>? defaultValue,
     FlutterSecureStorage? secureStorage,
   }) : _map = defaultValue ?? <String, Map<String, dynamic>>{},
-       _secureStorage =
-           secureStorage ??
-           const FlutterSecureStorage(
-             aOptions: AndroidOptions(resetOnError: false),
-             iOptions: IOSOptions(
-               accessibility: KeychainAccessibility.first_unlock_this_device,
-             ),
-           );
+       _secureStorage = secureStorage ?? MacOsKeychainFallbackSecureStorage();
 
   /// Marker persisted in [_fallbackStorage] once fallback storage becomes
   /// authoritative, including the manifest of unprefixed keys owned by this
@@ -698,6 +1532,13 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   bool get _hasPendingFallbackCleanup =>
       _pendingFallbackCleanupKeys.isNotEmpty || _hasPendingCleanupMarker;
 
+  /// Whether [init] has completed for this store instance.
+  bool get isInitialized => _initialized;
+
+  /// Underlying [FlutterSecureStorage] instance used for OS keychain I/O.
+  @visibleForTesting
+  FlutterSecureStorage get secureStorage => _secureStorage;
+
   /// Whether this store is using [_fallbackStorage] or still has undeleted
   /// plaintext fallback copies pending cleanup.
   bool get isUsingFallback => _useFallbackStorage || _hasPendingFallbackCleanup;
@@ -714,14 +1555,15 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
   }
 
-  /// Explicitly probes OS secure storage on user request and, if working,
-  /// reconciles and migrates all owned entries back from plaintext fallback
-  /// storage into the OS keychain, retiring [fallbackFlagKey] only after every
-  /// write and deletion is verified in OS secure storage and returning `true`
-  /// only after all plaintext fallback copies are also removed.
+  /// Probes OS secure storage and, if working, reconciles and migrates all
+  /// owned entries back from plaintext fallback storage into the OS keychain,
+  /// retiring [fallbackFlagKey] only after every write and deletion is
+  /// verified in OS secure storage and returning `true` only after all
+  /// plaintext fallback copies are also removed.
   ///
-  /// Automatic initialization remains sticky-forever to preserve crash-safety
-  /// invariants; this method is only invoked on explicit user action.
+  /// [init] remains strictly sticky-forever on authoritative markers to
+  /// preserve crash-safety invariants; this method is invoked on explicit user
+  /// retry or one-shot post-init recovery by `Web3WalletService`.
   Future<bool> retrySecureStorage() {
     final GenericStore<String>? keyChain = attachedKeyChain;
     final Set<String> mutatedDuringRetry = <String>{};
