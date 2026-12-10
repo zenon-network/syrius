@@ -741,15 +741,22 @@ class TestCompareBaseline(unittest.TestCase):
         md = compare_baseline.render_report(base0)
         self.assertIn("# Syrius Performance & Codebase Baseline Scorecard", md)
         self.assertIn("## Performance Delta Table", md)
+        self.assertIn("| Metric | Baseline | Goal (-50%) |", md)
         self.assertIn("## Codebase Trimming Table", md)
+        self.assertIn("| Metric | Baseline |", md)
         self.assertIn("Target <= 1,300.0 ms", md)
         self.assertIn("153,809", md)
         self.assertIn("### Cold-Start Spans & Milestones Breakdown", md)
+        self.assertIn("#### Process Wall-Clock & Memory", md)
         self.assertIn("### RPC Scenarios Breakdown (S1 / S2 / S3)", md)
         self.assertIn("### Profile UI Frame Timings (`--profile` macOS)", md)
         self.assertIn("### UI Micro-Benchmarks Breakdown", md)
         self.assertIn("### Logger & Lottie Decode Micro-Benchmarks", md)
         self.assertIn("### Lottie Assets Size Breakdown", md)
+        self.assertIn("## How to Reproduce", md)
+        self.assertIn("flutter drive -d macos --profile", md)
+        self.assertNotIn("| — |", md)
+        self.assertNotIn("N/A", md)
 
     def test_three_way_comparison_deltas_and_goal_status(self) -> None:
         baseline = _make_sample_snapshot(commit="6f8a7d227")
@@ -809,6 +816,59 @@ class TestCompareBaseline(unittest.TestCase):
 
 
 class TestRunAllOrchestrator(unittest.TestCase):
+    def test_profile_ui_suite_uses_flutter_drive(self) -> None:
+        suites = {name: (cmd, is_profile) for name, cmd, is_profile in run_all.DART_BENCHMARK_SUITES}
+        self.assertIn("ui_frame_timing", suites)
+        cmd, is_profile = suites["ui_frame_timing"]
+        self.assertTrue(is_profile)
+        self.assertEqual(
+            cmd,
+            [
+                "flutter",
+                "drive",
+                "-d",
+                "macos",
+                "--profile",
+                "--driver=integration_test/benchmarks/driver.dart",
+                "--target=integration_test/benchmarks/ui_frame_timing_benchmark_test.dart",
+            ],
+        )
+
+    def test_run_dart_benchmark_suite_parses_flutter_drive_output(self) -> None:
+        sample = _make_sample_snapshot()
+        frame_payload = sample["benchmarks"]["ui_frame_timing"]["data"]
+        payload_json = json.dumps(frame_payload)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_drive = root / "fake_drive.py"
+            line_app = f"flutter: [BENCH_JSON] {payload_json}"
+            line_host = f"[BENCH_JSON] {payload_json}"
+            fake_drive.write_text(
+                textwrap.dedent(
+                    f"""\
+                    #!/usr/bin/env python3
+                    print("Running Xcode build for macOS (profile)...")
+                    print({line_app!r})
+                    print({line_host!r})
+                    print("All tests passed.")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            res = run_all.run_dart_benchmark_suite(
+                root,
+                suite_key="ui_frame_timing",
+                command=[sys.executable, str(fake_drive)],
+                timeout_s=10.0,
+            )
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["parse_errors"], 0)
+            self.assertEqual(res["data"]["suite"], "ui_frame_timing")
+            self.assertIn("dashboard_idle_120", res["data"]["scenarios"])
+            self.assertIn("pointer_burst_500", res["data"]["scenarios"])
+            self.assertIn("dashboard_scroll_200", res["data"]["scenarios"])
+
     def test_run_all_writes_unified_json_and_markdown(self) -> None:
         sample = _make_sample_snapshot()
 

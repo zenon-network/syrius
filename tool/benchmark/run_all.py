@@ -57,13 +57,12 @@ DART_BENCHMARK_SUITES: Tuple[Tuple[str, List[str], bool], ...] = (
         "ui_frame_timing",
         [
             "flutter",
-            "test",
+            "drive",
             "-d",
             "macos",
             "--profile",
-            "-r",
-            "expanded",
-            "integration_test/benchmarks/ui_frame_timing_benchmark_test.dart",
+            "--driver=integration_test/benchmarks/driver.dart",
+            "--target=integration_test/benchmarks/ui_frame_timing_benchmark_test.dart",
         ],
         True,
     ),
@@ -359,7 +358,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-profile-ui",
         action="store_true",
-        help="Skip the macOS `--profile` integration_test frame-timing benchmark.",
+        help="Skip the macOS `--profile` flutter drive frame-timing benchmark.",
     )
     parser.add_argument(
         "--znn-data-dir",

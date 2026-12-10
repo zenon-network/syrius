@@ -30,6 +30,15 @@ def _dig(obj: Any, *path: str) -> Any:
     return cur
 
 
+def _first_present(mapping: Any, *keys: str) -> Any:
+    if not isinstance(mapping, dict):
+        return None
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
 def _first_number(*candidates: Any) -> Optional[float]:
     for cand in candidates:
         if isinstance(cand, bool):
@@ -370,7 +379,9 @@ def format_goal_status(
     decimals: int = 1,
     has_goal: bool = True,
 ) -> str:
-    if not has_goal or baseline is None:
+    if not has_goal:
+        return "Track (no reg.)"
+    if baseline is None:
         return "—"
 
     if head is None:
@@ -435,9 +446,15 @@ def _format_env_line(label: str, snap: Dict[str, Any]) -> str:
     tc = env.get("toolchain") or {}
     fl = tc.get("flutter") or {}
 
-    commit = git.get("short_commit") or git.get("commit") or "unknown"
+    short_commit = git.get("short_commit") or "unknown"
+    full_commit = git.get("commit")
     branch = git.get("branch") or "unknown"
     dirty = " (dirty)" if git.get("dirty") else ""
+    commit_desc = (
+        f"`{branch}@{short_commit}` (`{full_commit}`)"
+        if full_commit and full_commit != short_commit
+        else f"`{branch}@{short_commit}`"
+    )
     ts = (
         env.get("timestamp_utc")
         or snap.get("generated_at_utc")
@@ -448,11 +465,16 @@ def _format_env_line(label: str, snap: Dict[str, Any]) -> str:
     cores = hw.get("cpu_cores")
     ram = hw.get("ram_gib")
     macos_ver = os_info.get("macos_product_version")
-    os_desc = (
-        f"macOS {macos_ver}"
-        if macos_ver
-        else f"{os_info.get('system', 'OS')} {os_info.get('release', '')}".strip()
-    )
+    macos_build = os_info.get("macos_build_version")
+    machine = os_info.get("machine")
+    if macos_ver:
+        os_desc = f"macOS {macos_ver}"
+        if macos_build:
+            os_desc += f" ({macos_build})"
+    else:
+        os_desc = f"{os_info.get('system', 'OS')} {os_info.get('release', '')}".strip()
+    if machine:
+        os_desc += f" {machine}"
     fl_ver = fl.get("version") or "unknown"
     dart_ver = fl.get("dart_sdk_version") or "unknown"
     hw_parts = [cpu]
@@ -461,7 +483,7 @@ def _format_env_line(label: str, snap: Dict[str, Any]) -> str:
     if ram:
         hw_parts.append(f"{ram:g} GiB RAM")
     return (
-        f"- **{label}**: `{branch}@{commit}`{dirty} · {ts} · "
+        f"- **{label}**: {commit_desc}{dirty} · {ts} · "
         f"{os_desc} · {', '.join(hw_parts)} · Flutter `{fl_ver}` / Dart `{dart_ver}`"
     )
 
@@ -1030,6 +1052,66 @@ def _render_cold_start_breakdown(
 
     sections: List[str] = ["### Cold-Start Spans & Milestones Breakdown"]
 
+    cfg0 = cs0.get("config") if isinstance(cs0.get("config"), dict) else {}
+    if cfg0 and head is None:
+        mode = cfg0.get("mode", "release")
+        runs = cfg0.get("runs")
+        warmup = cfg0.get("warmup")
+        exit_after = cfg0.get("exit_after", "access_ready")
+        ok_runs = s0.get("successful_runs")
+        sections.append(
+            f"\n_Config: macOS `--{mode}`, `exit_after={exit_after}`, "
+            f"{ok_runs}/{runs} measured runs succeeded (+{warmup} discarded warmup)._"
+        )
+
+    proc_rows: List[List[str]] = []
+    for label, key, unit, dec in (
+        ("Outer wall-clock (`ms`)", "wall_clock_ms", "ms", 1),
+        ("Peak RSS (`MiB`)", "peak_rss_mb", "MiB", 1),
+        ("Peak memory footprint (`MiB`)", "peak_memory_footprint_mb", "MiB", 1),
+    ):
+        st0 = s0.get(key) if isinstance(s0.get(key), dict) else {}
+        st1 = s1.get(key) if isinstance(s1.get(key), dict) else {}
+        med0, p95_0 = _as_stat_value(st0, "median"), _as_stat_value(st0, "p95")
+        med1, p95_1 = _as_stat_value(st1, "median"), _as_stat_value(st1, "p95")
+        if med0 is None and med1 is None:
+            continue
+        if head is not None:
+            proc_rows.append(
+                [
+                    label,
+                    format_value(med0, unit, dec),
+                    format_value(p95_0, unit, dec),
+                    format_value(med1, unit, dec),
+                    format_value(p95_1, unit, dec),
+                    format_delta(med0, med1),
+                ]
+            )
+        else:
+            proc_rows.append(
+                [
+                    label,
+                    format_value(med0, unit, dec),
+                    format_value(p95_0, unit, dec),
+                    format_value(_as_stat_value(st0, "min"), unit, dec),
+                    format_value(_as_stat_value(st0, "max"), unit, dec),
+                    format_value(_as_stat_value(st0, "mean"), unit, dec),
+                ]
+            )
+    if proc_rows:
+        sections.append("\n#### Process Wall-Clock & Memory\n")
+        if head is not None:
+            sections.append(
+                _render_md_table(
+                    ["Metric", "Baseline Med", "Baseline p95", "This PR Med", "This PR p95", "Delta (Med)"],
+                    proc_rows,
+                )
+            )
+        else:
+            sections.append(
+                _render_md_table(["Metric", "Median", "p95", "Min", "Max", "Mean"], proc_rows)
+            )
+
     for title, bucket_key in (
         ("Milestones (`t_ms` from `main_start`)", "milestones_ms"),
         ("Spans (`dur_ms`)", "spans_ms"),
@@ -1109,15 +1191,27 @@ def _render_rpc_breakdown(
             r1 = s1_1.get(nk) if isinstance(s1_1, dict) and isinstance(s1_1.get(nk), dict) else {}
             if not r0 and not r1:
                 continue
-            w0 = _as_stat_value(r0.get("immediate_wall_ms") or r0.get("wall_clock_ms"), "median")
-            wp0 = _as_stat_value(r0.get("immediate_wall_ms") or r0.get("wall_clock_ms"), "p95")
+            w0 = _as_stat_value(_first_present(r0, "immediate_wall_ms", "wall_clock_ms"), "median")
+            wp0 = _as_stat_value(_first_present(r0, "immediate_wall_ms", "wall_clock_ms"), "p95")
             imm0 = _as_stat_value(r0.get("immediate_rpc_count"), "median")
-            tot0 = _as_stat_value(r0.get("post_5s_sweep_total_rpc_count") or r0.get("total_rpc_calls"), "median")
-            dup0 = _as_stat_value(r0.get("post_5s_sweep_duplicate_rpc_count") or r0.get("duplicate_rpc_calls"), "median")
+            tot0 = _as_stat_value(
+                _first_present(r0, "post_5s_sweep_total_rpc_count", "total_rpc_calls"),
+                "median",
+            )
+            dup0 = _as_stat_value(
+                _first_present(r0, "post_5s_sweep_duplicate_rpc_count", "duplicate_rpc_calls"),
+                "median",
+            )
             if head is not None:
-                w1 = _as_stat_value(r1.get("immediate_wall_ms") or r1.get("wall_clock_ms"), "median")
-                tot1 = _as_stat_value(r1.get("post_5s_sweep_total_rpc_count") or r1.get("total_rpc_calls"), "median")
-                dup1 = _as_stat_value(r1.get("post_5s_sweep_duplicate_rpc_count") or r1.get("duplicate_rpc_calls"), "median")
+                w1 = _as_stat_value(_first_present(r1, "immediate_wall_ms", "wall_clock_ms"), "median")
+                tot1 = _as_stat_value(
+                    _first_present(r1, "post_5s_sweep_total_rpc_count", "total_rpc_calls"),
+                    "median",
+                )
+                dup1 = _as_stat_value(
+                    _first_present(r1, "post_5s_sweep_duplicate_rpc_count", "duplicate_rpc_calls"),
+                    "median",
+                )
                 s1_rows.append(
                     [
                         f"`{nk}`",
@@ -1198,6 +1292,30 @@ def _render_rpc_breakdown(
         else:
             sections.append(_render_md_table(["Metric", "Value / Median", "p95"], s23_rows))
 
+    s2_steps0 = s2_0.get("per_step_rpc_sample") if isinstance(s2_0, dict) else None
+    s2_steps1 = s2_1.get("per_step_rpc_sample") if isinstance(s2_1, dict) else None
+    if isinstance(s2_steps0, dict) or isinstance(s2_steps1, dict):
+        step_keys = _ordered_union_keys(
+            s2_steps0 if isinstance(s2_steps0, dict) else {},
+            s2_steps1 if isinstance(s2_steps1, dict) else {},
+        )
+        step_rows: List[List[str]] = []
+        for sk in step_keys:
+            sv0 = _first_number(s2_steps0.get(sk) if isinstance(s2_steps0, dict) else None)
+            sv1 = _first_number(s2_steps1.get(sk) if isinstance(s2_steps1, dict) else None)
+            if head is not None:
+                step_rows.append(
+                    [f"`{sk}`", format_value(sv0, "int", 0), format_value(sv1, "int", 0), format_delta(sv0, sv1)]
+                )
+            else:
+                step_rows.append([f"`{sk}`", format_value(sv0, "int", 0)])
+        if step_rows:
+            sections.append("\n#### S2 Per-Step RPC Sample\n")
+            if head is not None:
+                sections.append(_render_md_table(["Step", "Baseline RPCs", "This PR RPCs", "Delta"], step_rows))
+            else:
+                sections.append(_render_md_table(["Step", "RPCs"], step_rows))
+
     return "\n".join(sections) if len(sections) > 1 else None
 
 
@@ -1245,6 +1363,13 @@ def _render_profile_frame_breakdown(
                 ]
             )
         else:
+            dropped = _first_number(v0.get("dropped_frames"))
+            dropped_pct = _first_number(v0.get("dropped_frame_pct"))
+            dropped_str = (
+                f"{int(round(dropped)):,} ({dropped_pct:.2f}%)"
+                if dropped is not None and dropped_pct is not None
+                else format_value(dropped, "int", 0)
+            )
             rows.append(
                 [
                     f"`{k}`",
@@ -1254,7 +1379,9 @@ def _render_profile_frame_breakdown(
                     format_value(_as_stat_value(v0.get("build_ms"), "max"), "ms", 2),
                     format_value(_as_stat_value(v0.get("raster_ms"), "median"), "ms", 2),
                     format_value(_as_stat_value(v0.get("raster_ms"), "p95"), "ms", 2),
-                    format_value(_first_number(v0.get("dropped_frames")), "int", 0),
+                    format_value(_as_stat_value(v0.get("total_ms"), "p95"), "ms", 2),
+                    format_value(_as_stat_value(v0.get("total_ms"), "max"), "ms", 2),
+                    dropped_str,
                 ]
             )
     if not rows:
@@ -1266,7 +1393,7 @@ def _render_profile_frame_breakdown(
         )
     else:
         table = _render_md_table(
-            ["Scenario", "Frames", "Build p50", "Build p95", "Build Max", "Raster p50", "Raster p95", "Dropped (>16.67ms)"],
+            ["Scenario", "Frames", "Build p50", "Build p95", "Build Max", "Raster p50", "Raster p95", "Total p95", "Total Max", "Dropped (>16.67ms)"],
             rows,
         )
     return f"### Profile UI Frame Timings (`--profile` macOS)\n\n{table}"
@@ -1537,39 +1664,55 @@ def render_report(
     )
     parts.extend(["", "## Performance Delta Table", ""])
     if perf_rows:
-        parts.append(
-            _render_md_table(
-                [
-                    "Metric",
-                    "Baseline",
-                    "PR Base",
-                    "This PR",
-                    "PR Delta",
-                    "Cumulative vs. Baseline",
-                    f"Goal ({goal_pct:g}%)",
-                ],
-                perf_rows,
+        if is_comparison:
+            parts.append(
+                _render_md_table(
+                    [
+                        "Metric",
+                        "Baseline",
+                        "PR Base",
+                        "This PR",
+                        "PR Delta",
+                        "Cumulative vs. Baseline",
+                        f"Goal ({goal_pct:g}%)",
+                    ],
+                    perf_rows,
+                )
             )
-        )
+        else:
+            parts.append(
+                _render_md_table(
+                    ["Metric", "Baseline", f"Goal ({goal_pct:g}%)"],
+                    [[r[0], r[1], r[6]] for r in perf_rows],
+                )
+            )
     else:
         parts.append("_No performance benchmark metrics found in input JSON._")
 
     trim_rows = _build_codebase_trimming_rows(baseline, base, head)
     parts.extend(["", "## Codebase Trimming Table", ""])
     if trim_rows:
-        parts.append(
-            _render_md_table(
-                [
-                    "Metric",
-                    "Baseline",
-                    "PR Base",
-                    "This PR",
-                    "PR Delta",
-                    "Cumulative vs. Baseline",
-                ],
-                trim_rows,
+        if is_comparison:
+            parts.append(
+                _render_md_table(
+                    [
+                        "Metric",
+                        "Baseline",
+                        "PR Base",
+                        "This PR",
+                        "PR Delta",
+                        "Cumulative vs. Baseline",
+                    ],
+                    trim_rows,
+                )
             )
-        )
+        else:
+            parts.append(
+                _render_md_table(
+                    ["Metric", "Baseline"],
+                    [[r[0], r[1]] for r in trim_rows],
+                )
+            )
     else:
         parts.append("_No codebase metrics found in input JSON._")
 
@@ -1589,6 +1732,59 @@ def render_report(
     if detail_blocks:
         parts.extend(["", "## Detailed Breakdowns", ""])
         parts.append("\n\n".join(detail_blocks))
+
+    parts.extend(
+        [
+            "",
+            "## How to Reproduce",
+            "",
+            "Run the complete benchmark suite on any branch (macOS `--release` cold start + codebase/bundle metrics + RPC + UI micro + logger/Lottie + macOS `--profile` Metal frame timings):",
+            "",
+            "```bash",
+            "# Capture a fresh snapshot on the current branch and compare against the committed baseline:",
+            "python3 tool/benchmark/run_all.py \\",
+            "  --out /tmp/syrius_bench_head.json \\",
+            "  --markdown-out /tmp/syrius_bench_delta.md \\",
+            "  --baseline docs/performance/baseline.json",
+            "",
+            "# Regenerate the committed baseline JSON and scorecard:",
+            "python3 tool/benchmark/run_all.py \\",
+            "  --out docs/performance/baseline.json \\",
+            "  --markdown-out docs/performance/README.md",
+            "```",
+            "",
+            "Run individual benchmark components:",
+            "",
+            "```bash",
+            "# 1. Isolated macOS --release cold-start benchmark (1 warmup + 7 measured runs, peak RSS, bundle size):",
+            "python3 tool/benchmark/run_cold_start.py --mode release --runs 7 --warmup 1 --exit-after access_ready --verbose",
+            "",
+            "# 2. Codebase, dependency, asset, and macOS .app bundle metrics:",
+            "python3 tool/benchmark/codebase_metrics.py --auto-app-path",
+            "",
+            "# 3. Deterministic RPC benchmarks (S1 post-unlock, S2 address switch & tab round-trip, S3 idle poll budget):",
+            "flutter test -r expanded tool/benchmark/rpc_benchmark_test.dart",
+            "",
+            "# 4. UI micro-benchmarks (pointer burst LockBloc/timer churn + 5 widget rebuild scenarios):",
+            "flutter test -r expanded tool/benchmark/ui_micro_benchmark_test.dart",
+            "",
+            "# 5. Logger & Lottie asset decode micro-benchmarks:",
+            "flutter test -r expanded tool/benchmark/io_and_assets_benchmark_test.dart",
+            "",
+            "# 6. Real macOS --profile Metal UI frame timings via flutter drive:",
+            "flutter drive -d macos --profile \\",
+            "  --driver=integration_test/benchmarks/driver.dart \\",
+            "  --target=integration_test/benchmarks/ui_frame_timing_benchmark_test.dart",
+            "",
+            "# 7. Render a 2-way or 3-way Markdown delta report from saved JSON snapshots:",
+            "python3 tool/benchmark/compare_baseline.py \\",
+            "  --baseline docs/performance/baseline.json \\",
+            "  --base /tmp/syrius_bench_base.json \\",
+            "  --head /tmp/syrius_bench_head.json \\",
+            "  --out /tmp/syrius_bench_delta.md",
+            "```",
+        ]
+    )
 
     return "\n".join(parts).rstrip() + "\n"
 
