@@ -102,6 +102,69 @@ void main() {
         find.byKey(const Key('wc_insecure_fallback_banner')),
         findsNothing,
       );
+
+      // A second pending cleanup episode later MUST NOT display the stale
+      // completion message from the previous episode.
+      pendingKeyDeletion.value = true;
+      await tester.pump();
+      expect(
+        find.byKey(const Key('wc_insecure_fallback_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('OS keychain cleanup pending'), findsOneWidget);
+      expect(
+        find.text('Pending OS keychain cleanup completed.'),
+        findsNothing,
+      );
+      expect(
+        find.text('Pending OS keychain cleanup is still incomplete.'),
+        findsNothing,
+      );
+
+      // Similarly, if a retry fails and the episode subsequently ends
+      // out-of-band (e.g., background recovery), a later episode MUST NOT
+      // display the stale failure message either.
+      when(service.retrySecureStorage).thenAnswer((_) async => false);
+      await tester.tap(find.byKey(const Key('wc_retry_os_keychain_button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Pending OS keychain cleanup is still incomplete.'),
+        findsOneWidget,
+      );
+      pendingKeyDeletion.value = false;
+      await tester.pump();
+      expect(
+        find.byKey(const Key('wc_insecure_fallback_banner')),
+        findsNothing,
+      );
+      pendingKeyDeletion.value = true;
+      await tester.pump();
+      expect(
+        find.byKey(const Key('wc_insecure_fallback_banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Pending OS keychain cleanup is still incomplete.'),
+        findsNothing,
+      );
+
+      // Direct mode switch without going hidden (pending cleanup -> plaintext
+      // fallback, setting usingFallback true before clearing pendingDeletion)
+      // MUST clear the stale cleanup status message under the fallback header.
+      await tester.tap(find.byKey(const Key('wc_retry_os_keychain_button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Pending OS keychain cleanup is still incomplete.'),
+        findsOneWidget,
+      );
+      usingFallback.value = true;
+      pendingKeyDeletion.value = false;
+      await tester.pump();
+      expect(find.text('OS keychain unavailable'), findsOneWidget);
+      expect(
+        find.text('Pending OS keychain cleanup is still incomplete.'),
+        findsNothing,
+      );
     },
   );
 }
