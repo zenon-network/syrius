@@ -64,7 +64,9 @@ class _View extends StatelessWidget {
             Positioned.fill(
               child: IgnorePointer(
                 child: Lottie.asset(
-                  'assets/lottie/ic_anim_map.json',
+                  'assets/lottie/ic_anim_map.lottie',
+                  decoder: syriusDotLottieDecoder,
+                  backgroundLoading: true,
                   animate:
                       !MediaQuery.disableAnimationsOf(context) &&
                       WidgetsBinding.instance is WidgetsFlutterBinding,

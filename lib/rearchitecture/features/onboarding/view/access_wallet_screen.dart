@@ -115,7 +115,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                         ? SizedBox.square(
                             dimension: globeSize,
                             child: Lottie.asset(
-                              'assets/lottie/ic_anim_welcome.json',
+                              'assets/lottie/ic_anim_welcome.lottie',
+                              decoder: syriusDotLottieDecoder,
+                              backgroundLoading: true,
                               animate:
                                   !MediaQuery.disableAnimationsOf(context) &&
                                   WidgetsBinding.instance
@@ -141,7 +143,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                   width: globeSize * (836 / 470),
                                   height: globeSize,
                                   child: Lottie.asset(
-                                    'assets/lottie/ic_anim_welcome.json',
+                                    'assets/lottie/ic_anim_welcome.lottie',
+                                    decoder: syriusDotLottieDecoder,
+                                    backgroundLoading: true,
                                     animate:
                                         !MediaQuery.disableAnimationsOf(
                                           context,

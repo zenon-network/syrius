@@ -44,10 +44,12 @@ class _View extends StatelessWidget {
       mainAxisAlignment: .spaceEvenly,
       children: <Widget>[
         Lottie.asset(
-          'assets/lottie/ic_anim_zts.json',
+          'assets/lottie/ic_anim_zts.lottie',
           width: 128,
           height: 128,
           repeat: false,
+          decoder: syriusDotLottieDecoder,
+          backgroundLoading: true,
         ),
         ElevatedButton.icon(
           onPressed: () {

@@ -78,7 +78,12 @@ class _View extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceAround,
       children: <Widget>[
-        Lottie.asset('assets/lottie/ic_anim_sentinel.json', repeat: false),
+        Lottie.asset(
+          'assets/lottie/ic_anim_sentinel.lottie',
+          repeat: false,
+          decoder: syriusDotLottieDecoder,
+          backgroundLoading: true,
+        ),
         Expanded(
           child:
               BlocBuilder<SentinelsByOwnerBloc, FetchState<List<SentinelInfo>>>(

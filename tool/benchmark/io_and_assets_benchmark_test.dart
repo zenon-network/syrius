@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:lottie/lottie.dart';
 import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/syrius_log_writer.dart';
 
 import 'support/benchmark_fake_ws_client.dart';
@@ -17,11 +18,11 @@ const int _kLottieIterations = 5;
 
 const List<String> _kLottieAssets = <String>[
   'assets/lottie/ic_anim_splash.json',
-  'assets/lottie/ic_anim_welcome.json',
-  'assets/lottie/ic_anim_map.json',
-  'assets/lottie/ic_anim_pillar.json',
-  'assets/lottie/ic_anim_sentinel.json',
-  'assets/lottie/ic_anim_zts.json',
+  'assets/lottie/ic_anim_welcome.lottie',
+  'assets/lottie/ic_anim_map.lottie',
+  'assets/lottie/ic_anim_pillar.lottie',
+  'assets/lottie/ic_anim_sentinel.lottie',
+  'assets/lottie/ic_anim_zts.lottie',
 ];
 
 const Set<String> _kRemovedLottieAssets = <String>{
@@ -204,9 +205,11 @@ void main() {
         totalSizeBytes += sizeBytes;
 
         // Warmup once via full AssetLottie.load() to stabilize JIT/image codecs.
+        final bool isDotLottie = assetPath.endsWith('.lottie');
         _clearLottieAndImageCaches(assetPath);
         final LottieComposition warmupComp = await AssetLottie(
           assetPath,
+          decoder: syriusDotLottieDecoder,
         ).load();
         expect(warmupComp.duration, greaterThan(Duration.zero));
         final int embeddedImageCount = warmupComp.images.length;
@@ -227,15 +230,24 @@ void main() {
         final List<double> lottieLoadMs = <double>[];
 
         for (int iter = 0; iter < _kLottieIterations; iter += 1) {
-          final Stopwatch jsonSw = Stopwatch()..start();
-          final Object? decodedJson = json.decode(utf8.decode(preloadedBytes));
-          jsonSw.stop();
-          expect(decodedJson, isA<Map<String, dynamic>>());
-          jsonDecodeMs.add(jsonSw.elapsedMicroseconds / 1000.0);
+          if (isDotLottie) {
+            jsonDecodeMs.add(0);
+          } else {
+            final Stopwatch jsonSw = Stopwatch()..start();
+            final Object? decodedJson = json.decode(
+              utf8.decode(preloadedBytes),
+            );
+            jsonSw.stop();
+            expect(decodedJson, isA<Map<String, dynamic>>());
+            jsonDecodeMs.add(jsonSw.elapsedMicroseconds / 1000.0);
+          }
 
           final Stopwatch parseSw = Stopwatch()..start();
           final LottieComposition parsedComp =
-              await LottieComposition.fromBytes(preloadedBytes);
+              await LottieComposition.fromBytes(
+                preloadedBytes,
+                decoder: syriusDotLottieDecoder,
+              );
           parseSw.stop();
           expect(parsedComp.duration, greaterThan(Duration.zero));
           lottieParseMs.add(parseSw.elapsedMicroseconds / 1000.0);
@@ -244,6 +256,7 @@ void main() {
           final Stopwatch loadSw = Stopwatch()..start();
           final LottieComposition loadedComp = await AssetLottie(
             assetPath,
+            decoder: syriusDotLottieDecoder,
           ).load();
           loadSw.stop();
 

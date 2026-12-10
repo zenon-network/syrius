@@ -30,7 +30,7 @@ class TokenCreatedSuccess extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             SyriusHoverLottie(
-              assetPath: 'assets/lottie/ic_anim_zts.json',
+              assetPath: 'assets/lottie/ic_anim_zts.lottie',
               width: 180,
               height: 180,
               replayOnHover: false,
@@ -94,7 +94,7 @@ class TokenCreatedSuccessAnimation extends StatelessWidget {
         height: 400,
         child: Center(
           child: SyriusHoverLottie(
-            assetPath: 'assets/lottie/ic_anim_zts.json',
+            assetPath: 'assets/lottie/ic_anim_zts.lottie',
             width: 320,
             height: 320,
             replayOnHover: false,

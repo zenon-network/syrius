@@ -1124,6 +1124,31 @@ class TestRunAllOrchestrator(unittest.TestCase):
             self.assertIn("## Codebase Trimming Table", md_text)
             self.assertIn("## Methodology & Limitations", md_text)
 
+    def test_compare_baseline_matches_json_to_dotlottie_by_stem(self) -> None:
+        baseline = _make_sample_snapshot(welcome_decode_ms=103.5)
+        head = _make_sample_snapshot(commit="abc1234", branch="stage5a", welcome_decode_ms=34.0)
+        head["codebase_metrics"]["assets"]["lottie_files"] = [
+            {
+                "name": "ic_anim_welcome.lottie",
+                "bytes": 566888,
+                "mb": 0.567,
+                "mib": 0.541,
+            }
+        ]
+        head["benchmarks"]["io_and_assets"]["data"]["lottie_decode"]["assets"][1] = {
+            "path": "assets/lottie/ic_anim_welcome.lottie",
+            "size_bytes": 566888,
+            "embedded_image_count": 0,
+            "json_decode_ms": {"n": 5, "min": 0, "median": 0, "p95": 0, "max": 0, "mean": 0},
+            "lottie_parse_ms": {"n": 5, "min": 30, "median": 33, "p95": 35, "max": 36, "mean": 33},
+            "lottie_load_ms": {"n": 5, "min": 32, "median": 34.0, "p95": 36, "max": 37, "mean": 34},
+            "total_ms": {"n": 5, "min": 32, "median": 34.0, "p95": 36, "max": 37, "mean": 34},
+        }
+        md = compare_baseline.render_report(baseline, head=head)
+        self.assertIn("`ic_anim_welcome.json` → `.lottie`", md)
+        self.assertIn("34.0 ms", md)
+        self.assertIn("-96.8%", md)
+
 
 if __name__ == "__main__":
     unittest.main()

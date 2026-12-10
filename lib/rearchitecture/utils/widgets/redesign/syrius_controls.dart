@@ -4,6 +4,7 @@ import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_lottie.dart';
 
 /// Semantic tone for [SyriusStatusBadge].
 enum SyriusBadgeTone {
@@ -1184,6 +1185,7 @@ class _SyriusHoverLottieState extends State<SyriusHoverLottie>
             widget.assetPath,
             controller: _controller,
             fit: widget.fit,
+            decoder: syriusDotLottieDecoder,
             backgroundLoading: true,
             onLoaded: _onLoaded,
             errorBuilder: (_, _, _) => Center(

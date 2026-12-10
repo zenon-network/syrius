@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:lottie/lottie.dart';
 import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -108,7 +107,7 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
 
   Future<void> _preloadMapAnimation() async {
     try {
-      await AssetLottie('assets/lottie/ic_anim_map.json').load();
+      await syriusAssetLottie('assets/lottie/ic_anim_map.lottie').load();
     } on Object catch (_) {
       // Ignore asset preload errors in headless tests.
     }

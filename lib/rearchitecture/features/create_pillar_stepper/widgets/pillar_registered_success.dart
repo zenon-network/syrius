@@ -104,7 +104,7 @@ class PillarRegisteredSuccessAnimation extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const SyriusHoverLottie(
-      assetPath: 'assets/lottie/ic_anim_pillar.json',
+      assetPath: 'assets/lottie/ic_anim_pillar.lottie',
       width: 340,
       height: 340,
       fallbackIcon: Icons.dns_outlined,

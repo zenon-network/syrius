@@ -69,7 +69,12 @@ class _PillarStatsView extends StatelessWidget {
   Widget _buildBody(BuildContext context) {
     return Row(
       children: <Widget>[
-        Lottie.asset('assets/lottie/ic_anim_pillar.json', repeat: false),
+        Lottie.asset(
+          'assets/lottie/ic_anim_pillar.lottie',
+          repeat: false,
+          decoder: syriusDotLottieDecoder,
+          backgroundLoading: true,
+        ),
         BlocBuilder<PillarsByOwnerBloc, FetchState<List<PillarInfo>>>(
           builder: (_, FetchState<List<PillarInfo>> state) {
             return switch (state) {

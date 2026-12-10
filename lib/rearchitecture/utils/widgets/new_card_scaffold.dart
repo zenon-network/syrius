@@ -299,7 +299,11 @@ class _NewCardScaffoldState extends State<NewCardScaffold> {
   }
 
   Widget _getHiddenInfoWidget() {
-    return Lottie.asset('assets/lottie/ic_anim_eye.json');
+    return Lottie.asset(
+      'assets/lottie/ic_anim_eye.lottie',
+      decoder: syriusDotLottieDecoder,
+      backgroundLoading: true,
+    );
   }
 
   bool _isFrontWidgetHidden(String title) {

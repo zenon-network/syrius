@@ -2633,11 +2633,12 @@ class _HiddenBalanceEyeState extends State<_HiddenBalanceEye>
                 maxWidth: 140,
                 maxHeight: 140,
                 child: Lottie.asset(
-                  'assets/lottie/ic_anim_eye.json',
+                  'assets/lottie/ic_anim_eye.lottie',
                   controller: _controller,
                   width: 140,
                   height: 140,
                   fit: BoxFit.contain,
+                  decoder: syriusDotLottieDecoder,
                   backgroundLoading: true,
                   onLoaded: _onLoaded,
                   errorBuilder: (_, _, _) => Icon(

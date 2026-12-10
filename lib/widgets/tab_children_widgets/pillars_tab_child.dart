@@ -1566,7 +1566,7 @@ class _PillarTopBar extends StatelessWidget {
             child: Row(
               children: <Widget>[
                 const SyriusHoverLottie(
-                  assetPath: 'assets/lottie/ic_anim_pillar.json',
+                  assetPath: 'assets/lottie/ic_anim_pillar.lottie',
                   width: 48,
                   height: 48,
                   fallbackIcon: Icons.dns_outlined,
@@ -1629,7 +1629,7 @@ class _PillarTopBar extends StatelessWidget {
         child: Row(
           children: <Widget>[
             const SyriusHoverLottie(
-              assetPath: 'assets/lottie/ic_anim_pillar.json',
+              assetPath: 'assets/lottie/ic_anim_pillar.lottie',
               width: 48,
               height: 48,
               fallbackIcon: Icons.dns_outlined,
@@ -1705,7 +1705,7 @@ class _PillarTopBar extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     const SyriusHoverLottie(
-                      assetPath: 'assets/lottie/ic_anim_pillar.json',
+                      assetPath: 'assets/lottie/ic_anim_pillar.lottie',
                       width: 48,
                       height: 48,
                       fallbackIcon: Icons.dns_outlined,
@@ -2206,7 +2206,7 @@ class _OwnedPillarSection extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             const SyriusHoverLottie(
-              assetPath: 'assets/lottie/ic_anim_pillar.json',
+              assetPath: 'assets/lottie/ic_anim_pillar.lottie',
               width: 132,
               height: 132,
               fallbackIcon: Icons.dns_outlined,
@@ -2544,7 +2544,7 @@ class _SentinelTopBar extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   const SyriusHoverLottie(
-                    assetPath: 'assets/lottie/ic_anim_sentinel.json',
+                    assetPath: 'assets/lottie/ic_anim_sentinel.lottie',
                     width: 48,
                     height: 48,
                     fallbackIcon: Icons.shield_outlined,

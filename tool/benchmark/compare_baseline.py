@@ -376,6 +376,12 @@ def _extract_lottie_decode_ms(
 ) -> Optional[float]:
     assets = _lottie_asset_map(snap)
     entry = assets.get(filename)
+    if entry is None:
+        target_stem = Path(filename).stem
+        for key, candidate in assets.items():
+            if Path(key).stem == target_stem:
+                entry = candidate
+                break
     if not isinstance(entry, dict):
         return None
     val = _find_node_by_aliases(
@@ -390,6 +396,38 @@ def _extract_lottie_decode_ms(
         ),
     )
     return _as_stat_value(val, stat)
+
+
+def _pair_lottie_entries(
+    m0: Dict[str, Dict[str, Any]],
+    m1: Dict[str, Dict[str, Any]],
+) -> List[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
+    """Pair baseline and PR Lottie dicts by exact filename or shared stem (.json -> .lottie)."""
+    by_stem_1: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    for k1, v1 in m1.items():
+        by_stem_1.setdefault(Path(k1).stem, (k1, v1))
+
+    used_1: set[str] = set()
+    paired: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
+    for k0, v0 in m0.items():
+        if k0 in m1:
+            used_1.add(k0)
+            paired.append((f"`{k0}`", v0, m1[k0]))
+            continue
+        stem = Path(k0).stem
+        if stem in by_stem_1 and by_stem_1[stem][0] not in used_1:
+            k1, v1 = by_stem_1[stem]
+            used_1.add(k1)
+            suffix = Path(k1).suffix
+            label = f"`{k0}` → `{suffix}`" if suffix else f"`{k0}` → `{k1}`"
+            paired.append((label, v0, v1))
+        else:
+            paired.append((f"`{k0}`", v0, {}))
+
+    for k1, v1 in m1.items():
+        if k1 not in used_1:
+            paired.append((f"`{k1}`", {}, v1))
+    return paired
 
 
 def format_value(val: Optional[float], unit: str, decimals: int = 1) -> str:
@@ -1833,13 +1871,15 @@ def _render_io_assets_breakdown(
 
     lm0 = _lottie_asset_map(baseline)
     lm1 = _lottie_asset_map(head)
-    lkeys = _ordered_union_keys(lm0, lm1)
-    if lkeys:
+    if lm0 or lm1:
         lrows: List[List[str]] = []
         mib_div = 1024.0 * 1024.0
-        for name in lkeys:
-            a0 = lm0.get(name, {})
-            a1 = lm1.get(name, {})
+        entries = (
+            _pair_lottie_entries(lm0, lm1)
+            if head is not None
+            else [(f"`{name}`", lm0[name], {}) for name in lm0]
+        )
+        for label, a0, a1 in entries:
             sz0 = _first_number(a0.get("size_bytes"))
             sz1 = _first_number(a1.get("size_bytes"))
             img0 = _first_number(a0.get("embedded_image_count"))
@@ -1851,7 +1891,7 @@ def _render_io_assets_breakdown(
                 t1 = _as_stat_value(_first_present(a1, "lottie_load_ms", "total_ms"), "median")
                 lrows.append(
                     [
-                        f"`{name}`",
+                        label,
                         format_value(sz0 / mib_div if sz0 is not None else None, "MiB", 2),
                         format_value(sz1 / mib_div if sz1 is not None else None, "MiB", 2),
                         format_delta(sz0, sz1),
@@ -1863,7 +1903,7 @@ def _render_io_assets_breakdown(
             else:
                 lrows.append(
                     [
-                        f"`{name}`",
+                        label,
                         format_value(sz0 / mib_div if sz0 is not None else None, "MiB", 2),
                         format_value(img0, "int", 0) if img0 is not None else "—",
                         format_value(j0, "ms", 1),
@@ -1907,20 +1947,24 @@ def _render_assets_breakdown(
         for item in a1.get("lottie_files", [])
         if isinstance(item, dict)
     }
-    names = _ordered_union_keys(l0, l1)
-    if not names:
+    if not l0 and not l1:
         return None
 
     rows: List[List[str]] = []
-    for name in names:
-        b0 = l0.get(name, {}).get("bytes")
-        b1 = l1.get(name, {}).get("bytes")
-        mb0 = l0.get(name, {}).get("mb")
-        mb1 = l1.get(name, {}).get("mb")
+    entries = (
+        _pair_lottie_entries(l0, l1)
+        if head is not None
+        else [(f"`{name}`", l0[name], {}) for name in l0]
+    )
+    for label, item0, item1 in entries:
+        b0 = item0.get("bytes")
+        b1 = item1.get("bytes")
+        mb0 = item0.get("mb")
+        mb1 = item1.get("mb")
         if head is not None:
             rows.append(
                 [
-                    f"`{name}`",
+                    label,
                     format_value(b0, "int", 0),
                     format_value(mb0, "MB", 3),
                     format_value(b1, "int", 0),
@@ -1931,10 +1975,10 @@ def _render_assets_breakdown(
         else:
             rows.append(
                 [
-                    f"`{name}`",
+                    label,
                     format_value(b0, "int", 0),
                     format_value(mb0, "MB", 3),
-                    format_value(l0.get(name, {}).get("mib"), "MiB", 3),
+                    format_value(item0.get("mib"), "MiB", 3),
                 ]
             )
 

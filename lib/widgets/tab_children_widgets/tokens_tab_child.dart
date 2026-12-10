@@ -1003,7 +1003,7 @@ class _TokensTopSummaryBar extends StatelessWidget {
       child: Row(
         children: <Widget>[
           SyriusHoverLottie(
-            assetPath: 'assets/lottie/ic_anim_zts.json',
+            assetPath: 'assets/lottie/ic_anim_zts.lottie',
             width: 52,
             height: 52,
             fallbackIcon: Icons.toll_outlined,
