@@ -196,13 +196,20 @@ void main() {
 
     try {
       await tester.pumpWidget(const app.MyApp());
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
 
       // Navigate into unlocked MainAppContainer so MyApp's root input
       // wrappers, LockBloc, SyriusHeroBanner, and SyriusStatusStrip are active.
-      app.globalNavigatorKey.currentState!.pushReplacementNamed(
-        MainAppContainer.route,
-      );
+      // Guard against SplashScreen already having pushed MainAppContainer on
+      // fast boots, and clear the stack so only one MainAppContainer mounts.
+      if (find.byType(MainAppContainer).evaluate().isEmpty) {
+        app.globalNavigatorKey.currentState!.pushNamedAndRemoveUntil(
+          MainAppContainer.route,
+          (Route<dynamic> route) => false,
+        );
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       await harness.pumpUntilRpcSettled(
         tester,
         step: const Duration(milliseconds: 50),
