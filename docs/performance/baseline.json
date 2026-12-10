@@ -1,0 +1,4107 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-10T01:05:44Z",
+  "ok": true,
+  "environment": {
+    "timestamp_utc": "2026-12-10T01:07:50Z",
+    "git": {
+      "commit": "85db32e07c1e380a29228b15a72cc6c086bb5414",
+      "short_commit": "85db32e07",
+      "branch": "perf/syrius-speedup-and-trim",
+      "dirty": false
+    },
+    "os": {
+      "system": "Darwin",
+      "release": "25.5.0",
+      "version": "Darwin Kernel Version 25.5.0: Mon Apr 27 20:41:12 PDT 2026; root:xnu-12377.121.6~2/RELEASE_ARM64_T6050",
+      "machine": "arm64",
+      "macos_product_version": "26.5.1",
+      "macos_build_version": "25F80"
+    },
+    "hardware": {
+      "cpu_model": "Apple M5 Max",
+      "cpu_cores": 18,
+      "ram_bytes": 51539607552,
+      "ram_gib": 48.0
+    },
+    "toolchain": {
+      "flutter": {
+        "version": "3.47.6",
+        "channel": "stable",
+        "framework_revision": "5fc346839b5d0eef006ed8404392afb4dfae428d",
+        "engine_revision": "692136cb6582dbfc5af3fb33c2515a069f2f66d0",
+        "dart_sdk_version": "3.13.5",
+        "devtools_version": "2.60.0"
+      },
+      "dart_version": "Dart SDK version: 3.13.5 (stable) (Tue Sep 29 01:00:52 2026 -0700) on \"macos_arm64\"",
+      "python_version": "3.9.6"
+    }
+  },
+  "codebase_metrics": {
+    "schema_version": "1.0",
+    "environment": {
+      "timestamp_utc": "2026-12-10T01:07:50Z",
+      "git": {
+        "commit": "85db32e07c1e380a29228b15a72cc6c086bb5414",
+        "short_commit": "85db32e07",
+        "branch": "perf/syrius-speedup-and-trim",
+        "dirty": false
+      },
+      "os": {
+        "system": "Darwin",
+        "release": "25.5.0",
+        "version": "Darwin Kernel Version 25.5.0: Mon Apr 27 20:41:12 PDT 2026; root:xnu-12377.121.6~2/RELEASE_ARM64_T6050",
+        "machine": "arm64",
+        "macos_product_version": "26.5.1",
+        "macos_build_version": "25F80"
+      },
+      "hardware": {
+        "cpu_model": "Apple M5 Max",
+        "cpu_cores": 18,
+        "ram_bytes": 51539607552,
+        "ram_gib": 48.0
+      },
+      "toolchain": {
+        "flutter": {
+          "version": "3.47.6",
+          "channel": "stable",
+          "framework_revision": "5fc346839b5d0eef006ed8404392afb4dfae428d",
+          "engine_revision": "692136cb6582dbfc5af3fb33c2515a069f2f66d0",
+          "dart_sdk_version": "3.13.5",
+          "devtools_version": "2.60.0"
+        },
+        "dart_version": "Dart SDK version: 3.13.5 (stable) (Tue Sep 29 01:00:52 2026 -0700) on \"macos_arm64\"",
+        "python_version": "3.9.6"
+      }
+    },
+    "dart": {
+      "scopes": {
+        "lib": {
+          "hand_written": {
+            "files": 893,
+            "loc": 154348
+          },
+          "generated": {
+            "files": 31,
+            "loc": 17097,
+            "by_category": {
+              "g_dart": {
+                "files": 28,
+                "loc": 2288
+              },
+              "l10n": {
+                "files": 2,
+                "loc": 14468
+              },
+              "freezed_dart": {
+                "files": 1,
+                "loc": 341
+              }
+            }
+          },
+          "total": {
+            "files": 924,
+            "loc": 171445
+          }
+        },
+        "test": {
+          "hand_written": {
+            "files": 241,
+            "loc": 121402
+          },
+          "generated": {
+            "files": 0,
+            "loc": 0,
+            "by_category": {}
+          },
+          "total": {
+            "files": 241,
+            "loc": 121402
+          }
+        },
+        "integration_test": {
+          "hand_written": {
+            "files": 40,
+            "loc": 4995
+          },
+          "generated": {
+            "files": 8,
+            "loc": 610,
+            "by_category": {
+              "bdd_generated": {
+                "files": 8,
+                "loc": 610
+              }
+            }
+          },
+          "total": {
+            "files": 48,
+            "loc": 5605
+          }
+        },
+        "tool": {
+          "hand_written": {
+            "files": 6,
+            "loc": 3551
+          },
+          "generated": {
+            "files": 0,
+            "loc": 0,
+            "by_category": {}
+          },
+          "total": {
+            "files": 6,
+            "loc": 3551
+          }
+        }
+      },
+      "totals": {
+        "hand_written": {
+          "files": 1180,
+          "loc": 284296
+        },
+        "generated": {
+          "files": 39,
+          "loc": 17707,
+          "by_category": {
+            "g_dart": {
+              "files": 28,
+              "loc": 2288
+            },
+            "freezed_dart": {
+              "files": 1,
+              "loc": 341
+            },
+            "l10n": {
+              "files": 2,
+              "loc": 14468
+            },
+            "bdd_generated": {
+              "files": 8,
+              "loc": 610
+            }
+          }
+        },
+        "total": {
+          "files": 1219,
+          "loc": 302003
+        }
+      },
+      "lib_hand_written_by_dir": {
+        "rearchitecture/features": {
+          "files": 635,
+          "loc": 71225
+        },
+        "widgets": {
+          "files": 67,
+          "loc": 31352
+        },
+        "rearchitecture/utils": {
+          "files": 101,
+          "loc": 12426
+        },
+        "utils": {
+          "files": 44,
+          "loc": 12063
+        },
+        "services": {
+          "files": 8,
+          "loc": 10272
+        },
+        "mobile": {
+          "files": 12,
+          "loc": 9605
+        },
+        "embedded_node": {
+          "files": 2,
+          "loc": 4132
+        },
+        "platform": {
+          "files": 8,
+          "loc": 1719
+        },
+        "(root)": {
+          "files": 1,
+          "loc": 778
+        },
+        "model": {
+          "files": 6,
+          "loc": 275
+        },
+        "chains": {
+          "files": 3,
+          "loc": 245
+        },
+        "screens": {
+          "files": 2,
+          "loc": 140
+        },
+        "rearchitecture/transfer": {
+          "files": 2,
+          "loc": 106
+        },
+        "hive": {
+          "files": 1,
+          "loc": 9
+        },
+        "rearchitecture": {
+          "files": 1,
+          "loc": 1
+        }
+      },
+      "rearchitecture_features": {
+        "folder_count": 115,
+        "folders": [
+          "about",
+          "accelerator_donation_stepper",
+          "accelerator_donations",
+          "accelerator_pillar",
+          "accelerator_project_details",
+          "accelerator_projects",
+          "accelerator_stats",
+          "account_chain_stats",
+          "active_pillars",
+          "active_sentinels",
+          "all_tokens",
+          "auto_receive_tx",
+          "balance",
+          "burn_token",
+          "cancel_plasma",
+          "cancel_stake",
+          "change_wallet_password",
+          "community",
+          "complete_swap",
+          "create_phase",
+          "create_phase_stepper",
+          "create_pillar_qsr_info",
+          "create_pillar_stepper",
+          "create_project",
+          "create_project_stepper",
+          "create_sentinel_qsr_info",
+          "create_sentinel_stepper",
+          "create_stake",
+          "create_token",
+          "create_token_stepper",
+          "decrypt_wallet_file",
+          "delegation",
+          "delegation_stats",
+          "delete_p2p_swap",
+          "deploy_pillar",
+          "deploy_sentinel",
+          "dual_coin_stats",
+          "dump_mnemonic",
+          "export_wallet",
+          "fuse_plasma",
+          "fused_plasma",
+          "initial_htlc_validation",
+          "join_p2p_swap",
+          "join_swap_availability",
+          "latest_transactions",
+          "lock",
+          "mint_token",
+          "multiple_balance",
+          "node_management",
+          "node_sync_status",
+          "notifications",
+          "onboarding",
+          "p2p_swap",
+          "p2p_swap_options",
+          "p2p_swaps",
+          "peers",
+          "pending_transactions",
+          "pillar_collect",
+          "pillar_deposit_qsr",
+          "pillar_rewards_history",
+          "pillar_stats",
+          "pillar_withdraw_qsr",
+          "pillars",
+          "pillars_by_owner",
+          "plasma_stats",
+          "pow_generating_status",
+          "realtime_statistics",
+          "receive",
+          "reclaim_deposit",
+          "refresh_button",
+          "reset_wallet",
+          "revoke_pillar",
+          "revoke_sentinel",
+          "search_token",
+          "send",
+          "sentinel_collect",
+          "sentinel_deposit_qsr",
+          "sentinel_rewards_history",
+          "sentinel_stats",
+          "sentinel_withdraw_qsr",
+          "sentinels",
+          "sentinels_by_owner",
+          "settings_addresses",
+          "settings_backup",
+          "settings_display",
+          "settings_general",
+          "settings_security",
+          "settings_wallet_options",
+          "splash",
+          "stake_collect",
+          "stakes",
+          "staking",
+          "staking_rewards_history",
+          "start_p2p_swap",
+          "token_balance",
+          "token_favorite",
+          "tokens",
+          "total_hourly_transactions",
+          "transfer",
+          "transfer_token",
+          "uncollected_pillar_rewards",
+          "uncollected_sentinel_rewards",
+          "uncollected_staking_rewards",
+          "undelegate",
+          "update",
+          "update_phase_stepper",
+          "update_pillar",
+          "update_pillar_stepper",
+          "wallet_backup",
+          "wallet_connect_camera",
+          "wallet_connect_pair",
+          "wallet_connect_pairings",
+          "wallet_connect_qr",
+          "wallet_connect_sessions",
+          "wallet_connect_uri"
+        ]
+      }
+    },
+    "dependencies": {
+      "pubspec": {
+        "direct_dependencies_count": 69,
+        "dev_dependencies_count": 12,
+        "dependency_overrides_count": 1,
+        "direct_dependencies": [
+          "ai_barcode_scanner",
+          "app_links",
+          "auto_size_text",
+          "big_decimal",
+          "bloc",
+          "bloc_concurrency",
+          "clipboard_watcher",
+          "collection",
+          "desktop_drop",
+          "dotted_border",
+          "drift",
+          "equatable",
+          "expandable",
+          "ffi",
+          "file_selector",
+          "fl_chart",
+          "flip_card",
+          "flutter",
+          "flutter_bloc",
+          "flutter_flip_card",
+          "flutter_local_notifications",
+          "flutter_localizations",
+          "flutter_secure_storage",
+          "flutter_staggered_grid_view",
+          "flutter_svg",
+          "flutter_vector_icons",
+          "freezed_annotation",
+          "get_it",
+          "hex",
+          "hive_ce",
+          "hydrated_bloc",
+          "image",
+          "intl",
+          "json_annotation",
+          "json_rpc_2",
+          "launch_at_startup",
+          "layout",
+          "local_auth",
+          "logging",
+          "lottie",
+          "marquee_widget",
+          "mutex",
+          "nested",
+          "number_selector",
+          "open_filex",
+          "overlay_support",
+          "package_info_plus",
+          "path",
+          "path_provider",
+          "pretty_qr_code",
+          "provider",
+          "reown_core",
+          "reown_walletkit",
+          "retry",
+          "screen_capturer",
+          "share_plus",
+          "sqlite3",
+          "stream_transform",
+          "styled_text",
+          "tray_manager",
+          "url_launcher",
+          "validators",
+          "version",
+          "wakelock_plus",
+          "win32",
+          "window_manager",
+          "znn_ledger_dart",
+          "znn_sdk_dart",
+          "zxing2"
+        ],
+        "dev_dependencies": [
+          "bdd_widget_test",
+          "bloc_test",
+          "build_runner",
+          "dependency_validator",
+          "drift_dev",
+          "flutter_test",
+          "freezed",
+          "hive_ce_generator",
+          "integration_test",
+          "json_serializable",
+          "mocktail",
+          "very_good_analysis"
+        ],
+        "dependency_overrides": [
+          "znn_sdk_dart"
+        ]
+      },
+      "lockfile": {
+        "total_packages_count": 284,
+        "direct_main_count": 69,
+        "direct_dev_count": 12,
+        "direct_overridden_count": 0,
+        "transitive_count": 203,
+        "dependency_breakdown": {
+          "direct dev": 12,
+          "direct main": 69,
+          "transitive": 203
+        },
+        "source_breakdown": {
+          "git": 3,
+          "hosted": 273,
+          "sdk": 8
+        }
+      }
+    },
+    "assets": {
+      "total_files": 27,
+      "total_bytes": 47898733,
+      "total_mb": 47.899,
+      "total_mib": 45.68,
+      "by_subdir": {
+        "assets/lottie": {
+          "file_count": 9,
+          "bytes": 47691135,
+          "mb": 47.691,
+          "mib": 45.482
+        },
+        "assets/images": {
+          "file_count": 3,
+          "bytes": 190004,
+          "mb": 0.19,
+          "mib": 0.181
+        },
+        "assets/svg": {
+          "file_count": 14,
+          "bytes": 17492,
+          "mb": 0.017,
+          "mib": 0.017
+        },
+        "assets/(root)": {
+          "file_count": 1,
+          "bytes": 102,
+          "mb": 0.0,
+          "mib": 0.0
+        }
+      },
+      "lottie_files": [
+        {
+          "name": "ic_anim_welcome.json",
+          "rel_path": "assets/lottie/ic_anim_welcome.json",
+          "bytes": 17861056,
+          "mb": 17.861,
+          "mib": 17.034
+        },
+        {
+          "name": "ic_anim_splash.json",
+          "rel_path": "assets/lottie/ic_anim_splash.json",
+          "bytes": 9987754,
+          "mb": 9.988,
+          "mib": 9.525
+        },
+        {
+          "name": "ic_anim_map.json",
+          "rel_path": "assets/lottie/ic_anim_map.json",
+          "bytes": 9775698,
+          "mb": 9.776,
+          "mib": 9.323
+        },
+        {
+          "name": "ic_anim_sentinel.json",
+          "rel_path": "assets/lottie/ic_anim_sentinel.json",
+          "bytes": 3935342,
+          "mb": 3.935,
+          "mib": 3.753
+        },
+        {
+          "name": "ic_anim_zts.json",
+          "rel_path": "assets/lottie/ic_anim_zts.json",
+          "bytes": 3473534,
+          "mb": 3.474,
+          "mib": 3.313
+        },
+        {
+          "name": "ic_anim_pillar.json",
+          "rel_path": "assets/lottie/ic_anim_pillar.json",
+          "bytes": 2380765,
+          "mb": 2.381,
+          "mib": 2.27
+        },
+        {
+          "name": "ic_anim_eye.json",
+          "rel_path": "assets/lottie/ic_anim_eye.json",
+          "bytes": 261790,
+          "mb": 0.262,
+          "mib": 0.25
+        },
+        {
+          "name": "ic_anim_no_data.json",
+          "rel_path": "assets/lottie/ic_anim_no_data.json",
+          "bytes": 11072,
+          "mb": 0.011,
+          "mib": 0.011
+        },
+        {
+          "name": "ic_anim_plasma_generation.json",
+          "rel_path": "assets/lottie/ic_anim_plasma_generation.json",
+          "bytes": 4124,
+          "mb": 0.004,
+          "mib": 0.004
+        }
+      ]
+    },
+    "app_bundle": {
+      "path": "/Users/user/Github/syrius/build/macos/Build/Products/Release/s y r i u s.app",
+      "exists": true,
+      "file_count": 113,
+      "total_bytes": 165468764,
+      "total_mb": 165.469,
+      "total_mib": 157.803,
+      "flutter_assets": {
+        "path": "/Users/user/Github/syrius/build/macos/Build/Products/Release/s y r i u s.app/Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets",
+        "file_count": 53,
+        "bytes": 49706484,
+        "mb": 49.706,
+        "mib": 47.404
+      },
+      "flutter_vector_icons_fonts": {
+        "present": true,
+        "file_count": 16,
+        "bytes": 1600724,
+        "mb": 1.601,
+        "mib": 1.527,
+        "files": [
+          {
+            "name": "Fontisto.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Fontisto.ttf",
+            "bytes": 313528,
+            "mb": 0.314,
+            "mib": 0.299
+          },
+          {
+            "name": "Ionicons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Ionicons.ttf",
+            "bytes": 247192,
+            "mb": 0.247,
+            "mib": 0.236
+          },
+          {
+            "name": "MaterialIcons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/MaterialIcons.ttf",
+            "bytes": 230384,
+            "mb": 0.23,
+            "mib": 0.22
+          },
+          {
+            "name": "FontAwesome5_Solid.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/FontAwesome5_Solid.ttf",
+            "bytes": 202744,
+            "mb": 0.203,
+            "mib": 0.193
+          },
+          {
+            "name": "FontAwesome.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/FontAwesome.ttf",
+            "bytes": 165548,
+            "mb": 0.166,
+            "mib": 0.158
+          },
+          {
+            "name": "FontAwesome5_Brands.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/FontAwesome5_Brands.ttf",
+            "bytes": 134040,
+            "mb": 0.134,
+            "mib": 0.128
+          },
+          {
+            "name": "Entypo.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Entypo.ttf",
+            "bytes": 66200,
+            "mb": 0.066,
+            "mib": 0.063
+          },
+          {
+            "name": "Foundation.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Foundation.ttf",
+            "bytes": 56976,
+            "mb": 0.057,
+            "mib": 0.054
+          },
+          {
+            "name": "Feather.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Feather.ttf",
+            "bytes": 56228,
+            "mb": 0.056,
+            "mib": 0.054
+          },
+          {
+            "name": "Octicons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Octicons.ttf",
+            "bytes": 49404,
+            "mb": 0.049,
+            "mib": 0.047
+          },
+          {
+            "name": "FontAwesome5_Regular.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/FontAwesome5_Regular.ttf",
+            "bytes": 33736,
+            "mb": 0.034,
+            "mib": 0.032
+          },
+          {
+            "name": "Zocial.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Zocial.ttf",
+            "bytes": 25788,
+            "mb": 0.026,
+            "mib": 0.025
+          },
+          {
+            "name": "EvilIcons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/EvilIcons.ttf",
+            "bytes": 13456,
+            "mb": 0.013,
+            "mib": 0.013
+          },
+          {
+            "name": "MaterialCommunityIcons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/MaterialCommunityIcons.ttf",
+            "bytes": 3732,
+            "mb": 0.004,
+            "mib": 0.004
+          },
+          {
+            "name": "SimpleLineIcons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/SimpleLineIcons.ttf",
+            "bytes": 1012,
+            "mb": 0.001,
+            "mib": 0.001
+          },
+          {
+            "name": "AntDesign.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/AntDesign.ttf",
+            "bytes": 756,
+            "mb": 0.001,
+            "mib": 0.001
+          }
+        ]
+      }
+    }
+  },
+  "cold_start": {
+    "schema_version": "1.0",
+    "timestamp_utc": "2026-12-10T01:07:50Z",
+    "ok": true,
+    "config": {
+      "mode": "release",
+      "runs": 7,
+      "warmup": 1,
+      "exit_after": "access_ready",
+      "timeout_s": 45.0,
+      "cooldown_s": 0.25,
+      "skip_build": false,
+      "znn_data_dir": null,
+      "seed_home": null,
+      "app_path": "/Users/user/Github/syrius/build/macos/Build/Products/Release/s y r i u s.app",
+      "binary_path": "/Users/user/Github/syrius/build/macos/Build/Products/Release/s y r i u s.app/Contents/MacOS/s y r i u s"
+    },
+    "build": {
+      "skipped": false,
+      "command": [
+        "flutter",
+        "build",
+        "macos",
+        "--release",
+        "--dart-define=SYRIUS_PERF_TRACE=true",
+        "--dart-define=SYRIUS_PERF_EXIT_AFTER=access_ready"
+      ],
+      "returncode": 0,
+      "duration_s": 101.879
+    },
+    "bundle": {
+      "path": "/Users/user/Github/syrius/build/macos/Build/Products/Release/s y r i u s.app",
+      "exists": true,
+      "file_count": 113,
+      "total_bytes": 165468764,
+      "total_mb": 165.469,
+      "total_mib": 157.803,
+      "flutter_assets": {
+        "path": "/Users/user/Github/syrius/build/macos/Build/Products/Release/s y r i u s.app/Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets",
+        "file_count": 53,
+        "bytes": 49706484,
+        "mb": 49.706,
+        "mib": 47.404
+      },
+      "flutter_vector_icons_fonts": {
+        "present": true,
+        "file_count": 16,
+        "bytes": 1600724,
+        "mb": 1.601,
+        "mib": 1.527,
+        "files": [
+          {
+            "name": "Fontisto.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Fontisto.ttf",
+            "bytes": 313528,
+            "mb": 0.314,
+            "mib": 0.299
+          },
+          {
+            "name": "Ionicons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Ionicons.ttf",
+            "bytes": 247192,
+            "mb": 0.247,
+            "mib": 0.236
+          },
+          {
+            "name": "MaterialIcons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/MaterialIcons.ttf",
+            "bytes": 230384,
+            "mb": 0.23,
+            "mib": 0.22
+          },
+          {
+            "name": "FontAwesome5_Solid.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/FontAwesome5_Solid.ttf",
+            "bytes": 202744,
+            "mb": 0.203,
+            "mib": 0.193
+          },
+          {
+            "name": "FontAwesome.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/FontAwesome.ttf",
+            "bytes": 165548,
+            "mb": 0.166,
+            "mib": 0.158
+          },
+          {
+            "name": "FontAwesome5_Brands.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/FontAwesome5_Brands.ttf",
+            "bytes": 134040,
+            "mb": 0.134,
+            "mib": 0.128
+          },
+          {
+            "name": "Entypo.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Entypo.ttf",
+            "bytes": 66200,
+            "mb": 0.066,
+            "mib": 0.063
+          },
+          {
+            "name": "Foundation.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Foundation.ttf",
+            "bytes": 56976,
+            "mb": 0.057,
+            "mib": 0.054
+          },
+          {
+            "name": "Feather.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Feather.ttf",
+            "bytes": 56228,
+            "mb": 0.056,
+            "mib": 0.054
+          },
+          {
+            "name": "Octicons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Octicons.ttf",
+            "bytes": 49404,
+            "mb": 0.049,
+            "mib": 0.047
+          },
+          {
+            "name": "FontAwesome5_Regular.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/FontAwesome5_Regular.ttf",
+            "bytes": 33736,
+            "mb": 0.034,
+            "mib": 0.032
+          },
+          {
+            "name": "Zocial.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/Zocial.ttf",
+            "bytes": 25788,
+            "mb": 0.026,
+            "mib": 0.025
+          },
+          {
+            "name": "EvilIcons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/EvilIcons.ttf",
+            "bytes": 13456,
+            "mb": 0.013,
+            "mib": 0.013
+          },
+          {
+            "name": "MaterialCommunityIcons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/MaterialCommunityIcons.ttf",
+            "bytes": 3732,
+            "mb": 0.004,
+            "mib": 0.004
+          },
+          {
+            "name": "SimpleLineIcons.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/SimpleLineIcons.ttf",
+            "bytes": 1012,
+            "mb": 0.001,
+            "mib": 0.001
+          },
+          {
+            "name": "AntDesign.ttf",
+            "rel_path": "packages/flutter_vector_icons/fonts/AntDesign.ttf",
+            "bytes": 756,
+            "mb": 0.001,
+            "mib": 0.001
+          }
+        ]
+      }
+    },
+    "bundle_size_bytes": 165468764,
+    "bundle_size_mb": 157.803,
+    "bundle_size_si_mb": 165.469,
+    "summary": {
+      "total_measured_runs": 7,
+      "successful_runs": 7,
+      "failed_runs": 0,
+      "wall_clock_ms": {
+        "n": 7,
+        "median": 2739.724,
+        "p95": 2762.739,
+        "min": 2722.354,
+        "max": 2768.834,
+        "mean": 2743.134,
+        "stdev": 14.183,
+        "samples": [
+          2768.834,
+          2722.354,
+          2739.724,
+          2739.138,
+          2746.876,
+          2736.499,
+          2748.516
+        ]
+      },
+      "peak_rss_mb": {
+        "n": 7,
+        "median": 201.703,
+        "p95": 202.547,
+        "min": 201.656,
+        "max": 202.688,
+        "mean": 201.935,
+        "stdev": 0.395,
+        "samples": [
+          202.688,
+          201.656,
+          201.703,
+          201.969,
+          201.656,
+          201.656,
+          202.219
+        ]
+      },
+      "peak_rss_bytes": {
+        "n": 7,
+        "median": 211501056.0,
+        "p95": 212385792.0,
+        "min": 211451904.0,
+        "max": 212533248.0,
+        "mean": 211744475.0,
+        "stdev": 413884.0,
+        "samples": [
+          212533248.0,
+          211451904.0,
+          211501056.0,
+          211779584.0,
+          211451904.0,
+          211451904.0,
+          212041728.0
+        ]
+      },
+      "peak_memory_footprint_mb": {
+        "n": 7,
+        "median": 1638.423,
+        "p95": 1652.813,
+        "min": 1638.095,
+        "max": 1652.954,
+        "mean": 1642.436,
+        "stdev": 7.029,
+        "samples": [
+          1652.954,
+          1652.485,
+          1638.704,
+          1638.423,
+          1638.095,
+          1638.11,
+          1638.282
+        ]
+      },
+      "milestones_ms": {
+        "main_start": {
+          "n": 7,
+          "median": 0.0,
+          "p95": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "mean": 0.0,
+          "stdev": 0.0,
+          "samples": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "run_app": {
+          "n": 7,
+          "median": 45.092,
+          "p95": 49.904,
+          "min": 43.929,
+          "max": 50.19,
+          "mean": 46.128,
+          "stdev": 2.538,
+          "samples": [
+            49.236,
+            44.01,
+            43.929,
+            44.744,
+            45.695,
+            50.19,
+            45.092
+          ]
+        },
+        "first_frame": {
+          "n": 7,
+          "median": 48.685,
+          "p95": 53.474,
+          "min": 47.563,
+          "max": 53.688,
+          "mean": 49.75,
+          "stdev": 2.533,
+          "samples": [
+            52.974,
+            47.597,
+            47.563,
+            48.371,
+            49.373,
+            53.688,
+            48.685
+          ]
+        },
+        "splash_done": {
+          "n": 7,
+          "median": 2565.785,
+          "p95": 2582.489,
+          "min": 2558.093,
+          "max": 2587.942,
+          "mean": 2568.428,
+          "stdev": 9.309,
+          "samples": [
+            2587.942,
+            2558.093,
+            2567.179,
+            2565.175,
+            2565.785,
+            2569.766,
+            2565.056
+          ]
+        },
+        "access_ready": {
+          "n": 7,
+          "median": 2578.764,
+          "p95": 2594.978,
+          "min": 2566.777,
+          "max": 2601.564,
+          "mean": 2579.996,
+          "stdev": 10.484,
+          "samples": [
+            2601.564,
+            2566.777,
+            2576.543,
+            2578.764,
+            2578.904,
+            2577.806,
+            2579.611
+          ]
+        }
+      },
+      "spans_ms": {
+        "binding_init": {
+          "n": 7,
+          "median": 0.112,
+          "p95": 0.118,
+          "min": 0.106,
+          "max": 0.121,
+          "mean": 0.111,
+          "stdev": 0.005,
+          "samples": [
+            0.121,
+            0.112,
+            0.112,
+            0.106,
+            0.108,
+            0.109,
+            0.112
+          ]
+        },
+        "znn_paths_init": {
+          "n": 7,
+          "median": 0.362,
+          "p95": 0.387,
+          "min": 0.333,
+          "max": 0.391,
+          "mean": 0.363,
+          "stdev": 0.02,
+          "samples": [
+            0.378,
+            0.391,
+            0.333,
+            0.372,
+            0.346,
+            0.362,
+            0.357
+          ]
+        },
+        "purge_legacy_hydrated": {
+          "n": 7,
+          "median": 1.346,
+          "p95": 1.407,
+          "min": 1.298,
+          "max": 1.42,
+          "mean": 1.351,
+          "stdev": 0.039,
+          "samples": [
+            1.42,
+            1.376,
+            1.346,
+            1.344,
+            1.298,
+            1.349,
+            1.325
+          ]
+        },
+        "hive_and_logger_init": {
+          "n": 7,
+          "median": 0.121,
+          "p95": 0.126,
+          "min": 0.109,
+          "max": 0.127,
+          "mean": 0.12,
+          "stdev": 0.006,
+          "samples": [
+            0.12,
+            0.124,
+            0.121,
+            0.109,
+            0.119,
+            0.127,
+            0.122
+          ]
+        },
+        "host_window_init": {
+          "n": 7,
+          "median": 29.759,
+          "p95": 31.312,
+          "min": 13.141,
+          "max": 31.616,
+          "mean": 26.216,
+          "stdev": 6.933,
+          "samples": [
+            20.15,
+            13.141,
+            27.942,
+            29.759,
+            30.604,
+            31.616,
+            30.302
+          ]
+        },
+        "wc_create_and_setup_sl": {
+          "n": 7,
+          "median": 0.414,
+          "p95": 0.55,
+          "min": 0.384,
+          "max": 0.582,
+          "mean": 0.445,
+          "stdev": 0.068,
+          "samples": [
+            0.476,
+            0.452,
+            0.582,
+            0.384,
+            0.394,
+            0.412,
+            0.414
+          ]
+        },
+        "notifications_and_tray": {
+          "n": 7,
+          "median": 8.795,
+          "p95": 20.027,
+          "min": 8.057,
+          "max": 23.707,
+          "mean": 11.174,
+          "stdev": 5.65,
+          "samples": [
+            9.645,
+            23.707,
+            8.795,
+            8.057,
+            8.226,
+            11.442,
+            8.343
+          ]
+        },
+        "community_nodes_and_prefs": {
+          "n": 7,
+          "median": 4.353,
+          "p95": 12.908,
+          "min": 3.795,
+          "max": 16.532,
+          "mean": 6.012,
+          "stdev": 4.644,
+          "samples": [
+            16.532,
+            4.367,
+            4.353,
+            4.305,
+            4.283,
+            4.451,
+            3.795
+          ]
+        },
+        "run_app": {
+          "n": 7,
+          "median": 0.011,
+          "p95": 0.012,
+          "min": 0.01,
+          "max": 0.012,
+          "mean": 0.011,
+          "stdev": 0.001,
+          "samples": [
+            0.012,
+            0.01,
+            0.011,
+            0.01,
+            0.011,
+            0.011,
+            0.01
+          ]
+        },
+        "splash_lottie_load": {
+          "n": 7,
+          "median": 644.177,
+          "p95": 659.54,
+          "min": 640.052,
+          "max": 665.038,
+          "mean": 646.674,
+          "stdev": 8.343,
+          "samples": [
+            665.038,
+            640.052,
+            646.713,
+            643.98,
+            644.177,
+            644.183,
+            642.573
+          ]
+        },
+        "init_wallet_path": {
+          "n": 7,
+          "median": 2.476,
+          "p95": 3.011,
+          "min": 1.39,
+          "max": 3.037,
+          "mean": 2.356,
+          "stdev": 0.638,
+          "samples": [
+            1.39,
+            1.667,
+            2.774,
+            3.037,
+            2.476,
+            2.195,
+            2.951
+          ]
+        },
+        "init_set_node": {
+          "n": 7,
+          "median": 0.01,
+          "p95": 0.015,
+          "min": 0.009,
+          "max": 0.016,
+          "mean": 0.011,
+          "stdev": 0.003,
+          "samples": [
+            0.009,
+            0.016,
+            0.01,
+            0.011,
+            0.014,
+            0.01,
+            0.01
+          ]
+        },
+        "init_load_db_nodes": {
+          "n": 7,
+          "median": 1.165,
+          "p95": 1.575,
+          "min": 1.079,
+          "max": 1.664,
+          "mean": 1.248,
+          "stdev": 0.207,
+          "samples": [
+            1.211,
+            1.089,
+            1.165,
+            1.369,
+            1.664,
+            1.079,
+            1.161
+          ]
+        },
+        "init_hive_boxes": {
+          "n": 7,
+          "median": 2.212,
+          "p95": 2.736,
+          "min": 1.786,
+          "max": 2.89,
+          "mean": 2.164,
+          "stdev": 0.404,
+          "samples": [
+            2.378,
+            1.831,
+            1.788,
+            2.265,
+            1.786,
+            2.212,
+            2.89
+          ]
+        },
+        "splash_init_app": {
+          "n": 7,
+          "median": 6.033,
+          "p95": 7.299,
+          "min": 4.936,
+          "max": 7.417,
+          "mean": 6.12,
+          "stdev": 0.89,
+          "samples": [
+            5.287,
+            4.936,
+            6.033,
+            7.024,
+            6.344,
+            5.802,
+            7.417
+          ]
+        }
+      },
+      "derived_ms": {
+        "main_to_run_app": {
+          "n": 7,
+          "median": 45.092,
+          "p95": 49.904,
+          "min": 43.929,
+          "max": 50.19,
+          "mean": 46.128,
+          "stdev": 2.538,
+          "samples": [
+            49.236,
+            44.01,
+            43.929,
+            44.744,
+            45.695,
+            50.19,
+            45.092
+          ]
+        },
+        "main_to_first_frame": {
+          "n": 7,
+          "median": 48.685,
+          "p95": 53.474,
+          "min": 47.563,
+          "max": 53.688,
+          "mean": 49.75,
+          "stdev": 2.533,
+          "samples": [
+            52.974,
+            47.597,
+            47.563,
+            48.371,
+            49.373,
+            53.688,
+            48.685
+          ]
+        },
+        "main_to_splash_done": {
+          "n": 7,
+          "median": 2565.785,
+          "p95": 2582.489,
+          "min": 2558.093,
+          "max": 2587.942,
+          "mean": 2568.428,
+          "stdev": 9.309,
+          "samples": [
+            2587.942,
+            2558.093,
+            2567.179,
+            2565.175,
+            2565.785,
+            2569.766,
+            2565.056
+          ]
+        },
+        "main_to_access_ready": {
+          "n": 7,
+          "median": 2578.764,
+          "p95": 2594.978,
+          "min": 2566.777,
+          "max": 2601.564,
+          "mean": 2579.996,
+          "stdev": 10.484,
+          "samples": [
+            2601.564,
+            2566.777,
+            2576.543,
+            2578.764,
+            2578.904,
+            2577.806,
+            2579.611
+          ]
+        },
+        "run_app_to_first_frame": {
+          "n": 7,
+          "median": 3.627,
+          "p95": 3.72,
+          "min": 3.498,
+          "max": 3.738,
+          "mean": 3.622,
+          "stdev": 0.076,
+          "samples": [
+            3.738,
+            3.587,
+            3.634,
+            3.627,
+            3.678,
+            3.498,
+            3.593
+          ]
+        },
+        "first_frame_to_access_ready": {
+          "n": 7,
+          "median": 2529.531,
+          "p95": 2543.291,
+          "min": 2519.18,
+          "max": 2548.59,
+          "mean": 2530.245,
+          "stdev": 9.121,
+          "samples": [
+            2548.59,
+            2519.18,
+            2528.98,
+            2530.393,
+            2529.531,
+            2524.118,
+            2530.926
+          ]
+        }
+      }
+    },
+    "warmup_runs": [
+      {
+        "run_label": "warmup_1",
+        "run_index": 1,
+        "is_warmup": true,
+        "ok": true,
+        "timed_out": false,
+        "returncode": 0,
+        "wall_clock_ms": 3325.731,
+        "peak_rss_bytes": 228999168,
+        "peak_rss_mb": 218.391,
+        "peak_memory_footprint_bytes": 1715717128,
+        "peak_memory_footprint_mb": 1636.235,
+        "time_l": {
+          "real_s": 3.32,
+          "user_s": 0.82,
+          "sys_s": 0.25,
+          "max_rss_bytes": 228999168,
+          "page_reclaims": 64936,
+          "page_faults": 699,
+          "voluntary_context_switches": 63,
+          "involuntary_context_switches": 4657,
+          "peak_memory_footprint_bytes": 1715717128,
+          "peak_rss_mb": 218.391,
+          "peak_rss_mib": 218.391,
+          "peak_rss_si_mb": 228.999,
+          "peak_memory_footprint_mb": 1636.235,
+          "peak_memory_footprint_mib": 1636.235
+        },
+        "target_milestone": "access_ready",
+        "target_milestone_seen": true,
+        "perf_event_count": 20,
+        "parse_errors": 0,
+        "milestones_ms": {
+          "main_start": 0.0,
+          "run_app": 51.444,
+          "first_frame": 57.648,
+          "splash_done": 2600.864,
+          "access_ready": 2614.392
+        },
+        "spans_ms": {
+          "binding_init": 0.319,
+          "znn_paths_init": 0.635,
+          "purge_legacy_hydrated": 6.365,
+          "hive_and_logger_init": 0.189,
+          "host_window_init": 27.313,
+          "wc_create_and_setup_sl": 0.695,
+          "notifications_and_tray": 10.746,
+          "community_nodes_and_prefs": 4.46,
+          "run_app": 0.018,
+          "splash_lottie_load": 671.723,
+          "init_wallet_path": 3.172,
+          "init_set_node": 0.027,
+          "init_load_db_nodes": 1.543,
+          "init_hive_boxes": 1.966,
+          "splash_init_app": 7.159
+        },
+        "span_starts_ms": {
+          "binding_init": 0.285,
+          "znn_paths_init": 0.618,
+          "purge_legacy_hydrated": 1.261,
+          "hive_and_logger_init": 7.638,
+          "host_window_init": 7.832,
+          "wc_create_and_setup_sl": 35.168,
+          "notifications_and_tray": 36.177,
+          "community_nodes_and_prefs": 46.944,
+          "run_app": 51.422,
+          "splash_lottie_load": 53.465,
+          "init_wallet_path": 2593.882,
+          "init_set_node": 2597.23,
+          "init_load_db_nodes": 2597.287,
+          "init_hive_boxes": 2598.85,
+          "splash_init_app": 2593.672
+        },
+        "derived_ms": {
+          "main_to_run_app": 51.444,
+          "main_to_first_frame": 57.648,
+          "main_to_splash_done": 2600.864,
+          "main_to_access_ready": 2614.392,
+          "run_app_to_first_frame": 6.204,
+          "first_frame_to_access_ready": 2556.744
+        }
+      }
+    ],
+    "runs": [
+      {
+        "run_label": "run_1",
+        "run_index": 1,
+        "is_warmup": false,
+        "ok": true,
+        "timed_out": false,
+        "returncode": 0,
+        "wall_clock_ms": 2768.834,
+        "peak_rss_bytes": 212533248,
+        "peak_rss_mb": 202.688,
+        "peak_memory_footprint_bytes": 1733248008,
+        "peak_memory_footprint_mb": 1652.954,
+        "time_l": {
+          "real_s": 2.76,
+          "user_s": 0.81,
+          "sys_s": 0.21,
+          "max_rss_bytes": 212533248,
+          "page_reclaims": 65730,
+          "page_faults": 15,
+          "voluntary_context_switches": 17,
+          "involuntary_context_switches": 4814,
+          "peak_memory_footprint_bytes": 1733248008,
+          "peak_rss_mb": 202.688,
+          "peak_rss_mib": 202.688,
+          "peak_rss_si_mb": 212.533,
+          "peak_memory_footprint_mb": 1652.954,
+          "peak_memory_footprint_mib": 1652.954
+        },
+        "target_milestone": "access_ready",
+        "target_milestone_seen": true,
+        "perf_event_count": 20,
+        "parse_errors": 0,
+        "milestones_ms": {
+          "main_start": 0.0,
+          "run_app": 49.236,
+          "first_frame": 52.974,
+          "splash_done": 2587.942,
+          "access_ready": 2601.564
+        },
+        "spans_ms": {
+          "binding_init": 0.121,
+          "znn_paths_init": 0.378,
+          "purge_legacy_hydrated": 1.42,
+          "hive_and_logger_init": 0.12,
+          "host_window_init": 20.15,
+          "wc_create_and_setup_sl": 0.476,
+          "notifications_and_tray": 9.645,
+          "community_nodes_and_prefs": 16.532,
+          "run_app": 0.012,
+          "splash_lottie_load": 665.038,
+          "init_wallet_path": 1.39,
+          "init_set_node": 0.009,
+          "init_load_db_nodes": 1.211,
+          "init_hive_boxes": 2.378,
+          "splash_init_app": 5.287
+        },
+        "span_starts_ms": {
+          "binding_init": 0.091,
+          "znn_paths_init": 0.219,
+          "purge_legacy_hydrated": 0.602,
+          "hive_and_logger_init": 2.03,
+          "host_window_init": 2.156,
+          "wc_create_and_setup_sl": 22.326,
+          "notifications_and_tray": 23.004,
+          "community_nodes_and_prefs": 32.67,
+          "run_app": 49.22,
+          "splash_lottie_load": 50.124,
+          "init_wallet_path": 2582.785,
+          "init_set_node": 2584.269,
+          "init_load_db_nodes": 2584.285,
+          "init_hive_boxes": 2585.509,
+          "splash_init_app": 2582.625
+        },
+        "derived_ms": {
+          "main_to_run_app": 49.236,
+          "main_to_first_frame": 52.974,
+          "main_to_splash_done": 2587.942,
+          "main_to_access_ready": 2601.564,
+          "run_app_to_first_frame": 3.738,
+          "first_frame_to_access_ready": 2548.59
+        }
+      },
+      {
+        "run_label": "run_2",
+        "run_index": 2,
+        "is_warmup": false,
+        "ok": true,
+        "timed_out": false,
+        "returncode": 0,
+        "wall_clock_ms": 2722.354,
+        "peak_rss_bytes": 211451904,
+        "peak_rss_mb": 201.656,
+        "peak_memory_footprint_bytes": 1732756512,
+        "peak_memory_footprint_mb": 1652.485,
+        "time_l": {
+          "real_s": 2.71,
+          "user_s": 0.79,
+          "sys_s": 0.2,
+          "max_rss_bytes": 211451904,
+          "page_reclaims": 65702,
+          "page_faults": 8,
+          "voluntary_context_switches": 13,
+          "involuntary_context_switches": 4431,
+          "peak_memory_footprint_bytes": 1732756512,
+          "peak_rss_mb": 201.656,
+          "peak_rss_mib": 201.656,
+          "peak_rss_si_mb": 211.452,
+          "peak_memory_footprint_mb": 1652.485,
+          "peak_memory_footprint_mib": 1652.485
+        },
+        "target_milestone": "access_ready",
+        "target_milestone_seen": true,
+        "perf_event_count": 20,
+        "parse_errors": 0,
+        "milestones_ms": {
+          "main_start": 0.0,
+          "run_app": 44.01,
+          "first_frame": 47.597,
+          "splash_done": 2558.093,
+          "access_ready": 2566.777
+        },
+        "spans_ms": {
+          "binding_init": 0.112,
+          "znn_paths_init": 0.391,
+          "purge_legacy_hydrated": 1.376,
+          "hive_and_logger_init": 0.124,
+          "host_window_init": 13.141,
+          "wc_create_and_setup_sl": 0.452,
+          "notifications_and_tray": 23.707,
+          "community_nodes_and_prefs": 4.367,
+          "run_app": 0.01,
+          "splash_lottie_load": 640.052,
+          "init_wallet_path": 1.667,
+          "init_set_node": 0.016,
+          "init_load_db_nodes": 1.089,
+          "init_hive_boxes": 1.831,
+          "splash_init_app": 4.936
+        },
+        "span_starts_ms": {
+          "binding_init": 0.079,
+          "znn_paths_init": 0.198,
+          "purge_legacy_hydrated": 0.594,
+          "hive_and_logger_init": 1.977,
+          "host_window_init": 2.106,
+          "wc_create_and_setup_sl": 15.267,
+          "notifications_and_tray": 15.887,
+          "community_nodes_and_prefs": 39.614,
+          "run_app": 43.996,
+          "splash_lottie_load": 44.805,
+          "init_wallet_path": 2553.288,
+          "init_set_node": 2555.077,
+          "init_load_db_nodes": 2555.105,
+          "init_hive_boxes": 2556.209,
+          "splash_init_app": 2553.128
+        },
+        "derived_ms": {
+          "main_to_run_app": 44.01,
+          "main_to_first_frame": 47.597,
+          "main_to_splash_done": 2558.093,
+          "main_to_access_ready": 2566.777,
+          "run_app_to_first_frame": 3.587,
+          "first_frame_to_access_ready": 2519.18
+        }
+      },
+      {
+        "run_label": "run_3",
+        "run_index": 3,
+        "is_warmup": false,
+        "ok": true,
+        "timed_out": false,
+        "returncode": 0,
+        "wall_clock_ms": 2739.724,
+        "peak_rss_bytes": 211501056,
+        "peak_rss_mb": 201.703,
+        "peak_memory_footprint_bytes": 1718305776,
+        "peak_memory_footprint_mb": 1638.704,
+        "time_l": {
+          "real_s": 2.73,
+          "user_s": 0.79,
+          "sys_s": 0.21,
+          "max_rss_bytes": 211501056,
+          "page_reclaims": 65715,
+          "page_faults": 8,
+          "voluntary_context_switches": 12,
+          "involuntary_context_switches": 4468,
+          "peak_memory_footprint_bytes": 1718305776,
+          "peak_rss_mb": 201.703,
+          "peak_rss_mib": 201.703,
+          "peak_rss_si_mb": 211.501,
+          "peak_memory_footprint_mb": 1638.704,
+          "peak_memory_footprint_mib": 1638.704
+        },
+        "target_milestone": "access_ready",
+        "target_milestone_seen": true,
+        "perf_event_count": 20,
+        "parse_errors": 0,
+        "milestones_ms": {
+          "main_start": 0.0,
+          "run_app": 43.929,
+          "first_frame": 47.563,
+          "splash_done": 2567.179,
+          "access_ready": 2576.543
+        },
+        "spans_ms": {
+          "binding_init": 0.112,
+          "znn_paths_init": 0.333,
+          "purge_legacy_hydrated": 1.346,
+          "hive_and_logger_init": 0.121,
+          "host_window_init": 27.942,
+          "wc_create_and_setup_sl": 0.582,
+          "notifications_and_tray": 8.795,
+          "community_nodes_and_prefs": 4.353,
+          "run_app": 0.011,
+          "splash_lottie_load": 646.713,
+          "init_wallet_path": 2.774,
+          "init_set_node": 0.01,
+          "init_load_db_nodes": 1.165,
+          "init_hive_boxes": 1.788,
+          "splash_init_app": 6.033
+        },
+        "span_starts_ms": {
+          "binding_init": 0.074,
+          "znn_paths_init": 0.192,
+          "purge_legacy_hydrated": 0.53,
+          "hive_and_logger_init": 1.883,
+          "host_window_init": 2.009,
+          "wc_create_and_setup_sl": 29.98,
+          "notifications_and_tray": 30.732,
+          "community_nodes_and_prefs": 39.546,
+          "run_app": 43.915,
+          "splash_lottie_load": 44.766,
+          "init_wallet_path": 2561.275,
+          "init_set_node": 2564.156,
+          "init_load_db_nodes": 2564.176,
+          "init_hive_boxes": 2565.35,
+          "splash_init_app": 2561.12
+        },
+        "derived_ms": {
+          "main_to_run_app": 43.929,
+          "main_to_first_frame": 47.563,
+          "main_to_splash_done": 2567.179,
+          "main_to_access_ready": 2576.543,
+          "run_app_to_first_frame": 3.634,
+          "first_frame_to_access_ready": 2528.98
+        }
+      },
+      {
+        "run_label": "run_4",
+        "run_index": 4,
+        "is_warmup": false,
+        "ok": true,
+        "timed_out": false,
+        "returncode": 0,
+        "wall_clock_ms": 2739.138,
+        "peak_rss_bytes": 211779584,
+        "peak_rss_mb": 201.969,
+        "peak_memory_footprint_bytes": 1718010912,
+        "peak_memory_footprint_mb": 1638.423,
+        "time_l": {
+          "real_s": 2.73,
+          "user_s": 0.79,
+          "sys_s": 0.21,
+          "max_rss_bytes": 211779584,
+          "page_reclaims": 65729,
+          "page_faults": 8,
+          "voluntary_context_switches": 12,
+          "involuntary_context_switches": 4389,
+          "peak_memory_footprint_bytes": 1718010912,
+          "peak_rss_mb": 201.969,
+          "peak_rss_mib": 201.969,
+          "peak_rss_si_mb": 211.78,
+          "peak_memory_footprint_mb": 1638.423,
+          "peak_memory_footprint_mib": 1638.423
+        },
+        "target_milestone": "access_ready",
+        "target_milestone_seen": true,
+        "perf_event_count": 20,
+        "parse_errors": 0,
+        "milestones_ms": {
+          "main_start": 0.0,
+          "run_app": 44.744,
+          "first_frame": 48.371,
+          "splash_done": 2565.175,
+          "access_ready": 2578.764
+        },
+        "spans_ms": {
+          "binding_init": 0.106,
+          "znn_paths_init": 0.372,
+          "purge_legacy_hydrated": 1.344,
+          "hive_and_logger_init": 0.109,
+          "host_window_init": 29.759,
+          "wc_create_and_setup_sl": 0.384,
+          "notifications_and_tray": 8.057,
+          "community_nodes_and_prefs": 4.305,
+          "run_app": 0.01,
+          "splash_lottie_load": 643.98,
+          "init_wallet_path": 3.037,
+          "init_set_node": 0.011,
+          "init_load_db_nodes": 1.369,
+          "init_hive_boxes": 2.265,
+          "splash_init_app": 7.024
+        },
+        "span_starts_ms": {
+          "binding_init": 0.077,
+          "znn_paths_init": 0.189,
+          "purge_legacy_hydrated": 0.566,
+          "hive_and_logger_init": 1.917,
+          "host_window_init": 2.03,
+          "wc_create_and_setup_sl": 31.808,
+          "notifications_and_tray": 32.333,
+          "community_nodes_and_prefs": 40.409,
+          "run_app": 44.73,
+          "splash_lottie_load": 45.544,
+          "init_wallet_path": 2558.296,
+          "init_set_node": 2561.441,
+          "init_load_db_nodes": 2561.462,
+          "init_hive_boxes": 2562.858,
+          "splash_init_app": 2558.121
+        },
+        "derived_ms": {
+          "main_to_run_app": 44.744,
+          "main_to_first_frame": 48.371,
+          "main_to_splash_done": 2565.175,
+          "main_to_access_ready": 2578.764,
+          "run_app_to_first_frame": 3.627,
+          "first_frame_to_access_ready": 2530.393
+        }
+      },
+      {
+        "run_label": "run_5",
+        "run_index": 5,
+        "is_warmup": false,
+        "ok": true,
+        "timed_out": false,
+        "returncode": 0,
+        "wall_clock_ms": 2746.876,
+        "peak_rss_bytes": 211451904,
+        "peak_rss_mb": 201.656,
+        "peak_memory_footprint_bytes": 1717666848,
+        "peak_memory_footprint_mb": 1638.095,
+        "time_l": {
+          "real_s": 2.73,
+          "user_s": 0.79,
+          "sys_s": 0.2,
+          "max_rss_bytes": 211451904,
+          "page_reclaims": 65702,
+          "page_faults": 8,
+          "voluntary_context_switches": 12,
+          "involuntary_context_switches": 4425,
+          "peak_memory_footprint_bytes": 1717666848,
+          "peak_rss_mb": 201.656,
+          "peak_rss_mib": 201.656,
+          "peak_rss_si_mb": 211.452,
+          "peak_memory_footprint_mb": 1638.095,
+          "peak_memory_footprint_mib": 1638.095
+        },
+        "target_milestone": "access_ready",
+        "target_milestone_seen": true,
+        "perf_event_count": 20,
+        "parse_errors": 0,
+        "milestones_ms": {
+          "main_start": 0.0,
+          "run_app": 45.695,
+          "first_frame": 49.373,
+          "splash_done": 2565.785,
+          "access_ready": 2578.904
+        },
+        "spans_ms": {
+          "binding_init": 0.108,
+          "znn_paths_init": 0.346,
+          "purge_legacy_hydrated": 1.298,
+          "hive_and_logger_init": 0.119,
+          "host_window_init": 30.604,
+          "wc_create_and_setup_sl": 0.394,
+          "notifications_and_tray": 8.226,
+          "community_nodes_and_prefs": 4.283,
+          "run_app": 0.011,
+          "splash_lottie_load": 644.177,
+          "init_wallet_path": 2.476,
+          "init_set_node": 0.014,
+          "init_load_db_nodes": 1.664,
+          "init_hive_boxes": 1.786,
+          "splash_init_app": 6.344
+        },
+        "span_starts_ms": {
+          "binding_init": 0.076,
+          "znn_paths_init": 0.19,
+          "purge_legacy_hydrated": 0.541,
+          "hive_and_logger_init": 1.845,
+          "host_window_init": 1.969,
+          "wc_create_and_setup_sl": 32.592,
+          "notifications_and_tray": 33.133,
+          "community_nodes_and_prefs": 41.379,
+          "run_app": 45.68,
+          "splash_lottie_load": 46.515,
+          "init_wallet_path": 2559.612,
+          "init_set_node": 2562.228,
+          "init_load_db_nodes": 2562.255,
+          "init_hive_boxes": 2563.949,
+          "splash_init_app": 2559.41
+        },
+        "derived_ms": {
+          "main_to_run_app": 45.695,
+          "main_to_first_frame": 49.373,
+          "main_to_splash_done": 2565.785,
+          "main_to_access_ready": 2578.904,
+          "run_app_to_first_frame": 3.678,
+          "first_frame_to_access_ready": 2529.531
+        }
+      },
+      {
+        "run_label": "run_6",
+        "run_index": 6,
+        "is_warmup": false,
+        "ok": true,
+        "timed_out": false,
+        "returncode": 0,
+        "wall_clock_ms": 2736.499,
+        "peak_rss_bytes": 211451904,
+        "peak_rss_mb": 201.656,
+        "peak_memory_footprint_bytes": 1717683232,
+        "peak_memory_footprint_mb": 1638.11,
+        "time_l": {
+          "real_s": 2.73,
+          "user_s": 0.78,
+          "sys_s": 0.2,
+          "max_rss_bytes": 211451904,
+          "page_reclaims": 65709,
+          "page_faults": 8,
+          "voluntary_context_switches": 12,
+          "involuntary_context_switches": 4329,
+          "peak_memory_footprint_bytes": 1717683232,
+          "peak_rss_mb": 201.656,
+          "peak_rss_mib": 201.656,
+          "peak_rss_si_mb": 211.452,
+          "peak_memory_footprint_mb": 1638.11,
+          "peak_memory_footprint_mib": 1638.11
+        },
+        "target_milestone": "access_ready",
+        "target_milestone_seen": true,
+        "perf_event_count": 20,
+        "parse_errors": 0,
+        "milestones_ms": {
+          "main_start": 0.0,
+          "run_app": 50.19,
+          "first_frame": 53.688,
+          "splash_done": 2569.766,
+          "access_ready": 2577.806
+        },
+        "spans_ms": {
+          "binding_init": 0.109,
+          "znn_paths_init": 0.362,
+          "purge_legacy_hydrated": 1.349,
+          "hive_and_logger_init": 0.127,
+          "host_window_init": 31.616,
+          "wc_create_and_setup_sl": 0.412,
+          "notifications_and_tray": 11.442,
+          "community_nodes_and_prefs": 4.451,
+          "run_app": 0.011,
+          "splash_lottie_load": 644.183,
+          "init_wallet_path": 2.195,
+          "init_set_node": 0.01,
+          "init_load_db_nodes": 1.079,
+          "init_hive_boxes": 2.212,
+          "splash_init_app": 5.802
+        },
+        "span_starts_ms": {
+          "binding_init": 0.078,
+          "znn_paths_init": 0.193,
+          "purge_legacy_hydrated": 0.56,
+          "hive_and_logger_init": 1.916,
+          "host_window_init": 2.048,
+          "wc_create_and_setup_sl": 33.682,
+          "notifications_and_tray": 34.244,
+          "community_nodes_and_prefs": 45.705,
+          "run_app": 50.174,
+          "splash_lottie_load": 51.003,
+          "init_wallet_path": 2564.106,
+          "init_set_node": 2566.4,
+          "init_load_db_nodes": 2566.417,
+          "init_hive_boxes": 2567.507,
+          "splash_init_app": 2563.938
+        },
+        "derived_ms": {
+          "main_to_run_app": 50.19,
+          "main_to_first_frame": 53.688,
+          "main_to_splash_done": 2569.766,
+          "main_to_access_ready": 2577.806,
+          "run_app_to_first_frame": 3.498,
+          "first_frame_to_access_ready": 2524.118
+        }
+      },
+      {
+        "run_label": "run_7",
+        "run_index": 7,
+        "is_warmup": false,
+        "ok": true,
+        "timed_out": false,
+        "returncode": 0,
+        "wall_clock_ms": 2748.516,
+        "peak_rss_bytes": 212041728,
+        "peak_rss_mb": 202.219,
+        "peak_memory_footprint_bytes": 1717863456,
+        "peak_memory_footprint_mb": 1638.282,
+        "time_l": {
+          "real_s": 2.74,
+          "user_s": 0.78,
+          "sys_s": 0.2,
+          "max_rss_bytes": 212041728,
+          "page_reclaims": 65693,
+          "page_faults": 8,
+          "voluntary_context_switches": 12,
+          "involuntary_context_switches": 4471,
+          "peak_memory_footprint_bytes": 1717863456,
+          "peak_rss_mb": 202.219,
+          "peak_rss_mib": 202.219,
+          "peak_rss_si_mb": 212.042,
+          "peak_memory_footprint_mb": 1638.282,
+          "peak_memory_footprint_mib": 1638.282
+        },
+        "target_milestone": "access_ready",
+        "target_milestone_seen": true,
+        "perf_event_count": 20,
+        "parse_errors": 0,
+        "milestones_ms": {
+          "main_start": 0.0,
+          "run_app": 45.092,
+          "first_frame": 48.685,
+          "splash_done": 2565.056,
+          "access_ready": 2579.611
+        },
+        "spans_ms": {
+          "binding_init": 0.112,
+          "znn_paths_init": 0.357,
+          "purge_legacy_hydrated": 1.325,
+          "hive_and_logger_init": 0.122,
+          "host_window_init": 30.302,
+          "wc_create_and_setup_sl": 0.414,
+          "notifications_and_tray": 8.343,
+          "community_nodes_and_prefs": 3.795,
+          "run_app": 0.01,
+          "splash_lottie_load": 642.573,
+          "init_wallet_path": 2.951,
+          "init_set_node": 0.01,
+          "init_load_db_nodes": 1.161,
+          "init_hive_boxes": 2.89,
+          "splash_init_app": 7.417
+        },
+        "span_starts_ms": {
+          "binding_init": 0.073,
+          "znn_paths_init": 0.192,
+          "purge_legacy_hydrated": 0.554,
+          "hive_and_logger_init": 1.886,
+          "host_window_init": 2.013,
+          "wc_create_and_setup_sl": 32.333,
+          "notifications_and_tray": 32.906,
+          "community_nodes_and_prefs": 41.268,
+          "run_app": 45.078,
+          "splash_lottie_load": 45.881,
+          "init_wallet_path": 2557.82,
+          "init_set_node": 2560.875,
+          "init_load_db_nodes": 2560.893,
+          "init_hive_boxes": 2562.069,
+          "splash_init_app": 2557.612
+        },
+        "derived_ms": {
+          "main_to_run_app": 45.092,
+          "main_to_first_frame": 48.685,
+          "main_to_splash_done": 2565.056,
+          "main_to_access_ready": 2579.611,
+          "run_app_to_first_frame": 3.593,
+          "first_frame_to_access_ready": 2530.926
+        }
+      }
+    ],
+    "warnings": []
+  },
+  "benchmarks": {
+    "rpc": {
+      "suite": "rpc",
+      "status": "ok",
+      "command": [
+        "flutter",
+        "test",
+        "-r",
+        "expanded",
+        "tool/benchmark/rpc_benchmark_test.dart"
+      ],
+      "returncode": 0,
+      "timed_out": false,
+      "duration_s": 12.061,
+      "record_count": 1,
+      "parse_errors": 0,
+      "data": {
+        "suite": "rpc",
+        "synthetic_latency_ms": 20,
+        "iterations": 10,
+        "s1_post_unlock": {
+          "n1": {
+            "address_count": 1,
+            "immediate_rpc_count": {
+              "n": 10,
+              "min": 14.0,
+              "median": 14.0,
+              "p95": 14.0,
+              "max": 14.0,
+              "mean": 14.0
+            },
+            "immediate_duplicate_rpc_count": {
+              "n": 10,
+              "min": 0.0,
+              "median": 0.0,
+              "p95": 0.0,
+              "max": 0.0,
+              "mean": 0.0
+            },
+            "immediate_wall_ms": {
+              "n": 10,
+              "min": 80.0,
+              "median": 80.0,
+              "p95": 80.0,
+              "max": 80.0,
+              "mean": 80.0
+            },
+            "post_5s_sweep_total_rpc_count": {
+              "n": 10,
+              "min": 15.0,
+              "median": 15.0,
+              "p95": 15.0,
+              "max": 15.0,
+              "mean": 15.0
+            },
+            "post_5s_sweep_duplicate_rpc_count": {
+              "n": 10,
+              "min": 1.0,
+              "median": 1.0,
+              "p95": 1.0,
+              "max": 1.0,
+              "mean": 1.0
+            },
+            "max_in_flight": 10,
+            "methods_sample": {
+              "ledger.getFrontierMomentum": 1,
+              "stats.networkInfo": 1,
+              "ledger.getAccountBlocksByPage": 2,
+              "ledger.getUnreceivedBlocksByAddress": 3,
+              "ledger.getAccountInfoByAddress": 1,
+              "embedded.pillar.getUncollectedReward": 1,
+              "embedded.sentinel.getUncollectedReward": 1,
+              "embedded.stake.getUncollectedReward": 1,
+              "embedded.plasma.get": 1,
+              "stats.syncInfo": 1,
+              "ledger.subscribe": 2
+            },
+            "duplicates_sample": {
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqgqputl3mkxpch94grja9426vnwrx8tmxdeap\",0,50]": 1
+            }
+          },
+          "n5": {
+            "address_count": 5,
+            "immediate_rpc_count": {
+              "n": 10,
+              "min": 26.0,
+              "median": 26.0,
+              "p95": 26.0,
+              "max": 26.0,
+              "mean": 26.0
+            },
+            "immediate_duplicate_rpc_count": {
+              "n": 10,
+              "min": 0.0,
+              "median": 0.0,
+              "p95": 0.0,
+              "max": 0.0,
+              "mean": 0.0
+            },
+            "immediate_wall_ms": {
+              "n": 10,
+              "min": 160.0,
+              "median": 160.0,
+              "p95": 160.0,
+              "max": 160.0,
+              "mean": 160.0
+            },
+            "post_5s_sweep_total_rpc_count": {
+              "n": 10,
+              "min": 31.0,
+              "median": 31.0,
+              "p95": 31.0,
+              "max": 31.0,
+              "mean": 31.0
+            },
+            "post_5s_sweep_duplicate_rpc_count": {
+              "n": 10,
+              "min": 5.0,
+              "median": 5.0,
+              "p95": 5.0,
+              "max": 5.0,
+              "mean": 5.0
+            },
+            "max_in_flight": 18,
+            "methods_sample": {
+              "ledger.getFrontierMomentum": 1,
+              "stats.networkInfo": 1,
+              "ledger.getAccountBlocksByPage": 2,
+              "ledger.getUnreceivedBlocksByAddress": 11,
+              "ledger.getAccountInfoByAddress": 5,
+              "embedded.pillar.getUncollectedReward": 1,
+              "embedded.sentinel.getUncollectedReward": 1,
+              "embedded.stake.getUncollectedReward": 1,
+              "embedded.plasma.get": 5,
+              "stats.syncInfo": 1,
+              "ledger.subscribe": 2
+            },
+            "duplicates_sample": {
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqgqputl3mkxpch94grja9426vnwrx8tmxdeap\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqgsqkzz7uutjkpmhtx8vt8lqz3s80h290n78s\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqfqpd4s2xf5nnt93a67ydv580eqhf6vspkz60\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqfsq8p8yzujdgk2xx6jl6u98rpm9zp8q5aqr9\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qq2qp9hd5p5aynshvcv79etnf4mp0reh06cn66\",0,50]": 1
+            }
+          },
+          "n10": {
+            "address_count": 10,
+            "immediate_rpc_count": {
+              "n": 10,
+              "min": 41.0,
+              "median": 41.0,
+              "p95": 41.0,
+              "max": 41.0,
+              "mean": 41.0
+            },
+            "immediate_duplicate_rpc_count": {
+              "n": 10,
+              "min": 0.0,
+              "median": 0.0,
+              "p95": 0.0,
+              "max": 0.0,
+              "mean": 0.0
+            },
+            "immediate_wall_ms": {
+              "n": 10,
+              "min": 260.0,
+              "median": 260.0,
+              "p95": 260.0,
+              "max": 260.0,
+              "mean": 260.0
+            },
+            "post_5s_sweep_total_rpc_count": {
+              "n": 10,
+              "min": 51.0,
+              "median": 51.0,
+              "p95": 51.0,
+              "max": 51.0,
+              "mean": 51.0
+            },
+            "post_5s_sweep_duplicate_rpc_count": {
+              "n": 10,
+              "min": 10.0,
+              "median": 10.0,
+              "p95": 10.0,
+              "max": 10.0,
+              "mean": 10.0
+            },
+            "max_in_flight": 28,
+            "methods_sample": {
+              "ledger.getFrontierMomentum": 1,
+              "stats.networkInfo": 1,
+              "ledger.getAccountBlocksByPage": 2,
+              "ledger.getUnreceivedBlocksByAddress": 21,
+              "ledger.getAccountInfoByAddress": 10,
+              "embedded.pillar.getUncollectedReward": 1,
+              "embedded.sentinel.getUncollectedReward": 1,
+              "embedded.stake.getUncollectedReward": 1,
+              "embedded.plasma.get": 10,
+              "stats.syncInfo": 1,
+              "ledger.subscribe": 2
+            },
+            "duplicates_sample": {
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqgqputl3mkxpch94grja9426vnwrx8tmxdeap\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqgsqkzz7uutjkpmhtx8vt8lqz3s80h290n78s\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqfqpd4s2xf5nnt93a67ydv580eqhf6vspkz60\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqfsq8p8yzujdgk2xx6jl6u98rpm9zp8q5aqr9\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qq2qp9hd5p5aynshvcv79etnf4mp0reh06cn66\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qq2sqdmxqxxjf0qeu84dqfwseg34xx2nk8wjlv\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqtqpqygsml0sqk60uz3fu755vmqdklsg0txvu\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqtspdyh903yh3ae0mmeh06ue200kp299s3te6\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqvqp8al6acra82x5ueqzpmfj3sc86nlzl55pf\",0,50]": 1,
+              "ledger.getUnreceivedBlocksByAddress|[\"z1qqvsq7pc295t0e5q95f2x02lw9de2gczq6qlw4\",0,50]": 1
+            }
+          }
+        },
+        "s2_address_switch_and_tab_roundtrip": {
+          "address_count": 5,
+          "address_switch_rpc_count": {
+            "n": 10,
+            "min": 9.0,
+            "median": 9.0,
+            "p95": 9.0,
+            "max": 9.0,
+            "mean": 9.0
+          },
+          "address_switch_duplicate_rpc_count": {
+            "n": 10,
+            "min": 3.0,
+            "median": 3.0,
+            "p95": 3.0,
+            "max": 3.0,
+            "mean": 3.0
+          },
+          "address_switch_wall_ms": {
+            "n": 10,
+            "min": 290.0,
+            "median": 290.0,
+            "p95": 290.0,
+            "max": 290.0,
+            "mean": 290.0
+          },
+          "tab_roundtrip_rpc_count": {
+            "n": 10,
+            "min": 25.0,
+            "median": 25.0,
+            "p95": 25.0,
+            "max": 25.0,
+            "mean": 25.0
+          },
+          "tab_roundtrip_duplicate_rpc_count": {
+            "n": 10,
+            "min": 7.0,
+            "median": 7.0,
+            "p95": 7.0,
+            "max": 7.0,
+            "mean": 7.0
+          },
+          "tab_roundtrip_wall_ms": {
+            "n": 10,
+            "min": 1840.0,
+            "median": 1840.0,
+            "p95": 1840.0,
+            "max": 1840.0,
+            "mean": 1840.0
+          },
+          "total_rpc_count": {
+            "n": 10,
+            "min": 34.0,
+            "median": 34.0,
+            "p95": 34.0,
+            "max": 34.0,
+            "mean": 34.0
+          },
+          "total_duplicate_rpc_count": {
+            "n": 10,
+            "min": 10.0,
+            "median": 10.0,
+            "p95": 10.0,
+            "max": 10.0,
+            "mean": 10.0
+          },
+          "total_wall_ms": {
+            "n": 10,
+            "min": 2170.0,
+            "median": 2170.0,
+            "p95": 2170.0,
+            "max": 2170.0,
+            "mean": 2170.0
+          },
+          "per_step_rpc_sample": {
+            "address_switch": 9,
+            "pillars": 8,
+            "settings": 7,
+            "tokens": 7,
+            "dashboard_return": 3
+          },
+          "methods_sample": {
+            "ledger.getAccountBlocksByPage": 2,
+            "ledger.getUnreceivedBlocksByAddress": 1,
+            "embedded.pillar.getUncollectedReward": 4,
+            "embedded.sentinel.getUncollectedReward": 4,
+            "embedded.stake.getUncollectedReward": 3,
+            "embedded.pillar.getAll": 2,
+            "embedded.sentinel.getAllActive": 1,
+            "embedded.sentinel.getByOwner": 1,
+            "embedded.pillar.getDelegatedPillar": 1,
+            "embedded.pillar.getByOwner": 1,
+            "ledger.getAccountInfoByAddress": 6,
+            "ledger.getFrontierMomentum": 2,
+            "stats.networkInfo": 1,
+            "stats.processInfo": 1,
+            "stats.osInfo": 1,
+            "ledger.getAccountBlocksByHeight": 1,
+            "embedded.token.getAll": 2
+          }
+        },
+        "s3_background_idle_poll_budget": {
+          "window_seconds": 60,
+          "unlocked_rpcs_per_min": 8,
+          "locked_rpcs_per_min": 6,
+          "unlocked_methods": {
+            "stats.syncInfo": 6,
+            "stats.networkInfo": 2
+          },
+          "locked_methods": {
+            "stats.syncInfo": 6
+          },
+          "htlc_sqlcipher_queries_per_min_unlocked": 24,
+          "htlc_sqlcipher_queries_per_min_locked": 24
+        }
+      },
+      "records": [
+        {
+          "suite": "rpc",
+          "synthetic_latency_ms": 20,
+          "iterations": 10,
+          "s1_post_unlock": {
+            "n1": {
+              "address_count": 1,
+              "immediate_rpc_count": {
+                "n": 10,
+                "min": 14.0,
+                "median": 14.0,
+                "p95": 14.0,
+                "max": 14.0,
+                "mean": 14.0
+              },
+              "immediate_duplicate_rpc_count": {
+                "n": 10,
+                "min": 0.0,
+                "median": 0.0,
+                "p95": 0.0,
+                "max": 0.0,
+                "mean": 0.0
+              },
+              "immediate_wall_ms": {
+                "n": 10,
+                "min": 80.0,
+                "median": 80.0,
+                "p95": 80.0,
+                "max": 80.0,
+                "mean": 80.0
+              },
+              "post_5s_sweep_total_rpc_count": {
+                "n": 10,
+                "min": 15.0,
+                "median": 15.0,
+                "p95": 15.0,
+                "max": 15.0,
+                "mean": 15.0
+              },
+              "post_5s_sweep_duplicate_rpc_count": {
+                "n": 10,
+                "min": 1.0,
+                "median": 1.0,
+                "p95": 1.0,
+                "max": 1.0,
+                "mean": 1.0
+              },
+              "max_in_flight": 10,
+              "methods_sample": {
+                "ledger.getFrontierMomentum": 1,
+                "stats.networkInfo": 1,
+                "ledger.getAccountBlocksByPage": 2,
+                "ledger.getUnreceivedBlocksByAddress": 3,
+                "ledger.getAccountInfoByAddress": 1,
+                "embedded.pillar.getUncollectedReward": 1,
+                "embedded.sentinel.getUncollectedReward": 1,
+                "embedded.stake.getUncollectedReward": 1,
+                "embedded.plasma.get": 1,
+                "stats.syncInfo": 1,
+                "ledger.subscribe": 2
+              },
+              "duplicates_sample": {
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqgqputl3mkxpch94grja9426vnwrx8tmxdeap\",0,50]": 1
+              }
+            },
+            "n5": {
+              "address_count": 5,
+              "immediate_rpc_count": {
+                "n": 10,
+                "min": 26.0,
+                "median": 26.0,
+                "p95": 26.0,
+                "max": 26.0,
+                "mean": 26.0
+              },
+              "immediate_duplicate_rpc_count": {
+                "n": 10,
+                "min": 0.0,
+                "median": 0.0,
+                "p95": 0.0,
+                "max": 0.0,
+                "mean": 0.0
+              },
+              "immediate_wall_ms": {
+                "n": 10,
+                "min": 160.0,
+                "median": 160.0,
+                "p95": 160.0,
+                "max": 160.0,
+                "mean": 160.0
+              },
+              "post_5s_sweep_total_rpc_count": {
+                "n": 10,
+                "min": 31.0,
+                "median": 31.0,
+                "p95": 31.0,
+                "max": 31.0,
+                "mean": 31.0
+              },
+              "post_5s_sweep_duplicate_rpc_count": {
+                "n": 10,
+                "min": 5.0,
+                "median": 5.0,
+                "p95": 5.0,
+                "max": 5.0,
+                "mean": 5.0
+              },
+              "max_in_flight": 18,
+              "methods_sample": {
+                "ledger.getFrontierMomentum": 1,
+                "stats.networkInfo": 1,
+                "ledger.getAccountBlocksByPage": 2,
+                "ledger.getUnreceivedBlocksByAddress": 11,
+                "ledger.getAccountInfoByAddress": 5,
+                "embedded.pillar.getUncollectedReward": 1,
+                "embedded.sentinel.getUncollectedReward": 1,
+                "embedded.stake.getUncollectedReward": 1,
+                "embedded.plasma.get": 5,
+                "stats.syncInfo": 1,
+                "ledger.subscribe": 2
+              },
+              "duplicates_sample": {
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqgqputl3mkxpch94grja9426vnwrx8tmxdeap\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqgsqkzz7uutjkpmhtx8vt8lqz3s80h290n78s\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqfqpd4s2xf5nnt93a67ydv580eqhf6vspkz60\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqfsq8p8yzujdgk2xx6jl6u98rpm9zp8q5aqr9\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qq2qp9hd5p5aynshvcv79etnf4mp0reh06cn66\",0,50]": 1
+              }
+            },
+            "n10": {
+              "address_count": 10,
+              "immediate_rpc_count": {
+                "n": 10,
+                "min": 41.0,
+                "median": 41.0,
+                "p95": 41.0,
+                "max": 41.0,
+                "mean": 41.0
+              },
+              "immediate_duplicate_rpc_count": {
+                "n": 10,
+                "min": 0.0,
+                "median": 0.0,
+                "p95": 0.0,
+                "max": 0.0,
+                "mean": 0.0
+              },
+              "immediate_wall_ms": {
+                "n": 10,
+                "min": 260.0,
+                "median": 260.0,
+                "p95": 260.0,
+                "max": 260.0,
+                "mean": 260.0
+              },
+              "post_5s_sweep_total_rpc_count": {
+                "n": 10,
+                "min": 51.0,
+                "median": 51.0,
+                "p95": 51.0,
+                "max": 51.0,
+                "mean": 51.0
+              },
+              "post_5s_sweep_duplicate_rpc_count": {
+                "n": 10,
+                "min": 10.0,
+                "median": 10.0,
+                "p95": 10.0,
+                "max": 10.0,
+                "mean": 10.0
+              },
+              "max_in_flight": 28,
+              "methods_sample": {
+                "ledger.getFrontierMomentum": 1,
+                "stats.networkInfo": 1,
+                "ledger.getAccountBlocksByPage": 2,
+                "ledger.getUnreceivedBlocksByAddress": 21,
+                "ledger.getAccountInfoByAddress": 10,
+                "embedded.pillar.getUncollectedReward": 1,
+                "embedded.sentinel.getUncollectedReward": 1,
+                "embedded.stake.getUncollectedReward": 1,
+                "embedded.plasma.get": 10,
+                "stats.syncInfo": 1,
+                "ledger.subscribe": 2
+              },
+              "duplicates_sample": {
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqgqputl3mkxpch94grja9426vnwrx8tmxdeap\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqgsqkzz7uutjkpmhtx8vt8lqz3s80h290n78s\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqfqpd4s2xf5nnt93a67ydv580eqhf6vspkz60\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqfsq8p8yzujdgk2xx6jl6u98rpm9zp8q5aqr9\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qq2qp9hd5p5aynshvcv79etnf4mp0reh06cn66\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qq2sqdmxqxxjf0qeu84dqfwseg34xx2nk8wjlv\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqtqpqygsml0sqk60uz3fu755vmqdklsg0txvu\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqtspdyh903yh3ae0mmeh06ue200kp299s3te6\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqvqp8al6acra82x5ueqzpmfj3sc86nlzl55pf\",0,50]": 1,
+                "ledger.getUnreceivedBlocksByAddress|[\"z1qqvsq7pc295t0e5q95f2x02lw9de2gczq6qlw4\",0,50]": 1
+              }
+            }
+          },
+          "s2_address_switch_and_tab_roundtrip": {
+            "address_count": 5,
+            "address_switch_rpc_count": {
+              "n": 10,
+              "min": 9.0,
+              "median": 9.0,
+              "p95": 9.0,
+              "max": 9.0,
+              "mean": 9.0
+            },
+            "address_switch_duplicate_rpc_count": {
+              "n": 10,
+              "min": 3.0,
+              "median": 3.0,
+              "p95": 3.0,
+              "max": 3.0,
+              "mean": 3.0
+            },
+            "address_switch_wall_ms": {
+              "n": 10,
+              "min": 290.0,
+              "median": 290.0,
+              "p95": 290.0,
+              "max": 290.0,
+              "mean": 290.0
+            },
+            "tab_roundtrip_rpc_count": {
+              "n": 10,
+              "min": 25.0,
+              "median": 25.0,
+              "p95": 25.0,
+              "max": 25.0,
+              "mean": 25.0
+            },
+            "tab_roundtrip_duplicate_rpc_count": {
+              "n": 10,
+              "min": 7.0,
+              "median": 7.0,
+              "p95": 7.0,
+              "max": 7.0,
+              "mean": 7.0
+            },
+            "tab_roundtrip_wall_ms": {
+              "n": 10,
+              "min": 1840.0,
+              "median": 1840.0,
+              "p95": 1840.0,
+              "max": 1840.0,
+              "mean": 1840.0
+            },
+            "total_rpc_count": {
+              "n": 10,
+              "min": 34.0,
+              "median": 34.0,
+              "p95": 34.0,
+              "max": 34.0,
+              "mean": 34.0
+            },
+            "total_duplicate_rpc_count": {
+              "n": 10,
+              "min": 10.0,
+              "median": 10.0,
+              "p95": 10.0,
+              "max": 10.0,
+              "mean": 10.0
+            },
+            "total_wall_ms": {
+              "n": 10,
+              "min": 2170.0,
+              "median": 2170.0,
+              "p95": 2170.0,
+              "max": 2170.0,
+              "mean": 2170.0
+            },
+            "per_step_rpc_sample": {
+              "address_switch": 9,
+              "pillars": 8,
+              "settings": 7,
+              "tokens": 7,
+              "dashboard_return": 3
+            },
+            "methods_sample": {
+              "ledger.getAccountBlocksByPage": 2,
+              "ledger.getUnreceivedBlocksByAddress": 1,
+              "embedded.pillar.getUncollectedReward": 4,
+              "embedded.sentinel.getUncollectedReward": 4,
+              "embedded.stake.getUncollectedReward": 3,
+              "embedded.pillar.getAll": 2,
+              "embedded.sentinel.getAllActive": 1,
+              "embedded.sentinel.getByOwner": 1,
+              "embedded.pillar.getDelegatedPillar": 1,
+              "embedded.pillar.getByOwner": 1,
+              "ledger.getAccountInfoByAddress": 6,
+              "ledger.getFrontierMomentum": 2,
+              "stats.networkInfo": 1,
+              "stats.processInfo": 1,
+              "stats.osInfo": 1,
+              "ledger.getAccountBlocksByHeight": 1,
+              "embedded.token.getAll": 2
+            }
+          },
+          "s3_background_idle_poll_budget": {
+            "window_seconds": 60,
+            "unlocked_rpcs_per_min": 8,
+            "locked_rpcs_per_min": 6,
+            "unlocked_methods": {
+              "stats.syncInfo": 6,
+              "stats.networkInfo": 2
+            },
+            "locked_methods": {
+              "stats.syncInfo": 6
+            },
+            "htlc_sqlcipher_queries_per_min_unlocked": 24,
+            "htlc_sqlcipher_queries_per_min_locked": 24
+          }
+        }
+      ]
+    },
+    "ui_micro": {
+      "suite": "ui_micro",
+      "status": "ok",
+      "command": [
+        "flutter",
+        "test",
+        "-r",
+        "expanded",
+        "tool/benchmark/ui_micro_benchmark_test.dart"
+      ],
+      "returncode": 0,
+      "timed_out": false,
+      "duration_s": 24.807,
+      "record_count": 1,
+      "parse_errors": 0,
+      "data": {
+        "suite": "ui_micro",
+        "iterations": 10,
+        "widget_rebuilds": {
+          "dashboard_scroll_200": {
+            "cpu_ms": {
+              "n": 10,
+              "min": 105.914,
+              "median": 125.68,
+              "p95": 171.972,
+              "max": 189.587,
+              "mean": 130.851
+            },
+            "widget_rebuilds": {
+              "n": 10,
+              "min": 3397.0,
+              "median": 3782.0,
+              "p95": 4481.9,
+              "max": 4697.0,
+              "mean": 3875.3
+            }
+          },
+          "transfer_typing_48": {
+            "cpu_ms": {
+              "n": 10,
+              "min": 1098.541,
+              "median": 1155.874,
+              "p95": 1311.867,
+              "max": 1369.011,
+              "mean": 1178.759
+            },
+            "widget_rebuilds": {
+              "n": 10,
+              "min": 34622.0,
+              "median": 34622.0,
+              "p95": 34622.0,
+              "max": 34622.0,
+              "mean": 34622.0
+            }
+          },
+          "pillars_scroll_search_sort_150": {
+            "cpu_ms": {
+              "n": 10,
+              "min": 156.856,
+              "median": 215.135,
+              "p95": 311.336,
+              "max": 346.899,
+              "mean": 222.054
+            },
+            "widget_rebuilds": {
+              "n": 10,
+              "min": 17132.0,
+              "median": 23346.0,
+              "p95": 23366.9,
+              "max": 23384.0,
+              "mean": 21222.3
+            }
+          },
+          "tokens_scroll_search_200": {
+            "cpu_ms": {
+              "n": 10,
+              "min": 139.406,
+              "median": 154.025,
+              "p95": 198.931,
+              "max": 227.113,
+              "mean": 159.654
+            },
+            "widget_rebuilds": {
+              "n": 10,
+              "min": 5314.0,
+              "median": 5314.0,
+              "p95": 7052.0,
+              "max": 8474.0,
+              "mean": 5630.0
+            }
+          },
+          "settings_open": {
+            "cpu_ms": {
+              "n": 10,
+              "min": 154.384,
+              "median": 197.058,
+              "p95": 285.679,
+              "max": 312.472,
+              "mean": 201.682
+            },
+            "widget_rebuilds": {
+              "n": 10,
+              "min": 10850.0,
+              "median": 10850.0,
+              "p95": 10850.0,
+              "max": 10850.0,
+              "mean": 10850.0
+            }
+          }
+        },
+        "pointer_burst": {
+          "hover_move_events": 500,
+          "scroll_events": 20,
+          "key_events": 20,
+          "lock_bloc_events": {
+            "n": 10,
+            "min": 541.0,
+            "median": 541.0,
+            "p95": 541.0,
+            "max": 541.0,
+            "mean": 541.0
+          },
+          "lock_bloc_emissions": {
+            "n": 10,
+            "min": 541.0,
+            "median": 541.0,
+            "p95": 541.0,
+            "max": 541.0,
+            "mean": 541.0
+          },
+          "auto_lock_timer_recreations": {
+            "n": 10,
+            "min": 541.0,
+            "median": 541.0,
+            "p95": 541.0,
+            "max": 541.0,
+            "mean": 541.0
+          },
+          "burst_cpu_ms": {
+            "n": 10,
+            "min": 62.843,
+            "median": 68.906,
+            "p95": 131.933,
+            "max": 154.586,
+            "mean": 82.507
+          }
+        }
+      },
+      "records": [
+        {
+          "suite": "ui_micro",
+          "iterations": 10,
+          "widget_rebuilds": {
+            "dashboard_scroll_200": {
+              "cpu_ms": {
+                "n": 10,
+                "min": 105.914,
+                "median": 125.68,
+                "p95": 171.972,
+                "max": 189.587,
+                "mean": 130.851
+              },
+              "widget_rebuilds": {
+                "n": 10,
+                "min": 3397.0,
+                "median": 3782.0,
+                "p95": 4481.9,
+                "max": 4697.0,
+                "mean": 3875.3
+              }
+            },
+            "transfer_typing_48": {
+              "cpu_ms": {
+                "n": 10,
+                "min": 1098.541,
+                "median": 1155.874,
+                "p95": 1311.867,
+                "max": 1369.011,
+                "mean": 1178.759
+              },
+              "widget_rebuilds": {
+                "n": 10,
+                "min": 34622.0,
+                "median": 34622.0,
+                "p95": 34622.0,
+                "max": 34622.0,
+                "mean": 34622.0
+              }
+            },
+            "pillars_scroll_search_sort_150": {
+              "cpu_ms": {
+                "n": 10,
+                "min": 156.856,
+                "median": 215.135,
+                "p95": 311.336,
+                "max": 346.899,
+                "mean": 222.054
+              },
+              "widget_rebuilds": {
+                "n": 10,
+                "min": 17132.0,
+                "median": 23346.0,
+                "p95": 23366.9,
+                "max": 23384.0,
+                "mean": 21222.3
+              }
+            },
+            "tokens_scroll_search_200": {
+              "cpu_ms": {
+                "n": 10,
+                "min": 139.406,
+                "median": 154.025,
+                "p95": 198.931,
+                "max": 227.113,
+                "mean": 159.654
+              },
+              "widget_rebuilds": {
+                "n": 10,
+                "min": 5314.0,
+                "median": 5314.0,
+                "p95": 7052.0,
+                "max": 8474.0,
+                "mean": 5630.0
+              }
+            },
+            "settings_open": {
+              "cpu_ms": {
+                "n": 10,
+                "min": 154.384,
+                "median": 197.058,
+                "p95": 285.679,
+                "max": 312.472,
+                "mean": 201.682
+              },
+              "widget_rebuilds": {
+                "n": 10,
+                "min": 10850.0,
+                "median": 10850.0,
+                "p95": 10850.0,
+                "max": 10850.0,
+                "mean": 10850.0
+              }
+            }
+          },
+          "pointer_burst": {
+            "hover_move_events": 500,
+            "scroll_events": 20,
+            "key_events": 20,
+            "lock_bloc_events": {
+              "n": 10,
+              "min": 541.0,
+              "median": 541.0,
+              "p95": 541.0,
+              "max": 541.0,
+              "mean": 541.0
+            },
+            "lock_bloc_emissions": {
+              "n": 10,
+              "min": 541.0,
+              "median": 541.0,
+              "p95": 541.0,
+              "max": 541.0,
+              "mean": 541.0
+            },
+            "auto_lock_timer_recreations": {
+              "n": 10,
+              "min": 541.0,
+              "median": 541.0,
+              "p95": 541.0,
+              "max": 541.0,
+              "mean": 541.0
+            },
+            "burst_cpu_ms": {
+              "n": 10,
+              "min": 62.843,
+              "median": 68.906,
+              "p95": 131.933,
+              "max": 154.586,
+              "mean": 82.507
+            }
+          }
+        }
+      ]
+    },
+    "io_and_assets": {
+      "suite": "io_and_assets",
+      "status": "ok",
+      "command": [
+        "flutter",
+        "test",
+        "-r",
+        "expanded",
+        "tool/benchmark/io_and_assets_benchmark_test.dart"
+      ],
+      "returncode": 0,
+      "timed_out": false,
+      "duration_s": 9.745,
+      "record_count": 1,
+      "parse_errors": 0,
+      "data": {
+        "suite": "io_and_assets",
+        "logger_1000_lines": {
+          "iterations": 10,
+          "lines_per_iteration": 1000,
+          "elapsed_ms": {
+            "n": 10,
+            "min": 443.176,
+            "median": 459.484,
+            "p95": 485.685,
+            "max": 501.368,
+            "mean": 460.75
+          },
+          "lines_per_sec": {
+            "n": 10,
+            "min": 1994.543,
+            "median": 2176.37,
+            "p95": 2246.923,
+            "max": 2256.44,
+            "mean": 2172.647
+          },
+          "total_bytes_written": 146600,
+          "rotations_per_iteration": 0
+        },
+        "lottie_decode": {
+          "iterations": 10,
+          "total_size_bytes": 47414149,
+          "total_lottie_parse_median_ms": 171.295,
+          "assets": [
+            {
+              "path": "assets/lottie/ic_anim_splash.json",
+              "size_bytes": 9987754,
+              "json_decode_ms": {
+                "n": 10,
+                "min": 9.881,
+                "median": 11.705,
+                "p95": 17.625,
+                "max": 20.326,
+                "mean": 12.838
+              },
+              "lottie_parse_ms": {
+                "n": 10,
+                "min": 17.843,
+                "median": 19.386,
+                "p95": 21.88,
+                "max": 22.12,
+                "mean": 19.767
+              },
+              "total_ms": {
+                "n": 10,
+                "min": 18.825,
+                "median": 20.609,
+                "p95": 23.934,
+                "max": 25.066,
+                "mean": 21.033
+              }
+            },
+            {
+              "path": "assets/lottie/ic_anim_welcome.json",
+              "size_bytes": 17861056,
+              "json_decode_ms": {
+                "n": 10,
+                "min": 33.52,
+                "median": 34.189,
+                "p95": 37.449,
+                "max": 37.708,
+                "mean": 34.922
+              },
+              "lottie_parse_ms": {
+                "n": 10,
+                "min": 77.52,
+                "median": 82.223,
+                "p95": 89.044,
+                "max": 90.284,
+                "mean": 83.52
+              },
+              "total_ms": {
+                "n": 10,
+                "min": 82.813,
+                "median": 88.368,
+                "p95": 91.662,
+                "max": 92.018,
+                "mean": 87.348
+              }
+            },
+            {
+              "path": "assets/lottie/ic_anim_map.json",
+              "size_bytes": 9775698,
+              "json_decode_ms": {
+                "n": 10,
+                "min": 25.274,
+                "median": 27.798,
+                "p95": 32.188,
+                "max": 34.025,
+                "mean": 28.221
+              },
+              "lottie_parse_ms": {
+                "n": 10,
+                "min": 45.607,
+                "median": 51.084,
+                "p95": 54.173,
+                "max": 54.765,
+                "mean": 50.211
+              },
+              "total_ms": {
+                "n": 10,
+                "min": 46.696,
+                "median": 52.358,
+                "p95": 55.127,
+                "max": 55.77,
+                "mean": 51.566
+              }
+            },
+            {
+              "path": "assets/lottie/ic_anim_pillar.json",
+              "size_bytes": 2380765,
+              "json_decode_ms": {
+                "n": 10,
+                "min": 2.519,
+                "median": 2.717,
+                "p95": 5.972,
+                "max": 7.026,
+                "mean": 3.479
+              },
+              "lottie_parse_ms": {
+                "n": 10,
+                "min": 4.267,
+                "median": 4.319,
+                "p95": 5.659,
+                "max": 6.262,
+                "mean": 4.584
+              },
+              "total_ms": {
+                "n": 10,
+                "min": 4.494,
+                "median": 4.556,
+                "p95": 6.035,
+                "max": 6.699,
+                "mean": 4.842
+              }
+            },
+            {
+              "path": "assets/lottie/ic_anim_sentinel.json",
+              "size_bytes": 3935342,
+              "json_decode_ms": {
+                "n": 10,
+                "min": 3.977,
+                "median": 4.048,
+                "p95": 5.946,
+                "max": 6.632,
+                "mean": 4.423
+              },
+              "lottie_parse_ms": {
+                "n": 10,
+                "min": 6.754,
+                "median": 7.933,
+                "p95": 9.926,
+                "max": 9.991,
+                "mean": 8.133
+              },
+              "total_ms": {
+                "n": 10,
+                "min": 7.176,
+                "median": 8.359,
+                "p95": 10.618,
+                "max": 10.757,
+                "mean": 8.732
+              }
+            },
+            {
+              "path": "assets/lottie/ic_anim_zts.json",
+              "size_bytes": 3473534,
+              "json_decode_ms": {
+                "n": 10,
+                "min": 3.422,
+                "median": 3.753,
+                "p95": 6.091,
+                "max": 7.172,
+                "mean": 4.151
+              },
+              "lottie_parse_ms": {
+                "n": 10,
+                "min": 5.967,
+                "median": 6.35,
+                "p95": 8.01,
+                "max": 8.253,
+                "mean": 6.71
+              },
+              "total_ms": {
+                "n": 10,
+                "min": 6.285,
+                "median": 6.994,
+                "p95": 9.396,
+                "max": 10.359,
+                "mean": 7.387
+              }
+            }
+          ]
+        }
+      },
+      "records": [
+        {
+          "suite": "io_and_assets",
+          "logger_1000_lines": {
+            "iterations": 10,
+            "lines_per_iteration": 1000,
+            "elapsed_ms": {
+              "n": 10,
+              "min": 443.176,
+              "median": 459.484,
+              "p95": 485.685,
+              "max": 501.368,
+              "mean": 460.75
+            },
+            "lines_per_sec": {
+              "n": 10,
+              "min": 1994.543,
+              "median": 2176.37,
+              "p95": 2246.923,
+              "max": 2256.44,
+              "mean": 2172.647
+            },
+            "total_bytes_written": 146600,
+            "rotations_per_iteration": 0
+          },
+          "lottie_decode": {
+            "iterations": 10,
+            "total_size_bytes": 47414149,
+            "total_lottie_parse_median_ms": 171.295,
+            "assets": [
+              {
+                "path": "assets/lottie/ic_anim_splash.json",
+                "size_bytes": 9987754,
+                "json_decode_ms": {
+                  "n": 10,
+                  "min": 9.881,
+                  "median": 11.705,
+                  "p95": 17.625,
+                  "max": 20.326,
+                  "mean": 12.838
+                },
+                "lottie_parse_ms": {
+                  "n": 10,
+                  "min": 17.843,
+                  "median": 19.386,
+                  "p95": 21.88,
+                  "max": 22.12,
+                  "mean": 19.767
+                },
+                "total_ms": {
+                  "n": 10,
+                  "min": 18.825,
+                  "median": 20.609,
+                  "p95": 23.934,
+                  "max": 25.066,
+                  "mean": 21.033
+                }
+              },
+              {
+                "path": "assets/lottie/ic_anim_welcome.json",
+                "size_bytes": 17861056,
+                "json_decode_ms": {
+                  "n": 10,
+                  "min": 33.52,
+                  "median": 34.189,
+                  "p95": 37.449,
+                  "max": 37.708,
+                  "mean": 34.922
+                },
+                "lottie_parse_ms": {
+                  "n": 10,
+                  "min": 77.52,
+                  "median": 82.223,
+                  "p95": 89.044,
+                  "max": 90.284,
+                  "mean": 83.52
+                },
+                "total_ms": {
+                  "n": 10,
+                  "min": 82.813,
+                  "median": 88.368,
+                  "p95": 91.662,
+                  "max": 92.018,
+                  "mean": 87.348
+                }
+              },
+              {
+                "path": "assets/lottie/ic_anim_map.json",
+                "size_bytes": 9775698,
+                "json_decode_ms": {
+                  "n": 10,
+                  "min": 25.274,
+                  "median": 27.798,
+                  "p95": 32.188,
+                  "max": 34.025,
+                  "mean": 28.221
+                },
+                "lottie_parse_ms": {
+                  "n": 10,
+                  "min": 45.607,
+                  "median": 51.084,
+                  "p95": 54.173,
+                  "max": 54.765,
+                  "mean": 50.211
+                },
+                "total_ms": {
+                  "n": 10,
+                  "min": 46.696,
+                  "median": 52.358,
+                  "p95": 55.127,
+                  "max": 55.77,
+                  "mean": 51.566
+                }
+              },
+              {
+                "path": "assets/lottie/ic_anim_pillar.json",
+                "size_bytes": 2380765,
+                "json_decode_ms": {
+                  "n": 10,
+                  "min": 2.519,
+                  "median": 2.717,
+                  "p95": 5.972,
+                  "max": 7.026,
+                  "mean": 3.479
+                },
+                "lottie_parse_ms": {
+                  "n": 10,
+                  "min": 4.267,
+                  "median": 4.319,
+                  "p95": 5.659,
+                  "max": 6.262,
+                  "mean": 4.584
+                },
+                "total_ms": {
+                  "n": 10,
+                  "min": 4.494,
+                  "median": 4.556,
+                  "p95": 6.035,
+                  "max": 6.699,
+                  "mean": 4.842
+                }
+              },
+              {
+                "path": "assets/lottie/ic_anim_sentinel.json",
+                "size_bytes": 3935342,
+                "json_decode_ms": {
+                  "n": 10,
+                  "min": 3.977,
+                  "median": 4.048,
+                  "p95": 5.946,
+                  "max": 6.632,
+                  "mean": 4.423
+                },
+                "lottie_parse_ms": {
+                  "n": 10,
+                  "min": 6.754,
+                  "median": 7.933,
+                  "p95": 9.926,
+                  "max": 9.991,
+                  "mean": 8.133
+                },
+                "total_ms": {
+                  "n": 10,
+                  "min": 7.176,
+                  "median": 8.359,
+                  "p95": 10.618,
+                  "max": 10.757,
+                  "mean": 8.732
+                }
+              },
+              {
+                "path": "assets/lottie/ic_anim_zts.json",
+                "size_bytes": 3473534,
+                "json_decode_ms": {
+                  "n": 10,
+                  "min": 3.422,
+                  "median": 3.753,
+                  "p95": 6.091,
+                  "max": 7.172,
+                  "mean": 4.151
+                },
+                "lottie_parse_ms": {
+                  "n": 10,
+                  "min": 5.967,
+                  "median": 6.35,
+                  "p95": 8.01,
+                  "max": 8.253,
+                  "mean": 6.71
+                },
+                "total_ms": {
+                  "n": 10,
+                  "min": 6.285,
+                  "median": 6.994,
+                  "p95": 9.396,
+                  "max": 10.359,
+                  "mean": 7.387
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "ui_frame_timing": {
+      "suite": "ui_frame_timing",
+      "status": "ok",
+      "command": [
+        "flutter",
+        "drive",
+        "-d",
+        "macos",
+        "--profile",
+        "--driver=integration_test/benchmarks/driver.dart",
+        "--target=integration_test/benchmarks/ui_frame_timing_benchmark_test.dart"
+      ],
+      "returncode": 0,
+      "timed_out": false,
+      "duration_s": 63.683,
+      "record_count": 2,
+      "parse_errors": 0,
+      "data": {
+        "suite": "ui_frame_timing",
+        "frame_budget_ms": 16.67,
+        "scenarios": {
+          "dashboard_idle_120": {
+            "frame_count": 123,
+            "build_ms": {
+              "n": 123,
+              "min": 0.048,
+              "median": 0.164,
+              "p95": 0.22,
+              "max": 5.495,
+              "mean": 0.202
+            },
+            "raster_ms": {
+              "n": 123,
+              "min": 0.507,
+              "median": 1.605,
+              "p95": 2.137,
+              "max": 3.849,
+              "mean": 1.528
+            },
+            "total_ms": {
+              "n": 123,
+              "min": 0.635,
+              "median": 1.934,
+              "p95": 2.642,
+              "max": 7.698,
+              "mean": 1.913
+            },
+            "dropped_frames": 0,
+            "dropped_frame_pct": 0.0
+          },
+          "pointer_burst_500": {
+            "frame_count": 80,
+            "build_ms": {
+              "n": 80,
+              "min": 0.042,
+              "median": 0.13,
+              "p95": 0.339,
+              "max": 0.811,
+              "mean": 0.159
+            },
+            "raster_ms": {
+              "n": 80,
+              "min": 0.427,
+              "median": 0.583,
+              "p95": 1.728,
+              "max": 4.131,
+              "mean": 0.848
+            },
+            "total_ms": {
+              "n": 80,
+              "min": 0.557,
+              "median": 0.806,
+              "p95": 2.088,
+              "max": 4.332,
+              "mean": 1.093
+            },
+            "dropped_frames": 0,
+            "dropped_frame_pct": 0.0,
+            "lock_bloc_events": 501,
+            "lock_bloc_emissions": 501
+          },
+          "dashboard_scroll_200": {
+            "frame_count": 33,
+            "build_ms": {
+              "n": 33,
+              "min": 0.052,
+              "median": 0.091,
+              "p95": 3.57,
+              "max": 6.485,
+              "mean": 0.989
+            },
+            "raster_ms": {
+              "n": 33,
+              "min": 0.472,
+              "median": 0.581,
+              "p95": 1.83,
+              "max": 2.994,
+              "mean": 0.755
+            },
+            "total_ms": {
+              "n": 33,
+              "min": 0.612,
+              "median": 0.817,
+              "p95": 5.537,
+              "max": 9.488,
+              "mean": 1.974
+            },
+            "dropped_frames": 0,
+            "dropped_frame_pct": 0.0
+          },
+          "transfer_typing": {
+            "frame_count": 123,
+            "build_ms": {
+              "n": 123,
+              "min": 0.05,
+              "median": 0.214,
+              "p95": 0.373,
+              "max": 0.622,
+              "mean": 0.211
+            },
+            "raster_ms": {
+              "n": 123,
+              "min": 0.289,
+              "median": 0.487,
+              "p95": 1.405,
+              "max": 2.399,
+              "mean": 0.749
+            },
+            "total_ms": {
+              "n": 123,
+              "min": 0.431,
+              "median": 0.881,
+              "p95": 1.821,
+              "max": 16.556,
+              "mean": 1.209
+            },
+            "dropped_frames": 0,
+            "dropped_frame_pct": 0.0
+          },
+          "pillars_scroll_sort": {
+            "frame_count": 348,
+            "build_ms": {
+              "n": 348,
+              "min": 0.055,
+              "median": 0.313,
+              "p95": 0.867,
+              "max": 6.958,
+              "mean": 0.467
+            },
+            "raster_ms": {
+              "n": 348,
+              "min": 0.432,
+              "median": 0.901,
+              "p95": 1.7,
+              "max": 3.016,
+              "mean": 0.985
+            },
+            "total_ms": {
+              "n": 348,
+              "min": 0.563,
+              "median": 1.409,
+              "p95": 2.703,
+              "max": 10.349,
+              "mean": 1.602
+            },
+            "dropped_frames": 0,
+            "dropped_frame_pct": 0.0
+          },
+          "tokens_scroll_search": {
+            "frame_count": 113,
+            "build_ms": {
+              "n": 113,
+              "min": 0.047,
+              "median": 0.212,
+              "p95": 1.041,
+              "max": 14.388,
+              "mean": 0.598
+            },
+            "raster_ms": {
+              "n": 113,
+              "min": 0.314,
+              "median": 0.635,
+              "p95": 1.501,
+              "max": 1.83,
+              "mean": 0.788
+            },
+            "total_ms": {
+              "n": 113,
+              "min": 0.446,
+              "median": 1.068,
+              "p95": 3.985,
+              "max": 18.514,
+              "mean": 1.691
+            },
+            "dropped_frames": 0,
+            "dropped_frame_pct": 0.0
+          },
+          "settings_open": {
+            "frame_count": 50,
+            "build_ms": {
+              "n": 50,
+              "min": 0.042,
+              "median": 0.124,
+              "p95": 3.661,
+              "max": 46.239,
+              "mean": 1.474
+            },
+            "raster_ms": {
+              "n": 50,
+              "min": 0.37,
+              "median": 0.492,
+              "p95": 1.355,
+              "max": 1.669,
+              "mean": 0.657
+            },
+            "total_ms": {
+              "n": 50,
+              "min": 0.555,
+              "median": 0.708,
+              "p95": 12.464,
+              "max": 62.639,
+              "mean": 3.676
+            },
+            "dropped_frames": 1,
+            "dropped_frame_pct": 2.0
+          }
+        }
+      },
+      "records": [
+        {
+          "suite": "ui_frame_timing",
+          "frame_budget_ms": 16.67,
+          "scenarios": {
+            "dashboard_idle_120": {
+              "frame_count": 123,
+              "build_ms": {
+                "n": 123,
+                "min": 0.048,
+                "median": 0.164,
+                "p95": 0.22,
+                "max": 5.495,
+                "mean": 0.202
+              },
+              "raster_ms": {
+                "n": 123,
+                "min": 0.507,
+                "median": 1.605,
+                "p95": 2.137,
+                "max": 3.849,
+                "mean": 1.528
+              },
+              "total_ms": {
+                "n": 123,
+                "min": 0.635,
+                "median": 1.934,
+                "p95": 2.642,
+                "max": 7.698,
+                "mean": 1.913
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "pointer_burst_500": {
+              "frame_count": 80,
+              "build_ms": {
+                "n": 80,
+                "min": 0.042,
+                "median": 0.13,
+                "p95": 0.339,
+                "max": 0.811,
+                "mean": 0.159
+              },
+              "raster_ms": {
+                "n": 80,
+                "min": 0.427,
+                "median": 0.583,
+                "p95": 1.728,
+                "max": 4.131,
+                "mean": 0.848
+              },
+              "total_ms": {
+                "n": 80,
+                "min": 0.557,
+                "median": 0.806,
+                "p95": 2.088,
+                "max": 4.332,
+                "mean": 1.093
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0,
+              "lock_bloc_events": 501,
+              "lock_bloc_emissions": 501
+            },
+            "dashboard_scroll_200": {
+              "frame_count": 33,
+              "build_ms": {
+                "n": 33,
+                "min": 0.052,
+                "median": 0.091,
+                "p95": 3.57,
+                "max": 6.485,
+                "mean": 0.989
+              },
+              "raster_ms": {
+                "n": 33,
+                "min": 0.472,
+                "median": 0.581,
+                "p95": 1.83,
+                "max": 2.994,
+                "mean": 0.755
+              },
+              "total_ms": {
+                "n": 33,
+                "min": 0.612,
+                "median": 0.817,
+                "p95": 5.537,
+                "max": 9.488,
+                "mean": 1.974
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "transfer_typing": {
+              "frame_count": 123,
+              "build_ms": {
+                "n": 123,
+                "min": 0.05,
+                "median": 0.214,
+                "p95": 0.373,
+                "max": 0.622,
+                "mean": 0.211
+              },
+              "raster_ms": {
+                "n": 123,
+                "min": 0.289,
+                "median": 0.487,
+                "p95": 1.405,
+                "max": 2.399,
+                "mean": 0.749
+              },
+              "total_ms": {
+                "n": 123,
+                "min": 0.431,
+                "median": 0.881,
+                "p95": 1.821,
+                "max": 16.556,
+                "mean": 1.209
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "pillars_scroll_sort": {
+              "frame_count": 348,
+              "build_ms": {
+                "n": 348,
+                "min": 0.055,
+                "median": 0.313,
+                "p95": 0.867,
+                "max": 6.958,
+                "mean": 0.467
+              },
+              "raster_ms": {
+                "n": 348,
+                "min": 0.432,
+                "median": 0.901,
+                "p95": 1.7,
+                "max": 3.016,
+                "mean": 0.985
+              },
+              "total_ms": {
+                "n": 348,
+                "min": 0.563,
+                "median": 1.409,
+                "p95": 2.703,
+                "max": 10.349,
+                "mean": 1.602
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "tokens_scroll_search": {
+              "frame_count": 113,
+              "build_ms": {
+                "n": 113,
+                "min": 0.047,
+                "median": 0.212,
+                "p95": 1.041,
+                "max": 14.388,
+                "mean": 0.598
+              },
+              "raster_ms": {
+                "n": 113,
+                "min": 0.314,
+                "median": 0.635,
+                "p95": 1.501,
+                "max": 1.83,
+                "mean": 0.788
+              },
+              "total_ms": {
+                "n": 113,
+                "min": 0.446,
+                "median": 1.068,
+                "p95": 3.985,
+                "max": 18.514,
+                "mean": 1.691
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "settings_open": {
+              "frame_count": 50,
+              "build_ms": {
+                "n": 50,
+                "min": 0.042,
+                "median": 0.124,
+                "p95": 3.661,
+                "max": 46.239,
+                "mean": 1.474
+              },
+              "raster_ms": {
+                "n": 50,
+                "min": 0.37,
+                "median": 0.492,
+                "p95": 1.355,
+                "max": 1.669,
+                "mean": 0.657
+              },
+              "total_ms": {
+                "n": 50,
+                "min": 0.555,
+                "median": 0.708,
+                "p95": 12.464,
+                "max": 62.639,
+                "mean": 3.676
+              },
+              "dropped_frames": 1,
+              "dropped_frame_pct": 2.0
+            }
+          }
+        },
+        {
+          "suite": "ui_frame_timing",
+          "frame_budget_ms": 16.67,
+          "scenarios": {
+            "dashboard_idle_120": {
+              "frame_count": 123,
+              "build_ms": {
+                "n": 123,
+                "min": 0.048,
+                "median": 0.164,
+                "p95": 0.22,
+                "max": 5.495,
+                "mean": 0.202
+              },
+              "raster_ms": {
+                "n": 123,
+                "min": 0.507,
+                "median": 1.605,
+                "p95": 2.137,
+                "max": 3.849,
+                "mean": 1.528
+              },
+              "total_ms": {
+                "n": 123,
+                "min": 0.635,
+                "median": 1.934,
+                "p95": 2.642,
+                "max": 7.698,
+                "mean": 1.913
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "pointer_burst_500": {
+              "frame_count": 80,
+              "build_ms": {
+                "n": 80,
+                "min": 0.042,
+                "median": 0.13,
+                "p95": 0.339,
+                "max": 0.811,
+                "mean": 0.159
+              },
+              "raster_ms": {
+                "n": 80,
+                "min": 0.427,
+                "median": 0.583,
+                "p95": 1.728,
+                "max": 4.131,
+                "mean": 0.848
+              },
+              "total_ms": {
+                "n": 80,
+                "min": 0.557,
+                "median": 0.806,
+                "p95": 2.088,
+                "max": 4.332,
+                "mean": 1.093
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0,
+              "lock_bloc_events": 501,
+              "lock_bloc_emissions": 501
+            },
+            "dashboard_scroll_200": {
+              "frame_count": 33,
+              "build_ms": {
+                "n": 33,
+                "min": 0.052,
+                "median": 0.091,
+                "p95": 3.57,
+                "max": 6.485,
+                "mean": 0.989
+              },
+              "raster_ms": {
+                "n": 33,
+                "min": 0.472,
+                "median": 0.581,
+                "p95": 1.83,
+                "max": 2.994,
+                "mean": 0.755
+              },
+              "total_ms": {
+                "n": 33,
+                "min": 0.612,
+                "median": 0.817,
+                "p95": 5.537,
+                "max": 9.488,
+                "mean": 1.974
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "transfer_typing": {
+              "frame_count": 123,
+              "build_ms": {
+                "n": 123,
+                "min": 0.05,
+                "median": 0.214,
+                "p95": 0.373,
+                "max": 0.622,
+                "mean": 0.211
+              },
+              "raster_ms": {
+                "n": 123,
+                "min": 0.289,
+                "median": 0.487,
+                "p95": 1.405,
+                "max": 2.399,
+                "mean": 0.749
+              },
+              "total_ms": {
+                "n": 123,
+                "min": 0.431,
+                "median": 0.881,
+                "p95": 1.821,
+                "max": 16.556,
+                "mean": 1.209
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "pillars_scroll_sort": {
+              "frame_count": 348,
+              "build_ms": {
+                "n": 348,
+                "min": 0.055,
+                "median": 0.313,
+                "p95": 0.867,
+                "max": 6.958,
+                "mean": 0.467
+              },
+              "raster_ms": {
+                "n": 348,
+                "min": 0.432,
+                "median": 0.901,
+                "p95": 1.7,
+                "max": 3.016,
+                "mean": 0.985
+              },
+              "total_ms": {
+                "n": 348,
+                "min": 0.563,
+                "median": 1.409,
+                "p95": 2.703,
+                "max": 10.349,
+                "mean": 1.602
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "tokens_scroll_search": {
+              "frame_count": 113,
+              "build_ms": {
+                "n": 113,
+                "min": 0.047,
+                "median": 0.212,
+                "p95": 1.041,
+                "max": 14.388,
+                "mean": 0.598
+              },
+              "raster_ms": {
+                "n": 113,
+                "min": 0.314,
+                "median": 0.635,
+                "p95": 1.501,
+                "max": 1.83,
+                "mean": 0.788
+              },
+              "total_ms": {
+                "n": 113,
+                "min": 0.446,
+                "median": 1.068,
+                "p95": 3.985,
+                "max": 18.514,
+                "mean": 1.691
+              },
+              "dropped_frames": 0,
+              "dropped_frame_pct": 0.0
+            },
+            "settings_open": {
+              "frame_count": 50,
+              "build_ms": {
+                "n": 50,
+                "min": 0.042,
+                "median": 0.124,
+                "p95": 3.661,
+                "max": 46.239,
+                "mean": 1.474
+              },
+              "raster_ms": {
+                "n": 50,
+                "min": 0.37,
+                "median": 0.492,
+                "p95": 1.355,
+                "max": 1.669,
+                "mean": 0.657
+              },
+              "total_ms": {
+                "n": 50,
+                "min": 0.555,
+                "median": 0.708,
+                "p95": 12.464,
+                "max": 62.639,
+                "mean": 3.676
+              },
+              "dropped_frames": 1,
+              "dropped_frame_pct": 2.0
+            }
+          }
+        }
+      ]
+    }
+  },
+  "failures": []
+}
