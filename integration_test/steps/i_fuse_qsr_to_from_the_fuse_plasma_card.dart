@@ -43,6 +43,9 @@ Future<void> iFuseQsrToFromTheFusePlasmaCard(
           ChangeNotifierProvider<SelectedAddressNotifier>(
             create: (_) => SelectedAddressNotifier(),
           ),
+          ChangeNotifierProvider<PlasmaGeneratedNotifier>(
+            create: (_) => PlasmaGeneratedNotifier(),
+          ),
           BlocProvider<MultipleBalanceBloc>.value(
             value: app.sl<MultipleBalanceBloc>(),
           ),
@@ -108,7 +111,7 @@ Future<void> iFuseQsrToFromTheFusePlasmaCard(
     final Finder submitButton = find.byKey(
       const Key('fuse_plasma_submit_button'),
     );
-    await pumpUntilFound(
+    await pumpUntilEnabledGradientButton(
       tester,
       submitButton,
       description: 'PlasmaTabChild fuse submit button',

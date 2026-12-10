@@ -1547,7 +1547,10 @@ class _BreathingPlasmaBoltState extends State<_BreathingPlasmaBolt>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    final bool canAnimate =
+        !MediaQuery.disableAnimationsOf(context) &&
+        WidgetsBinding.instance is WidgetsFlutterBinding;
+    if (!canAnimate) {
       _controller
         ..stop()
         ..value = 0.5;

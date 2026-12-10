@@ -1,8 +1,9 @@
 import 'dart:async';
-import 'dart:ui' show Size;
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -142,6 +143,51 @@ Future<void> pumpUntilFound(
     finder,
     findsOneWidget,
     reason: description ?? 'Expected widget $finder to appear',
+  );
+}
+
+/// Pumps frames until [finder] matches a [SyriusGradientButton] (directly or
+/// as a descendant) with a non-null `onPressed` callback and `isLoading ==
+/// false`, avoiding races with asynchronous devnet balance fetches.
+Future<void> pumpUntilEnabledGradientButton(
+  WidgetTester tester,
+  Finder finder, {
+  required String description,
+  Duration timeout = const Duration(seconds: 90),
+}) async {
+  SyriusGradientButton? resolveButton() {
+    final Iterable<Element> elements = finder.evaluate();
+    if (elements.isEmpty) {
+      return null;
+    }
+    final Widget widget = elements.first.widget;
+    if (widget is SyriusGradientButton) {
+      return widget;
+    }
+    final Iterable<Element> descendants = find
+        .descendant(of: finder, matching: find.byType(SyriusGradientButton))
+        .evaluate();
+    if (descendants.isEmpty) {
+      return null;
+    }
+    return descendants.first.widget as SyriusGradientButton;
+  }
+
+  final DateTime deadline = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(deadline)) {
+    final SyriusGradientButton? button = resolveButton();
+    if (button != null && button.onPressed != null && !button.isLoading) {
+      return;
+    }
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  final SyriusGradientButton? button = resolveButton();
+  expect(button, isNotNull, reason: 'Expected $description to exist');
+  expect(
+    button!.onPressed,
+    isNotNull,
+    reason: 'Timed out waiting for $description to become enabled',
   );
 }
 

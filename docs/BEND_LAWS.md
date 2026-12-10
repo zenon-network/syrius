@@ -190,8 +190,10 @@ level and enumerated explicitly in `test/bend/coverage.json`:
   mechanically enforced as a subset of `model_only_laws`)**, where the Bend
   model intentionally specifies a stricter target contract than current `lib/`
   (the 5 former `plasma_staking` widget gaps for `CancelTimer` and `StakesCard`
-  were resolved by retiring those legacy widgets in favor of `PlasmaTabChild`'s
-  one-shot `Timer` and `StakingTabChild`'s `<= nowSec` expiration check):
+  were resolved by retiring those legacy widgets: `StakingTabChild` removed the
+  1 Hz polling timer altogether and checks `expirationTimestamp <= nowSec`, and
+  `PlasmaTabChild` schedules a one-shot refresh timer only while non-revocable
+  entries remain rather than running a 1 Hz periodic loop):
   - `pillars_sentinels` (2): `deposit_confirm_rejects_zero_amount`,
     `deposit_confirm_strictly_increases` (`PillarDepositQsrBloc` /
     `SentinelDepositQsrBloc` rely on UI validators rather than re-checking
@@ -287,8 +289,9 @@ preserved and documented below.
    Previously checked `znnAmount <= 0 && qsrAmount <= 0`, allowing a negative
    leg whenever the other leg was positive. Extracted `isValidDonationAmounts`
    enforcing `znnAmount >= 0 && qsrAmount >= 0 && (znnAmount > 0 || qsrAmount > 0)`.
-5. **`PillarsCard` momentum uptime `isInfinite` crash**
-   (`lib/rearchitecture/features/pillars/view/pillars_card.dart`): Previously
+5. **Momentum uptime `isInfinite` crash**
+   (`lib/rearchitecture/features/pillars/utils/pillar_momentum_utils.dart`,
+   wired live into `PillarsTabChild`; legacy `PillarsCard` retired): Previously
    checked only `percentage.isNaN`, causing `double.infinity.round()` to throw
    when `expectedMomentums == 0 && producedMomentums > 0`. Extracted
    `computeMomentumUptimePercentage(int produced, int expected)` guarding
@@ -299,28 +302,31 @@ preserved and documented below.
    leaving prior green segments stuck on screen. Extracted
    `classifyPasswordStrength` with exhaustive switching over
    `PasswordStrengthTier`.
-7. **`AmountTextField` MAX button clamping, parse safety & disabled state**
-   (`lib/rearchitecture/utils/widgets/amount_text_field.dart`): Previously only
+7. **MAX amount clamping & parse safety**
+   (`lib/rearchitecture/utils/functions/amount_max_utils.dart`, wired live into
+   `TransferTabChild`, `PlasmaTabChild`, `StakingTabChild`, and
+   `TokensTabChild`; legacy `AmountTextField` retired): Previously only
    updated when `currentBalance < maxBalance` (ignoring amounts exceeding
    `maxBalance`), threw on unparseable or over-precision text, and kept MAX
-   clickable when `enabled == false`. Extracted `resolveMaxAmountText`, guarded
-   `parts.length <= 2` and `parts[1].length <= selectedToken.decimals` before
-   `extractDecimals`, and gated MAX on `_enabled != false`.
-8. **`AcceleratorProjectListItem` unified vote-summary delegation**
-   (`lib/rearchitecture/features/accelerator_projects/widgets/accelerator_project_list_item.dart`):
-   Delegated quorum (`> 33%`), majority, and clamped progress-bar calculations
-   to `computeAcceleratorVoteSummary` and replaced direct `voteBreakdown.total`
-   reads with `summary.totalVotes` so rendered tooltips and bars use the exact
-   conformance-checked non-negative totals.
+   clickable when disabled. Extracted `resolveMaxAmountText` and
+   `resolveMaxAmountTextFromInput`, guarding `parts.length <= 2` and
+   `parts[1].length <= selectedToken.decimals` before `extractDecimals`.
+8. **Accelerator-Z unified vote-summary delegation**
+   (`lib/rearchitecture/features/accelerator_projects/utils/accelerator_vote_summary.dart`,
+   wired live into `AcceleratorTabChild` and `ProjectDetailsScreen`; legacy
+   `AcceleratorProjectListItem` retired): Delegated quorum (`> 33%`), majority,
+   and clamped progress-bar calculations to `computeAcceleratorVoteSummary` so
+   rendered tooltips and bars use the exact conformance-checked non-negative
+   totals.
 9. **`PlasmaStatsBloc` pagination slice clamping**
    (`lib/rearchitecture/features/plasma_stats/bloc/plasma_stats_bloc.dart`):
    Clamped `start` and `end` indices to `[0, kDefaultAddressList.length]` before
    calling `kDefaultAddressList.sublist(start, end)` so out-of-range page
    indices cannot throw `RangeError`.
-10. **`TokensCard` trimmed search query consistency**
-    (`lib/rearchitecture/features/tokens/view/tokens_card.dart`): Trimmed
-    `value.text` before switching between `_buildTokensList()` and
-    `_buildSearchToken(...)` and compared `state.query != searchQuery.trim()`,
+10. **ZTS trimmed search query consistency**
+    (`lib/widgets/tab_children_widgets/tokens_tab_child.dart`; legacy
+    `TokensCard` retired): Trims search text before switching between the main
+    token list and search results and compares against the trimmed query,
     preventing whitespace-only or padded search input from stalling on an
     indefinite loading spinner.
 11. **`NoMService.revalidateInteractiveRequest` authoritative lock guard**

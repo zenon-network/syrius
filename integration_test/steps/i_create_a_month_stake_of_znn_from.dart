@@ -98,7 +98,7 @@ Future<void> iCreateAMonthStakeOfZnnFrom(
     final Finder submitButton = find.byKey(
       const Key('create_stake_submit_button'),
     );
-    await pumpUntilFound(
+    await pumpUntilEnabledGradientButton(
       tester,
       submitButton,
       description: 'StakingTabChild create stake submit button',

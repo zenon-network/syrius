@@ -97,6 +97,11 @@ Future<void> iSendZnnFromAddressToAddressFromTheSendScreen(
     await tester.pumpAndSettle();
 
     final Finder submitButton = find.byKey(const Key('send_submit_button'));
+    await pumpUntilEnabledGradientButton(
+      tester,
+      submitButton,
+      description: 'TransferTabChild send submit button',
+    );
     await tester.ensureVisible(submitButton);
     await tester.tap(submitButton);
     await tester.pumpAndSettle();
