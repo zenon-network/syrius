@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lottie/lottie.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
@@ -863,7 +864,8 @@ void main() {
         WidgetTester tester,
       ) async {
         _configureViewport(tester, spec);
-        final Completer<void> initCompleter = Completer<void>();
+        final Completer<LottieComposition> compositionCompleter =
+            Completer<LottieComposition>();
         final SplashBloc bloc = SplashBloc(
           getWalletPath: () => null,
           getSelectedNode: () => null,
@@ -875,30 +877,21 @@ void main() {
               _buildPhoneApp(
                 SplashScreen(
                   splashBloc: bloc,
-                  initApp: (_) => initCompleter.future,
+                  compositionFuture: compositionCompleter.future,
+                  initApp: (_) async {},
                 ),
               ),
             );
             await tester.pump();
 
             _expectSingleSafeWordmark(tester, spec);
-            expect(find.byType(SyriusSplashAnimation), findsOneWidget);
-            expect(find.textContaining('skip'), findsNothing);
-            final Rect safeAreaChildRect = tester.getRect(
-              find.descendant(
-                of: find.byType(SafeArea),
-                matching: find.byType(Stack),
-              ),
-            );
+            final Finder skipFinder = find.textContaining('skip');
+            expect(skipFinder, findsOneWidget);
+            final Rect skipRect = tester.getRect(skipFinder);
             expect(
-              safeAreaChildRect.top,
-              greaterThanOrEqualTo(spec.topPadding),
-              reason: 'Splash SafeArea must clear the top notch',
-            );
-            expect(
-              safeAreaChildRect.bottom,
+              skipRect.bottom,
               lessThanOrEqualTo(spec.size.height - spec.bottomPadding),
-              reason: 'Splash SafeArea must clear the bottom home indicator',
+              reason: 'Skip hint must clear the bottom home indicator',
             );
           });
         } finally {

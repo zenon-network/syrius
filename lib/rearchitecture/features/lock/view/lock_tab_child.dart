@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
+import 'package:lottie/lottie.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -26,6 +27,7 @@ class LockTabChild extends StatelessWidget {
     this._afterInitCallback, {
     this._unlockBloc,
     this._discoverWallets,
+    this._splashCompositionFuture,
     this._releaseUpdateService,
     this._uiPreferences,
     this._mobileAuthService,
@@ -39,6 +41,7 @@ class LockTabChild extends StatelessWidget {
   final void Function() _afterInitCallback;
   final WalletUnlockBloc? _unlockBloc;
   final Future<List<WalletFileMetadata>> Function()? _discoverWallets;
+  final Future<LottieComposition>? _splashCompositionFuture;
   final ReleaseUpdateService? _releaseUpdateService;
   final AppUiPreferencesNotifier? _uiPreferences;
   final MobileAuthService? _mobileAuthService;
@@ -50,6 +53,7 @@ class LockTabChild extends StatelessWidget {
   Widget build(BuildContext context) {
     final Widget view = _View(
       discoverWallets: _discoverWallets,
+      splashCompositionFuture: _splashCompositionFuture,
       releaseUpdateService: _releaseUpdateService,
       uiPreferences: _uiPreferences,
       mobileAuthService: _mobileAuthService,
@@ -92,6 +96,7 @@ final class _AddWalletResult extends _LockWalletPickerResult {
 class _View extends StatefulWidget {
   const _View({
     this.discoverWallets,
+    this.splashCompositionFuture,
     this.releaseUpdateService,
     this.uiPreferences,
     this.mobileAuthService,
@@ -101,6 +106,7 @@ class _View extends StatefulWidget {
   });
 
   final Future<List<WalletFileMetadata>> Function()? discoverWallets;
+  final Future<LottieComposition>? splashCompositionFuture;
   final ReleaseUpdateService? releaseUpdateService;
   final AppUiPreferencesNotifier? uiPreferences;
   final MobileAuthService? mobileAuthService;
@@ -119,6 +125,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
   final FocusNode _passwordFocusNode = FocusNode();
 
   late final AnimationController _shakeController;
+  late final Future<LottieComposition> _splashComposition;
   late final MobileAuthService _mobileAuthService =
       widget.mobileAuthService ?? resolveMobileAuthService();
   late final WalletBackupStore _backupStore =
@@ -142,6 +149,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       vsync: this,
       duration: const Duration(milliseconds: 320),
     );
+    _splashComposition =
+        widget.splashCompositionFuture ??
+        syriusAssetLottie(kSplashLottieAssetPath).load();
     unawaited(_loadWallets(reportLockReady: true));
     unawaited(_loadBiometricAvailability());
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -564,6 +574,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                             Hero(
                               tag: kSplashBrandHeroTag,
                               child: _SplashWellBanner(
+                                compositionFuture: _splashComposition,
                                 replayNonce: _wellReplayNonce,
                                 height: isCompact ? 86 : 118,
                               ),
@@ -1523,11 +1534,16 @@ class _LockWalletPickerContent extends StatelessWidget {
   }
 }
 
-/// 118px black header well displaying the pure-Flutter vector brand emblem and
-/// chrome wordmark, replaying its highlight sweep on hover or wrong password.
+/// 118px black header well displaying the settled final frame of the splash
+/// Lottie, replaying from frame 14 on hover or wrong password.
 class _SplashWellBanner extends StatefulWidget {
-  const _SplashWellBanner({required this.replayNonce, this.height = 118});
+  const _SplashWellBanner({
+    required this.compositionFuture,
+    required this.replayNonce,
+    this.height = 118,
+  });
 
+  final Future<LottieComposition> compositionFuture;
   final int replayNonce;
   final double height;
 
@@ -1537,19 +1553,36 @@ class _SplashWellBanner extends StatefulWidget {
 
 class _SplashWellBannerState extends State<_SplashWellBanner>
     with SingleTickerProviderStateMixin {
-  static const double _restProgress = 1;
-  static const double _replayStartProgress = 0.22;
+  static const double _restProgress = 0.99;
+  static const double _replayStartProgress = 14 / 56;
 
   late final AnimationController _controller;
+  LottieComposition? _composition;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1100),
+      duration: const Duration(milliseconds: 1400),
       value: _restProgress,
     );
+    unawaited(_loadComposition());
+  }
+
+  Future<void> _loadComposition() async {
+    try {
+      final LottieComposition composition = await widget.compositionFuture;
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _composition = composition;
+      });
+      _controller.value = _restProgress;
+    } on Object catch (_) {
+      // Keep fallback wordmark when animation asset cannot be decoded.
+    }
   }
 
   @override
@@ -1561,29 +1594,75 @@ class _SplashWellBannerState extends State<_SplashWellBanner>
   }
 
   void _replayMark() {
+    if (_composition == null) {
+      return;
+    }
     _controller
       ..value = _replayStartProgress
       ..animateTo(
         _restProgress,
-        duration: const Duration(milliseconds: 1100),
+        duration: const Duration(milliseconds: 1400),
         curve: Curves.easeOutCubic,
       );
   }
 
   @override
   Widget build(BuildContext context) {
+    final LottieComposition? composition = _composition;
     return MouseRegion(
       onEnter: (_) => _replayMark(),
       child: Material(
         color: Colors.black,
-        child: SyriusSplashAnimation(
-          progress: _controller,
+        child: SizedBox(
           height: widget.height,
           width: double.infinity,
-          compact: true,
-          showWordmark: true,
-          brightness: Brightness.dark,
-          backgroundColor: Colors.black,
+          child: ClipRect(
+            child: composition != null
+                ? LayoutBuilder(
+                    builder:
+                        (BuildContext context, BoxConstraints constraints) {
+                          final double targetWidth = math.max(
+                            constraints.maxWidth.isFinite
+                                ? constraints.maxWidth
+                                : 0,
+                            640,
+                          );
+                          final double targetHeight = math.max(
+                            constraints.maxHeight.isFinite
+                                ? constraints.maxHeight
+                                : 0,
+                            360,
+                          );
+                          return OverflowBox(
+                            minWidth: 0,
+                            minHeight: 0,
+                            maxWidth: targetWidth,
+                            maxHeight: targetHeight,
+                            child: SizedBox(
+                              width: targetWidth,
+                              height: targetHeight,
+                              child: Lottie(
+                                composition: composition,
+                                controller: _controller,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          );
+                        },
+                  )
+                : const Center(
+                    child: Text(
+                      'S  Y  R  I  U  S',
+                      style: TextStyle(
+                        fontSize: 19,
+                        letterSpacing: 7,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.white70,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+          ),
         ),
       ),
     );

@@ -17,7 +17,7 @@ const int _kLoggerLinesPerIteration = 1000;
 const int _kLottieIterations = 5;
 
 const List<String> _kLottieAssets = <String>[
-  'assets/lottie/ic_anim_splash.json',
+  'assets/lottie/ic_anim_splash.lottie',
   'assets/lottie/ic_anim_welcome.lottie',
   'assets/lottie/ic_anim_map.lottie',
   'assets/lottie/ic_anim_pillar.lottie',
@@ -25,9 +25,7 @@ const List<String> _kLottieAssets = <String>[
   'assets/lottie/ic_anim_zts.lottie',
 ];
 
-const Set<String> _kRemovedLottieAssets = <String>{
-  'assets/lottie/ic_anim_splash.json',
-};
+const Set<String> _kRemovedLottieAssets = <String>{};
 
 List<LogRecord> _buildRealisticLogRecords(int count) {
   const List<({Level level, String loggerName, String message})>

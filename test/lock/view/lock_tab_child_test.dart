@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lottie/lottie.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -561,6 +563,14 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
 
+        final LottieComposition? composition = await tester.runAsync(
+          () => LottieComposition.fromBytes(
+            File(kSplashLottieAssetPath).readAsBytesSync(),
+            decoder: syriusDotLottieDecoder,
+          ),
+        );
+        expect(composition, isNotNull);
+
         final WalletUnlockBloc unlockBloc = WalletUnlockBloc(
           afterUnlockCallback: (_) async {},
           afterInitCallback: () {},
@@ -580,7 +590,13 @@ void main() {
               theme: AppTheme.darkTheme,
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: SplashScreen(splashBloc: splashBloc, initApp: (_) async {}),
+              home: SplashScreen(
+                splashBloc: splashBloc,
+                compositionFuture: Future<LottieComposition>.value(
+                  composition!,
+                ),
+                initApp: (_) async {},
+              ),
               routes: <String, WidgetBuilder>{
                 MainAppContainer.route: (_) => Scaffold(
                   body: LockTabChild(
@@ -588,11 +604,20 @@ void main() {
                     () {},
                     unlockBloc: unlockBloc,
                     discoverWallets: () async => const <WalletFileMetadata>[],
+                    splashCompositionFuture: Future<LottieComposition>.value(
+                      composition,
+                    ),
                   ),
                 ),
               },
             ),
           );
+          await tester.pump();
+          await tester.pump();
+
+          // Tap SplashScreen to skip intro and trigger Hero flight into
+          // LockTabChild at full 1400x800 viewport size.
+          await tester.tap(find.byType(SplashScreen));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 50));
           await tester.pump(const Duration(milliseconds: 120));
@@ -600,7 +625,7 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.byType(LockTabChild), findsOneWidget);
-          expect(find.byType(SyriusSplashAnimation), findsOneWidget);
+          expect(find.byType(Lottie), findsOneWidget);
         } finally {
           await splashBloc.close();
           await unlockBloc.close();
@@ -1155,17 +1180,19 @@ void main() {
         );
 
         try {
-          // 1) LockTabChild brand well uses the pure-Flutter
-          // SyriusSplashAnimation with a single wordmark and hides
-          // SyriusAmbientBackdrop's top-left SYRIUS header.
+          // 1) Before Lottie loads (fallback banner active): at most one
+          // wordmark renders and SyriusAmbientBackdrop hides its header.
+          final Completer<LottieComposition> pendingLottie =
+              Completer<LottieComposition>();
           await tester.pumpWidget(
             _buildTestApp(
               LockTabChild(
                 (_) async {},
                 () {},
-                key: const Key('lock_wordmark_well'),
+                key: const Key('lock_wordmark_fallback'),
                 unlockBloc: bloc,
                 discoverWallets: () async => const <WalletFileMetadata>[],
+                splashCompositionFuture: pendingLottie.future,
               ),
             ),
           );
@@ -1176,7 +1203,6 @@ void main() {
                 find.byType(SyriusAmbientBackdrop),
               );
           expect(lockBackdrop.showBrandHeader, isFalse);
-          expect(find.byType(SyriusSplashAnimation), findsOneWidget);
           expect(find.text('SYRIUS'), findsNothing);
           expect(find.text('S Y R I U S'), findsNothing);
           expect(findAnySyriusWordmark(), findsOneWidget);

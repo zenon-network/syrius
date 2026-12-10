@@ -549,6 +549,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get clickOrPressAKeyToSkip => 'Click or press a key to skip';
+
+  @override
   String get clientHostname => 'Client hostname';
 
   @override

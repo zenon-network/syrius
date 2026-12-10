@@ -372,6 +372,7 @@
       }
     }
   },
+  "clickOrPressAKeyToSkip": "Click or press a key to skip",
   "clientHostname": "Client hostname",
   "clientOperatingSystem": "Client operating system",
   "clipboardWatcherPreferenceStatus": "Clipboard watcher preference was {status}",

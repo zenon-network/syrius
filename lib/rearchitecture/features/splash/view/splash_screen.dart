@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -12,6 +14,10 @@ import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 /// 118px black brand well at the head of [LockTabChild] (Screen 39 settle).
 const String kSplashBrandHeroTag = 'syrius_splash_brand_well';
 
+/// Asset path for the optimized Syrius splash dotLottie animation shared
+/// between [SplashScreen] and [LockTabChild] via `Lottie.cache`.
+const String kSplashLottieAssetPath = 'assets/lottie/ic_anim_splash.lottie';
+
 /// Animated startup screen matching mockups Screens 38–39 (`#launch` and
 /// `#launch-settle`).
 class SplashScreen extends StatelessWidget {
@@ -20,6 +26,7 @@ class SplashScreen extends StatelessWidget {
     this._resetWalletFlow = false,
     this._deleteCacheFlow = false,
     this._splashBloc,
+    this._compositionFuture,
     this._initApp,
     super.key,
   });
@@ -30,6 +37,7 @@ class SplashScreen extends StatelessWidget {
   final bool _resetWalletFlow;
   final bool _deleteCacheFlow;
   final SplashBloc? _splashBloc;
+  final Future<LottieComposition>? _compositionFuture;
   final Future<void> Function(BuildContext context)? _initApp;
 
   @override
@@ -42,6 +50,7 @@ class SplashScreen extends StatelessWidget {
 
     final Widget view = _View(
       flow: flow,
+      compositionFuture: _compositionFuture,
       initApp: _initApp ?? InitUtils.initApp,
     );
 
@@ -55,29 +64,110 @@ class SplashScreen extends StatelessWidget {
 }
 
 class _View extends StatefulWidget {
-  const _View({required this._flow, required this._initApp});
+  const _View({
+    required this._flow,
+    required this._initApp,
+    this._compositionFuture,
+  });
 
   final SplashFlow _flow;
   final Future<void> Function(BuildContext context) _initApp;
+  final Future<LottieComposition>? _compositionFuture;
 
   @override
   State<_View> createState() => _ViewState();
 }
 
 class _ViewState extends State<_View> {
+  late final Future<LottieComposition> _composition;
+  final FocusNode _focusNode = FocusNode();
+  Timer? _introTimer;
+  PerfSpan? _introWaitSpan;
+  bool _introCompleted = false;
   bool _flowStarted = false;
+  bool _hasNavigated = false;
+  SplashDestination? _pendingDestination;
+
+  bool get _skipIntroForMaintenanceFlow =>
+      widget._flow == SplashFlow.resetWallet ||
+      widget._flow == SplashFlow.deleteCache;
 
   @override
   void initState() {
     super.initState();
-    // Start initialization immediately on mount (zero artificial sleep) while
-    // rendering the lightweight pure-Flutter vector splash animation.
+    _composition = _loadSplashComposition();
+
+    // Start app initialization immediately on mount in parallel with loading
+    // and playing the splash Lottie so navigating at intro completion (or
+    // user skip) incurs zero post-intro wait.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;
       }
       _startSplashFlow();
     });
+
+    if (_skipIntroForMaintenanceFlow) {
+      // Do not delay wallet reset / auto-erase or cache deletion behind the
+      // splash intro animation timer.
+      _introCompleted = true;
+    } else {
+      unawaited(_scheduleIntroCompletion());
+    }
+  }
+
+  Future<LottieComposition> _loadSplashComposition() async {
+    final PerfSpan? loadSpan = PerfTrace.startAsyncSpan('splash_lottie_load');
+    try {
+      return await (widget._compositionFuture ??
+          syriusAssetLottie(kSplashLottieAssetPath).load());
+    } finally {
+      loadSpan?.finish();
+    }
+  }
+
+  Future<void> _scheduleIntroCompletion() async {
+    try {
+      final LottieComposition composition = await _composition;
+      if (!mounted || _introCompleted) {
+        return;
+      }
+      _introWaitSpan = PerfTrace.startAsyncSpan('splash_intro_wait');
+      _introTimer = Timer(composition.duration, _onIntroCompleted);
+    } on Object catch (_) {
+      if (!mounted || _introCompleted) {
+        return;
+      }
+      _onIntroCompleted();
+    }
+  }
+
+  void _finishIntroWaitSpan() {
+    final PerfSpan? span = _introWaitSpan;
+    _introWaitSpan = null;
+    span?.finish();
+  }
+
+  void _onIntroCompleted() {
+    if (_introCompleted) {
+      return;
+    }
+    _introTimer?.cancel();
+    _introTimer = null;
+    _finishIntroWaitSpan();
+    _introCompleted = true;
+    final SplashDestination? pending = _pendingDestination;
+    if (pending != null && mounted) {
+      _pendingDestination = null;
+      _completeNavigation(pending);
+    }
+  }
+
+  void _skipIntro() {
+    _onIntroCompleted();
+    if (!_flowStarted && mounted) {
+      _startSplashFlow();
+    }
   }
 
   void _startSplashFlow({bool force = false}) {
@@ -108,47 +198,105 @@ class _ViewState extends State<_View> {
   Widget build(BuildContext context) {
     return BlocListener<SplashBloc, SplashState>(
       listener: _onSplashStateChanged,
-      child: const ColoredBox(
-        color: Colors.black,
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            Positioned.fill(
-              child: Hero(
-                tag: kSplashBrandHeroTag,
-                child: Material(
-                  color: Colors.black,
-                  child: SyriusSplashAnimation(
-                    brightness: Brightness.dark,
-                    backgroundColor: Colors.black,
-                  ),
-                ),
-              ),
-            ),
-            SafeArea(
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  Positioned(
-                    top: 12,
-                    left: 16,
-                    child: IgnorePointer(
-                      child: Text(
-                        'S Y R I U S',
-                        style: TextStyle(
-                          fontSize: 11,
-                          letterSpacing: 3.2,
-                          color: Color(0xFF555555),
-                          fontWeight: FontWeight.w500,
-                          decoration: TextDecoration.none,
-                        ),
+      child: Focus(
+        focusNode: _focusNode,
+        autofocus: true,
+        onKeyEvent: (FocusNode node, KeyEvent event) {
+          if (event is KeyDownEvent) {
+            _skipIntro();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _skipIntro,
+          child: ColoredBox(
+            color: Colors.black,
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                Positioned.fill(
+                  child: Hero(
+                    tag: kSplashBrandHeroTag,
+                    child: Material(
+                      color: Colors.black,
+                      child: FutureBuilder<LottieComposition>(
+                        future: _composition,
+                        builder:
+                            (
+                              BuildContext context,
+                              AsyncSnapshot<LottieComposition> snapshot,
+                            ) {
+                              final LottieComposition? composition =
+                                  snapshot.data;
+                              if (composition != null) {
+                                return Lottie(
+                                  composition: composition,
+                                  repeat: false,
+                                  fit: BoxFit.cover,
+                                );
+                              }
+                              return const Center(
+                                child: SizedBox.square(
+                                  dimension: 24,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Color(0xFF4FD166),
+                                  ),
+                                ),
+                              );
+                            },
                       ),
                     ),
                   ),
-                ],
-              ),
+                ),
+                SafeArea(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      const Positioned(
+                        top: 12,
+                        left: 16,
+                        child: IgnorePointer(
+                          child: Text(
+                            'S Y R I U S',
+                            style: TextStyle(
+                              fontSize: 11,
+                              letterSpacing: 3.2,
+                              color: Color(0xFF555555),
+                              fontWeight: FontWeight.w500,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 26,
+                        left: 24,
+                        right: 24,
+                        child: IgnorePointer(
+                          child: Center(
+                            child: Text(
+                              context.l10n.clickOrPressAKeyToSkip,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                letterSpacing: 0.48,
+                                color: Color(0xFF5A5F5A),
+                                fontWeight: FontWeight.w400,
+                                decoration: TextDecoration.none,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -157,17 +305,17 @@ class _ViewState extends State<_View> {
   void _onSplashStateChanged(BuildContext context, SplashState state) {
     switch (state) {
       case SplashNavigateTo(:final SplashDestination destination):
-        if (kPerfTraceEnabled) {
-          PerfTrace.milestone(
-            'splash_done',
-            args: <String, Object?>{'destination': destination.name},
-          );
-          if (PerfTrace.maybeExitAfter('splash_done')) {
-            return;
-          }
+        if (_introCompleted) {
+          _completeNavigation(destination);
+        } else {
+          _pendingDestination = destination;
         }
-        _navigateTo(context, destination);
       case SplashFailure(:final Object error, :final bool failedWhileClearing):
+        _introTimer?.cancel();
+        _introTimer = null;
+        _finishIntroWaitSpan();
+        _introCompleted = true;
+        _pendingDestination = null;
         unawaited(
           _handleSplashFailure(error, failedWhileClearing: failedWhileClearing),
         );
@@ -176,6 +324,23 @@ class _ViewState extends State<_View> {
       case SplashCacheDeleted():
         break;
     }
+  }
+
+  void _completeNavigation(SplashDestination destination) {
+    if (_hasNavigated || !mounted) {
+      return;
+    }
+    _hasNavigated = true;
+    if (kPerfTraceEnabled) {
+      PerfTrace.milestone(
+        'splash_done',
+        args: <String, Object?>{'destination': destination.name},
+      );
+      if (PerfTrace.maybeExitAfter('splash_done')) {
+        return;
+      }
+    }
+    _navigateTo(context, destination);
   }
 
   Future<void> _handleSplashFailure(
@@ -231,5 +396,13 @@ class _ViewState extends State<_View> {
           rootNavigator: true,
         ).pushReplacementNamed(NodeManagementScreen.route);
     }
+  }
+
+  @override
+  void dispose() {
+    _introTimer?.cancel();
+    _finishIntroWaitSpan();
+    _focusNode.dispose();
+    super.dispose();
   }
 }

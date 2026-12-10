@@ -15,6 +15,7 @@ class _ExpectedLottieMetadata {
     required this.durationMs,
     this.expectedImageCount = 0,
     this.expectedImageDimension,
+    this.verifyTransparentCorner = false,
   });
 
   final int width;
@@ -23,10 +24,18 @@ class _ExpectedLottieMetadata {
   final int durationMs;
   final int expectedImageCount;
   final int? expectedImageDimension;
+  final bool verifyTransparentCorner;
 }
 
 const Map<String, _ExpectedLottieMetadata> _kCompressedDotLottieAssets =
     <String, _ExpectedLottieMetadata>{
+      'assets/lottie/ic_anim_splash.lottie': _ExpectedLottieMetadata(
+        width: 2560,
+        height: 1440,
+        frameRate: 30,
+        durationMs: 1866,
+        expectedImageCount: 51,
+      ),
       'assets/lottie/ic_anim_welcome.lottie': _ExpectedLottieMetadata(
         width: 1920,
         height: 1080,
@@ -52,6 +61,7 @@ const Map<String, _ExpectedLottieMetadata> _kCompressedDotLottieAssets =
         durationMs: 2766,
         expectedImageCount: 78,
         expectedImageDimension: 680,
+        verifyTransparentCorner: true,
       ),
       'assets/lottie/ic_anim_sentinel.lottie': _ExpectedLottieMetadata(
         width: 800,
@@ -60,6 +70,7 @@ const Map<String, _ExpectedLottieMetadata> _kCompressedDotLottieAssets =
         durationMs: 2300,
         expectedImageCount: 67,
         expectedImageDimension: 680,
+        verifyTransparentCorner: true,
       ),
       'assets/lottie/ic_anim_zts.lottie': _ExpectedLottieMetadata(
         width: 800,
@@ -68,6 +79,7 @@ const Map<String, _ExpectedLottieMetadata> _kCompressedDotLottieAssets =
         durationMs: 1533,
         expectedImageCount: 42,
         expectedImageDimension: 680,
+        verifyTransparentCorner: true,
       ),
     };
 
@@ -121,11 +133,16 @@ void main() {
             isNotNull,
             reason: 'Embedded image ${image.id} in $assetPath failed to decode',
           );
-          expect(image.loadedImage!.width, expected.expectedImageDimension);
-          expect(image.loadedImage!.height, expected.expectedImageDimension);
+          if (expected.expectedImageDimension != null) {
+            expect(image.loadedImage!.width, expected.expectedImageDimension);
+            expect(image.loadedImage!.height, expected.expectedImageDimension);
+          } else {
+            expect(image.loadedImage!.width, greaterThan(0));
+            expect(image.loadedImage!.height, greaterThan(0));
+          }
         }
 
-        if (expected.expectedImageCount > 0) {
+        if (expected.verifyTransparentCorner) {
           // Verify RGBA alpha transparency is preserved in decoded frames.
           final List<LottieImageAsset> images = composition.images.values
               .toList();
@@ -145,6 +162,14 @@ void main() {
           expect(hasOpaquePixel, isTrue);
         }
 
+        if (assetPath == 'assets/lottie/ic_anim_splash.lottie') {
+          // Resting Lock/Splash wordmark frame (image_50) stays native 1.0x.
+          final LottieImageAsset? restingFrame = composition.images['image_50'];
+          expect(restingFrame?.loadedImage, isNotNull);
+          expect(restingFrame!.loadedImage!.width, 1040);
+          expect(restingFrame.loadedImage!.height, 112);
+        }
+
         _evictCaches(assetPath);
       });
 
@@ -157,14 +182,20 @@ void main() {
         expect(composition.bounds.width, expected.width);
         expect(composition.bounds.height, expected.height);
         expect(composition.duration.inMilliseconds, expected.durationMs);
+        expect(composition.images.length, expected.expectedImageCount);
         for (final LottieImageAsset image in composition.images.values) {
           expect(
             image.loadedImage,
             isNotNull,
             reason: 'Background-loaded image ${image.id} in $assetPath is null',
           );
-          expect(image.loadedImage!.width, expected.expectedImageDimension);
-          expect(image.loadedImage!.height, expected.expectedImageDimension);
+          if (expected.expectedImageDimension != null) {
+            expect(image.loadedImage!.width, expected.expectedImageDimension);
+            expect(image.loadedImage!.height, expected.expectedImageDimension);
+          } else {
+            expect(image.loadedImage!.width, greaterThan(0));
+            expect(image.loadedImage!.height, greaterThan(0));
+          }
         }
         _evictCaches(assetPath);
       });

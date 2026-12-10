@@ -970,6 +970,12 @@ abstract class AppLocalizations {
   /// **'Client chain {clientChainId} differs from connected node chain {nodeChainId}.'**
   String clientChainDiffersFromNode(int clientChainId, int nodeChainId);
 
+  /// No description provided for @clickOrPressAKeyToSkip.
+  ///
+  /// In en, this message translates to:
+  /// **'Click or press a key to skip'**
+  String get clickOrPressAKeyToSkip;
+
   /// No description provided for @clientHostname.
   ///
   /// In en, this message translates to:
