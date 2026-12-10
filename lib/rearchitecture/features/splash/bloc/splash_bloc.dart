@@ -905,7 +905,12 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   static String? _defaultGetSelectedNode() =>
       sharedPrefsService?.get(kSelectedNodeKey) as String?;
 
-  static void _defaultExitApp() => exit(0);
+  static void _defaultExitApp() {
+    unawaited(() async {
+      await flushSyriusLogWriterForExit();
+      exit(0);
+    }());
+  }
 }
 
 class _SurvivingWalletResetSnapshot {

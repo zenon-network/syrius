@@ -439,6 +439,7 @@ abstract class WalletFile {
         walletPath,
         encrypted,
         password,
+        capabilities: capabilities,
       );
     } else if (walletType == ledgerWalletType) {
       final PlatformCapabilities caps = capabilities ?? platformCapabilities;
@@ -688,7 +689,8 @@ abstract class WalletFile {
 
   /// Decrypts [encrypted] and unwraps its optional HTLC database key, running
   /// both Argon2id KDFs concurrently across background isolates on desktop
-  /// while keeping sequential 64 MiB peak memory on mobile.
+  /// (~128 MiB transient peak RAM for 2 × 64 MiB Argon2id memory lanes) while
+  /// keeping sequential 64 MiB peak memory on mobile.
   static Future<({List<int> payload, List<int>? htlcDbKey})>
   _decryptPayloadAndHtlcKey(
     EncryptedFile encrypted,
@@ -960,17 +962,24 @@ class KeyStoreWalletFile extends WalletFile {
   /// Decrypts an existing keystore wallet at [walletPath] using [password].
   static Future<KeyStoreWalletFile> decrypt(
     String walletPath,
-    String password,
-  ) async {
+    String password, {
+    PlatformCapabilities? capabilities,
+  }) async {
     final EncryptedFile encrypted = await WalletFile.read(walletPath);
-    return await _decryptFromEncryptedFile(walletPath, encrypted, password);
+    return await _decryptFromEncryptedFile(
+      walletPath,
+      encrypted,
+      password,
+      capabilities: capabilities,
+    );
   }
 
   static Future<KeyStoreWalletFile> _decryptFromEncryptedFile(
     String walletPath,
     EncryptedFile encrypted,
-    String password,
-  ) async {
+    String password, {
+    PlatformCapabilities? capabilities,
+  }) async {
     final PerfSpan? decryptSpan = PerfTrace.startAsyncSpan('unlock_decrypt');
     try {
       if (encrypted.metadata != null &&
@@ -985,7 +994,11 @@ class KeyStoreWalletFile extends WalletFile {
         );
       }
       final ({List<int> payload, List<int>? htlcDbKey}) result =
-          await WalletFile._decryptPayloadAndHtlcKey(encrypted, password);
+          await WalletFile._decryptPayloadAndHtlcKey(
+            encrypted,
+            password,
+            capabilities: capabilities,
+          );
       return KeyStoreWalletFile._internal(
         walletPath,
         HEX.encode(result.payload),

@@ -72,7 +72,7 @@ class SyriusSplashAnimation extends StatefulWidget {
 }
 
 class _SyriusSplashAnimationState extends State<SyriusSplashAnimation>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   AnimationController? _internalController;
 
   Animation<double> get _effectiveProgress =>
@@ -86,8 +86,9 @@ class _SyriusSplashAnimationState extends State<SyriusSplashAnimation>
 
   void _syncController() {
     if (widget.progress != null) {
-      _internalController?.dispose();
+      final AnimationController? existing = _internalController;
       _internalController = null;
+      existing?.dispose();
       return;
     }
     final AnimationController controller =
@@ -98,10 +99,14 @@ class _SyriusSplashAnimationState extends State<SyriusSplashAnimation>
         ))..duration = widget.duration;
     if (widget.autoPlay) {
       if (widget.repeat) {
-        controller.repeat();
+        if (!controller.isAnimating) {
+          controller.repeat();
+        }
       } else if (!controller.isAnimating && controller.value < 1) {
         controller.forward();
       }
+    } else if (controller.isAnimating) {
+      controller.stop();
     }
   }
 

@@ -39,6 +39,7 @@ void main() {
           );
 
           expect(find.byType(SyriusSplashAnimation), findsOneWidget);
+          expect(find.text('Click or press a key to skip'), findsNothing);
 
           await tester.pump();
           await tester.pump();
@@ -190,6 +191,7 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.byType(SyriusSplashAnimation), findsOneWidget);
+          expect(find.text('Click or press a key to skip'), findsNothing);
           expect(
             tester.getSize(find.byType(SyriusSplashAnimation)),
             const Size(420, 118),
@@ -198,6 +200,70 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
         }
+      },
+    );
+
+    testWidgets(
+      'transitions progress between external and internal controllers without '
+      'duplicate-ticker errors',
+      (WidgetTester tester) async {
+        const AlwaysStoppedAnimation<double> fixed =
+            AlwaysStoppedAnimation<double>(0.5);
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SyriusSplashAnimation(
+                width: 240,
+                height: 120,
+                progress: fixed,
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+
+        // Transition non-null -> null (allocates internal controller).
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SyriusSplashAnimation(
+                width: 240,
+                height: 120,
+                duration: Duration(milliseconds: 200),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(tester.takeException(), isNull);
+
+        // Transition null -> non-null -> null (re-allocates without error).
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SyriusSplashAnimation(
+                width: 240,
+                height: 120,
+                progress: fixed,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SyriusSplashAnimation(
+                width: 240,
+                height: 120,
+                duration: Duration(milliseconds: 200),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
       },
     );
   });

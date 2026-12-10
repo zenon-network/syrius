@@ -176,6 +176,93 @@ class _HiveBoxInspection {
   final Set<int> liveUintKeys;
 }
 
+// 4-byte length + 1-byte keyType + 1-byte keyLen + max 255-byte UTF-8 key.
+const int _kMaxHiveFrameHeaderPrefixBytes = 4 + 1 + 1 + 255;
+
+class _HiveBoxFrameParser {
+  final Set<String> _liveStringKeys = <String>{};
+  final Set<int> _liveUintKeys = <int>{};
+  int offset = 0;
+  int framesRead = 0;
+
+  bool consumeFramePrefix(Uint8List prefix, int fileLength) {
+    if (prefix.length < 5) {
+      return false;
+    }
+    final int frameLength = ByteData.sublistView(
+      prefix,
+      0,
+      4,
+    ).getUint32(0, Endian.little);
+    if (frameLength < 8 || offset + frameLength > fileLength) {
+      return false;
+    }
+    final int keyType = prefix[4];
+    if (keyType == _kHiveKeyTypeUint) {
+      // 4-byte length + 1-byte keyType + 4-byte uint32 key + 4-byte CRC.
+      if (frameLength < 13 || prefix.length < 9) {
+        return false;
+      }
+      final int uintKey = ByteData.sublistView(
+        prefix,
+        5,
+        9,
+      ).getUint32(0, Endian.little);
+      if (frameLength == 13) {
+        _liveUintKeys.remove(uintKey);
+      } else {
+        _liveUintKeys.add(uintKey);
+      }
+    } else if (keyType == _kHiveKeyTypeUtf8String) {
+      // 4-byte length + 1-byte keyType + 1-byte keyLen + key + 4-byte CRC.
+      if (frameLength < 10 || prefix.length < 6) {
+        return false;
+      }
+      final int keyLen = prefix[5];
+      if (10 + keyLen > frameLength || prefix.length < 6 + keyLen) {
+        return false;
+      }
+      final String key;
+      try {
+        key = utf8.decode(Uint8List.sublistView(prefix, 6, 6 + keyLen));
+      } on FormatException {
+        return false;
+      }
+      if (10 + keyLen == frameLength) {
+        _liveStringKeys.remove(key);
+      } else {
+        _liveStringKeys.add(key);
+      }
+    } else {
+      return false;
+    }
+    offset += frameLength;
+    framesRead += 1;
+    return true;
+  }
+
+  _HiveBoxInspection? finish(int fileLength) {
+    if (framesRead == 0 || offset != fileLength) {
+      // Do not authorize deletion from an incomplete, capped, or truncated
+      // scan: unread bytes could contain foreign writes or tombstones.
+      return null;
+    }
+    return _HiveBoxInspection(
+      liveStringKeys: _liveStringKeys,
+      liveUintKeys: _liveUintKeys,
+    );
+  }
+}
+
+bool _isInspectionSyriusExclusive(_HiveBoxInspection? inspection) {
+  if (inspection == null ||
+      inspection.liveUintKeys.isNotEmpty ||
+      inspection.liveStringKeys.isEmpty) {
+    return false;
+  }
+  return inspection.liveStringKeys.every(_isSyriusHydratedStorageKey);
+}
+
 _HiveBoxInspection? _inspectLegacyHiveBoxFile(File file) {
   try {
     if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
@@ -188,83 +275,20 @@ _HiveBoxInspection? _inspectLegacyHiveBoxFile(File file) {
       if (fileLength < 8) {
         return null;
       }
-      final Set<String> liveStringKeys = <String>{};
-      final Set<int> liveUintKeys = <int>{};
-      int offset = 0;
-      int framesRead = 0;
-      while (offset + 8 <= fileLength && framesRead < _kMaxHiveInspectFrames) {
-        raf.setPositionSync(offset);
-        final Uint8List header = raf.readSync(5);
-        if (header.length < 5) {
+      final _HiveBoxFrameParser parser = _HiveBoxFrameParser();
+      while (parser.offset + 8 <= fileLength &&
+          parser.framesRead < _kMaxHiveInspectFrames) {
+        final int remaining = fileLength - parser.offset;
+        final int prefixCount = remaining < _kMaxHiveFrameHeaderPrefixBytes
+            ? remaining
+            : _kMaxHiveFrameHeaderPrefixBytes;
+        raf.setPositionSync(parser.offset);
+        final Uint8List prefix = raf.readSync(prefixCount);
+        if (!parser.consumeFramePrefix(prefix, fileLength)) {
           return null;
         }
-        final int frameLength = ByteData.sublistView(
-          header,
-          0,
-          4,
-        ).getUint32(0, Endian.little);
-        if (frameLength < 8 || offset + frameLength > fileLength) {
-          return null;
-        }
-        final int keyType = header[4];
-        if (keyType == _kHiveKeyTypeUint) {
-          // 4-byte length + 1-byte keyType + 4-byte uint32 key + 4-byte CRC.
-          if (frameLength < 13) {
-            return null;
-          }
-          final Uint8List uintKeyBytes = raf.readSync(4);
-          if (uintKeyBytes.length != 4) {
-            return null;
-          }
-          final int uintKey = ByteData.sublistView(
-            uintKeyBytes,
-          ).getUint32(0, Endian.little);
-          final bool isDeleted = frameLength == 13;
-          if (isDeleted) {
-            liveUintKeys.remove(uintKey);
-          } else {
-            liveUintKeys.add(uintKey);
-          }
-        } else if (keyType == _kHiveKeyTypeUtf8String) {
-          // 4-byte length + 1-byte keyType + 1-byte keyLen + key + 4-byte CRC.
-          if (frameLength < 10) {
-            return null;
-          }
-          final int keyLen = raf.readByteSync();
-          if (keyLen < 0 || 10 + keyLen > frameLength) {
-            return null;
-          }
-          final Uint8List keyBytes = raf.readSync(keyLen);
-          if (keyBytes.length != keyLen) {
-            return null;
-          }
-          final String key;
-          try {
-            key = utf8.decode(keyBytes);
-          } on FormatException {
-            return null;
-          }
-          final bool isDeleted = 10 + keyLen == frameLength;
-          if (isDeleted) {
-            liveStringKeys.remove(key);
-          } else {
-            liveStringKeys.add(key);
-          }
-        } else {
-          return null;
-        }
-        offset += frameLength;
-        framesRead += 1;
       }
-      if (framesRead == 0 || offset != fileLength) {
-        // Do not authorize deletion from an incomplete, capped, or truncated
-        // scan: unread bytes could contain foreign writes or tombstones.
-        return null;
-      }
-      return _HiveBoxInspection(
-        liveStringKeys: liveStringKeys,
-        liveUintKeys: liveUintKeys,
-      );
+      return parser.finish(fileLength);
     } finally {
       raf.closeSync();
     }
@@ -287,15 +311,8 @@ Set<String>? readLegacyHiveBoxStringKeys(File file) =>
 /// `HydratedCubit` storage keys (at least one live Syrius string key and zero
 /// live non-Syrius string or integer keys).
 @visibleForTesting
-bool isLegacyHiveBoxSyriusExclusive(File file) {
-  final _HiveBoxInspection? inspection = _inspectLegacyHiveBoxFile(file);
-  if (inspection == null ||
-      inspection.liveUintKeys.isNotEmpty ||
-      inspection.liveStringKeys.isEmpty) {
-    return false;
-  }
-  return inspection.liveStringKeys.every(_isSyriusHydratedStorageKey);
-}
+bool isLegacyHiveBoxSyriusExclusive(File file) =>
+    _isInspectionSyriusExclusive(_inspectLegacyHiveBoxFile(file));
 
 Future<_HiveBoxInspection?> _inspectLegacyHiveBoxFileAsync(File file) async {
   try {
@@ -336,86 +353,19 @@ Future<_HiveBoxInspection?> _inspectLegacyHiveBoxFileAsync(File file) async {
         return Uint8List.sublistView(buffer, 0, count);
       }
 
-      final Set<String> liveStringKeys = <String>{};
-      final Set<int> liveUintKeys = <int>{};
-      int offset = 0;
-      int framesRead = 0;
-      while (offset + 8 <= fileLength && framesRead < _kMaxHiveInspectFrames) {
-        final Uint8List? header = await readAt(offset, 5);
-        if (header == null || header.length < 5) {
+      final _HiveBoxFrameParser parser = _HiveBoxFrameParser();
+      while (parser.offset + 8 <= fileLength &&
+          parser.framesRead < _kMaxHiveInspectFrames) {
+        final int remaining = fileLength - parser.offset;
+        final int prefixCount = remaining < _kMaxHiveFrameHeaderPrefixBytes
+            ? remaining
+            : _kMaxHiveFrameHeaderPrefixBytes;
+        final Uint8List? prefix = await readAt(parser.offset, prefixCount);
+        if (prefix == null || !parser.consumeFramePrefix(prefix, fileLength)) {
           return null;
         }
-        final int frameLength = ByteData.sublistView(
-          header,
-          0,
-          4,
-        ).getUint32(0, Endian.little);
-        if (frameLength < 8 || offset + frameLength > fileLength) {
-          return null;
-        }
-        final int keyType = header[4];
-        if (keyType == _kHiveKeyTypeUint) {
-          // 4-byte length + 1-byte keyType + 4-byte uint32 key + 4-byte CRC.
-          if (frameLength < 13) {
-            return null;
-          }
-          final Uint8List? uintKeyBytes = await readAt(offset + 5, 4);
-          if (uintKeyBytes == null || uintKeyBytes.length != 4) {
-            return null;
-          }
-          final int uintKey = ByteData.sublistView(
-            uintKeyBytes,
-          ).getUint32(0, Endian.little);
-          final bool isDeleted = frameLength == 13;
-          if (isDeleted) {
-            liveUintKeys.remove(uintKey);
-          } else {
-            liveUintKeys.add(uintKey);
-          }
-        } else if (keyType == _kHiveKeyTypeUtf8String) {
-          // 4-byte length + 1-byte keyType + 1-byte keyLen + key + 4-byte CRC.
-          if (frameLength < 10) {
-            return null;
-          }
-          final Uint8List? keyLenBytes = await readAt(offset + 5, 1);
-          if (keyLenBytes == null || keyLenBytes.isEmpty) {
-            return null;
-          }
-          final int keyLen = keyLenBytes[0];
-          if (10 + keyLen > frameLength) {
-            return null;
-          }
-          final Uint8List? keyBytes = await readAt(offset + 6, keyLen);
-          if (keyBytes == null || keyBytes.length != keyLen) {
-            return null;
-          }
-          final String key;
-          try {
-            key = utf8.decode(keyBytes);
-          } on FormatException {
-            return null;
-          }
-          final bool isDeleted = 10 + keyLen == frameLength;
-          if (isDeleted) {
-            liveStringKeys.remove(key);
-          } else {
-            liveStringKeys.add(key);
-          }
-        } else {
-          return null;
-        }
-        offset += frameLength;
-        framesRead += 1;
       }
-      if (framesRead == 0 || offset != fileLength) {
-        // Do not authorize deletion from an incomplete, capped, or truncated
-        // scan: unread bytes could contain foreign writes or tombstones.
-        return null;
-      }
-      return _HiveBoxInspection(
-        liveStringKeys: liveStringKeys,
-        liveUintKeys: liveUintKeys,
-      );
+      return parser.finish(fileLength);
     } finally {
       await raf.close();
     }
@@ -424,17 +374,8 @@ Future<_HiveBoxInspection?> _inspectLegacyHiveBoxFileAsync(File file) async {
   }
 }
 
-Future<bool> _isLegacyHiveBoxSyriusExclusiveAsync(File file) async {
-  final _HiveBoxInspection? inspection = await _inspectLegacyHiveBoxFileAsync(
-    file,
-  );
-  if (inspection == null ||
-      inspection.liveUintKeys.isNotEmpty ||
-      inspection.liveStringKeys.isEmpty) {
-    return false;
-  }
-  return inspection.liveStringKeys.every(_isSyriusHydratedStorageKey);
-}
+Future<bool> _isLegacyHiveBoxSyriusExclusiveAsync(File file) async =>
+    _isInspectionSyriusExclusive(await _inspectLegacyHiveBoxFileAsync(file));
 
 /// Best-effort async cleanup of legacy plaintext `hydrated_bloc` Hive files
 /// left on disk by earlier releases (`<cache>/hydrated_bloc` and, only per file

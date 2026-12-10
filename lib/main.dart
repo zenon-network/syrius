@@ -48,6 +48,22 @@ IWeb3WalletService? web3WalletService;
 /// Active buffered log file writer initialized in [main].
 SyriusLogWriter? _syriusLogWriter;
 
+/// Best-effort bounded flush and close of the active file log writer before
+/// process termination.
+Future<void> flushSyriusLogWriterForExit({
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  final SyriusLogWriter? writer = _syriusLogWriter;
+  if (writer == null) {
+    return;
+  }
+  try {
+    await writer.flushAndClose().timeout(timeout);
+  } on Object {
+    // Never block or throw during process shutdown.
+  }
+}
+
 /// Tracks whether lazy HTLC services were instantiated during this session so
 /// `onWindowClose` does not construct them solely to stop/close them.
 bool _htlcSwapSyncInstantiated = false;
@@ -799,7 +815,12 @@ class _MyAppState extends State<MyApp>
     await _hostWindowService.persistWindowBounds(sharedPrefsService);
 
     sl<Zenon>().wsClient.stop();
-    unawaited(Future<void>.delayed(const Duration(seconds: 60), () => exit(0)));
+    unawaited(
+      Future<void>.delayed(const Duration(seconds: 60), () async {
+        await flushSyriusLogWriterForExit(timeout: const Duration(seconds: 1));
+        exit(0);
+      }),
+    );
     if (_htlcSwapSyncInstantiated && sl.isRegistered<HtlcSwapSyncService>()) {
       await sl<HtlcSwapSyncService>().stop();
     }
@@ -812,7 +833,7 @@ class _MyAppState extends State<MyApp>
     }
     await NodeUtils.closeEmbeddedNode(isAppShutdown: true);
     await sl.reset();
-    await _syriusLogWriter?.flushAndClose();
+    await flushSyriusLogWriterForExit();
     super.onWindowClose();
     deactivate();
     dispose();

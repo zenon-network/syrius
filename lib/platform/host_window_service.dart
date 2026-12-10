@@ -97,38 +97,42 @@ final class DesktopHostWindowService implements HostWindowService {
   @override
   Future<void> configureInitialWindow(SharedPrefsService? prefs) async {
     await windowManager.waitUntilReadyToShow().then((_) async {
-      await windowManager.setTitle('s y r i u s');
-      await windowManager.setMinimumSize(const Size(1200, 600));
+      try {
+        await windowManager.setTitle('s y r i u s');
+        await windowManager.setMinimumSize(const Size(1200, 600));
 
-      if (prefs != null) {
-        final double? windowSizeWidth = prefs.get(kWindowSizeWidthKey);
-        final double? windowSizeHeight = prefs.get(kWindowSizeHeightKey);
-        if (windowSizeWidth != null &&
-            windowSizeWidth >= 1200 &&
-            windowSizeHeight != null &&
-            windowSizeHeight >= 600) {
-          await windowManager.setSize(Size(windowSizeWidth, windowSizeHeight));
-        } else {
-          await windowManager.setSize(const Size(1200, 600));
-        }
+        if (prefs != null) {
+          final double? windowSizeWidth = prefs.get(kWindowSizeWidthKey);
+          final double? windowSizeHeight = prefs.get(kWindowSizeHeightKey);
+          if (windowSizeWidth != null &&
+              windowSizeWidth >= 1200 &&
+              windowSizeHeight != null &&
+              windowSizeHeight >= 600) {
+            await windowManager.setSize(
+              Size(windowSizeWidth, windowSizeHeight),
+            );
+          } else {
+            await windowManager.setSize(const Size(1200, 600));
+          }
 
-        double? windowPositionX = prefs.get(kWindowPositionXKey);
-        double? windowPositionY = prefs.get(kWindowPositionYKey);
-        if (windowPositionX != null && windowPositionY != null) {
-          windowPositionX = windowPositionX >= 0 ? windowPositionX : 100;
-          windowPositionY = windowPositionY >= 0 ? windowPositionY : 100;
-          await windowManager.setPosition(
-            Offset(windowPositionX, windowPositionY),
-          );
-        }
+          double? windowPositionX = prefs.get(kWindowPositionXKey);
+          double? windowPositionY = prefs.get(kWindowPositionYKey);
+          if (windowPositionX != null && windowPositionY != null) {
+            windowPositionX = windowPositionX >= 0 ? windowPositionX : 100;
+            windowPositionY = windowPositionY >= 0 ? windowPositionY : 100;
+            await windowManager.setPosition(
+              Offset(windowPositionX, windowPositionY),
+            );
+          }
 
-        final bool? windowMaximized = prefs.get(kWindowMaximizedKey);
-        if (windowMaximized == true) {
-          await windowManager.maximize();
+          final bool? windowMaximized = prefs.get(kWindowMaximizedKey);
+          if (windowMaximized == true) {
+            await windowManager.maximize();
+          }
         }
+      } finally {
+        await windowManager.show();
       }
-
-      await windowManager.show();
     });
   }
 
@@ -194,7 +198,10 @@ final class DesktopHostWindowService implements HostWindowService {
     });
     exitWalletItem.addListener((MenuEvent event) {
       if (event is MenuItemClickedEvent) {
-        unawaited(destroy());
+        unawaited(() async {
+          await flushSyriusLogWriterForExit();
+          await destroy();
+        }());
       }
     });
 

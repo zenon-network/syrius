@@ -219,7 +219,15 @@ level and enumerated explicitly in `test/bend/coverage.json`:
 - **Network & concurrency**: Arbitrary WebSocket/RPC packet loss, WalletConnect
   relay behavior, and all Dart async microtask / isolate / OS thread
   interleavings are NOT exhaustively proved; state-machine models prove
-  abstract transition invariants over modeled event sequences.
+  abstract transition invariants over modeled event sequences. In particular,
+  the root 3-second leading-edge pointer/keyboard activity throttle in
+  `lib/main.dart` (strictly shorter than the 1-minute minimum auto-lock
+  interval, preserving `LockBloc` transition invariants without modifying
+  `LockBloc`) and post-decryption unlock concurrency in
+  `InitUtils.initWalletAfterDecryption` (overlapping node/WebSocket startup,
+  SQLCipher swap DB open/migration, and post-unlock Hive box opens strictly
+  after `recordLegacyHtlcSwapOwnerIfNeeded()` completes) are verified by Dart
+  unit/widget/benchmark tests rather than modeled in Bend.
 - **Multi-wallet isolation & per-wallet metadata persistence**: The
   `wallet_lifecycle` and `tx_pipeline` Bend models prove single-wallet state
   transitions (unlock attempt counting, auto-erase threshold, remaining-attempt

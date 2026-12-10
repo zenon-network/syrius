@@ -282,11 +282,10 @@ class WalletUtils {
     }
 
     final List<WalletFileEntry?> inspected =
-        await Future.wait<WalletFileEntry?>(
-          entities.map(
-            (FileSystemEntity entity) =>
-                readWalletFileEntry(entity.path, capabilities: caps),
-          ),
+        await _mapWithConcurrencyLimit<FileSystemEntity, WalletFileEntry?>(
+          entities,
+          (FileSystemEntity entity) =>
+              readWalletFileEntry(entity.path, capabilities: caps),
         );
     final List<WalletFileEntry> entries = inspected
         .whereType<WalletFileEntry>()
@@ -371,8 +370,9 @@ class WalletUtils {
     }
 
     final List<WalletFileMetadata?> peeked =
-        await Future.wait<WalletFileMetadata?>(
-          candidatePaths.map(WalletFile.peekMetadata),
+        await _mapWithConcurrencyLimit<String, WalletFileMetadata?>(
+          candidatePaths,
+          WalletFile.peekMetadata,
         );
     final List<WalletFileMetadata> discovered =
         peeked.whereType<WalletFileMetadata>().toList()..sort(
@@ -381,6 +381,39 @@ class WalletUtils {
               .compareTo(b.displayName.toLowerCase()),
         );
     return discovered;
+  }
+
+  static const int _maxConcurrentWalletInspectReads = 12;
+
+  static Future<List<R>> _mapWithConcurrencyLimit<T, R>(
+    List<T> items,
+    Future<R> Function(T item) task, {
+    int maxConcurrency = _maxConcurrentWalletInspectReads,
+  }) async {
+    if (items.isEmpty) {
+      return <R>[];
+    }
+    final List<R?> results = List<R?>.filled(items.length, null);
+    int nextIndex = 0;
+    final int workerCount = items.length < maxConcurrency
+        ? items.length
+        : maxConcurrency;
+
+    Future<void> worker() async {
+      while (true) {
+        final int index = nextIndex;
+        if (index >= items.length) {
+          return;
+        }
+        nextIndex = index + 1;
+        results[index] = await task(items[index]);
+      }
+    }
+
+    await Future.wait<void>(
+      List<Future<void>>.generate(workerCount, (_) => worker()),
+    );
+    return List<R>.generate(items.length, (int i) => results[i] as R);
   }
 
   /// Switches the active wallet path to [walletPath] and persists it without

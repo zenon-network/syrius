@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -66,7 +65,6 @@ class _View extends StatefulWidget {
 }
 
 class _ViewState extends State<_View> {
-  final FocusNode _focusNode = FocusNode();
   bool _flowStarted = false;
 
   @override
@@ -80,13 +78,6 @@ class _ViewState extends State<_View> {
       }
       _startSplashFlow();
     });
-  }
-
-  void _skipIntro() {
-    if (_flowStarted) {
-      return;
-    }
-    _startSplashFlow();
   }
 
   void _startSplashFlow({bool force = false}) {
@@ -117,81 +108,47 @@ class _ViewState extends State<_View> {
   Widget build(BuildContext context) {
     return BlocListener<SplashBloc, SplashState>(
       listener: _onSplashStateChanged,
-      child: Focus(
-        focusNode: _focusNode,
-        autofocus: true,
-        onKeyEvent: (FocusNode node, KeyEvent event) {
-          if (event is KeyDownEvent) {
-            _skipIntro();
-          }
-          return KeyEventResult.ignored;
-        },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _skipIntro,
-          child: ColoredBox(
-            color: Colors.black,
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                const Positioned.fill(
-                  child: Hero(
-                    tag: kSplashBrandHeroTag,
-                    child: Material(
-                      color: Colors.black,
-                      child: SyriusSplashAnimation(
-                        brightness: Brightness.dark,
-                        backgroundColor: Colors.black,
+      child: const ColoredBox(
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            Positioned.fill(
+              child: Hero(
+                tag: kSplashBrandHeroTag,
+                child: Material(
+                  color: Colors.black,
+                  child: SyriusSplashAnimation(
+                    brightness: Brightness.dark,
+                    backgroundColor: Colors.black,
+                  ),
+                ),
+              ),
+            ),
+            SafeArea(
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  Positioned(
+                    top: 12,
+                    left: 16,
+                    child: IgnorePointer(
+                      child: Text(
+                        'S Y R I U S',
+                        style: TextStyle(
+                          fontSize: 11,
+                          letterSpacing: 3.2,
+                          color: Color(0xFF555555),
+                          fontWeight: FontWeight.w500,
+                          decoration: TextDecoration.none,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                SafeArea(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      const Positioned(
-                        top: 12,
-                        left: 16,
-                        child: IgnorePointer(
-                          child: Text(
-                            'S Y R I U S',
-                            style: TextStyle(
-                              fontSize: 11,
-                              letterSpacing: 3.2,
-                              color: Color(0xFF555555),
-                              fontWeight: FontWeight.w500,
-                              decoration: TextDecoration.none,
-                            ),
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        bottom: 26,
-                        left: 24,
-                        right: 24,
-                        child: IgnorePointer(
-                          child: Center(
-                            child: Text(
-                              context.l10n.clickOrPressAKeyToSkip,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                letterSpacing: 0.48,
-                                color: Color(0xFF5A5F5A),
-                                fontWeight: FontWeight.w400,
-                                decoration: TextDecoration.none,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -274,11 +231,5 @@ class _ViewState extends State<_View> {
           rootNavigator: true,
         ).pushReplacementNamed(NodeManagementScreen.route);
     }
-  }
-
-  @override
-  void dispose() {
-    _focusNode.dispose();
-    super.dispose();
   }
 }

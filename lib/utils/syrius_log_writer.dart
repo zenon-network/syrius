@@ -71,7 +71,8 @@ Future<void> pruneSyriusLogDirectoryAsync(
 ///   timer or 24 KiB threshold, eliminating per-line open/fsync/close syscalls.
 /// - Flushes immediately (including `RandomAccessFile.flush`) for
 ///   [Level.SEVERE] and [Level.SHOUT] records, on rotation, and on
-///   [flushAndClose] prior to process exit.
+///   [flushAndClose] prior to process exit, and drains promptly (without
+///   blocking on `fsync`) for [Level.WARNING] records.
 /// - Rotates at `maxFileBytes` (default 512 KiB) and prunes asynchronously to
 ///   retain at most `maxFiles` (default 5) log files.
 class SyriusLogWriter {
@@ -186,9 +187,11 @@ class SyriusLogWriter {
     _pendingBytes.add(encoded);
     _pendingByteCount += encoded.length;
 
-    final bool urgent = level >= Level.SEVERE;
-    if (urgent || _pendingByteCount >= _flushThresholdBytes) {
-      _enqueueDrain(syncToDisk: urgent);
+    final bool syncToDisk = level >= Level.SEVERE;
+    final bool drainPromptly =
+        level >= Level.WARNING || _pendingByteCount >= _flushThresholdBytes;
+    if (drainPromptly) {
+      _enqueueDrain(syncToDisk: syncToDisk);
     } else {
       _flushTimer ??= Timer(_flushInterval, _onFlushTimer);
     }
@@ -276,15 +279,31 @@ class SyriusLogWriter {
         await _raf!.flush();
       }
     } on Object {
-      // Avoid crashing the app if log storage is full or temporarily locked.
+      // Close and discard a potentially broken handle so subsequent writes can
+      // recreate the directory and reopen cleanly instead of failing forever.
+      final RandomAccessFile? broken = _raf;
+      _raf = null;
+      _dirEnsured = false;
+      if (broken != null) {
+        try {
+          await broken.close();
+        } on Object {
+          // Best-effort close of broken handle.
+        }
+      }
     }
   }
 
   /// Asynchronously prunes stale log files in the target log directory,
-  /// retaining at most `maxFiles` files.
+  /// retaining at most `maxFiles` files (or `maxFiles - 1` when the current
+  /// log file has not yet been created so total files never exceed `maxFiles`).
   Future<void> pruneAsync() {
     return _ioChain = _ioChain.then((_) async {
-      await pruneSyriusLogDirectoryAsync(_logDirectory, maxFiles: _maxFiles);
+      final bool currentExists = _raf != null || await _currentLogFile.exists();
+      final int retentionCap = currentExists
+          ? _maxFiles
+          : (_maxFiles > 0 ? _maxFiles - 1 : 0);
+      await pruneSyriusLogDirectoryAsync(_logDirectory, maxFiles: retentionCap);
     });
   }
 

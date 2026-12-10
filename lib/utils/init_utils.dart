@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:hive_ce/hive_ce.dart';
+import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dart';
@@ -37,6 +38,66 @@ class InitUtils {
   /// owns a legacy un-scoped `htlc_swaps.sqlite` database until migrated.
   static const String legacyHtlcSwapOwnerWalletPathKey =
       'legacy_htlc_swap_owner_wallet_path';
+
+  static Future<void>? _pendingSetNodeFuture;
+
+  /// Runs [NodeUtils.setNode] behind a single-flight guard so a background
+  /// embedded-node warmup launched during [initApp] can be awaited on unlock
+  /// without starting a duplicate `setNode()` call.
+  @visibleForTesting
+  static Future<void> warmUpEmbeddedNodeSingleFlight({
+    Future<void> Function()? startNode,
+  }) {
+    final Future<void>? existing = _pendingSetNodeFuture;
+    if (existing != null) {
+      return existing;
+    }
+    late final Future<void> created;
+    created = () async {
+      try {
+        await (startNode ?? NodeUtils.setNode)();
+      } finally {
+        if (identical(_pendingSetNodeFuture, created)) {
+          _pendingSetNodeFuture = null;
+        }
+      }
+    }();
+    _pendingSetNodeFuture = created;
+    return created;
+  }
+
+  /// Awaits any in-flight background embedded-node warmup started by [initApp],
+  /// then ensures the currently selected node is started if it is not already
+  /// running or connected.
+  @visibleForTesting
+  static Future<void> ensureSelectedNodeStarted({
+    PlatformCapabilities? capabilities,
+    Future<void> Function()? ensureSelectedNode,
+    bool Function()? isAlreadyConnectedToCurrentNode,
+  }) async {
+    final Future<void>? pending = _pendingSetNodeFuture;
+    bool pendingSucceeded = false;
+    if (pending != null) {
+      try {
+        await pending;
+        pendingSucceeded = true;
+      } on Object {
+        pendingSucceeded = false;
+      }
+    }
+    final bool isConnected =
+        (isAlreadyConnectedToCurrentNode ??
+        NodeUtils.isWebSocketConnectedToCurrentNode)();
+    if (kCurrentNode == kEmbeddedNode &&
+        (pendingSucceeded ||
+            sharedPrefsService?.get(kSelectedNodeKey) == kEmbeddedNode) &&
+        (kEmbeddedNodeRunning || isConnected)) {
+      return;
+    }
+    await (ensureSelectedNode ??
+        () =>
+            NodeUtils.ensureSelectedNodeStarted(capabilities: capabilities))();
+  }
 
   /// Initializes display settings, preferences, node configuration, and
   /// critical startup Hive boxes before unlocking the wallet.
@@ -83,11 +144,23 @@ class InitUtils {
       final PlatformCapabilities caps = platformCapabilities;
       final Object? rawSavedNode = sharedPrefsService?.get(kSelectedNodeKey);
       if (caps.supportsEmbeddedNode && rawSavedNode == kEmbeddedNode) {
-        // Decouple embedded-node localhost probe and isolate spawn from
-        // Splash -> Lock routing: record kCurrentNode synchronously and let
-        // unlock's NodeUtils.ensureSelectedNodeStarted() perform the probed
-        // localhost check and launch.
+        // Keep Splash -> Lock routing decoupled from embedded-node probe/spawn
+        // while warming up the embedded node in the background behind a
+        // single-flight future so unlock awaits the in-flight boot instead of
+        // starting a duplicate setNode() call.
         NodeUtils.setCurrentNode(kEmbeddedNode);
+        unawaited(
+          warmUpEmbeddedNodeSingleFlight().catchError((
+            Object error,
+            StackTrace stackTrace,
+          ) {
+            Logger('InitUtils').warning(
+              'Background embedded-node warmup failed; unlock will retry',
+              error,
+              stackTrace,
+            );
+          }),
+        );
       } else {
         await NodeUtils.setNode();
       }
@@ -401,7 +474,7 @@ class InitUtils {
       // Overlap network/node startup with local SQLCipher swap DB open,
       // legacy swap migration, and deferred post-unlock box setup.
       final Future<void> networkFuture = () async {
-        await NodeUtils.ensureSelectedNodeStarted();
+        await ensureSelectedNodeStarted();
         await initializeWebSocketForActiveWallet();
       }();
 

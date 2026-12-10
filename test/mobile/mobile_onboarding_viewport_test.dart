@@ -887,13 +887,23 @@ void main() {
             await tester.pump();
 
             _expectSingleSafeWordmark(tester, spec);
-            final Finder skipFinder = find.textContaining('skip');
-            expect(skipFinder, findsOneWidget);
-            final Rect skipRect = tester.getRect(skipFinder);
+            expect(find.byType(SyriusSplashAnimation), findsOneWidget);
+            expect(find.textContaining('skip'), findsNothing);
+            final Rect safeAreaChildRect = tester.getRect(
+              find.descendant(
+                of: find.byType(SafeArea),
+                matching: find.byType(Stack),
+              ),
+            );
             expect(
-              skipRect.bottom,
+              safeAreaChildRect.top,
+              greaterThanOrEqualTo(spec.topPadding),
+              reason: 'Splash SafeArea must clear the top notch',
+            );
+            expect(
+              safeAreaChildRect.bottom,
               lessThanOrEqualTo(spec.size.height - spec.bottomPadding),
-              reason: 'Skip hint must clear the bottom home indicator',
+              reason: 'Splash SafeArea must clear the bottom home indicator',
             );
           });
         } finally {
