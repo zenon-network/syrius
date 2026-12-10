@@ -36,7 +36,7 @@ abstract class FetchBloc<T extends Object>
   ValueListenable<bool> get isLoadingListenable => _isLoading;
 
   /// The [Address] that produced the most recent [FetchPopulated] state, or
-  /// `null` if the state is hydrated/unfetched or failed.
+  /// `null` if the state is unfetched or failed.
   Address? get loadedAddress => _loadedAddress;
 
   /// Retrieves the data for [address].

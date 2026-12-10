@@ -854,8 +854,7 @@ void main() {
     );
 
     testWidgets(
-      'scopes Earn BLoCs and hydrated entries to active address on account '
-      'switch',
+      'scopes Earn BLoCs and entries to active address on account switch',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
@@ -918,7 +917,7 @@ void main() {
         expect(find.text('99 ZNN'), findsNothing);
 
         // Switch active address to B -> Earn must re-key & load B's stakes
-        // without leaking A's hydrated entries!
+        // without leaking A's cached entries!
         kSelectedAddress = addressB;
         selectedAddressNotifier.changeSelectedAddress(addressB);
         await tester.pumpAndSettle();
@@ -926,7 +925,7 @@ void main() {
         expect(find.text('42 ZNN'), findsNothing);
         expect(find.text('99 ZNN'), findsOneWidget);
 
-        // Switch back to A -> A's address-scoped hydrated entries restore.
+        // Switch back to A -> Earn re-keys & reloads A's entries cleanly.
         kSelectedAddress = addressA;
         selectedAddressNotifier.changeSelectedAddress(addressA);
         await tester.pumpAndSettle();

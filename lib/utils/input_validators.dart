@@ -415,18 +415,30 @@ class InputValidators {
     r'^(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{1,59})$',
   );
 
+  static final RegExp _printableAsciiUrlChars = RegExp(r'^[\x21-\x7E]+$');
+
+  static final RegExp _digitsOnlyPattern = RegExp(r'^\d+$');
+
   static final RegExp _schemeWithoutSlashesPattern = RegExp(
     '^[A-Za-z][A-Za-z0-9+.-]*:',
   );
 
   static const int _kMaxUrlLength = 2083;
 
+  static bool _isValidPortString(String rawPort) {
+    if (rawPort.isEmpty || !_digitsOnlyPattern.hasMatch(rawPort)) {
+      return false;
+    }
+    final int? port = int.tryParse(rawPort);
+    return port != null && port >= 1 && port <= 65535;
+  }
+
   static bool _isValidHttpsUrl(String? value) {
     if (value == null ||
         value.isEmpty ||
         value.length > _kMaxUrlLength ||
-        value != value.trim() ||
-        _unsafeDisplayChars.hasMatch(value) ||
+        !_printableAsciiUrlChars.hasMatch(value) ||
+        value.contains(r'\') ||
         value.startsWith('//')) {
       return false;
     }
@@ -448,6 +460,42 @@ class InputValidators {
       }
       candidate = 'https://$value';
     }
+
+    final int schemeEnd = candidate.indexOf('://');
+    final String rawScheme = candidate.substring(0, schemeEnd).toLowerCase();
+    if (rawScheme != 'https') {
+      return false;
+    }
+    final String rest = candidate.substring(schemeEnd + 3);
+    final int authorityEnd = rest.indexOf(RegExp('[/?#]'));
+    final String rawAuthority = authorityEnd == -1
+        ? rest
+        : rest.substring(0, authorityEnd);
+    if (rawAuthority.isEmpty || rawAuthority.contains('@')) {
+      return false;
+    }
+    if (rawAuthority.startsWith('[')) {
+      final int closeBracket = rawAuthority.indexOf(']');
+      if (closeBracket == -1) {
+        return false;
+      }
+      final String afterBracket = rawAuthority.substring(closeBracket + 1);
+      if (afterBracket.isNotEmpty) {
+        if (!afterBracket.startsWith(':') ||
+            !_isValidPortString(afterBracket.substring(1))) {
+          return false;
+        }
+      }
+    } else {
+      final int colonIndex = rawAuthority.indexOf(':');
+      if (colonIndex != -1) {
+        if (rawAuthority.indexOf(':', colonIndex + 1) != -1 ||
+            !_isValidPortString(rawAuthority.substring(colonIndex + 1))) {
+          return false;
+        }
+      }
+    }
+
     try {
       final Uri? uri = Uri.tryParse(candidate);
       if (uri == null ||
@@ -467,9 +515,7 @@ class InputValidators {
         return _isValidIpv6(host);
       }
       final List<String> labels = host.split('.');
-      final bool isAllNumericLabels = labels.every(
-        (String label) => RegExp(r'^\d+$').hasMatch(label),
-      );
+      final bool isAllNumericLabels = labels.every(_digitsOnlyPattern.hasMatch);
       if (isAllNumericLabels) {
         return _isValidIpv4(host);
       }

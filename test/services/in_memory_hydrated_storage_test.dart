@@ -360,5 +360,53 @@ void main() {
         expect(tempLock.existsSync(), isTrue);
       },
     );
+
+    test(
+      'recognizes and purges legacy shared-temp boxes containing pre-redesign '
+      'hydrated keys (BalanceCubit, HideWidgetCubit, SettingsGeneralCubit, '
+      'TokensBloc)',
+      () async {
+        final ZnnPaths paths = ZnnPaths(
+          main: Directory(path.join(tempRoot.path, 'znn')),
+          wallet: Directory(path.join(tempRoot.path, 'znn', 'wallet')),
+          cache: Directory(path.join(tempRoot.path, 'znn', 'syrius')),
+        );
+        final Directory fakeTemp = Directory(path.join(tempRoot.path, 'tmp'))
+          ..createSync(recursive: true);
+
+        final Box<dynamic> legacyBox = await Hive.openBox<dynamic>(
+          'hydrated_box',
+          path: fakeTemp.path,
+        );
+        await legacyBox.put('BalanceCubit', <String, Object>{'znn': 1});
+        await legacyBox.put('HideWidgetCubit', <String, Object>{
+          'isHidden': true,
+        });
+        await legacyBox.put('SettingsGeneralCubit', <String, Object>{
+          'autoLock': 5,
+        });
+        await legacyBox.put('TokensBloc', <String, Object>{'count': 2});
+        await legacyBox.close();
+
+        final File tempHive = File(
+          path.join(fakeTemp.path, 'hydrated_box.hive'),
+        );
+        final File tempLock = File(
+          path.join(fakeTemp.path, 'hydrated_box.lock'),
+        )..writeAsStringSync('');
+
+        expect(isLegacyHiveBoxSyriusExclusive(tempHive), isTrue);
+
+        await purgeLegacyPlaintextHydratedStorage(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          paths: paths,
+          customDirectoryName: '',
+          getTempDirectory: () async => fakeTemp,
+        );
+
+        expect(tempHive.existsSync(), isFalse);
+        expect(tempLock.existsSync(), isFalse);
+      },
+    );
   });
 }

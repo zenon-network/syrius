@@ -37,6 +37,20 @@ enum P2pSwapChain {
 
 const Object _unset = Object();
 
+T? _resolveOptionalCopyField<T>(
+  Object? value,
+  T? current,
+  String parameterName,
+) {
+  if (identical(value, _unset)) {
+    return current;
+  }
+  if (value is T?) {
+    return value;
+  }
+  throw ArgumentError.value(value, parameterName, 'Expected $T or null');
+}
+
 sealed class P2pSwap extends Equatable {
   const P2pSwap._();
 
@@ -117,9 +131,6 @@ sealed class P2pSwap extends Equatable {
     Object? counterHtlcExpirationTime = _unset,
     Object? preimage = _unset,
   });
-
-  @override
-  bool get stringify => true;
 }
 
 @JsonSerializable(explicitToJson: true)
@@ -264,16 +275,38 @@ class HtlcSwap extends P2pSwap {
     startTime: startTime ?? this.startTime,
     state: state ?? this.state,
     mode: mode ?? this.mode,
-    toAmount: identical(toAmount, _unset) ? this.toAmount : toAmount as BigInt?,
-    toToken: identical(toToken, _unset) ? this.toToken : toToken as Token?,
-    counterHtlcId: identical(counterHtlcId, _unset)
-        ? this.counterHtlcId
-        : counterHtlcId as String?,
-    counterHtlcExpirationTime: identical(counterHtlcExpirationTime, _unset)
-        ? this.counterHtlcExpirationTime
-        : counterHtlcExpirationTime as int?,
-    preimage: identical(preimage, _unset) ? this.preimage : preimage as String?,
+    toAmount: _resolveOptionalCopyField<BigInt>(
+      toAmount,
+      this.toAmount,
+      'toAmount',
+    ),
+    toToken: _resolveOptionalCopyField<Token>(
+      toToken,
+      this.toToken,
+      'toToken',
+    ),
+    counterHtlcId: _resolveOptionalCopyField<String>(
+      counterHtlcId,
+      this.counterHtlcId,
+      'counterHtlcId',
+    ),
+    counterHtlcExpirationTime: _resolveOptionalCopyField<int>(
+      counterHtlcExpirationTime,
+      this.counterHtlcExpirationTime,
+      'counterHtlcExpirationTime',
+    ),
+    preimage: _resolveOptionalCopyField<String>(
+      preimage,
+      this.preimage,
+      'preimage',
+    ),
   );
+
+  @override
+  String toString() =>
+      'HtlcSwap(id: $id, chainId: $chainId, mode: $mode, type: $type, '
+      'direction: $direction, state: $state, '
+      'preimage: ${preimage == null ? 'null' : '[REDACTED]'})';
 
   @override
   List<Object?> get props => <Object?>[
