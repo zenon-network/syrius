@@ -15,10 +15,9 @@ abstract class IWeb3WalletService extends Disposable {
   /// backed by a fallback-capable store.
   ValueListenable<bool>? get isUsingInsecureFallbackStorage => null;
 
-  /// Emits `true` when WalletConnect is already on the OS keychain (with
-  /// plaintext fallback retired) but a deleted session/pairing key is still
-  /// waiting to be removed from the OS keychain, or `null` when not backed by a
-  /// fallback-capable store.
+  /// Emits `true` when WalletConnect cleanup is still pending while plaintext
+  /// fallback is inactive (regardless of the backing secure store), or `null`
+  /// when an implementation does not expose this status.
   ValueListenable<bool>? get hasPendingKeychainKeyDeletion => null;
 
   /// Explicitly retries OS keychain access and migrates WalletConnect session

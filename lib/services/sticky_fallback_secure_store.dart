@@ -2470,57 +2470,66 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       ..addAll(nextRetrySubKeys);
 
     final String prefixedKey = _addPrefix(bucketKey);
-    if (_ownedFallbackKeys.contains(bucketKey) &&
-        !_osOnlyReadOnlyKeys.contains(bucketKey) &&
-        _fallbackStorage.has(bucketKey)) {
-      Map<String, dynamic>? currentFallbackBucket;
-      try {
-        currentFallbackBucket = _fallbackStorage.get(bucketKey);
-      } on Object {
-        currentFallbackBucket = null;
-      }
-      if (currentFallbackBucket != null) {
-        final Map<String, dynamic> pruned = Map<String, dynamic>.from(
-          currentFallbackBucket,
-        );
-        bool removedAny = false;
-        for (final String subKey in normalizedSubKeys) {
-          if (pruned.remove(subKey) != null) {
-            removedAny = true;
+    try {
+      if (_ownedFallbackKeys.contains(bucketKey) &&
+          !_osOnlyReadOnlyKeys.contains(bucketKey) &&
+          _fallbackStorage.has(bucketKey)) {
+        Map<String, dynamic>? currentFallbackBucket;
+        try {
+          currentFallbackBucket = _fallbackStorage.get(bucketKey);
+        } on Object {
+          currentFallbackBucket = null;
+        }
+        if (currentFallbackBucket != null) {
+          final Map<String, dynamic> pruned = Map<String, dynamic>.from(
+            currentFallbackBucket,
+          );
+          bool removedAny = false;
+          for (final String subKey in normalizedSubKeys) {
+            if (pruned.remove(subKey) != null) {
+              removedAny = true;
+            }
+          }
+          if (removedAny) {
+            await _setFallbackEntryPersistently(bucketKey, pruned);
           }
         }
-        if (removedAny) {
-          await _setFallbackEntryPersistently(bucketKey, pruned);
+      }
+    } finally {
+      // Once the tombstone is durably persisted in fallbackFlagKey, always
+      // invalidate stale in-memory and attached-keychain entries even if
+      // pruning the plaintext fallback bucket fails, so a subsequent unrelated
+      // GenericStore.persist() cannot re-submit the deleted sub-key and clear
+      // its tombstone while keeping plaintext cleanup retryable.
+      final Map<String, String>? osOnlyBucket =
+          _osOnlyReadOnlySubKeys[bucketKey];
+      if (osOnlyBucket != null) {
+        normalizedSubKeys.forEach(osOnlyBucket.remove);
+        if (osOnlyBucket.isEmpty) {
+          _osOnlyReadOnlySubKeys.remove(bucketKey);
         }
       }
-    }
-    final Map<String, String>? osOnlyBucket = _osOnlyReadOnlySubKeys[bucketKey];
-    if (osOnlyBucket != null) {
-      normalizedSubKeys.forEach(osOnlyBucket.remove);
-      if (osOnlyBucket.isEmpty) {
-        _osOnlyReadOnlySubKeys.remove(bucketKey);
+      final Map<String, dynamic>? unverifiedBucket =
+          _unverifiedOsSurvivorSnapshots[bucketKey];
+      if (unverifiedBucket != null) {
+        normalizedSubKeys.forEach(unverifiedBucket.remove);
+        // Keep the empty map entry so Retry still knows this bucket had a
+        // failed startup overwrite and can repair a truncated/corrupt OS copy
+        // into an empty map if all remaining survivors were later deleted.
       }
-    }
-    final Map<String, dynamic>? unverifiedBucket =
-        _unverifiedOsSurvivorSnapshots[bucketKey];
-    if (unverifiedBucket != null) {
-      normalizedSubKeys.forEach(unverifiedBucket.remove);
-      // Keep the empty map entry so Retry still knows this bucket had a
-      // failed startup overwrite and can repair a truncated/corrupt OS copy
-      // into an empty map if all remaining survivors were later deleted.
-    }
-    final Map<String, dynamic>? inMemoryBucket = _map[prefixedKey];
-    if (inMemoryBucket != null) {
-      normalizedSubKeys.forEach(inMemoryBucket.remove);
-    }
+      final Map<String, dynamic>? inMemoryBucket = _map[prefixedKey];
+      if (inMemoryBucket != null) {
+        normalizedSubKeys.forEach(inMemoryBucket.remove);
+      }
 
-    _pruneAttachedKeyChainAfterDelete(
-      bucketKey: bucketKey,
-      normalizedSubKeys: normalizedSubKeys,
-      trackedKeyChain: trackedKeyChain,
-      preDeleteKeyChainData: preDeleteKeyChainData,
-      mutatedKeyChainSubKeys: mutatedKeyChainSubKeys,
-    );
+      _pruneAttachedKeyChainAfterDelete(
+        bucketKey: bucketKey,
+        normalizedSubKeys: normalizedSubKeys,
+        trackedKeyChain: trackedKeyChain,
+        preDeleteKeyChainData: preDeleteKeyChainData,
+        mutatedKeyChainSubKeys: mutatedKeyChainSubKeys,
+      );
+    }
   }
 
   Future<
@@ -4039,22 +4048,27 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         persistedPreWriteCleanup = true;
       }
 
-      // Before writing a plaintext bucket that intentionally omits unchanged
-      // OS-only sub-keys (including any OS-only sub-keys omitted from `value`,
-      // since non-authoritative `set()` never deletes OS-only keys without an
-      // explicit tombstone in `deletedSubKeys`), drop those OS-only sub-keys
-      // from `retrySubKeys` on disk first so neither in-process retry nor a
-      // subsequent cold restart misinterprets their absence from plaintext as
-      // a deletion of a retry-written key.
+      // Before writing a partial plaintext bucket that intentionally omits
+      // unchanged OS-only sub-keys (including any OS-only sub-keys omitted
+      // from `value`, since non-authoritative `set()` never deletes OS-only
+      // keys without an explicit tombstone in `deletedSubKeys`), drop those
+      // OS-only sub-keys from `retrySubKeys` and clear any full-bucket
+      // `replacedKeys` flag for `key` on disk first so neither in-process
+      // retry nor a subsequent cold restart replays the partial payload as a
+      // full-bucket replacement or misinterprets omitted keys as deletions.
       if (!_isLegacyFallbackMarker &&
           !_fallbackAuthoritative &&
           remainingOsOnlySubKeys.isNotEmpty) {
         final Map<String, Set<String>> preWriteRetrySubKeys = _cloneSubKeyMap(
           _transientRetryWrittenSubKeys,
         );
+        final Set<String> preWriteReplacedKeys = Set<String>.from(
+          _transientReplacedKeys,
+        );
+        final bool prunedReplacedKey = preWriteReplacedKeys.remove(key);
+        bool prunedAnyRetry = false;
         final Set<String>? preWriteBucketRetry = preWriteRetrySubKeys[key];
         if (preWriteBucketRetry != null) {
-          bool prunedAnyRetry = false;
           for (final String osOnlySubKey in remainingOsOnlySubKeys.keys) {
             if (preWriteBucketRetry.remove(osOnlySubKey)) {
               prunedAnyRetry = true;
@@ -4063,22 +4077,25 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           if (preWriteBucketRetry.isEmpty) {
             preWriteRetrySubKeys.remove(key);
           }
-          if (prunedAnyRetry) {
-            await _persistFallbackFlag(
-              _ownedFallbackKeys,
-              authoritative: false,
-              deletedKeys: _transientDeletedKeys,
-              replacedKeys: _transientReplacedKeys,
-              retryWrittenSubKeys: preWriteRetrySubKeys,
-              deletedSubKeys: _transientDeletedSubKeys,
-              clearedAll: _transientClearedAll,
-            );
-            _fallbackPersisted = true;
-            _hasFallbackKeyManifest = true;
-            _transientRetryWrittenSubKeys
-              ..clear()
-              ..addAll(preWriteRetrySubKeys);
-          }
+        }
+        if (prunedAnyRetry || prunedReplacedKey) {
+          await _persistFallbackFlag(
+            _ownedFallbackKeys,
+            authoritative: false,
+            deletedKeys: _transientDeletedKeys,
+            replacedKeys: preWriteReplacedKeys,
+            retryWrittenSubKeys: preWriteRetrySubKeys,
+            deletedSubKeys: _transientDeletedSubKeys,
+            clearedAll: _transientClearedAll,
+          );
+          _fallbackPersisted = true;
+          _hasFallbackKeyManifest = true;
+          _transientReplacedKeys
+            ..clear()
+            ..addAll(preWriteReplacedKeys);
+          _transientRetryWrittenSubKeys
+            ..clear()
+            ..addAll(preWriteRetrySubKeys);
         }
       }
 
@@ -4097,7 +4114,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       final Set<String> nextReplacedKeys = Set<String>.from(
         _transientReplacedKeys,
       );
-      if (recreatedAfterDeletion) {
+      if (recreatedAfterDeletion && remainingOsOnlySubKeys.isEmpty) {
         nextReplacedKeys.add(key);
       }
       final Map<String, Set<String>> nextRetrySubKeys = _cloneSubKeyMap(
@@ -4198,7 +4215,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         }
       }
       _transientDeletedKeys.remove(key);
-      if (recreatedAfterDeletion) {
+      if (recreatedAfterDeletion && remainingOsOnlySubKeys.isEmpty) {
         _transientReplacedKeys.add(key);
       }
       if (deletedSubKeysChanged || retrySubKeysChanged) {
@@ -4287,9 +4304,11 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
 
     try {
-      await _secureStorage.write(
-        key: keyWithPrefix,
-        value: jsonEncode(valueToWrite),
+      await _runBoundedOsMutation<void>(
+        () => _secureStorage.write(
+          key: keyWithPrefix,
+          value: jsonEncode(valueToWrite),
+        ),
       );
       final Map<String, Object?>? postWriteUncertain =
           _uncertainOsSubKeyDeletions.remove(keyWithPrefix);
@@ -4316,6 +4335,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         }
       }
     } on Object catch (e) {
+      if (e is TimeoutException) {
+        _uncertainOsKeys.add(keyWithPrefix);
+      }
       final Set<String> unmutatedBeforeMigration =
           _uncertainOsSubKeyDeletions[keyWithPrefix]?.keys.toSet() ??
           const <String>{};
@@ -4807,7 +4829,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         <String, Map<String, dynamic>>{};
     for (final String key in attemptedKeys) {
       final Map<String, dynamic>? expected = expectedEntries[key];
-      if (expected == null || expected.isEmpty) {
+      if (expected == null) {
         continue;
       }
       late final String? currentRaw;
@@ -4819,14 +4841,40 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
         // An unreadable or timed-out verification read (e.g. macOS Keychain
         // ACL denial/prompt timeout) proves neither intact preservation nor
         // confirmed damage: avoid copying OS-only secrets to plaintext, but
-        // retain the in-memory survivor snapshot so retry can heal OS storage
-        // if the earlier write was destructive.
+        // retain the in-memory survivor snapshot (including an empty map when
+        // no keys should survive) so retry can heal OS storage if the earlier
+        // write was destructive.
         unverifiedSnapshots[_removePrefix(key)] = Map<String, dynamic>.from(
           expected,
         );
         continue;
       }
       if (containsAllSurvivors(currentRaw, expected)) {
+        continue;
+      }
+      if (expected.isEmpty) {
+        if (currentRaw == null) {
+          continue;
+        }
+        // Confirmed corruption/truncation on a bucket where no keys should
+        // survive: repair directly to an empty JSON object and verify, or
+        // retain an empty recovery snapshot so Retry can heal it later without
+        // promoting doomed keys to authoritative fallback.
+        try {
+          const String emptyPayload = '{}';
+          await _runBoundedOsMutation<void>(
+            () => _secureStorage.write(key: key, value: emptyPayload),
+          );
+          final String? repairedRaw = await _secureStorage
+              .read(key: key)
+              .timeout(_secureStorageIoTimeout);
+          if (repairedRaw == emptyPayload) {
+            continue;
+          }
+        } on Object {
+          // Keep empty snapshot below so Retry can repair once OS recovers.
+        }
+        unverifiedSnapshots[_removePrefix(key)] = <String, dynamic>{};
         continue;
       }
       // Verification read succeeded and proved survivors are missing or
@@ -5203,7 +5251,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           continue;
         }
         final Map<String, dynamic>? expected = osEntriesToWrite[attemptedKey];
-        if (expected != null && expected.isNotEmpty) {
+        if (expected != null) {
           _unverifiedOsSurvivorSnapshots[_removePrefix(attemptedKey)] =
               Map<String, dynamic>.from(expected);
         }

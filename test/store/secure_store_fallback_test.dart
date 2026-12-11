@@ -6747,6 +6747,506 @@ void main() {
         }
       },
     );
+
+    test(
+      'failed plaintext bucket prune still invalidates attached keychain and '
+      'preserves durable tombstone and explicit recreations',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _FakeSecureStorage os = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+              'keep-topic': 'keep-secret',
+              'deleted-topic': 'deleted-secret',
+              'recreated-topic': 'old-recreated',
+            }),
+          },
+          failReads: true,
+        );
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set('keychain', <String, dynamic>{
+          'version': StoreVersions.VERSION_KEYCHAIN,
+        });
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'keep-topic': 'keep-secret',
+          'deleted-topic': 'deleted-secret',
+          'recreated-topic': 'old-recreated',
+        });
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['keychain', '0.3//keychain'],
+          },
+        );
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: os,
+        );
+        final GenericStore<String> keyChain = GenericStore<String>(
+          storage: store,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        store.attachedKeyChain = keyChain;
+        await store.init();
+        await keyChain.init();
+        expect(store.isUsingNonAuthoritativeFallback, isTrue);
+        expect(keyChain.data['deleted-topic'], equals('deleted-secret'));
+
+        // Fail ONLY the plaintext bucket rewrite (after fallbackFlagKey
+        // durably commits the tombstone), while simulating an explicit
+        // recreation of recreated-topic during the flag write.
+        fallback
+          ..onBeforeSet = ((String key) async {
+            if (key == StickyFallbackSecureStore.fallbackFlagKey) {
+              keyChain.data['recreated-topic'] = 'fresh-recreated';
+              keyChain.onUpdate.broadcast(
+                StoreUpdateEvent<String>('recreated-topic', 'fresh-recreated'),
+              );
+            }
+          })
+          ..shouldFailOnSet = ((String key) => key == '0.3//keychain');
+
+        await expectLater(
+          store.recordTransientSubKeyDeletions('0.3//keychain', const <String>[
+            'deleted-topic',
+            'recreated-topic',
+          ]),
+          throwsStateError,
+        );
+
+        // Even though the plaintext bucket prune threw, stale deleted-topic
+        // MUST already be removed from keyChain.data and _map while explicit
+        // recreation of recreated-topic is preserved.
+        expect(keyChain.data.containsKey('deleted-topic'), isFalse);
+        expect(keyChain.data['recreated-topic'], equals('fresh-recreated'));
+        expect(
+          store.get('0.3//keychain')?.containsKey('deleted-topic'),
+          isFalse,
+        );
+        // Plaintext bucket on disk still has deleted-topic (cleanup remains
+        // retryable once disk writes recover).
+        expect(
+          fallback.get('0.3//keychain')?.containsKey('deleted-topic'),
+          isTrue,
+        );
+
+        // Now plaintext writes recover and the SDK persists an unrelated key
+        // using its live keyChain.data map: deleted-topic MUST stay tombstoned
+        // and NOT be resurrected, while unrelated-topic and fresh-recreated
+        // persist cleanly!
+        fallback
+          ..onBeforeSet = null
+          ..shouldFailOnSet = null;
+        await keyChain.set('unrelated-topic', 'unrelated-secret');
+
+        os.failReads = false;
+        expect(await store.retrySecureStorage(), isTrue);
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'keep-topic': 'keep-secret',
+            'recreated-topic': 'fresh-recreated',
+            'unrelated-topic': 'unrelated-secret',
+          }),
+        );
+      },
+    );
+
+    test(
+      'saving a partial payload clears stale replacedKeys before writing so '
+      'retry and restart preserve OS-only keys while explicit delete+set still '
+      'replaces the bucket',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+
+        Future<
+          ({
+            _FakeSecureStorage os,
+            _MemoryStore fallback,
+            StickyFallbackSecureStore store,
+            Completer<void> otherWriteGate,
+          })
+        >
+        setupReplacedMissingPlaintext() async {
+          final _FakeSecureStorage os = _FakeSecureStorage(
+            initialData: <String, String>{
+              '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+                'osA': 'os-secret-a',
+                'fbKey': 'retry-written-secret',
+              }),
+            },
+          );
+          final _MemoryStore fallback = _MemoryStore();
+          await fallback.set(
+            StickyFallbackSecureStore.fallbackFlagKey,
+            <String, dynamic>{
+              'enabled': true,
+              'authoritative': false,
+              'keys': <String>['0.3//keychain', '0.3//other'],
+              'replacedKeys': <String>['0.3//keychain'],
+              'retrySubKeys': <String, List<String>>{
+                '0.3//keychain': <String>['fbKey'],
+              },
+            },
+          );
+          await fallback.set('0.3//other', <String, dynamic>{'k': 'v'});
+
+          final Completer<void> otherWriteGate = Completer<void>();
+          addTearDown(() {
+            if (!otherWriteGate.isCompleted) {
+              otherWriteGate.complete();
+            }
+          });
+          os.onBeforeWrite = (String key) async {
+            if (key == '${prefix}0.3//other' && !otherWriteGate.isCompleted) {
+              await otherWriteGate.future;
+            }
+          };
+
+          final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+            fallbackStorage: fallback,
+            secureStorage: os,
+            secureStorageIoTimeout: const Duration(milliseconds: 40),
+          );
+          await store.init();
+          expect(store.isUsingFallback, isTrue);
+          return (
+            os: os,
+            fallback: fallback,
+            store: store,
+            otherWriteGate: otherWriteGate,
+          );
+        }
+
+        // Subcase (a): in-process retry after partial set preserves osA, fbKey,
+        // and newKey without copying osA/fbKey to plaintext!
+        final ({
+          _FakeSecureStorage os,
+          _MemoryStore fallback,
+          StickyFallbackSecureStore store,
+          Completer<void> otherWriteGate,
+        })
+        inProc = await setupReplacedMissingPlaintext();
+        await inProc.store.set('0.3//keychain', <String, dynamic>{
+          'osA': 'os-secret-a',
+          'fbKey': 'retry-written-secret',
+          'newKey': 'new-secret',
+        });
+        expect(
+          inProc.fallback.get('0.3//keychain'),
+          equals(<String, dynamic>{'newKey': 'new-secret'}),
+        );
+        final Map<String, dynamic>? updatedFlag = inProc.fallback.get(
+          StickyFallbackSecureStore.fallbackFlagKey,
+        );
+        expect(updatedFlag?['replacedKeys'], equals(<String>['0.3//other']));
+
+        inProc.otherWriteGate.complete();
+        expect(await inProc.store.retrySecureStorage(), isTrue);
+        expect(
+          jsonDecode(inProc.os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'osA': 'os-secret-a',
+            'fbKey': 'retry-written-secret',
+            'newKey': 'new-secret',
+          }),
+        );
+
+        // Subcase (b): cold restart after partial set also preserves osA,
+        // fbKey, and newKey!
+        final ({
+          _FakeSecureStorage os,
+          _MemoryStore fallback,
+          StickyFallbackSecureStore store,
+          Completer<void> otherWriteGate,
+        })
+        restart = await setupReplacedMissingPlaintext();
+        await restart.store.set('0.3//keychain', <String, dynamic>{
+          'osA': 'os-secret-a',
+          'fbKey': 'retry-written-secret',
+          'newKey': 'new-secret',
+        });
+        restart.otherWriteGate.complete();
+        restart.os.onBeforeWrite = null;
+
+        final StickyFallbackSecureStore coldStore = StickyFallbackSecureStore(
+          fallbackStorage: restart.fallback,
+          secureStorage: restart.os,
+        );
+        await coldStore.init();
+        expect(coldStore.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(restart.os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{
+            'osA': 'os-secret-a',
+            'fbKey': 'retry-written-secret',
+            'newKey': 'new-secret',
+          }),
+        );
+
+        // Subcase (c): explicit delete() + set() still records replacedKeys
+        // and replaces the OS bucket cleanly without merging old keys back in.
+        final ({
+          _FakeSecureStorage os,
+          _MemoryStore fallback,
+          StickyFallbackSecureStore store,
+          Completer<void> otherWriteGate,
+        })
+        explicitReset = await setupReplacedMissingPlaintext();
+        await explicitReset.store.delete('0.3//keychain');
+        await explicitReset.store.set('0.3//keychain', <String, dynamic>{
+          'fresh': 'fresh-secret',
+        });
+        explicitReset.otherWriteGate.complete();
+        expect(await explicitReset.store.retrySecureStorage(), isTrue);
+        expect(
+          jsonDecode(explicitReset.os.data['${prefix}0.3//keychain']!),
+          equals(<String, dynamic>{'fresh': 'fresh-secret'}),
+        );
+      },
+    );
+
+    test(
+      'steady-state OS set() bounds hung Keychain write with '
+      'secureStorageIoTimeout, falls back without stalling queue, and waits '
+      'for settlement before retry cutover',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final Completer<void> writeGate = Completer<void>();
+        final Completer<void> writeEntered = Completer<void>();
+        addTearDown(() {
+          if (!writeGate.isCompleted) {
+            writeGate.complete();
+          }
+        });
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'existing-topic': 'existing-secret',
+          }),
+        };
+
+        final _MemoryStore fallback = _MemoryStore();
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+        );
+        await store.init();
+        expect(store.isUsingFallback, isFalse);
+
+        // Block the legacy overwrite (simulating an unanswered Keychain ACL
+        // prompt on save).
+        darwinFake.onLegacyWriteAsync =
+            (String key, String value, AppleOptions? mOptions) async {
+              if (key == '${prefix}0.3//keychain' && !writeGate.isCompleted) {
+                if (!writeEntered.isCompleted) {
+                  writeEntered.complete();
+                }
+                await writeGate.future;
+              }
+            };
+
+        await store
+            .set('0.3//keychain', <String, dynamic>{
+              'existing-topic': 'existing-secret',
+              'new-topic': 'new-secret',
+            })
+            .timeout(const Duration(seconds: 1));
+        expect(writeEntered.isCompleted, isTrue);
+        expect(store.isUsingFallback, isTrue);
+
+        // Subsequent queued saves/deletes run immediately without stalling.
+        await store
+            .set('0.3//keychain', <String, dynamic>{
+              'existing-topic': 'existing-secret',
+              'new-topic': 'new-secret',
+              'after-topic': 'after-secret',
+            })
+            .timeout(const Duration(seconds: 1));
+
+        // While the original hung OS write is still unsettled, retry must NOT
+        // cut over prematurely.
+        expect(
+          await store
+              .retrySecureStorage(
+                preflightOutsideQueue: true,
+                preflightTimeout: store.secureStorageIoTimeout,
+              )
+              .timeout(const Duration(seconds: 1)),
+          isFalse,
+        );
+        expect(store.isUsingFallback, isTrue);
+
+        // Once the hung write settles, retry cuts over cleanly with the newest
+        // fallback payload intact.
+        writeGate.complete();
+        darwinFake.onLegacyWriteAsync = null;
+        expect(await store.retrySecureStorage(), isTrue);
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          jsonDecode(
+            darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]!['${prefix}0.3//keychain']!,
+          ),
+          equals(<String, dynamic>{
+            'existing-topic': 'existing-secret',
+            'new-topic': 'new-secret',
+            'after-topic': 'after-secret',
+          }),
+        );
+      },
+    );
+
+    test(
+      'startup erasure of last sub-key in bucket tracks empty recovery '
+      'snapshot across truncation, read error, and timeout while still '
+      'blocking pre-existing malformed buckets',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+
+        for (final String mode in <String>[
+          'truncate-and-read-error',
+          'truncate-and-repair-fails',
+          'truncate-and-repair-succeeds',
+          'truncate-and-timeout',
+        ]) {
+          final _FakeSecureStorage os = _FakeSecureStorage(
+            initialData: <String, String>{
+              '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+                'doomed': 'only-secret',
+              }),
+            },
+          );
+          final _MemoryStore fallback = _MemoryStore();
+          await fallback.set(
+            StickyFallbackSecureStore.fallbackFlagKey,
+            <String, dynamic>{
+              'enabled': true,
+              'authoritative': false,
+              'keys': <String>['0.3//keychain'],
+              'deletedSubKeys': <String, List<String>>{
+                '0.3//keychain': <String>['doomed'],
+              },
+            },
+          );
+
+          int writeCalls = 0;
+          final Completer<void> timeoutGate = Completer<void>();
+          addTearDown(() {
+            if (!timeoutGate.isCompleted) {
+              timeoutGate.complete();
+            }
+          });
+          os
+            ..onBeforeWrite = ((String key) async {
+              if (key != '${prefix}0.3//keychain') {
+                return;
+              }
+              writeCalls++;
+              if (writeCalls == 1) {
+                os.data[key] = '{truncated';
+                if (mode == 'truncate-and-timeout') {
+                  await timeoutGate.future;
+                }
+                throw PlatformException(
+                  code: 'EIO',
+                  message: 'truncated write',
+                );
+              }
+              if (mode == 'truncate-and-repair-fails' && writeCalls == 2) {
+                throw PlatformException(
+                  code: 'EIO',
+                  message: 'repair write failed',
+                );
+              }
+            })
+            ..onBeforeRead = ((String key) async {
+              if (mode == 'truncate-and-read-error' &&
+                  key == '${prefix}0.3//keychain') {
+                throw PlatformException(code: 'EACCES', message: 'read denied');
+              }
+            });
+
+          final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+            fallbackStorage: fallback,
+            secureStorage: os,
+            secureStorageIoTimeout: const Duration(milliseconds: 40),
+          );
+          await store.init();
+          expect(store.isUsingNonAuthoritativeFallback, isTrue);
+          expect(fallback.has('0.3//keychain'), isFalse);
+
+          if (mode == 'truncate-and-repair-succeeds') {
+            // Startup verified repair directly into '{}'.
+            expect(os.data['${prefix}0.3//keychain'], equals('{}'));
+          } else {
+            expect(os.data['${prefix}0.3//keychain'], equals('{truncated'));
+          }
+
+          if (!timeoutGate.isCompleted) {
+            timeoutGate.complete();
+          }
+          os
+            ..onBeforeWrite = null
+            ..onBeforeRead = null;
+
+          expect(await store.retrySecureStorage(), isTrue);
+          expect(store.isUsingFallback, isFalse);
+          expect(
+            jsonDecode(os.data['${prefix}0.3//keychain']!),
+            equals(<String, dynamic>{}),
+          );
+        }
+
+        // Pre-existing malformed OS bucket (never rewritten) MUST still stay
+        // blocked on Retry.
+        final _FakeSecureStorage osAlreadyCorrupt = _FakeSecureStorage(
+          initialData: <String, String>{
+            '${prefix}0.3//keychain': '{already-malformed',
+          },
+        );
+        final _MemoryStore fallbackCorrupt = _MemoryStore();
+        await fallbackCorrupt.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+            'deletedSubKeys': <String, List<String>>{
+              '0.3//keychain': <String>['doomed'],
+            },
+          },
+        );
+        final StickyFallbackSecureStore corruptStore =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallbackCorrupt,
+              secureStorage: osAlreadyCorrupt,
+            );
+        await corruptStore.init();
+        expect(corruptStore.isUsingFallback, isTrue);
+        expect(await corruptStore.retrySecureStorage(), isFalse);
+        expect(
+          osAlreadyCorrupt.data['${prefix}0.3//keychain'],
+          equals('{already-malformed'),
+        );
+      },
+    );
   });
 }
 

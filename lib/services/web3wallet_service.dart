@@ -141,6 +141,8 @@ class Web3WalletService extends IWeb3WalletService {
   final Map<String, int> _inFlightPairTopics = <String, int>{};
   final Set<Set<String>> _inFlightPairSweptTopics = <Set<String>>{};
   final Map<String, int> _activePairingSweepTopics = <String, int>{};
+  final Map<String, int> _pairingDeactivationEpoch = <String, int>{};
+  int _allPairingsDeactivationEpoch = 0;
   final Map<String, Set<Future<void>>> _inFlightStaleCleanupDisconnects =
       <String, Set<Future<void>>>{};
   final Map<String, int> _pairingCreateEpoch = <String, int>{};
@@ -179,6 +181,13 @@ class Web3WalletService extends IWeb3WalletService {
   _stagingUnconfirmedDeactivations = <Map<String, Map<String, String>>>[];
   final Map<String, int> _activeSessionStagingCounts = <String, int>{};
   final Map<String, int> _activePairingStagingCounts = <String, int>{};
+  final Map<String, String?> _sessionStagingBaselines = <String, String?>{};
+  final Map<String, String> _sessionStagingRollbackBaselines =
+      <String, String>{};
+  final Set<String> _sessionStagingCommitted = <String>{};
+  final Set<String> _pairingStagingAdded = <String>{};
+  final Set<String> _pairingStagingRollbackBaselines = <String>{};
+  final Set<String> _pairingStagingCommitted = <String>{};
   final Map<String, String> _knownSessionPublicKeys = <String, String>{};
   final Map<String, String> _knownSessionPairingTopics = <String, String>{};
   static const int _maxKnownSessionMetadataEntries = 512;
@@ -439,17 +448,22 @@ class Web3WalletService extends IWeb3WalletService {
     };
 
     final Map<String, String?> priorSessions = <String, String?>{};
-    final Map<String, String> priorRollbackSessions = <String, String>{};
     for (final MapEntry<String, String> entry in allStagedSessions.entries) {
-      _activeSessionStagingCounts[entry.key] =
-          (_activeSessionStagingCounts[entry.key] ?? 0) + 1;
+      final int prevCount = _activeSessionStagingCounts[entry.key] ?? 0;
+      _activeSessionStagingCounts[entry.key] = prevCount + 1;
       final String? existingTransient =
           _pendingTransientSessionKeyDeletions[entry.key];
       final String? existingRollback = _pendingRollbackMarkerSessions.remove(
         entry.key,
       );
-      if (existingRollback != null) {
-        priorRollbackSessions[entry.key] = existingRollback;
+      if (prevCount == 0 || existingRollback != null) {
+        _sessionStagingCommitted.remove(entry.key);
+        _sessionStagingBaselines[entry.key] = existingTransient;
+        if (existingRollback != null) {
+          _sessionStagingRollbackBaselines[entry.key] = existingRollback;
+        } else {
+          _sessionStagingRollbackBaselines.remove(entry.key);
+        }
       }
       final String resolvedValue = entry.value.isNotEmpty
           ? entry.value
@@ -465,15 +479,26 @@ class Web3WalletService extends IWeb3WalletService {
     }
 
     final Set<String> addedPairings = <String>{};
-    final Set<String> priorRollbackPairings = <String>{};
     for (final String topic in allStagedPairings) {
-      _activePairingStagingCounts[topic] =
-          (_activePairingStagingCounts[topic] ?? 0) + 1;
-      if (_pendingTransientPairingKeyDeletions.add(topic)) {
-        addedPairings.add(topic);
+      final int prevCount = _activePairingStagingCounts[topic] ?? 0;
+      _activePairingStagingCounts[topic] = prevCount + 1;
+      final bool added = _pendingTransientPairingKeyDeletions.add(topic);
+      final bool removedRollback = _pendingRollbackMarkerPairings.remove(topic);
+      if (prevCount == 0 || removedRollback) {
+        _pairingStagingCommitted.remove(topic);
+        if (added) {
+          _pairingStagingAdded.add(topic);
+        } else {
+          _pairingStagingAdded.remove(topic);
+        }
+        if (removedRollback) {
+          _pairingStagingRollbackBaselines.add(topic);
+        } else {
+          _pairingStagingRollbackBaselines.remove(topic);
+        }
       }
-      if (_pendingRollbackMarkerPairings.remove(topic)) {
-        priorRollbackPairings.add(topic);
+      if (added) {
+        addedPairings.add(topic);
       }
     }
 
@@ -491,7 +516,7 @@ class Web3WalletService extends IWeb3WalletService {
     }
 
     bool decrementedCounts = false;
-    void decrementStagingCounts() {
+    void decrementStagingCounts({required bool clearCohortBaselines}) {
       if (decrementedCounts) {
         return;
       }
@@ -503,6 +528,11 @@ class Web3WalletService extends IWeb3WalletService {
         final int remaining = (_activeSessionStagingCounts[topic] ?? 1) - 1;
         if (remaining <= 0) {
           _activeSessionStagingCounts.remove(topic);
+          if (clearCohortBaselines) {
+            _sessionStagingBaselines.remove(topic);
+            _sessionStagingRollbackBaselines.remove(topic);
+            _sessionStagingCommitted.remove(topic);
+          }
         } else {
           _activeSessionStagingCounts[topic] = remaining;
         }
@@ -511,6 +541,11 @@ class Web3WalletService extends IWeb3WalletService {
         final int remaining = (_activePairingStagingCounts[topic] ?? 1) - 1;
         if (remaining <= 0) {
           _activePairingStagingCounts.remove(topic);
+          if (clearCohortBaselines) {
+            _pairingStagingAdded.remove(topic);
+            _pairingStagingRollbackBaselines.remove(topic);
+            _pairingStagingCommitted.remove(topic);
+          }
         } else {
           _activePairingStagingCounts[topic] = remaining;
         }
@@ -644,52 +679,64 @@ class Web3WalletService extends IWeb3WalletService {
                 Map<String, String>.from(entry.value);
           }
         }
+        _sessionStagingCommitted.addAll(allStagedSessions.keys);
+        _pairingStagingCommitted.addAll(allStagedPairings);
       });
       return (priorSessions: priorSessions, addedPairings: addedPairings);
     } on Object {
-      decrementStagingCounts();
+      decrementStagingCounts(clearCohortBaselines: false);
       final _PendingResetState persistedMarker = _readPendingResetMarker();
-      for (final MapEntry<String, String?> entry in priorSessions.entries) {
-        if ((_activeSessionStagingCounts[entry.key] ?? 0) > 0) {
+      for (final String topic in allStagedSessions.keys) {
+        if ((_activeSessionStagingCounts[topic] ?? 0) > 0) {
           continue;
         }
-        final bool wasRollback = priorRollbackSessions.containsKey(entry.key);
+        final bool committedByAnyCall = _sessionStagingCommitted.remove(topic);
+        final bool hasBaseline = _sessionStagingBaselines.containsKey(topic);
+        final String? baseline = _sessionStagingBaselines.remove(topic);
+        final String? rollbackBaseline = _sessionStagingRollbackBaselines
+            .remove(topic);
+        if (committedByAnyCall) {
+          continue;
+        }
+        final bool wasRollback = rollbackBaseline != null;
         if (!wasRollback &&
-            persistedMarker.pendingSessions.containsKey(entry.key)) {
+            persistedMarker.pendingSessions.containsKey(topic)) {
           continue;
         }
-        if (entry.value == null) {
-          _pendingTransientSessionKeyDeletions.remove(entry.key);
-        } else {
-          _pendingTransientSessionKeyDeletions[entry.key] = entry.value!;
+        if (hasBaseline) {
+          if (baseline == null) {
+            _pendingTransientSessionKeyDeletions.remove(topic);
+          } else {
+            _pendingTransientSessionKeyDeletions[topic] = baseline;
+          }
+        }
+        if (wasRollback &&
+            !_pendingTransientSessionKeyDeletions.containsKey(topic)) {
+          _pendingRollbackMarkerSessions[topic] = rollbackBaseline;
         }
       }
-      for (final MapEntry<String, String> entry
-          in priorRollbackSessions.entries) {
-        if ((_activeSessionStagingCounts[entry.key] ?? 0) == 0 &&
-            !_pendingTransientSessionKeyDeletions.containsKey(entry.key)) {
-          _pendingRollbackMarkerSessions[entry.key] = entry.value;
-        }
-      }
-      for (final String topic in addedPairings) {
+      for (final String topic in allStagedPairings) {
         if ((_activePairingStagingCounts[topic] ?? 0) > 0) {
           continue;
         }
-        final bool wasRollback = priorRollbackPairings.contains(topic);
-        if (!wasRollback && persistedMarker.pendingPairings.contains(topic)) {
+        final bool committedByAnyCall = _pairingStagingCommitted.remove(topic);
+        final bool wasAdded = _pairingStagingAdded.remove(topic);
+        final bool wasRollback = _pairingStagingRollbackBaselines.remove(topic);
+        if (committedByAnyCall) {
           continue;
         }
-        _pendingTransientPairingKeyDeletions.remove(topic);
-      }
-      for (final String topic in priorRollbackPairings) {
-        if ((_activePairingStagingCounts[topic] ?? 0) == 0 &&
+        if (wasAdded &&
+            (wasRollback || !persistedMarker.pendingPairings.contains(topic))) {
+          _pendingTransientPairingKeyDeletions.remove(topic);
+        }
+        if (wasRollback &&
             !_pendingTransientPairingKeyDeletions.contains(topic)) {
           _pendingRollbackMarkerPairings.add(topic);
         }
       }
       rethrow;
     } finally {
-      decrementStagingCounts();
+      decrementStagingCounts(clearCohortBaselines: true);
     }
   }
 
@@ -1400,10 +1447,157 @@ class Web3WalletService extends IWeb3WalletService {
     }
   }
 
+  /// Revalidates orphaned `unconfirmedDeactivations` left on disk after a
+  /// failed `deactivatePairing()` whose SDK pairings store was temporarily
+  /// unreadable, without touching active/in-flight deactivations or full
+  /// resets.
+  Future<void> _reconcileOrphanedUnconfirmedDeactivationsForRetry() async {
+    if (_isDisposed ||
+        _wcClient == null ||
+        _isResetting ||
+        _hasUnresolvedReset ||
+        _pendingDisconnectEverything ||
+        _resetInFlight != null ||
+        (_hasUnconfirmedResetMarkerClear &&
+            !_hasUnconfirmedTombstoneOnlyMarkerClear) ||
+        _inFlightDisconnectCalls.isNotEmpty ||
+        !_hasBlockingPendingResetMarker) {
+      return;
+    }
+    final _PendingResetState marker = _readPendingResetMarker();
+    if (marker.fullReset || marker.unconfirmedDeactivations.isEmpty) {
+      return;
+    }
+    final Map<String, Map<String, String>> orphanedUnconfirmed =
+        <String, Map<String, String>>{};
+    for (final MapEntry<String, Map<String, String>> entry
+        in marker.unconfirmedDeactivations.entries) {
+      final String pairingTopic = entry.key;
+      if (_activePairingSweepTopics.containsKey(pairingTopic) ||
+          _hasStagedUnconfirmedDeactivationForPairing(pairingTopic) ||
+          _pendingPairingCleanups.contains(pairingTopic) ||
+          _pendingRollbackMarkerPairings.contains(pairingTopic) ||
+          _pendingTransientPairingKeyDeletions.contains(pairingTopic)) {
+        continue;
+      }
+      orphanedUnconfirmed[pairingTopic] = Map<String, String>.from(entry.value);
+    }
+    if (orphanedUnconfirmed.isEmpty) {
+      return;
+    }
+
+    final Set<String> retiredPairings = <String>{};
+    final Set<String> confirmedPairings = <String>{};
+    final Map<String, String> confirmedSessions = <String, String>{};
+    final Set<String> rolledBackPairings = <String>{};
+    final Map<String, String> rolledBackSessions = <String, String>{};
+    bool needsDeletedPairingSweep = false;
+
+    for (final MapEntry<String, Map<String, String>> entry
+        in orphanedUnconfirmed.entries) {
+      final String pairingTopic = entry.key;
+      final bool? pairingExists = _tryCheckPairingExists(pairingTopic);
+      if (pairingExists == null) {
+        // Store is still unreadable for this pairing: fail closed and keep the
+        // unconfirmed deactivation on disk so cutover stays blocked.
+        continue;
+      }
+      if (pairingExists) {
+        // Pairing is still live: preserve it, and only tombstone cascaded
+        // sessions that are already gone from SDK storage.
+        for (final MapEntry<String, String> s in entry.value.entries) {
+          if (_sessionMayStillExist(s.key)) {
+            if (_pendingRollbackMarkerSessions[s.key] == s.value) {
+              rolledBackSessions[s.key] = s.value;
+            }
+            continue;
+          }
+          final List<String> subKeys = <String>[
+            s.key,
+            if (s.value.isNotEmpty) s.value,
+          ];
+          try {
+            await _recordTransientKeyChainSubKeyDeletions(
+              subKeys,
+              forceIfCutOver: true,
+            );
+            confirmedSessions[s.key] = s.value;
+          } on Object {
+            _pendingTransientSessionKeyDeletions[s.key] = s.value;
+          }
+        }
+        if (_pendingRollbackMarkerPairings.contains(pairingTopic)) {
+          rolledBackPairings.add(pairingTopic);
+        }
+        retiredPairings.add(pairingTopic);
+      } else {
+        // Pairing is confirmed gone from SDK storage. If any cascaded session
+        // still exists in SDK storage, run the targeted reset sweep to purge
+        // it cleanly; otherwise record tombstones and retire the marker entry.
+        final bool anyLiveCascadedSession = entry.value.keys.any(
+          _sessionMayStillExist,
+        );
+        if (anyLiveCascadedSession) {
+          needsDeletedPairingSweep = true;
+          continue;
+        }
+        try {
+          await _recordTransientKeyChainSubKeyDeletions(<String>[
+            pairingTopic,
+          ], forceIfCutOver: true);
+          confirmedPairings.add(pairingTopic);
+        } on Object {
+          _pendingTransientPairingKeyDeletions.add(pairingTopic);
+        }
+        for (final MapEntry<String, String> s in entry.value.entries) {
+          final List<String> subKeys = <String>[
+            s.key,
+            if (s.value.isNotEmpty) s.value,
+          ];
+          try {
+            await _recordTransientKeyChainSubKeyDeletions(
+              subKeys,
+              forceIfCutOver: true,
+            );
+            confirmedSessions[s.key] = s.value;
+          } on Object {
+            _pendingTransientSessionKeyDeletions[s.key] = s.value;
+          }
+        }
+        retiredPairings.add(pairingTopic);
+      }
+    }
+
+    if (retiredPairings.isNotEmpty ||
+        confirmedPairings.isNotEmpty ||
+        confirmedSessions.isNotEmpty ||
+        rolledBackPairings.isNotEmpty ||
+        rolledBackSessions.isNotEmpty) {
+      await _reconcilePartialPendingCleanups(
+        confirmedSessions: confirmedSessions,
+        confirmedPairings: confirmedPairings,
+        rolledBackSessions: rolledBackSessions,
+        rolledBackPairings: rolledBackPairings,
+        retiredUnconfirmedDeactivations: retiredPairings,
+      );
+    }
+
+    if (needsDeletedPairingSweep) {
+      await _runInitializedReset(
+        forceFullReset: false,
+        rethrowMarkerWriteError: false,
+      );
+    }
+  }
+
   @override
   Future<bool> retrySecureStorage() async {
     _attachSecureStoreFallbackListener();
     final StickyFallbackSecureStore? store = _attachedSecureStore;
+    if (_isDisposed || _wcClient == null) {
+      return false;
+    }
+    await _reconcileOrphanedUnconfirmedDeactivationsForRetry();
     if (_isDisposed ||
         _wcClient == null ||
         _hasActiveOrPendingReset ||
@@ -1906,6 +2100,12 @@ class Web3WalletService extends IWeb3WalletService {
     _stagingUnconfirmedDeactivations.clear();
     _activeSessionStagingCounts.clear();
     _activePairingStagingCounts.clear();
+    _sessionStagingBaselines.clear();
+    _sessionStagingRollbackBaselines.clear();
+    _sessionStagingCommitted.clear();
+    _pairingStagingAdded.clear();
+    _pairingStagingRollbackBaselines.clear();
+    _pairingStagingCommitted.clear();
     _knownSessionPublicKeys.clear();
     _knownSessionPairingTopics.clear();
     _topicsNeedingSessionStorePersist.clear();
@@ -1931,6 +2131,8 @@ class Web3WalletService extends IWeb3WalletService {
     _inFlightPairTopics.clear();
     _inFlightPairSweptTopics.clear();
     _activePairingSweepTopics.clear();
+    _pairingDeactivationEpoch.clear();
+    _allPairingsDeactivationEpoch = 0;
     _inFlightStaleCleanupDisconnects.clear();
     _pairingCreateEpoch.clear();
     _topicSubscriptionEpoch.clear();
@@ -2223,10 +2425,19 @@ class Web3WalletService extends IWeb3WalletService {
     }
   }
 
+  void _bumpPairingDeactivationEpoch(String topic) {
+    if (topic.isEmpty) {
+      return;
+    }
+    _pairingDeactivationEpoch[topic] =
+        (_pairingDeactivationEpoch[topic] ?? 0) + 1;
+  }
+
   Future<void> _purgeProvisionalPairingAfterFailedPair({
     required String topic,
     required int? epochBeforePair,
   }) async {
+    _bumpPairingDeactivationEpoch(topic);
     _activePairingSweepTopics[topic] =
         (_activePairingSweepTopics[topic] ?? 0) + 1;
     try {
@@ -3138,6 +3349,7 @@ class Web3WalletService extends IWeb3WalletService {
     final Completer<void> callDone = Completer<void>();
     _inFlightDisconnectCalls.add(callDone.future);
     if (topic.isNotEmpty) {
+      _bumpPairingDeactivationEpoch(topic);
       _activePairingSweepTopics[topic] =
           (_activePairingSweepTopics[topic] ?? 0) + 1;
     }
@@ -4558,6 +4770,7 @@ class Web3WalletService extends IWeb3WalletService {
     }
 
     final int capturedResetGeneration = _resetGeneration;
+    _allPairingsDeactivationEpoch++;
     final Completer<void> callDone = Completer<void>();
     _inFlightDisconnectCalls.add(callDone.future);
     final Completer<void> resetWaiter = _registerResetWaiter();
@@ -4778,6 +4991,7 @@ class Web3WalletService extends IWeb3WalletService {
     final bool trackTransientKeyDeletions =
         _isUsingNonAuthoritativeFallbackSecureStore();
     for (final String topic in ownedSweepTopics) {
+      _bumpPairingDeactivationEpoch(topic);
       _activePairingSweepTopics[topic] =
           (_activePairingSweepTopics[topic] ?? 0) + 1;
     }
@@ -7881,6 +8095,35 @@ class Web3WalletService extends IWeb3WalletService {
     }
 
     final int capturedResetGeneration = _resetGeneration;
+    final String effectivePairingTopic = pairingTopic ?? '';
+    final int capturedPairingDeactivationEpoch =
+        effectivePairingTopic.isNotEmpty
+        ? (_pairingDeactivationEpoch[effectivePairingTopic] ?? 0)
+        : 0;
+    final Map<String, int>? capturedPairingDeactivationSnapshot =
+        effectivePairingTopic.isEmpty
+        ? Map<String, int>.from(_pairingDeactivationEpoch)
+        : null;
+    final int capturedAllPairingsDeactivationEpoch =
+        _allPairingsDeactivationEpoch;
+
+    bool isPairingDeactivatedAfterAdmission({String? resolvedTopic}) {
+      if (_allPairingsDeactivationEpoch !=
+          capturedAllPairingsDeactivationEpoch) {
+        return true;
+      }
+      if (effectivePairingTopic.isNotEmpty) {
+        return (_pairingDeactivationEpoch[effectivePairingTopic] ?? 0) !=
+            capturedPairingDeactivationEpoch;
+      }
+      final String target = resolvedTopic ?? '';
+      if (target.isEmpty || capturedPairingDeactivationSnapshot == null) {
+        return false;
+      }
+      return (_pairingDeactivationEpoch[target] ?? 0) !=
+          (capturedPairingDeactivationSnapshot[target] ?? 0);
+    }
+
     final bool addedInFlight = _proposalIdsInFlight.add(id);
     try {
       await resolveHostWindowService().showAndFocus();
@@ -7888,6 +8131,7 @@ class Web3WalletService extends IWeb3WalletService {
       if (_isDisposed ||
           _wcClient == null ||
           _resetGeneration != capturedResetGeneration ||
+          isPairingDeactivatedAfterAdmission() ||
           _isProposalBlockedByReset(pairingTopic: pairingTopic)) {
         throw StateError(
           'WalletConnect reset cleanup is in progress or pending; '
@@ -7911,10 +8155,19 @@ class Web3WalletService extends IWeb3WalletService {
         approveDone.complete();
       }
 
+      final String? responsePairingTopic = response.session?.pairingTopic;
+      final String? effectivePostPairingTopic = effectivePairingTopic.isNotEmpty
+          ? effectivePairingTopic
+          : responsePairingTopic;
       if (_isDisposed ||
           _wcClient == null ||
           _resetGeneration != capturedResetGeneration ||
-          _isProposalBlockedByReset(pairingTopic: pairingTopic)) {
+          isPairingDeactivatedAfterAdmission(
+            resolvedTopic: responsePairingTopic,
+          ) ||
+          _isProposalBlockedByReset(
+            pairingTopic: effectivePostPairingTopic,
+          )) {
         if (!_isDisposed &&
             _wcClient != null &&
             _resetGeneration == capturedResetGeneration &&
@@ -8298,6 +8551,7 @@ class Web3WalletService extends IWeb3WalletService {
   void _onPairingDelete(PairingEvent? args) {
     final String? topic = args?.topic;
     if (topic != null && topic.isNotEmpty) {
+      _bumpPairingDeactivationEpoch(topic);
       _provisionalPairingTopics.remove(topic);
       if (_wcClient != null && !_isDisposed) {
         final Map<String, String> candidateSessions =
@@ -8341,6 +8595,7 @@ class Web3WalletService extends IWeb3WalletService {
         topic.isNotEmpty &&
         _wcClient != null &&
         !_isDisposed) {
+      _bumpPairingDeactivationEpoch(topic);
       final Map<String, String> candidateSessions =
           _collectLiveSessionsForPairing(topic, includeCached: true);
       final Map<String, String> deletedCascadedSessions = <String, String>{};
