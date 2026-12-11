@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -163,6 +165,104 @@ void main() {
       expect(find.text('OS keychain unavailable'), findsOneWidget);
       expect(
         find.text('Pending OS keychain cleanup is still incomplete.'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'WalletConnectFallbackBanner shows retrying spinner while waiting on '
+    'OS keychain, prevents duplicate retries, and clears automatically on '
+    'success',
+    (WidgetTester tester) async {
+      final _MockWeb3WalletService service = _MockWeb3WalletService();
+      final ValueNotifier<bool> usingFallback = ValueNotifier<bool>(true);
+      final ValueNotifier<bool> pendingKeyDeletion = ValueNotifier<bool>(false);
+      addTearDown(usingFallback.dispose);
+      addTearDown(pendingKeyDeletion.dispose);
+
+      when(
+        () => service.isUsingInsecureFallbackStorage,
+      ).thenReturn(usingFallback);
+      when(
+        () => service.hasPendingKeychainKeyDeletion,
+      ).thenReturn(pendingKeyDeletion);
+
+      final Completer<bool> firstAttempt = Completer<bool>();
+      int retryCalls = 0;
+      when(service.retrySecureStorage).thenAnswer((_) {
+        retryCalls++;
+        return firstAttempt.future;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: WalletConnectFallbackBanner(service: service),
+          ),
+        ),
+      );
+
+      expect(find.text('Retry OS Keychain'), findsOneWidget);
+      expect(
+        find.byKey(const Key('wc_retry_os_keychain_spinner')),
+        findsNothing,
+      );
+
+      // Start first retry; while waiting on interactive OS Keychain prompt,
+      // banner displays spinner + "Retrying..." and ignores extra taps.
+      await tester.tap(find.byKey(const Key('wc_retry_os_keychain_button')));
+      await tester.pump();
+
+      expect(retryCalls, equals(1));
+      expect(
+        find.byKey(const Key('wc_retry_os_keychain_spinner')),
+        findsOneWidget,
+      );
+      expect(find.text('Retrying...'), findsOneWidget);
+      expect(find.text('Retry OS Keychain'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('wc_retry_os_keychain_button')));
+      await tester.pump();
+      expect(retryCalls, equals(1));
+
+      // Failing attempt restores the Retry button and reports unavailability.
+      firstAttempt.complete(false);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('wc_retry_os_keychain_spinner')),
+        findsNothing,
+      );
+      expect(find.text('Retrying...'), findsNothing);
+      expect(find.text('Retry OS Keychain'), findsOneWidget);
+      expect(find.text('OS keychain is still unavailable.'), findsOneWidget);
+
+      // Second attempt shows spinner, then disappears automatically on cutover.
+      final Completer<bool> secondAttempt = Completer<bool>();
+      when(service.retrySecureStorage).thenAnswer((_) {
+        retryCalls++;
+        return secondAttempt.future;
+      });
+
+      await tester.tap(find.byKey(const Key('wc_retry_os_keychain_button')));
+      await tester.pump();
+      expect(retryCalls, equals(2));
+      expect(
+        find.byKey(const Key('wc_retry_os_keychain_spinner')),
+        findsOneWidget,
+      );
+      expect(find.text('Retrying...'), findsOneWidget);
+      expect(find.text('OS keychain is still unavailable.'), findsNothing);
+
+      usingFallback.value = false;
+      secondAttempt.complete(true);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('wc_insecure_fallback_banner')),
         findsNothing,
       );
     },

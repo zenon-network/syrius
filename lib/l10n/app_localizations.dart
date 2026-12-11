@@ -4890,6 +4890,12 @@ abstract class AppLocalizations {
   /// **'Retry'**
   String get retry;
 
+  /// No description provided for @retrying.
+  ///
+  /// In en, this message translates to:
+  /// **'Retrying...'**
+  String get retrying;
+
   /// No description provided for @returnToProjectList.
   ///
   /// In en, this message translates to:

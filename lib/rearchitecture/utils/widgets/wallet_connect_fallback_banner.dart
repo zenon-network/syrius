@@ -170,6 +170,25 @@ class _WalletConnectFallbackBannerState
     }
   }
 
+  Widget _buildRetryButtonContent(BuildContext context, Color accentColor) {
+    if (!_retrying) {
+      return Text(context.l10n.retryOsKeychain);
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        SizedBox(
+          key: const Key('wc_retry_os_keychain_spinner'),
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(strokeWidth: 2, color: accentColor),
+        ),
+        const SizedBox(width: 8),
+        Text(context.l10n.retrying),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final IWeb3WalletService? service = _resolveService();
@@ -230,7 +249,7 @@ class _WalletConnectFallbackBannerState
                         service,
                         wasPlaintextFallback: usingFallback,
                       ),
-                child: Text(context.l10n.retryOsKeychain),
+                child: _buildRetryButtonContent(context, warningColor),
               ),
             ],
           ),

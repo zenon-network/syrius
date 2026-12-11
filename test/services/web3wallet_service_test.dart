@@ -14419,6 +14419,111 @@ void main() {
     );
 
     test(
+      'user-initiated retrySecureStorage uses retryPreflightTimeout instead '
+      'of the shorter secureStorageIoTimeout so interactive macOS Keychain '
+      'password approval succeeds on the first click and abandoned prompts '
+      'still time out',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final _FailFlagSharedPrefsStore fallbackStorage =
+            _FailFlagSharedPrefsStore();
+        await fallbackStorage.init();
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(
+              dpkEntitled: false,
+              failLegacyLogin: true,
+            );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'keep-topic': 'keep-sym',
+          }),
+        };
+
+        final StickyFallbackSecureStore stickyStore = StickyFallbackSecureStore(
+          fallbackStorage: fallbackStorage,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+          retryPreflightTimeout: const Duration(milliseconds: 250),
+        );
+        final GenericStore<String> liveKeyChain = GenericStore<String>(
+          storage: stickyStore,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        stickyStore.attachedKeyChain = liveKeyChain;
+        when(() => core.secureStorage).thenReturn(stickyStore);
+        when(() => crypto.keyChain).thenReturn(liveKeyChain);
+        when(() => walletKit.init()).thenAnswer((_) async {
+          await stickyStore.init();
+          await liveKeyChain.init();
+        });
+
+        final Web3WalletService service = buildService();
+        addTearDown(service.onDispose);
+        service.create();
+        await service.init();
+        await service.startupSecureStorageRecoveryInFlight;
+        expect(stickyStore.isUsingFallback, isTrue);
+        expect(service.isUsingInsecureFallbackStorage.value, isTrue);
+
+        // 1. An abandoned interactive prompt still bounds at
+        //    retryPreflightTimeout (250ms) and returns false cleanly.
+        final Completer<void> abandonedGate = Completer<void>();
+        final Completer<void> abandonedShown = Completer<void>();
+        darwinFake
+          ..failLegacyLogin = false
+          ..legacyReadGate = abandonedGate
+          ..onLegacyReadBlocked = abandonedShown;
+        final Future<bool> abandonedRetry = service.retrySecureStorage();
+        await abandonedShown.future.timeout(const Duration(seconds: 1));
+        expect(
+          await abandonedRetry.timeout(const Duration(seconds: 1)),
+          isFalse,
+        );
+        expect(stickyStore.isUsingFallback, isTrue);
+        expect(service.isUsingInsecureFallbackStorage.value, isTrue);
+        abandonedGate.complete();
+        darwinFake
+          ..legacyReadGate = null
+          ..onLegacyReadBlocked = null;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        // 2. A prompt answered after secureStorageIoTimeout (40ms) — here
+        //    ~90ms — but before retryPreflightTimeout (250ms) succeeds on the
+        //    first click and clears the fallback banner automatically.
+        final Completer<void> promptGate = Completer<void>();
+        final Completer<void> promptShown = Completer<void>();
+        darwinFake
+          ..legacyReadGate = promptGate
+          ..onLegacyReadBlocked = promptShown;
+
+        final Future<bool> retryFuture = service.retrySecureStorage();
+        await promptShown.future.timeout(const Duration(seconds: 1));
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+        promptGate.complete();
+        darwinFake
+          ..legacyReadGate = null
+          ..onLegacyReadBlocked = null;
+
+        expect(
+          await retryFuture.timeout(const Duration(seconds: 1)),
+          isTrue,
+        );
+        expect(stickyStore.isUsingFallback, isFalse);
+        expect(service.isUsingInsecureFallbackStorage.value, isFalse);
+        expect(liveKeyChain.get('keep-topic'), equals('keep-sym'));
+      },
+    );
+
+    test(
       'peer deletion arriving during marker clear stays owned and peer '
       'deletion during fallbackFlagKey retirement keeps warning until flushed',
       () async {
