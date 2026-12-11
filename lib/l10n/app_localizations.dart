@@ -7102,6 +7102,30 @@ abstract class AppLocalizations {
   /// **'OS keychain unavailable'**
   String get osKeychainUnavailable;
 
+  /// No description provided for @osKeychainCleanupPending.
+  ///
+  /// In en, this message translates to:
+  /// **'OS keychain cleanup pending'**
+  String get osKeychainCleanupPending;
+
+  /// No description provided for @osKeychainCleanupCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending OS keychain cleanup completed.'**
+  String get osKeychainCleanupCompleted;
+
+  /// No description provided for @osKeychainCleanupStillIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending OS keychain cleanup is still incomplete.'**
+  String get osKeychainCleanupStillIncomplete;
+
+  /// No description provided for @pendingWalletConnectKeychainCleanup.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending WalletConnect cleanup is still waiting to finish in the OS keychain.'**
+  String get pendingWalletConnectKeychainCleanup;
+
   /// No description provided for @retryOsKeychain.
   ///
   /// In en, this message translates to:

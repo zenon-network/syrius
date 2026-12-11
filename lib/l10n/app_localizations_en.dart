@@ -4185,6 +4185,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get osKeychainUnavailable => 'OS keychain unavailable';
 
   @override
+  String get osKeychainCleanupPending => 'OS keychain cleanup pending';
+
+  @override
+  String get osKeychainCleanupCompleted =>
+      'Pending OS keychain cleanup completed.';
+
+  @override
+  String get osKeychainCleanupStillIncomplete =>
+      'Pending OS keychain cleanup is still incomplete.';
+
+  @override
+  String get pendingWalletConnectKeychainCleanup =>
+      'Pending WalletConnect cleanup is still waiting to finish in the OS keychain.';
+
+  @override
   String get retryOsKeychain => 'Retry OS Keychain';
 
   @override

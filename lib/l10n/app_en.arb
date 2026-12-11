@@ -2518,6 +2518,10 @@
   "osKeychainRestored": "OS keychain restored and session keys migrated.",
   "osKeychainStillUnavailable": "OS keychain is still unavailable.",
   "osKeychainUnavailable": "OS keychain unavailable",
+  "osKeychainCleanupPending": "OS keychain cleanup pending",
+  "osKeychainCleanupCompleted": "Pending OS keychain cleanup completed.",
+  "osKeychainCleanupStillIncomplete": "Pending OS keychain cleanup is still incomplete.",
+  "pendingWalletConnectKeychainCleanup": "Pending WalletConnect cleanup is still waiting to finish in the OS keychain.",
   "retryOsKeychain": "Retry OS Keychain",
   "sessionKeysStoredUnencrypted": "WalletConnect session keys are stored unencrypted because OS secure storage is unavailable."
 }

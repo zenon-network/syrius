@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
@@ -715,4 +716,228 @@ void main() {
       );
     },
   );
+
+  test(
+    'createDesktopReownCore wires MacOsKeychainFallbackSecureStorage by '
+    'default and persists Crypto keys across macOS -34018 restarts and '
+    'authoritative fallback recovery',
+    () async {
+      final ReownCore defaultCore = createDesktopReownCore(
+        projectId: 'test-project',
+        memoryStore: true,
+      );
+      expect(defaultCore.secureStorage, isA<StickyFallbackSecureStore>());
+      final StickyFallbackSecureStore defaultSticky =
+          defaultCore.secureStorage as StickyFallbackSecureStore;
+      expect(
+        defaultSticky.secureStorage,
+        isA<MacOsKeychainFallbackSecureStorage>(),
+      );
+
+      final _MacOsKitFakeSecureStorage darwinFake =
+          _MacOsKitFakeSecureStorage();
+      final MacOsKeychainFallbackSecureStorage macStorage1 =
+          MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          );
+      final ReownCore core1 = createDesktopReownCore(
+        projectId: 'test-project',
+        memoryStore: true,
+        secureStorage: macStorage1,
+      );
+      final DesktopSigningWalletKit desktopKit1 = DesktopSigningWalletKit(
+        core: core1,
+        metadata: const PairingMetadata(
+          name: 'Synthetic desktop wallet',
+          description: 'Offline fixture',
+          url: 'https://example.invalid',
+        ),
+      );
+      expect(desktopKit1.core, same(core1));
+
+      await core1.storage.init();
+      await core1.secureStorage.init();
+      await core1.crypto.init();
+      final StickyFallbackSecureStore sticky1 =
+          core1.secureStorage as StickyFallbackSecureStore;
+      expect(sticky1.isUsingFallback, isFalse);
+      expect(macStorage1.isUsingLegacyLoginKeychain, isTrue);
+
+      final String topic = await core1.crypto.setSymKey(
+        '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      );
+      expect(sticky1.isUsingFallback, isFalse);
+
+      // Cold restart: new core backed by same macOS login Keychain reloads
+      // Crypto symmetric keys cleanly without entering fallback mode.
+      final MacOsKeychainFallbackSecureStorage macStorage2 =
+          MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          );
+      final ReownCore core2 = createDesktopReownCore(
+        projectId: 'test-project',
+        memoryStore: true,
+        secureStorage: macStorage2,
+      );
+      await core2.storage.init();
+      await core2.secureStorage.init();
+      await core2.crypto.init();
+      final StickyFallbackSecureStore sticky2 =
+          core2.secureStorage as StickyFallbackSecureStore;
+      expect(sticky2.isUsingFallback, isFalse);
+      expect(macStorage2.isUsingLegacyLoginKeychain, isTrue);
+      expect(
+        core2.crypto.keyChain.get(topic),
+        equals(
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        ),
+      );
+
+      // Authoritative fallback marker recovery via attachedKeyChain preserves
+      // Crypto keys and clears fallback mode on retrySecureStorage().
+      final ReownCore core3 = createDesktopReownCore(
+        projectId: 'test-project',
+        memoryStore: true,
+        secureStorage: MacOsKeychainFallbackSecureStorage(
+          delegate: _MacOsKitFakeSecureStorage(),
+          isMacOsOverride: true,
+        ),
+      );
+      await core3.storage.init();
+      await core3.storage.set(
+        StickyFallbackSecureStore.fallbackFlagKey,
+        <String, dynamic>{
+          'enabled': true,
+          'authoritative': true,
+          'keys': <String>['0.3//keychain', 'keychain'],
+        },
+      );
+      await core3.storage.set('0.3//keychain', <String, dynamic>{
+        'migrated-topic': 'migrated-sym-key',
+      });
+      await core3.storage.set('keychain', <String, dynamic>{
+        'version': StoreVersions.VERSION_KEYCHAIN,
+      });
+      await core3.secureStorage.init();
+      await core3.crypto.init();
+      final StickyFallbackSecureStore sticky3 =
+          core3.secureStorage as StickyFallbackSecureStore;
+      expect(sticky3.isUsingFallback, isTrue);
+      expect(
+        core3.crypto.keyChain.get('migrated-topic'),
+        equals('migrated-sym-key'),
+      );
+
+      expect(await sticky3.retrySecureStorage(), isTrue);
+      expect(sticky3.isUsingFallback, isFalse);
+      expect(
+        core3.storage.has(StickyFallbackSecureStore.fallbackFlagKey),
+        isFalse,
+      );
+      expect(core3.storage.has('0.3//keychain'), isFalse);
+      expect(
+        core3.crypto.keyChain.get('migrated-topic'),
+        equals('migrated-sym-key'),
+      );
+    },
+  );
+}
+
+class _MacOsKitFakeSecureStorage extends FlutterSecureStorage {
+  final Map<String, Map<String, String>> legacyLoginEntries =
+      <String, Map<String, String>>{};
+
+  static PlatformException _minus34018() => PlatformException(
+    code: 'Unexpected security result code',
+    message: "Code: -34018, Message: A required entitlement isn't present.",
+    details: -34018,
+  );
+
+  bool _usesDpk(AppleOptions? mOptions) =>
+      mOptions is! MacOsOptions || mOptions.usesDataProtectionKeychain;
+
+  Map<String, String> _bucket(AppleOptions? mOptions) =>
+      legacyLoginEntries.putIfAbsent(
+        mOptions?.accountName ?? AppleOptions.defaultAccountName,
+        () => <String, String>{},
+      );
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      await delete(key: key, mOptions: mOptions);
+      return;
+    }
+    if (_usesDpk(mOptions)) {
+      throw _minus34018();
+    }
+    _bucket(mOptions)[key] = value;
+  }
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (_usesDpk(mOptions)) {
+      return null;
+    }
+    return _bucket(mOptions)[key];
+  }
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (_usesDpk(mOptions)) {
+      return <String, String>{};
+    }
+    throw PlatformException(
+      code: 'Unexpected security result code',
+      message:
+          'Code: -50, Message: One or more parameters passed to a function '
+          'were not valid.',
+      details: -50,
+    );
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (_usesDpk(mOptions)) {
+      throw _minus34018();
+    }
+    final bool existed = _bucket(mOptions).remove(key) != null;
+    if (!existed) {
+      throw _minus34018();
+    }
+  }
 }

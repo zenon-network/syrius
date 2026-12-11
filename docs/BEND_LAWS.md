@@ -946,6 +946,15 @@ Provides constructive proofs unavailable in Bend's `Base` library:
   `parallel_crash_safety_gate_equiv_sequential`,
   `parallel_crash_safety_gate_accepts_safe_state`,
   `parallel_crash_safety_gate_blocks_flag_or_reset_or_stale_epoch`.
+- **Unverified boundaries** (covered by Dart unit/widget tests rather than the
+  36-law `wc_crash_safety` Bend model): macOS dual-tier Keychain routing and
+  legacy index caching, bounded OS Keychain I/O timeouts and settlement waiting,
+  sub-key-level OS-only plaintext isolation during reconciled fallback read
+  views, sub-key-deletion-only startup write failures remaining in the
+  non-authoritative reconciled read view (carve-out from
+  `store_boot_mode.reconcile`), live `attachedKeyChain` pruning on uncertain OS
+  sub-key deletions, and per-pairing `unconfirmedDeactivations` rollback/staging
+  guards.
 
 ---
 

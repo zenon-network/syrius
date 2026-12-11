@@ -189,6 +189,9 @@ class NoOpWeb3WalletService implements IWeb3WalletService {
   ValueListenable<bool>? get isUsingInsecureFallbackStorage => null;
 
   @override
+  ValueListenable<bool>? get hasPendingKeychainKeyDeletion => null;
+
+  @override
   Future<bool> retrySecureStorage() async => true;
 
   @override
