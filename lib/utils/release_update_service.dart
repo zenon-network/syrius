@@ -5,9 +5,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart'
-    show Tabs;
 
 /// Metadata describing the latest upstream GitHub release for a repository.
 @immutable
@@ -90,6 +87,10 @@ typedef ReleaseFetcher = Future<ReleaseInfo?> Function(String repo);
 /// updates with a 6-hour cache TTL and graceful offline fallback.
 class ReleaseUpdateService extends ChangeNotifier {
   /// Creates a [ReleaseUpdateService].
+  ///
+  /// Pass [isLockedProvider] to defer automatic periodic checks while the
+  /// wallet is on the Lock screen; when omitted, checks default to unlocked
+  /// (`() => false`).
   ReleaseUpdateService({
     ReleaseFetcher? fetcher,
     this._currentSyriusVersion = kWalletVersion,
@@ -150,7 +151,7 @@ class ReleaseUpdateService extends ChangeNotifier {
   bool _isChecking = false;
   bool _disposed = false;
 
-  static bool _defaultIsLocked() => kCurrentPage == Tabs.lock;
+  static bool _defaultIsLocked() => false;
 
   /// Whether an automatic update check was deferred while on the Lock screen
   /// and is waiting for the wallet to unlock.

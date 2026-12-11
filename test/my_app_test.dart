@@ -15,6 +15,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/notifiers/default_address_noti
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/plasma_beneficiary_address_cubit.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/plasma_generated_notifier.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/text_scaling_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/release_update_service.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -326,6 +327,67 @@ void main() {
         expect(resets.length, 2);
 
         await gesture.removePointer();
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'createAppReleaseUpdateService and MyApp wire lock-screen deferral to '
+      'kCurrentPage',
+      (WidgetTester tester) async {
+        // 1. Verify the shared factory used by both setup() and MyApp defers
+        //    on Tabs.lock and runs once unlocked on Tabs.dashboard.
+        int fetchCalls = 0;
+        kCurrentPage = Tabs.lock;
+        final ReleaseUpdateService factoryService =
+            createAppReleaseUpdateService(
+              fetcher: (String repo) async {
+                fetchCalls += 1;
+                return ReleaseInfo(
+                  repo: repo,
+                  tagName: 'v0.3.1',
+                  version: '0.3.1',
+                  htmlUrl: 'https://github.com/zenon-network/syrius/releases',
+                  isNewer: false,
+                );
+              },
+            );
+        try {
+          factoryService.startPeriodicChecks();
+          await tester.pump(const Duration(seconds: 6));
+          expect(fetchCalls, 0);
+          expect(factoryService.hasPendingDeferredCheck, isTrue);
+
+          kCurrentPage = Tabs.dashboard;
+          factoryService.onWalletUnlocked();
+          await tester.pump(const Duration(seconds: 5));
+          expect(fetchCalls, 2);
+          expect(factoryService.hasPendingDeferredCheck, isFalse);
+        } finally {
+          factoryService.dispose();
+        }
+
+        // 2. Verify MyApp's mounted fallback provider respects Tabs.lock.
+        final Completer<void> initCompleter = Completer<void>();
+        kCurrentPage = Tabs.lock;
+
+        await tester.pumpWidget(
+          MyApp(splashInitApp: (_) => initCompleter.future),
+        );
+        await tester.pump();
+
+        final BuildContext splashContext = tester.element(
+          find.byType(SplashScreen),
+        );
+        final ReleaseUpdateService mountedService =
+            splashContext.read<ReleaseUpdateService>()..startPeriodicChecks();
+        await tester.pump(const Duration(seconds: 6));
+
+        expect(mountedService.hasPendingDeferredCheck, isTrue);
+        expect(mountedService.isChecking, isFalse);
+        expect(mountedService.lastCheckedAt, isNull);
+
+        mountedService.stopPeriodicChecks();
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );

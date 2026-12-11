@@ -4,6 +4,69 @@ description: Install the repository Flutter SDK version
 runs:
   using: composite
   steps:
+    - name: Ensure unzip is available on Windows
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        if command -v unzip >/dev/null 2>&1; then
+          exit 0
+        fi
+        shim_dir="${RUNNER_TEMP:-/tmp}/unzip-shim"
+        mkdir -p "${shim_dir}"
+        cat > "${shim_dir}/unzip" <<'EOF'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        dest="."
+        archive=""
+        while [[ $# -gt 0 ]]; do
+          case "$1" in
+            -d)
+              if [[ $# -lt 2 ]]; then
+                echo "unzip shim: -d requires an argument" >&2
+                exit 2
+              fi
+              dest="$2"
+              shift 2
+              ;;
+            -d*)
+              dest="${1#-d}"
+              shift
+              ;;
+            --)
+              shift
+              if [[ $# -gt 0 && -z "${archive}" ]]; then
+                archive="$1"
+                shift
+              fi
+              ;;
+            -*)
+              shift
+              ;;
+            *)
+              if [[ -z "${archive}" ]]; then
+                archive="$1"
+              fi
+              shift
+              ;;
+          esac
+        done
+        if [[ -z "${archive}" ]]; then
+          echo "unzip shim: missing archive path" >&2
+          exit 2
+        fi
+        mkdir -p "${dest}"
+        archive_win="$(cygpath -w "${archive}")"
+        dest_win="$(cygpath -w "${dest}")"
+        if command -v 7z >/dev/null 2>&1; then
+          MSYS2_ARG_CONV_EXCL='*' exec 7z x -y -bb0 -bd "-o${dest_win}" "${archive_win}" >/dev/null
+        elif [[ -x "/c/Program Files/7-Zip/7z.exe" ]]; then
+          MSYS2_ARG_CONV_EXCL='*' exec "/c/Program Files/7-Zip/7z.exe" x -y -bb0 -bd "-o${dest_win}" "${archive_win}" >/dev/null
+        else
+          MSYS2_ARG_CONV_EXCL='*' exec /c/Windows/System32/tar.exe -xf "${archive_win}" -C "${dest_win}"
+        fi
+        EOF
+        chmod +x "${shim_dir}/unzip"
+        cygpath -w "${shim_dir}" >> "${GITHUB_PATH}"
     - name: Setup Flutter
       uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
       with:

@@ -2118,17 +2118,16 @@ class _MainAppContainerState extends State<MainAppContainer>
       }
     }
     bool hasActiveIncomingSwaps = false;
-    bool htlcCheckFailed = false;
     if (sl.isRegistered<HtlcSwapSyncService>()) {
       try {
         hasActiveIncomingSwaps = await sl<HtlcSwapSyncService>()
             .hasActiveIncomingSwaps()
             .timeout(widget.htlcCheckTimeout ?? _defaultHtlcCheckTimeout);
       } on Object catch (error, stackTrace) {
-        htlcCheckFailed = true;
         Logger('MainAppContainer').log(
           Level.WARNING,
-          'Auto-lock HTLC swap check failed or timed out; re-arming timer',
+          'Auto-lock HTLC swap check failed or timed out; '
+          'failing closed to lock',
           error,
           stackTrace,
         );
@@ -2155,12 +2154,6 @@ class _MainAppContainerState extends State<MainAppContainer>
         _scheduleAutoLockOneShot(remaining, interval: latestInterval);
         return;
       }
-    }
-    if (htlcCheckFailed) {
-      if (kCurrentPage != Tabs.lock) {
-        _scheduleAutoLockOneShot(latestInterval, interval: latestInterval);
-      }
-      return;
     }
     if (shouldAutoLockOnTimer(
       hasActiveIncomingSwaps: hasActiveIncomingSwaps,
