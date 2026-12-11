@@ -4265,6 +4265,11 @@ void main() {
         const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
         final Completer<void> readGate = Completer<void>();
         final Completer<void> readBlocked = Completer<void>();
+        addTearDown(() {
+          if (!readGate.isCompleted) {
+            readGate.complete();
+          }
+        });
         final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
           dpkEntitled: false,
         );
@@ -4294,6 +4299,7 @@ void main() {
             isMacOsOverride: true,
           ),
           secureStorageIoTimeout: const Duration(milliseconds: 40),
+          startupReadTimeout: const Duration(milliseconds: 40),
         );
 
         await store.init().timeout(const Duration(seconds: 1));
@@ -4329,6 +4335,118 @@ void main() {
             'new-topic': 'new-secret',
           }),
         );
+      },
+    );
+
+    test(
+      'startup readAll uses longer startupReadTimeout independently of '
+      'secureStorageIoTimeout',
+      () async {
+        const String prefix = ReownConstants.CORE_STORAGE_PREFIX;
+        final Completer<void> readGate = Completer<void>();
+        final Completer<void> readBlocked = Completer<void>();
+        addTearDown(() {
+          if (!readGate.isCompleted) {
+            readGate.complete();
+          }
+        });
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>['${prefix}0.3//keychain'],
+          ),
+          '${prefix}0.3//keychain': jsonEncode(<String, dynamic>{
+            'os-topic': 'os-secret',
+          }),
+        };
+        darwinFake.onLegacyReadAsync = (String key) async {
+          if (key == '${prefix}0.3//keychain' && !readGate.isCompleted) {
+            if (!readBlocked.isCompleted) {
+              readBlocked.complete();
+            }
+            await readGate.future;
+          }
+        };
+
+        final StickyFallbackSecureStore defaultStore =
+            StickyFallbackSecureStore(fallbackStorage: _MemoryStore());
+        expect(
+          defaultStore.secureStorageIoTimeout,
+          equals(StickyFallbackSecureStore.defaultSecureStorageIoTimeout),
+        );
+        expect(
+          defaultStore.startupReadTimeout,
+          equals(StickyFallbackSecureStore.defaultStartupReadTimeout),
+        );
+        expect(
+          defaultStore.startupReadTimeout,
+          greaterThan(defaultStore.secureStorageIoTimeout),
+        );
+
+        final _MemoryStore fallback = _MemoryStore();
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+          ),
+          secureStorageIoTimeout: const Duration(milliseconds: 40),
+          startupReadTimeout: const Duration(seconds: 2),
+        );
+
+        bool initFinished = false;
+        final Future<void> initFuture = store.init().then((_) {
+          initFinished = true;
+        });
+        await readBlocked.future.timeout(const Duration(seconds: 1));
+        // Exceed secureStorageIoTimeout (40ms) while still well under
+        // startupReadTimeout (2s): startup readAll must keep waiting for the
+        // user to finish Keychain password prompts instead of falling back.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(initFinished, isFalse);
+
+        readGate.complete();
+        await initFuture.timeout(const Duration(seconds: 1));
+        expect(store.isInitialized, isTrue);
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{'os-topic': 'os-secret'}),
+        );
+
+        // Guarded in-queue OS writes still obey the shorter
+        // secureStorageIoTimeout (40ms) rather than startupReadTimeout (2s).
+        final Completer<void> writeGate = Completer<void>();
+        darwinFake.onLegacyWriteAsync =
+            (String key, String value, AppleOptions? mOptions) async {
+              if (key == '${prefix}0.3//keychain' && !writeGate.isCompleted) {
+                await writeGate.future;
+              }
+            };
+        addTearDown(() {
+          if (!writeGate.isCompleted) {
+            writeGate.complete();
+          }
+        });
+        await expectLater(
+          store
+              .recordTransientSubKeyDeletions(
+                '0.3//keychain',
+                const <String>['os-topic'],
+              )
+              .timeout(const Duration(seconds: 1)),
+          throwsA(
+            isA<TimeoutException>().having(
+              (TimeoutException e) => e.duration,
+              'duration',
+              const Duration(milliseconds: 40),
+            ),
+          ),
+        );
+        writeGate.complete();
       },
     );
 
@@ -4455,6 +4573,7 @@ void main() {
             isMacOsOverride: true,
           ),
           secureStorageIoTimeout: const Duration(milliseconds: 50),
+          startupReadTimeout: const Duration(milliseconds: 50),
         );
         // Boot with legacy read blocked briefly so store starts in non-auth
         // fallback.

@@ -13194,6 +13194,7 @@ void main() {
             isMacOsOverride: true,
           ),
           secureStorageIoTimeout: const Duration(milliseconds: 50),
+          startupReadTimeout: const Duration(milliseconds: 50),
         );
         final GenericStore<String> liveKeyChain = GenericStore<String>(
           storage: stickyStore,
@@ -14372,6 +14373,7 @@ void main() {
             isMacOsOverride: true,
           ),
           secureStorageIoTimeout: const Duration(milliseconds: 40),
+          startupReadTimeout: const Duration(milliseconds: 40),
         );
         when(() => core.secureStorage).thenReturn(stickyStore);
         when(() => walletKit.init()).thenAnswer((_) async {

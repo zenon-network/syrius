@@ -1725,17 +1725,29 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     Map<String, Map<String, dynamic>>? defaultValue,
     FlutterSecureStorage? secureStorage,
     Duration? secureStorageIoTimeout,
+    Duration? startupReadTimeout,
   }) : _map = defaultValue ?? <String, Map<String, dynamic>>{},
        _secureStorage = secureStorage ?? MacOsKeychainFallbackSecureStorage(),
        _secureStorageIoTimeout =
-           secureStorageIoTimeout ?? defaultSecureStorageIoTimeout;
+           secureStorageIoTimeout ?? defaultSecureStorageIoTimeout,
+       _startupReadTimeout = startupReadTimeout ?? defaultStartupReadTimeout;
 
   /// Upper bound for OS keychain I/O awaited while holding [_mutationQueue]
-  /// during startup restore, init-time transient reconciliation, in-queue
-  /// retry writes/verifications/rollback, and post-cutover direct sub-key
-  /// deletion, so an unanswered macOS Keychain ACL prompt cannot hang
-  /// WalletConnect init, fallback writes, or fallback-mode resets.
+  /// during init-time transient reconciliation, in-queue retry
+  /// writes/verifications/rollback, and post-cutover direct sub-key deletion,
+  /// so an unanswered macOS Keychain ACL prompt cannot hang fallback writes or
+  /// fallback-mode resets.
   static const Duration defaultSecureStorageIoTimeout = Duration(seconds: 5);
+
+  /// Upper bound for the initial startup `readAll()` in [init].
+  ///
+  /// Ad-hoc macOS release updates change the binary's CDHash and can trigger
+  /// multiple sequential login Keychain password prompts during the first
+  /// `readAll()`. Because `Web3WalletService.init()` runs unawaited from
+  /// `main()`, allowing a longer bound here lets users finish those prompts
+  /// without dropping into plaintext fallback, while still bounding an
+  /// abandoned prompt.
+  static const Duration defaultStartupReadTimeout = Duration(minutes: 2);
 
   /// Marker persisted in [_fallbackStorage] once fallback storage becomes
   /// authoritative, including the manifest of unprefixed keys owned by this
@@ -1760,6 +1772,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   final Logger _logger = Logger('StickyFallbackSecureStore');
   final FlutterSecureStorage _secureStorage;
   final Duration _secureStorageIoTimeout;
+  final Duration _startupReadTimeout;
   final Set<Future<void>> _inFlightOsMutations = <Future<void>>{};
   final Set<String> _uncertainOsKeys = <String>{};
   final Map<String, Map<String, Object?>> _uncertainOsSubKeyDeletions =
@@ -2013,6 +2026,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   /// Configured timeout bound for OS keychain I/O awaited during recovery and
   /// guarded operations.
   Duration get secureStorageIoTimeout => _secureStorageIoTimeout;
+
+  /// Configured timeout bound for the initial startup `readAll()` in [init].
+  Duration get startupReadTimeout => _startupReadTimeout;
 
   /// Underlying [FlutterSecureStorage] instance used for OS keychain I/O.
   @visibleForTesting
@@ -4534,7 +4550,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
 
     final Map<String, String> allKeys = await _secureStorage.readAll().timeout(
-      _secureStorageIoTimeout,
+      _startupReadTimeout,
     );
     if (_useFallbackStorage) {
       return (
