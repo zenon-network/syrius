@@ -26,7 +26,7 @@ const SizedBox kVerticalSpacing = SizedBox(height: 15);
 // Wallet version
 /// Syrius wallet version displayed in About and saved under
 /// [kWalletVersionKey].
-const String kWalletVersion = '0.3.0';
+const String kWalletVersion = '0.3.0-rc.3';
 
 // Boxes constants
 /// Hive box name storing user-favorited token standards.
