@@ -542,6 +542,14 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   @visibleForTesting
   static const String dataProtectionProbeKey = 'syrius_macos_dpk_probe';
 
+  /// Ephemeral write/read/delete probe key used by [StickyFallbackSecureStore].
+  ///
+  /// Treated as an internal key so OS keychain probes never read, back up, or
+  /// rewrite [legacyKeyIndexKey].
+  @visibleForTesting
+  static const String secureStoreProbeKey =
+      '${ReownConstants.CORE_STORAGE_PREFIX}secure_store_probe';
+
   /// Key-name index (JSON list) stored as a regular item in the scoped macOS
   /// file-based login Keychain outside `ReownConstants.CORE_STORAGE_PREFIX`.
   ///
@@ -711,7 +719,11 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   bool _isInternalKey(String key) =>
       key == legacyKeyIndexKey ||
       key == dataProtectionProbeKey ||
+      key == secureStoreProbeKey ||
       key.startsWith(legacyBackupKeyPrefix);
+
+  bool _isEphemeralProbeKey(String key) =>
+      key == secureStoreProbeKey || key == dataProtectionProbeKey;
 
   String _backupKeyFor(String key) => '$legacyBackupKeyPrefix$key';
 
@@ -757,7 +769,8 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
     );
     if (primary != null ||
         !_isLegacyLoginTarget(effectiveMOptions) ||
-        key.startsWith(legacyBackupKeyPrefix)) {
+        key.startsWith(legacyBackupKeyPrefix) ||
+        _isEphemeralProbeKey(key)) {
       return primary;
     }
     final String backupKey = _backupKeyFor(key);
@@ -904,8 +917,10 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
     // entry on every legacy overwrite so the prior value stays recoverable.
     String? previousValue;
     String? backupKey;
+    final bool isEphemeralProbeKey = _isEphemeralProbeKey(key);
     if (_isLegacyLoginTarget(effectiveMOptions) &&
-        !key.startsWith(legacyBackupKeyPrefix)) {
+        !key.startsWith(legacyBackupKeyPrefix) &&
+        !isEphemeralProbeKey) {
       final String candidateBackupKey = _backupKeyFor(key);
       final String? primary = await _delegate.read(
         key: key,
@@ -1040,6 +1055,30 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
         wOptions: wOptions,
       );
     } on Object catch (error) {
+      if (isEphemeralProbeKey &&
+          _isLegacyLoginTarget(effectiveMOptions) &&
+          isDuplicateItemError(error)) {
+        await _deleteRawLegacyGuarded(
+          key: key,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          effectiveMOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        await _delegate.write(
+          key: key,
+          value: value,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        return;
+      }
       if (backupKey == null || previousValue == null) {
         rethrow;
       }
@@ -1376,7 +1415,22 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
     final AppleOptions? effectiveMOptions = await _effectiveMacOsOptions(
       mOptions,
     );
-    if (_isLegacyLoginTarget(effectiveMOptions) && !_isInternalKey(key)) {
+    if (_isLegacyLoginTarget(effectiveMOptions)) {
+      if (_isInternalKey(key)) {
+        await _synchronizedLegacyIndex(
+          () => _writeRawLegacyWithDuplicateRetry(
+            key: key,
+            value: value,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            effectiveMOptions: effectiveMOptions,
+            wOptions: wOptions,
+          ),
+        );
+        return;
+      }
       await _synchronizedLegacyIndex(() async {
         final Set<String> index = await _loadLegacyIndexLocked(
           iOptions: iOptions,
@@ -1570,7 +1624,21 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
     final AppleOptions? effectiveMOptions = await _effectiveMacOsOptions(
       mOptions,
     );
-    if (_isLegacyLoginTarget(effectiveMOptions) && !_isInternalKey(key)) {
+    if (_isLegacyLoginTarget(effectiveMOptions)) {
+      if (_isInternalKey(key)) {
+        await _synchronizedLegacyIndex(
+          () => _deleteLegacyEntryWithBackup(
+            key: key,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            effectiveMOptions: effectiveMOptions,
+            wOptions: wOptions,
+          ),
+        );
+        return;
+      }
       await _synchronizedLegacyIndex(() async {
         await _deleteLegacyEntryWithBackup(
           key: key,
@@ -1691,6 +1759,15 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
           );
         }
         await _deleteLegacyEntryWithBackup(
+          key: secureStoreProbeKey,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          effectiveMOptions: effectiveMOptions,
+          wOptions: wOptions,
+        );
+        await _deleteLegacyEntryWithBackup(
           key: legacyKeyIndexKey,
           iOptions: iOptions,
           aOptions: aOptions,
@@ -1726,11 +1803,16 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     FlutterSecureStorage? secureStorage,
     Duration? secureStorageIoTimeout,
     Duration? startupReadTimeout,
+    Duration? retryPreflightTimeout,
   }) : _map = defaultValue ?? <String, Map<String, dynamic>>{},
        _secureStorage = secureStorage ?? MacOsKeychainFallbackSecureStorage(),
        _secureStorageIoTimeout =
            secureStorageIoTimeout ?? defaultSecureStorageIoTimeout,
-       _startupReadTimeout = startupReadTimeout ?? defaultStartupReadTimeout;
+       _startupReadTimeout = startupReadTimeout ?? defaultStartupReadTimeout,
+       _retryPreflightTimeout =
+           retryPreflightTimeout ??
+           startupReadTimeout ??
+           defaultStartupReadTimeout;
 
   /// Upper bound for OS keychain I/O awaited while holding [_mutationQueue]
   /// during init-time transient reconciliation, in-queue retry
@@ -1773,6 +1855,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   final FlutterSecureStorage _secureStorage;
   final Duration _secureStorageIoTimeout;
   final Duration _startupReadTimeout;
+  final Duration _retryPreflightTimeout;
   final Set<Future<void>> _inFlightOsMutations = <Future<void>>{};
   final Set<String> _uncertainOsKeys = <String>{};
   final Map<String, Map<String, Object?>> _uncertainOsSubKeyDeletions =
@@ -2029,6 +2112,12 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
   /// Configured timeout bound for the initial startup `readAll()` in [init].
   Duration get startupReadTimeout => _startupReadTimeout;
+
+  /// Configured timeout bound for user-initiated [retrySecureStorage]
+  /// preflight probes (outside [_mutationQueue]), giving users enough time to
+  /// answer interactive macOS login Keychain password prompts without timing
+  /// out prematurely.
+  Duration get retryPreflightTimeout => _retryPreflightTimeout;
 
   /// Underlying [FlutterSecureStorage] instance used for OS keychain I/O.
   @visibleForTesting

@@ -2876,6 +2876,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get retry => 'Retry';
 
   @override
+  String get retrying => 'Retrying...';
+
+  @override
   String get returnToProjectList => 'Return to project list';
 
   @override

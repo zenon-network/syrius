@@ -1641,7 +1641,7 @@ class Web3WalletService extends IWeb3WalletService {
     }
     bool restored = await store.retrySecureStorage(
       preflightOutsideQueue: store.isInitialized,
-      preflightTimeout: store.secureStorageIoTimeout,
+      preflightTimeout: store.retryPreflightTimeout,
       shouldAbort: () =>
           _isDisposed ||
           _wcClient == null ||

@@ -1764,6 +1764,7 @@
   },
   "resolvingAddressConfirmOnDevice": "Resolving address, please confirm the address on your hardware device",
   "retry": "Retry",
+  "retrying": "Retrying...",
   "returnToProjectList": "Return to project list",
   "revealRecoveryPhrase": "Reveal Recovery Phrase",
   "revocable": "Revocable",

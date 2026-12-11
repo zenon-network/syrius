@@ -7247,6 +7247,147 @@ void main() {
         );
       },
     );
+
+    test(
+      'retryPreflightTimeout defaults to startupReadTimeout (2m) and '
+      'MacOsKeychainFallbackSecureStorage keeps secureStoreProbeKey internal '
+      'without touching legacyKeyIndexKey',
+      () async {
+        final _MemoryStore fallback = _MemoryStore();
+        final StickyFallbackSecureStore defaultStore =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallback,
+              secureStorage: _FakeSecureStorage(),
+            );
+        expect(
+          defaultStore.retryPreflightTimeout,
+          equals(StickyFallbackSecureStore.defaultStartupReadTimeout),
+        );
+        expect(
+          defaultStore.retryPreflightTimeout,
+          equals(const Duration(minutes: 2)),
+        );
+
+        final StickyFallbackSecureStore inheritedStore =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallback,
+              secureStorage: _FakeSecureStorage(),
+              secureStorageIoTimeout: const Duration(milliseconds: 40),
+              startupReadTimeout: const Duration(milliseconds: 250),
+            );
+        expect(
+          inheritedStore.retryPreflightTimeout,
+          equals(const Duration(milliseconds: 250)),
+        );
+
+        final StickyFallbackSecureStore explicitStore =
+            StickyFallbackSecureStore(
+              fallbackStorage: fallback,
+              secureStorage: _FakeSecureStorage(),
+              secureStorageIoTimeout: const Duration(milliseconds: 40),
+              startupReadTimeout: const Duration(milliseconds: 100),
+              retryPreflightTimeout: const Duration(milliseconds: 300),
+            );
+        expect(
+          explicitStore.retryPreflightTimeout,
+          equals(const Duration(milliseconds: 300)),
+        );
+
+        // Verify MacOsKeychainFallbackSecureStorage never reads, backs up, or
+        // rewrites legacyKeyIndexKey when writing/reading/deleting
+        // secureStoreProbeKey — including -25299 recovery on a stale probe.
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+          simulateLegacyDuplicateOnOverwrite: true,
+        );
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+            .macOsServiceName] = <String, String>{
+          MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey: jsonEncode(
+            <String>[
+              '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain',
+              MacOsKeychainFallbackSecureStorage.secureStoreProbeKey,
+            ],
+          ),
+          '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain': jsonEncode(
+            <String, dynamic>{'keep': 'secret'},
+          ),
+          MacOsKeychainFallbackSecureStorage.secureStoreProbeKey: 'stale',
+        };
+
+        final List<String> legacyReads = <String>[];
+        final List<String> legacyWrites = <String>[];
+        darwinFake
+          ..onLegacyReadAsync = (String key) async {
+            legacyReads.add(key);
+          }
+          ..onLegacyWrite = (String key, String value, AppleOptions? _) {
+            legacyWrites.add(key);
+          };
+
+        final MacOsKeychainFallbackSecureStorage macStorage =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+            );
+
+        await macStorage.write(
+          key: MacOsKeychainFallbackSecureStorage.secureStoreProbeKey,
+          value: 'ok',
+        );
+        expect(
+          await macStorage.read(
+            key: MacOsKeychainFallbackSecureStorage.secureStoreProbeKey,
+          ),
+          equals('ok'),
+        );
+        await macStorage.delete(
+          key: MacOsKeychainFallbackSecureStorage.secureStoreProbeKey,
+        );
+
+        expect(
+          legacyReads,
+          isNot(
+            contains(MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey),
+          ),
+        );
+        expect(
+          legacyWrites,
+          isNot(
+            contains(MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey),
+          ),
+        );
+        expect(
+          legacyWrites.any(
+            (String k) => k.startsWith(
+              MacOsKeychainFallbackSecureStorage.legacyBackupKeyPrefix,
+            ),
+          ),
+          isFalse,
+        );
+
+        // readAll() still strips any stale secureStoreProbeKey entry left in a
+        // legacy index by an older release, and deleteAll() removes a leftover
+        // probe item cleanly.
+        darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+                .macOsServiceName]![
+            MacOsKeychainFallbackSecureStorage.secureStoreProbeKey] = 'ok';
+        final Map<String, String> all = await macStorage.readAll();
+        expect(
+          all,
+          equals(<String, String>{
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain': jsonEncode(
+              <String, dynamic>{'keep': 'secret'},
+            ),
+          }),
+        );
+        await macStorage.deleteAll();
+        expect(
+          darwinFake.legacyLoginEntries[MacOsKeychainFallbackSecureStorage
+              .macOsServiceName],
+          isEmpty,
+        );
+      },
+    );
   });
 }
 
