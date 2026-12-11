@@ -186,6 +186,24 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
             pass
 
 
+def build_time_wrapper_command(
+    binary_path: Path,
+    *,
+    time_binary: str = "/usr/bin/time",
+    platform_name: Optional[str] = None,
+) -> List[str]:
+    """Wrap binary_path with macOS `time -l` or Linux GNU `time -v` when present."""
+    resolved_platform = (
+        platform_name if platform_name is not None else sys.platform
+    )
+    if bool(time_binary) and Path(time_binary).exists():
+        if resolved_platform == "darwin":
+            return [time_binary, "-l", str(binary_path)]
+        if resolved_platform.startswith("linux"):
+            return [time_binary, "-v", str(binary_path)]
+    return [str(binary_path)]
+
+
 def run_single_iteration(
     binary_path: Path,
     *,
@@ -201,7 +219,7 @@ def run_single_iteration(
     time_binary: str = "/usr/bin/time",
     tmp_base: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Execute one isolated cold-start run wrapped with `/usr/bin/time -l`."""
+    """Execute one isolated cold-start run wrapped with platform `time` RSS stats."""
     temp_home = Path(
         tempfile.mkdtemp(
             prefix=f"syrius_cold_bench_{run_label}_",
@@ -223,12 +241,10 @@ def run_single_iteration(
         # Keep host TMPDIR intact so purgeLegacyPlaintextHydratedStorage exercises
         # the real desktop startup path when ZNN_DATA_DIRECTORY is empty.
 
-        cmd: List[str]
-        use_time_l = bool(time_binary) and Path(time_binary).exists()
-        if use_time_l:
-            cmd = [time_binary, "-l", str(binary_path)]
-        else:
-            cmd = [str(binary_path)]
+        cmd: List[str] = build_time_wrapper_command(
+            binary_path,
+            time_binary=time_binary,
+        )
 
         timed_out = False
         stdout_text = ""

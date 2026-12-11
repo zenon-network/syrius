@@ -359,8 +359,8 @@ pure helpers are wired live into Syrius production code:
 - `lib/rearchitecture/features/lock/utils/auto_lock_utils.dart`:
   `shouldAutoLockOnTimer` (used by
   `_MainAppContainerState._onAutoLockDeadlineReached`; the monotonic one-shot
-  deadline reschedule and bounded HTLC-check timeout guard sit outside the pure
-  decision predicate)
+  deadline reschedule and fail-closed bounded HTLC-check timeout guard sit
+  outside the pure decision predicate)
 - `lib/rearchitecture/features/pillars/utils/pillar_momentum_utils.dart`:
   `computeMomentumUptimePercentage` (wired live into `PillarsTabChild` /
   `NodesWorkspaceView`)

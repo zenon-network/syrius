@@ -1,5 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/release_update_service.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart'
+    show Tabs;
 
 void main() {
   group('ReleaseUpdateService lock-screen deferral', () {
@@ -113,5 +116,33 @@ void main() {
         }
       },
     );
+
+    testWidgets('defaults to unlocked when isLockedProvider is omitted', (
+      WidgetTester tester,
+    ) async {
+      final Tabs? prevCurrentPage = kCurrentPage;
+      kCurrentPage = Tabs.lock;
+      addTearDown(() => kCurrentPage = prevCurrentPage);
+
+      int fetchCalls = 0;
+
+      final ReleaseUpdateService service = ReleaseUpdateService(
+        fetcher: (String repo) async {
+          fetchCalls += 1;
+          return fakeRelease(repo);
+        },
+      );
+      try {
+        service.startPeriodicChecks();
+        expect(fetchCalls, 0);
+        expect(service.hasPendingDeferredCheck, isTrue);
+
+        await tester.pump(const Duration(seconds: 5));
+        expect(fetchCalls, 2);
+        expect(service.hasPendingDeferredCheck, isFalse);
+      } finally {
+        service.dispose();
+      }
+    });
   });
 }

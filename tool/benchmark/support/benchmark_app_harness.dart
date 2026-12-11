@@ -624,6 +624,7 @@ class BenchmarkAppHarness {
 
     final ReleaseUpdateService releaseUpdateService = ReleaseUpdateService(
       currentEmbeddedNodeVersion: 'v0.0.8',
+      isLockedProvider: () => kCurrentPage == Tabs.lock,
       fetcher: (String repo) async => ReleaseInfo(
         repo: repo,
         tagName: repo == ReleaseUpdateService.kSyriusRepo ? 'v0.3.0' : 'v0.0.8',

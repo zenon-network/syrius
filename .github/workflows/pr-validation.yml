@@ -23,7 +23,10 @@ jobs:
           fetch-depth: 2
 
       - name: Run CI script unit tests
-        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+      - name: Run benchmark script unit tests
+        run: python3 -B -m unittest discover -s tool/benchmark -p 'test_*.py' -v
 
       - name: Validate community nodes
         run: python3 .github/scripts/verify_community_nodes.py

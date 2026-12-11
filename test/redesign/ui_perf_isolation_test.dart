@@ -259,8 +259,9 @@ void main() {
     });
 
     testWidgets('deadline auto-lock timer uses monotonic elapsed time, avoids '
-        'per-event Timer reallocation, recovers from hung HTLC check timeout, '
-        'and respects HTLC suppression', (WidgetTester tester) async {
+        'per-event Timer reallocation, fails closed on hung HTLC check timeout '
+        'when idle, preserves activity during timeout, and respects HTLC '
+        'suppression', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -272,15 +273,12 @@ void main() {
       );
 
       final _MockHtlcSwapSyncService mockHtlc = _MockHtlcSwapSyncService();
-      int htlcMode = 0; // 0 = active incoming, 1 = hung timeout, 2 = clear.
+      bool hangHtlcCheck = false;
       when(mockHtlc.hasActiveIncomingSwaps).thenAnswer((_) {
-        if (htlcMode == 0) {
-          return Future<bool>.value(true);
-        }
-        if (htlcMode == 1) {
+        if (hangHtlcCheck) {
           return Completer<bool>().future;
         }
-        return Future<bool>.value(false);
+        return Future<bool>.value(true);
       });
       await tester.runAsync(() async {
         if (harness.htlcSwapSyncService.isRunning) {
@@ -353,13 +351,19 @@ void main() {
               const Duration(minutes: 1),
             ]);
 
-            // Hung HTLC check hits bounded timeout -> does NOT strand timer;
-            // fails safe and re-arms another 1m timer.
-            htlcMode = 1;
+            // Hung HTLC check with user activity during the 5s wait ->
+            // activity at T+2s allocates a fresh 1m timer immediately,
+            // superseding the stale hung check so its timeout at T+5s aborts
+            // without locking.
+            hangHtlcCheck = true;
             fakeElapsed += const Duration(minutes: 1);
             await tester.pump(const Duration(minutes: 1));
-            fakeElapsed += const Duration(seconds: 5);
-            await tester.pump(const Duration(seconds: 5));
+            fakeElapsed += const Duration(seconds: 2);
+            await tester.pump(const Duration(seconds: 2));
+            lockBloc.add(const LockTimerResetRequested());
+            await tester.pump();
+            fakeElapsed += const Duration(seconds: 3);
+            await tester.pump(const Duration(seconds: 3));
             await tester.pump();
             expect(kCurrentPage, isNot(Tabs.lock));
             expect(scheduledDelays, <Duration>[
@@ -369,12 +373,21 @@ void main() {
               const Duration(minutes: 1),
             ]);
 
-            // Clear HTLC -> next deadline locks the wallet.
-            htlcMode = 2;
-            fakeElapsed += const Duration(minutes: 1);
-            await tester.pump(const Duration(minutes: 1));
+            // Fresh 1m timer fires at +57s (3s elapsed since T+2s) while
+            // genuinely idle -> hits bounded 5s timeout and fails closed by
+            // locking the wallet without re-arming.
+            fakeElapsed += const Duration(seconds: 57);
+            await tester.pump(const Duration(seconds: 57));
+            fakeElapsed += const Duration(seconds: 5);
+            await tester.pump(const Duration(seconds: 5));
             await tester.pump();
             expect(kCurrentPage, Tabs.lock);
+            expect(scheduledDelays, <Duration>[
+              const Duration(minutes: 1),
+              const Duration(seconds: 20),
+              const Duration(minutes: 1),
+              const Duration(minutes: 1),
+            ]);
           },
           zoneSpecification: ZoneSpecification(
             createTimer:
@@ -415,6 +428,140 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
       }
     });
+
+    testWidgets(
+      'deadline auto-lock timer locks when HTLC check returns false',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final BenchmarkAppHarness harness = await BenchmarkAppHarness.create(
+          fixtures: fixtures,
+          syntheticLatency: Duration.zero,
+          useZeroUnreceived: true,
+        );
+
+        final _MockHtlcSwapSyncService mockHtlc = _MockHtlcSwapSyncService();
+        when(
+          mockHtlc.hasActiveIncomingSwaps,
+        ).thenAnswer((_) => Future<bool>.value(false));
+        await tester.runAsync(() async {
+          if (harness.htlcSwapSyncService.isRunning) {
+            await harness.htlcSwapSyncService.stop();
+          }
+        });
+        if (app.sl.isRegistered<HtlcSwapSyncService>()) {
+          await app.sl.unregister<HtlcSwapSyncService>();
+        }
+        app.sl.registerSingleton<HtlcSwapSyncService>(mockHtlc);
+
+        final LockBloc lockBloc = LockBloc();
+        final int? prevAutoLockMinutes = kAutoLockWalletMinutes;
+        kAutoLockWalletMinutes = 1;
+        Duration fakeElapsed = Duration.zero;
+
+        try {
+          await tester.pumpWidget(
+            harness.buildShellApp(
+              home: MainAppContainer(
+                autoLockElapsed: () => fakeElapsed,
+                htlcCheckTimeout: const Duration(seconds: 5),
+              ),
+              lockBloc: lockBloc,
+            ),
+          );
+          await harness.pumpUntilRpcSettled(
+            tester,
+            step: const Duration(milliseconds: 50),
+            maxSteps: 10,
+          );
+
+          lockBloc.add(const LockTimerResetRequested());
+          await tester.pump();
+          expect(kCurrentPage, isNot(Tabs.lock));
+
+          fakeElapsed += const Duration(minutes: 1);
+          await tester.pump(const Duration(minutes: 1));
+          await tester.pump();
+          expect(kCurrentPage, Tabs.lock);
+        } finally {
+          kAutoLockWalletMinutes = prevAutoLockMinutes;
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(milliseconds: 500));
+          unawaited(lockBloc.close());
+          await harness.dispose();
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+      },
+    );
+
+    testWidgets(
+      'deadline auto-lock timer fails closed when HTLC check throws',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final BenchmarkAppHarness harness = await BenchmarkAppHarness.create(
+          fixtures: fixtures,
+          syntheticLatency: Duration.zero,
+          useZeroUnreceived: true,
+        );
+
+        final _MockHtlcSwapSyncService mockHtlc = _MockHtlcSwapSyncService();
+        when(
+          mockHtlc.hasActiveIncomingSwaps,
+        ).thenAnswer((_) => Future<bool>.error(StateError('swap db error')));
+        await tester.runAsync(() async {
+          if (harness.htlcSwapSyncService.isRunning) {
+            await harness.htlcSwapSyncService.stop();
+          }
+        });
+        if (app.sl.isRegistered<HtlcSwapSyncService>()) {
+          await app.sl.unregister<HtlcSwapSyncService>();
+        }
+        app.sl.registerSingleton<HtlcSwapSyncService>(mockHtlc);
+
+        final LockBloc lockBloc = LockBloc();
+        final int? prevAutoLockMinutes = kAutoLockWalletMinutes;
+        kAutoLockWalletMinutes = 1;
+        Duration fakeElapsed = Duration.zero;
+
+        try {
+          await tester.pumpWidget(
+            harness.buildShellApp(
+              home: MainAppContainer(
+                autoLockElapsed: () => fakeElapsed,
+                htlcCheckTimeout: const Duration(seconds: 5),
+              ),
+              lockBloc: lockBloc,
+            ),
+          );
+          await harness.pumpUntilRpcSettled(
+            tester,
+            step: const Duration(milliseconds: 50),
+            maxSteps: 10,
+          );
+
+          lockBloc.add(const LockTimerResetRequested());
+          await tester.pump();
+          expect(kCurrentPage, isNot(Tabs.lock));
+
+          fakeElapsed += const Duration(minutes: 1);
+          await tester.pump(const Duration(minutes: 1));
+          await tester.pump();
+          expect(kCurrentPage, Tabs.lock);
+        } finally {
+          kAutoLockWalletMinutes = prevAutoLockMinutes;
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(milliseconds: 500));
+          unawaited(lockBloc.close());
+          await harness.dispose();
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+      },
+    );
 
     testWidgets(
       'MainAppContainer does not mount SendTransactionBloc listener when '

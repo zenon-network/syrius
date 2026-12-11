@@ -550,10 +550,20 @@ void setup({
     )
     ..registerSingleton<InFlightTxTracker>(InFlightTxTracker())
     ..registerLazySingleton<ReleaseUpdateService>(
-      ReleaseUpdateService.new,
+      createAppReleaseUpdateService,
       dispose: (ReleaseUpdateService service) => service.dispose(),
     );
 }
+
+/// Constructs the app's [ReleaseUpdateService] with lock-screen deferral
+/// wired to `kCurrentPage == Tabs.lock`.
+@visibleForTesting
+ReleaseUpdateService createAppReleaseUpdateService({
+  ReleaseFetcher? fetcher,
+}) => ReleaseUpdateService(
+  fetcher: fetcher,
+  isLockedProvider: () => kCurrentPage == Tabs.lock,
+);
 
 /// Builds the root [MultiBlocProvider] list for [MyApp].
 @visibleForTesting
@@ -720,7 +730,7 @@ class _MyAppState extends State<MyApp>
             )
           else
             ChangeNotifierProvider<ReleaseUpdateService>(
-              create: (_) => ReleaseUpdateService(),
+              create: (_) => createAppReleaseUpdateService(),
             ),
           ChangeNotifierProvider<ValueNotifier<List<String>>>(
             create: (_) => ValueNotifier<List<String>>(<String>[]),
