@@ -771,7 +771,9 @@ class TestColdStartRunner(unittest.TestCase):
             self.assertEqual(
                 result["summary"]["spans_ms"]["splash_lottie_load"]["median"], 320.0
             )
-            if Path("/usr/bin/time").exists():
+            if (
+                sys.platform == "darwin" or sys.platform.startswith("linux")
+            ) and Path("/usr/bin/time").exists():
                 self.assertIsNotNone(result["summary"]["peak_rss_mib"])
                 self.assertGreater(result["summary"]["peak_rss_mib"]["median"], 0.0)
 
@@ -842,6 +844,45 @@ class TestColdStartRunner(unittest.TestCase):
             if homes_log.is_file():
                 seen = Path(homes_log.read_text().strip())
                 self.assertFalse(seen.exists())
+
+    def test_build_time_wrapper_command_selects_platform_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake_time = Path(td) / "time"
+            fake_time.write_text("#!/bin/sh\n")
+            binary = Path(td) / "syrius"
+
+            self.assertEqual(
+                run_cold_start.build_time_wrapper_command(
+                    binary,
+                    time_binary=str(fake_time),
+                    platform_name="darwin",
+                ),
+                [str(fake_time), "-l", str(binary)],
+            )
+            self.assertEqual(
+                run_cold_start.build_time_wrapper_command(
+                    binary,
+                    time_binary=str(fake_time),
+                    platform_name="linux",
+                ),
+                [str(fake_time), "-v", str(binary)],
+            )
+            self.assertEqual(
+                run_cold_start.build_time_wrapper_command(
+                    binary,
+                    time_binary=str(fake_time),
+                    platform_name="win32",
+                ),
+                [str(binary)],
+            )
+            self.assertEqual(
+                run_cold_start.build_time_wrapper_command(
+                    binary,
+                    time_binary=str(Path(td) / "missing_time"),
+                    platform_name="darwin",
+                ),
+                [str(binary)],
+            )
 
 
 class TestCompareBaseline(unittest.TestCase):
