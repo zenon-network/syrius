@@ -5,7 +5,6 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:provider/provider.dart';
@@ -15,7 +14,6 @@ import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/fiat_price_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/in_flight_tx_tracker.dart';
@@ -28,8 +26,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/release_update_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-import '../helpers/hydrated_bloc.dart';
 
 class _MockZenon extends Mock implements Zenon {}
 
@@ -112,19 +108,15 @@ AccountBlock _buildPendingReceiveBlock({
 }
 
 Widget _wrapThemed(Widget child, {required ThemeData theme}) {
-  return Layout(
-    child: MaterialApp(
-      theme: theme,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(body: child),
-    ),
+  return MaterialApp(
+    theme: theme,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(body: child),
   );
 }
 
 void main() {
-  initHydratedStorage();
-
   const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
   const String counterpartyAddress = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
 
@@ -519,7 +511,7 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Pending "To receive" row renders cleanly without ReceiveCell crash.
+          // Pending "To receive" row renders cleanly without crash.
           expect(find.text('To receive'), findsOneWidget);
           expect(find.textContaining('25'), findsWidgets);
 

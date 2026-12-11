@@ -191,7 +191,7 @@ class _CreateProjectStepperViewState extends State<CreateProjectStepperView> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           SyriusHoverLottie(
-            assetPath: 'assets/lottie/ic_anim_zts.json',
+            assetPath: 'assets/lottie/ic_anim_zts.lottie',
             width: 160,
             height: 160,
             replayOnHover: false,

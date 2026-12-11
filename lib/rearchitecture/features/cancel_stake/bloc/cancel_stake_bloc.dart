@@ -8,7 +8,20 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'cancel_stake_event.dart';
 
-part 'cancel_stake_state.dart';
+/// Base state for [CancelStakeBloc].
+typedef CancelStakeState = ActionState<CancelStakeBloc>;
+
+/// Initial state before cancelling a stake.
+typedef CancelStakeInitial = ActionInitial<CancelStakeBloc>;
+
+/// Loading state while cancelling a stake.
+typedef CancelStakeLoading = ActionLoading<CancelStakeBloc>;
+
+/// Success state emitted when a stake is cancelled.
+typedef CancelStakeDone = ActionDone<CancelStakeBloc>;
+
+/// Failure state emitted when cancelling a stake fails.
+typedef CancelStakeFailure = ActionFailure<CancelStakeBloc>;
 
 /// A bloc that helps with cancelling expired stakes.
 class CancelStakeBloc extends Bloc<CancelStakeEvent, CancelStakeState> {
@@ -25,30 +38,21 @@ class CancelStakeBloc extends Bloc<CancelStakeEvent, CancelStakeState> {
   final Zenon _zenon;
   final ZenonAddressUtils _zenonAddressUtils;
 
-  FutureOr<void> _onCancelStakeRequested(
+  Future<void> _onCancelStakeRequested(
     CancelStakeRequested event,
     Emitter<CancelStakeState> emit,
-  ) async {
-    try {
-      emit(const CancelStakeLoading());
+  ) => runAction<CancelStakeBloc>(
+    emit: emit,
+    onError: addError,
+    action: () async {
       final AccountBlockTemplate transactionParams = _zenon.embedded.stake
           .cancel(event.stakeHash);
-
       await _accountBlockUtils.createAccountBlock(
         transactionParams,
         'cancel stake',
         waitForRequiredPlasma: true,
       );
-
       _zenonAddressUtils.refreshBalance();
-
-      emit(const CancelStakeDone());
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(CancelStakeFailure(exception: e));
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(CancelStakeFailure(exception: FailureException()));
-    }
-  }
+    },
+  );
 }

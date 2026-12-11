@@ -1,3 +1,7 @@
+// Async dart:io checks are used intentionally so wallet discovery on the lock
+// screen never blocks the UI isolate.
+// ignore_for_file: avoid_slow_async_io
+
 import 'dart:io';
 
 import 'package:equatable/equatable.dart';
@@ -200,7 +204,8 @@ class WalletUtils {
     }
 
     try {
-      if (FileSystemEntity.typeSync(walletPath) != FileSystemEntityType.file) {
+      if (await FileSystemEntity.type(walletPath) !=
+          FileSystemEntityType.file) {
         return null;
       }
       final EncryptedFile encrypted = await WalletFile.read(walletPath);
@@ -262,7 +267,7 @@ class WalletUtils {
     final Directory dir;
     try {
       dir = walletDirectory ?? znnDefaultWalletDirectory;
-      if (!dir.existsSync()) {
+      if (!await dir.exists()) {
         return const <WalletFileEntry>[];
       }
     } on Object {
@@ -271,21 +276,20 @@ class WalletUtils {
 
     final List<FileSystemEntity> entities;
     try {
-      entities = dir.listSync(followLinks: false);
+      entities = await dir.list(followLinks: false).toList();
     } on Object {
       return const <WalletFileEntry>[];
     }
 
-    final List<WalletFileEntry> entries = <WalletFileEntry>[];
-    for (final FileSystemEntity entity in entities) {
-      final WalletFileEntry? entry = await readWalletFileEntry(
-        entity.path,
-        capabilities: caps,
-      );
-      if (entry != null) {
-        entries.add(entry);
-      }
-    }
+    final List<WalletFileEntry?> inspected =
+        await _mapWithConcurrencyLimit<FileSystemEntity, WalletFileEntry?>(
+          entities,
+          (FileSystemEntity entity) =>
+              readWalletFileEntry(entity.path, capabilities: caps),
+        );
+    final List<WalletFileEntry> entries = inspected
+        .whereType<WalletFileEntry>()
+        .toList();
 
     final String? effectiveActivePath = activeWalletPath ?? kWalletPath;
     entries.sort((WalletFileEntry a, WalletFileEntry b) {
@@ -331,23 +335,17 @@ class WalletUtils {
     bool includeActiveWalletPath = true,
   }) async {
     final Directory dir = walletDirectory ?? znnDefaultWalletDirectory;
-    final List<WalletFileMetadata> discovered = <WalletFileMetadata>[];
     final Set<String> seenPaths = <String>{};
+    final List<String> candidatePaths = <String>[];
 
-    Future<void> inspectPath(String filePath) async {
+    void enqueuePath(String filePath) {
       final String normalized = path.normalize(filePath);
-      if (!seenPaths.add(normalized)) {
-        return;
-      }
-      final WalletFileMetadata? meta = await WalletFile.peekMetadata(
-        normalized,
-      );
-      if (meta != null) {
-        discovered.add(meta);
+      if (seenPaths.add(normalized)) {
+        candidatePaths.add(normalized);
       }
     }
 
-    if (dir.existsSync()) {
+    if (await dir.exists()) {
       try {
         await for (final FileSystemEntity entity in dir.list()) {
           if (entity is! File) {
@@ -357,7 +355,7 @@ class WalletUtils {
           if (name.startsWith('.') || name.contains('.tmp.')) {
             continue;
           }
-          await inspectPath(entity.path);
+          enqueuePath(entity.path);
         }
       } on Object catch (_) {
         // Ignore directory listing errors and fall back to active wallet.
@@ -367,14 +365,55 @@ class WalletUtils {
     if (includeActiveWalletPath) {
       final String? active = activeWalletPath ?? kWalletPath;
       if (active != null && active.isNotEmpty) {
-        await inspectPath(active);
+        enqueuePath(active);
       }
     }
 
-    discovered.sort((WalletFileMetadata a, WalletFileMetadata b) {
-      return a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase());
-    });
+    final List<WalletFileMetadata?> peeked =
+        await _mapWithConcurrencyLimit<String, WalletFileMetadata?>(
+          candidatePaths,
+          WalletFile.peekMetadata,
+        );
+    final List<WalletFileMetadata> discovered =
+        peeked.whereType<WalletFileMetadata>().toList()..sort(
+          (WalletFileMetadata a, WalletFileMetadata b) => a.displayName
+              .toLowerCase()
+              .compareTo(b.displayName.toLowerCase()),
+        );
     return discovered;
+  }
+
+  static const int _maxConcurrentWalletInspectReads = 12;
+
+  static Future<List<R>> _mapWithConcurrencyLimit<T, R>(
+    List<T> items,
+    Future<R> Function(T item) task, {
+    int maxConcurrency = _maxConcurrentWalletInspectReads,
+  }) async {
+    if (items.isEmpty) {
+      return <R>[];
+    }
+    final List<R?> results = List<R?>.filled(items.length, null);
+    int nextIndex = 0;
+    final int workerCount = items.length < maxConcurrency
+        ? items.length
+        : maxConcurrency;
+
+    Future<void> worker() async {
+      while (true) {
+        final int index = nextIndex;
+        if (index >= items.length) {
+          return;
+        }
+        nextIndex = index + 1;
+        results[index] = await task(items[index]);
+      }
+    }
+
+    await Future.wait<void>(
+      List<Future<void>>.generate(workerCount, (_) => worker()),
+    );
+    return List<R>.generate(items.length, (int i) => results[i] as R);
   }
 
   /// Switches the active wallet path to [walletPath] and persists it without

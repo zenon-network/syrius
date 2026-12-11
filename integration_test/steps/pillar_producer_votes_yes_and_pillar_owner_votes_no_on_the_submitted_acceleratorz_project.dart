@@ -4,11 +4,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 import '../support/accelerator_devnet_helpers.dart';
@@ -67,6 +70,8 @@ Future<AccountBlockTemplate> _castVoteThroughAcceleratorUi({
   StreamSubscription<VoteProjectState>? voteSubscription;
 
   try {
+    configureDesktopTestViewport(tester);
+
     final Future<AcceleratorPillarPopulated> pillarFuture = pillarBloc.stream
         .firstWhere(
           (AcceleratorPillarState state) =>
@@ -105,15 +110,23 @@ Future<AccountBlockTemplate> _castVoteThroughAcceleratorUi({
     );
 
     await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(
-          body: BlocProvider<ProjectListBloc>.value(
-            value: projectListBloc,
-            child: AcceleratorProjectsCard(
-              pillarInfo: pillarInfo,
-              activePillarCount: resolvedPillar.activePillarCount,
+      MultiProvider(
+        providers: <SingleChildWidget>[
+          ChangeNotifierProvider<AppUiPreferencesNotifier>(
+            create: (_) => AppUiPreferencesNotifier(),
+          ),
+          ChangeNotifierProvider<SelectedAddressNotifier>(
+            create: (_) => SelectedAddressNotifier(),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: AcceleratorTabChild(
+              pillarBloc: pillarBloc,
+              projectListBloc: projectListBloc,
               onStepperNotificationSeeMorePressed: () {},
             ),
           ),
@@ -122,23 +135,24 @@ Future<AccountBlockTemplate> _castVoteThroughAcceleratorUi({
     );
     await tester.pump();
 
-    final Finder projectItemFinder = find.byKey(
+    final Finder projectRowFinder = find.byKey(
       ValueKey<String>(projectId.toString()),
     );
     await pumpUntilFound(
       tester,
-      projectItemFinder,
-      description: 'AcceleratorProjectListItem for $projectId',
+      projectRowFinder,
+      description: 'AcceleratorTabChild project row for $projectId',
     );
+    await tester.ensureVisible(projectRowFinder);
+    await tester.tap(projectRowFinder);
+    await tester.pumpAndSettle();
 
-    final Finder voteButtonFinder = find.descendant(
-      of: projectItemFinder,
-      matching: find.byKey(voteButtonKey),
-    );
+    final Finder voteButtonFinder = find.byKey(voteButtonKey);
     await pumpUntilFound(
       tester,
       voteButtonFinder,
-      description: 'Vote button $voteButtonKey for project $projectId',
+      description:
+          'Vote button $voteButtonKey on ProjectDetailsScreen for $projectId',
     );
     await tester.ensureVisible(voteButtonFinder);
     await tester.pump(const Duration(milliseconds: 100));

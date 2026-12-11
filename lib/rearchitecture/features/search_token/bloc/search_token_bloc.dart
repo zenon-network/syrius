@@ -38,6 +38,7 @@ class SearchTokenBloc extends Bloc<SearchTokenEvent, SearchTokenState> {
     if (event.refresh) {
       _allTokens = null;
       _allTokensRequest = null;
+      invalidateCoalescingRpcMethod(_zenon, 'embedded.token.getAll');
     }
 
     if (query.isEmpty) {
@@ -63,12 +64,7 @@ class SearchTokenBloc extends Bloc<SearchTokenEvent, SearchTokenState> {
           )
           .toList();
 
-      emit(
-        SearchTokenPopulated(
-          query: query,
-          tokens: matchingTokens,
-        ),
-      );
+      emit(SearchTokenPopulated(query: query, tokens: matchingTokens));
     } on SyriusException catch (error, stackTrace) {
       if (emit.isDone) return;
       addError(error, stackTrace);
@@ -76,12 +72,7 @@ class SearchTokenBloc extends Bloc<SearchTokenEvent, SearchTokenState> {
     } on Object catch (error, stackTrace) {
       if (emit.isDone) return;
       addError(error, stackTrace);
-      emit(
-        SearchTokenFailure(
-          query: query,
-          exception: FailureException(),
-        ),
-      );
+      emit(SearchTokenFailure(query: query, exception: FailureException()));
     }
   }
 

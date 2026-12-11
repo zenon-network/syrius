@@ -22,22 +22,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accelerator => 'Accelerator';
 
   @override
-  String get acceleratorAvailableBalance => 'Accelerator available balance';
-
-  @override
-  String get acceleratorDonations => 'Accelerator Donations';
-
-  @override
   String get acceleratorFundEmpty => 'Accelerator fund empty';
 
   @override
-  String get acceleratorStats => 'Accelerator Stats';
-
-  @override
   String get accepted => 'Accepted';
-
-  @override
-  String get accessWallet => 'Access wallet';
 
   @override
   String get accountChainHeight => 'Account-chain height';
@@ -46,12 +34,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String accountChainOf(String label) {
     return 'Account chain of $label';
   }
-
-  @override
-  String get accountChainStats => 'Account-chain Stats';
-
-  @override
-  String get acknowledged => 'Acknowledged';
 
   @override
   String get actionCannotBeUndoneConfirmOnceMore =>
@@ -80,15 +62,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get activePillars => 'Active Pillars';
-
-  @override
-  String get activeSentinels => 'Active Sentinels';
-
-  @override
-  String get activeSwap => 'Active swap';
-
-  @override
   String get activity => 'Activity';
 
   @override
@@ -98,17 +71,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addAddress => 'Add address';
 
   @override
-  String addAddressesCount(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Add $count addresses',
-      one: 'Add 1 address',
-    );
-    return '$_temp0';
-  }
-
-  @override
   String get addContact => 'Add contact';
 
   @override
@@ -116,9 +78,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get addressCopied => 'Address copied';
-
-  @override
-  String get addWallet => 'Add a wallet';
 
   @override
   String get address => 'Address';
@@ -144,16 +103,8 @@ class AppLocalizationsEn extends AppLocalizations {
       'This address owns or produces no pillar';
 
   @override
-  String get addressSearchDescription =>
-      'Addresses can be searched by label - \"Address 1\" - and by hex value - \"z1qxemdeddedxt0kenxxxxxxxxxxxxxxxxh9amk0\"';
-
-  @override
   String get addressToCollectRewards =>
       'The address that will be able to collect the Pillar rewards';
-
-  @override
-  String get addressToProduceMomentums =>
-      'The address that will produce momentums, get it from znn-controller';
 
   @override
   String get addresses => 'Addresses';
@@ -174,9 +125,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get allWalletDataErasedPermanently =>
       'All your wallet data will be erased permanently. Make sure you have a backup of your mnemonic or Seed Vault & Seed Vault Key before you proceed with erasing the wallet';
-
-  @override
-  String get alphanetChainIdentifier => 'Alphanet chain identifier';
 
   @override
   String get alreadyVoted => 'Already voted';
@@ -334,17 +282,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Back up your recovery phrase to protect your funds';
 
   @override
-  String get backupSeedEncryptedOrClearText =>
-      'Backup your seed using the syrius standard format JSON (encrypted, recommended) or show it on the screen (clear text, not recommended)';
-
-  @override
-  String get backupWallet => 'Backup wallet';
-
-  @override
   String get backUpYourWallet => 'Back Up Your Wallet';
-
-  @override
-  String get balance => 'Balance';
 
   @override
   String get balanceUnavailableForAddress =>
@@ -410,11 +348,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get burn => 'Burn';
 
   @override
-  String burnTokenIssueFee(Object amount, Object symbol) {
-    return 'You will need to burn $amount $symbol to issue a token';
-  }
-
-  @override
   String get burnable => 'Burnable';
 
   @override
@@ -431,10 +364,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cameraQrScanner => 'Camera QR Scanner';
-
-  @override
-  String get cameraQrScannerNotSupported =>
-      'Camera QR scanner is not supported on this platform';
 
   @override
   String get cancel => 'Cancel';
@@ -516,15 +445,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chainIdentifierMismatch => 'Chain identifier mismatch';
 
   @override
-  String chainIdentifierMismatchDetails(int clientChainId, int nodeChainId) {
-    return 'Chain identifier mismatch\nClient chain identifier: $clientChainId\nNode chain identifier: $nodeChainId';
-  }
-
-  @override
-  String get chainIdentifierPreventsReplayAttacks =>
-      'The chain identifier is used in transaction signing to prevent replay attacks';
-
-  @override
   String chainConfigSaved(int chainId) {
     return 'Saved embedded node configuration for Chain $chainId';
   }
@@ -578,10 +498,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get changeWalletPassword => 'Change wallet password';
 
   @override
-  String get changeWalletSecurityParameters =>
-      'Change the security parameters of the wallet';
-
-  @override
   String changedClientChainIdentifier(int chainId) {
     return 'Successfully changed client chain identifier to $chainId';
   }
@@ -596,17 +512,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Check GitHub releases periodically for Syrius and embedded node updates.';
 
   @override
-  String get checkPillarStatus => ' to check the Pillar status';
-
-  @override
-  String get checkSentinelStatus => ' to check the Sentinel status';
-
-  @override
   String get checkUpdate => 'Check update';
-
-  @override
-  String get checkUpdatesForSyriusWallet =>
-      'Check updates for the Syrius wallet';
 
   @override
   String get checked => 'Checked';
@@ -622,13 +528,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chooseYourDevice => 'Choose your device';
 
   @override
-  String get classicAnimationsSubtitle =>
-      'The animations from the original Syrius wallet.';
-
-  @override
-  String get classicAnimationsTitle => 'Originals';
-
-  @override
   String get clear => 'Clear';
 
   @override
@@ -636,9 +535,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get clickOrPressAKeyToSkip => 'Click or press a key to skip';
-
-  @override
-  String get clickOrPressKeyToSkip => 'Click or press a key to skip';
 
   @override
   String get clickToAddToFavorites => 'Click to add to favorites';
@@ -651,36 +547,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get clickToRemoveFromFavorites => 'Click to remove from favorites';
 
   @override
-  String clientAndNodeChainIdentifiers(int clientChainId, int nodeChainId) {
-    return 'Client chain identifier: $clientChainId\nNode chain identifier: $nodeChainId';
-  }
-
-  @override
   String clientChainDiffersFromNode(int clientChainId, int nodeChainId) {
     return 'Client chain $clientChainId differs from connected node chain $nodeChainId.';
   }
 
   @override
-  String get clientChainIdentifier => 'Client chain identifier';
-
-  @override
-  String get clientChainIdentifierSelection =>
-      'Client chain identifier selection';
-
-  @override
   String get clientHostname => 'Client hostname';
 
   @override
-  String get clientLocalIpAddress => 'Client local IP address';
-
-  @override
-  String get clientNumberOfProcessors => 'Client number of processors';
-
-  @override
   String get clientOperatingSystem => 'Client operating system';
-
-  @override
-  String get clientOperatingSystemVersion => 'Client operating system version';
 
   @override
   String clipboardWatcherPreferenceStatus(String status) {
@@ -694,9 +569,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get close => 'Close';
-
-  @override
-  String get coin => 'Coin';
 
   @override
   String get collect => 'Collect';
@@ -761,17 +633,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get confirmPassword => 'Confirm password';
 
   @override
-  String get confirmScale => 'Confirm scale';
-
-  @override
   String get confirmSeedWordsToContinue =>
       'Confirm these words from your seed phrase to continue:';
 
   @override
   String get confirmStake => 'Confirm stake';
-
-  @override
-  String get confirmTheme => 'Confirm theme';
 
   @override
   String confirmUpdateSharedConfig(String settings) {
@@ -840,9 +706,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get copiedToClipboard => 'Copied to clipboard';
 
   @override
-  String get copy => 'Copy';
-
-  @override
   String get copyAddress => 'Copy address';
 
   @override
@@ -852,13 +715,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get copyForThem => 'Copy for them';
 
   @override
-  String get copyImage => 'Copy image';
-
-  @override
   String get copyPaymentLink => 'Copy payment link';
-
-  @override
-  String get copyPaymentRequest => 'Copy payment request';
 
   @override
   String get couldNotEnableScreenProtection =>
@@ -934,43 +791,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get createPhase => 'Create phase';
 
   @override
-  String get createPhaseForYourProject =>
-      'Create a phase for your project. The project can be divided into several phases. You will unlock the funds if you get enough votes from the Pillars.';
-
-  @override
-  String get createPillarDescription =>
-      'Start the process of deploying a Pillar Node in the network';
-
-  @override
-  String get createPillarTitle => 'Create Pillar';
-
-  @override
   String get createProject => 'Create project';
 
   @override
-  String get createSentinelDescription =>
-      'Start the process of deploying a Sentinel Node in the network';
-
-  @override
   String get createStake => 'create stake';
-
-  @override
-  String createStakeDescription(Object kQsrCoinSymbol, Object kZnnCoinSymbol) {
-    return 'This card displays information about staking per wallet address. Choose the duration and the amount in $kZnnCoinSymbol for staking in order to receive $kQsrCoinSymbol';
-  }
 
   @override
   String get createStakeTitle => 'Create Stake';
 
   @override
   String get createToken => 'Create Token';
-
-  @override
-  String get createTokenDescription =>
-      'Create a token following the ZTS specification';
-
-  @override
-  String get createTokenTitle => 'Create Token';
 
   @override
   String get createWallet => 'Create wallet';
@@ -982,11 +812,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get created => 'Created';
 
   @override
-  String createdWithDate(String date) {
-    return 'Created $date';
-  }
-
-  @override
   String creatingProjectConsumesZnn(String amount, String symbol) {
     return 'Creating a project consumes $amount $symbol that goes to the Accelerator';
   }
@@ -995,27 +820,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get creatingYourWallet => 'Creating your wallet…';
 
   @override
-  String currentAmounts(Object kQsrCoinSymbol, Object kZnnCoinSymbol) {
-    return 'This card displays the current $kZnnCoinSymbol and $kQsrCoinSymbol amounts for the selected address';
-  }
-
-  @override
-  String currentClientChainIdentifier(int chainId) {
-    return 'Current client chain identifier is $chainId';
-  }
-
-  @override
   String get currentPassword => 'Current password';
-
-  @override
-  String currentPillarSlotFee(Object coins, Object kQsrCoinSymbol) {
-    return 'Current Pillar Slot fee\n$coins $kQsrCoinSymbol';
-  }
-
-  @override
-  String currentSentinelSlotFee(Object coins, Object kQsrCoinSymbol) {
-    return 'Current Sentinel Slot fee\n$coins $kQsrCoinSymbol';
-  }
 
   @override
   String customDataPathWithValue(String path) {
@@ -1042,16 +847,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get data => 'Data';
 
   @override
-  String get date => 'Date';
-
-  @override
   String daysAgo(int count) {
     return '$count d ago';
-  }
-
-  @override
-  String daysCount(int count) {
-    return '$count days';
   }
 
   @override
@@ -1096,22 +893,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get delegation => 'Delegation';
-
-  @override
-  String delegationPercentageGiven(Object percentage) {
-    return 'Delegation percentage given: $percentage';
-  }
-
-  @override
-  String get delegationReward => 'Delegation reward';
-
-  @override
-  String get delegationStats => 'Delegation Stats';
-
-  @override
-  String delegationStatsDescription(Object kZnnCoinSymbol) {
-    return 'This card displays the amount of $kZnnCoinSymbol and the name of the Pillar that you delegated to';
-  }
 
   @override
   String delegators(Object number) {
@@ -1250,14 +1031,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get detailedInfoAboutWalletComponents =>
-      'Detailed information about wallet components';
-
-  @override
-  String get detailedInfoAboutYourProject =>
-      'Detailed information about your project';
-
-  @override
   String get details => 'Details';
 
   @override
@@ -1320,26 +1093,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get display => 'Display';
 
   @override
-  String get displaysAccountChainInformation =>
-      'This card displays information regarding the account-chain for the specified address';
-
-  @override
-  String get displaysConnectedNetworkPeers =>
-      'This card displays information about connected network peers';
-
-  @override
-  String get displaysWalletNotificationsDetails =>
-      'This card displays detailed information regarding the wallet notifications';
-
-  @override
-  String get displaysZenonCommunityResources =>
-      'This card displays information about Zenon community resources';
-
-  @override
   String get docsExplorersCommunity => 'Docs, explorers, community';
-
-  @override
-  String get documentation => 'Documentation';
 
   @override
   String get dollarValues => 'Dollar values';
@@ -1373,38 +1127,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get downloadAndVerify => 'Download and verify';
 
   @override
-  String get dragAndDropWordsCorrectOrder =>
-      'Drag & drop the words in the correct order';
-
-  @override
-  String get dragAndDropWordsOnEmptyOrIncorrect =>
-      'You can drag & drop words on empty boxes or incorrect words';
-
-  @override
-  String get dualCoinStats => 'Dual Coin Stats';
-
-  @override
-  String dualCoinStatsDescription(
-    Object kQsrCoinSymbol,
-    Object kZnnCoinSymbol,
-  ) {
-    return 'This card displays the circulating $kZnnCoinSymbol and $kQsrCoinSymbol supply from the network';
-  }
-
-  @override
-  String get dumpMnemonic => 'Dump Mnemonic';
-
-  @override
   String get duration => 'Duration';
 
   @override
   String dustTransferArrivedAgo(String when) {
     return 'A dust transfer from this address arrived $when ago.';
   }
-
-  @override
-  String get eachProjectComprisedOfPhases =>
-      'Each project can be comprised of one or more phases. Each phase needs to be voted. Phases can be updated by the owner of the project to reflect current progress of the project.';
 
   @override
   String get earlier => 'Earlier';
@@ -1448,13 +1176,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'By default Syrius connects to its own built-in full node, which is called the Embedded Node. It may take up to 24 hours to fully sync the network via the embedded node. During this time, you cannot send or receive transactions.\n\nIf you want to get started right away, please connect to a community node.';
 
   @override
-  String get embeddedNodeValidatesTransactions =>
-      'The Embedded Node validates all network transactions\nIt may take several hours to fully sync with the network';
-
-  @override
-  String get empty => 'Empty';
-
-  @override
   String get emptyAccountChain => 'Empty account-chain';
 
   @override
@@ -1468,16 +1189,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get enableClipboardWatcher => 'Enable clipboard watcher';
 
   @override
-  String get enableDesktopNotifications => 'Enable desktop notifications';
-
-  @override
   String get enabled => 'enabled';
 
   @override
   String get enableFaceIdOrBiometrics => 'Enable Face ID / Biometrics';
-
-  @override
-  String get encryptedConnection => 'Encrypted connection';
 
   @override
   String get encryptedFileOfSeed => 'An encrypted file of the seed';
@@ -1595,18 +1310,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorClearingNotifications => 'Error while clearing notifications';
 
   @override
-  String get errorCollectingPillarRewards =>
-      'Error while collecting Pillar rewards';
-
-  @override
-  String get errorCollectingSentinelRewards =>
-      'Error while collecting Sentinel rewards';
-
-  @override
-  String get errorCollectingStakingRewards =>
-      'Error while collecting staking rewards';
-
-  @override
   String get errorCompletingSwap => 'Error while completing swap';
 
   @override
@@ -1653,13 +1356,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorExportingSeedVault => 'Error while exporting Seed Vault';
-
-  @override
-  String get errorGeneratingPlasma => 'Error while generating Plasma';
-
-  @override
-  String get errorGettingVoteBreakdown =>
-      'Error while trying to get the vote breakdown';
 
   @override
   String get errorJoiningSwap => 'Error while joining swap';
@@ -1718,9 +1414,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get errorTransferringTokenOwnership =>
       'Error while trying to transfer token ownership';
-
-  @override
-  String get errorUndelegating => 'Error while undelegating';
 
   @override
   String get errorUpdatingPhase => 'Error while updating phase';
@@ -1786,14 +1479,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get exchangeRate => 'Exchange Rate';
 
   @override
-  String get expectedProducedMomentums => 'Expected/produced momentums';
-
-  @override
   String get experimentalSwapWarning =>
       'Experimental. Funds can be lost; split a large swap. The wallet does not auto-lock during a swap.';
-
-  @override
-  String get expiration => 'Expiration';
 
   @override
   String get expired => 'Expired';
@@ -1806,9 +1493,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get explorer => 'Explorer';
-
-  @override
-  String get explorers => 'Explorers';
 
   @override
   String get export => 'Export';
@@ -1893,35 +1577,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String get forText => 'For';
 
   @override
-  String get forgotPassword => 'Forgot the password';
-
-  @override
   String get forgotThePassword => 'Forgot the password';
 
   @override
   String get from => 'From';
 
   @override
-  String fromAddressToAddress(String from, String to) {
-    return 'From $from to $to';
-  }
-
-  @override
   String get fromFusedQsrNoWait => 'From fused QSR, no wait';
-
-  @override
-  String get fuelForTheMothership => 'Fuel for the Mothership';
 
   @override
   String get fund => 'Fund';
 
   @override
   String get fuse => 'Fuse';
-
-  @override
-  String fusePlasmaDescription(Object kQsrCoinSymbol) {
-    return 'This card displays information about Plasma available per wallet address. A minimum of 10 $kQsrCoinSymbol are needed to be fused in order to generate Plasma. The more $kQsrCoinSymbol fused, the more Plasma is produced for the beneficiary address\n\nInsufficient Plasma: Proof-of-work for Plasma generation; limited to 1 transaction per momentum\nLow Plasma: between 10 and 89 $kQsrCoinSymbol\nAverage Plasma: between 90 and 119 $kQsrCoinSymbol\nHigh Plasma: over 120 $kQsrCoinSymbol; recommended for complex transactions (register Pillars, Sentinels, staking and issuing ZTS tokens)';
-  }
 
   @override
   String get fusePlasmaTitle => 'Fuse Plasma';
@@ -1933,22 +1601,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get fusedByYou => 'Fused by you';
 
   @override
-  String fusedPlasmaDescription(Object kQsrCoinSymbol) {
-    return 'This card displays all your addresses that have Plasma generated by fusing $kQsrCoinSymbol';
-  }
-
-  @override
   String get fusedPlasmaTitle => 'Fused Plasma';
 
   @override
-  String get general => 'General';
-
-  @override
   String get generatingPlasma => 'Generating Plasma';
-
-  @override
-  String get genericWalletAndNetworkInfo =>
-      'Generic wallet & network information';
 
   @override
   String get genesis => 'Genesis';
@@ -2008,9 +1664,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get getStartedInSecondsBackUpAnytime =>
       'Get started in seconds · Back up anytime';
-
-  @override
-  String get globeAnimation => 'Globe';
 
   @override
   String get goBack => 'Go back';
@@ -2083,18 +1736,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Funding only locks your sent amount in an HTLC. It does not enforce what the counterparty deposits — verify their HTLC before completing the swap.';
 
   @override
-  String get huge => 'Huge';
-
-  @override
   String get icons => 'Icons';
 
   @override
   String get iconsOnlyLabelsOnHover => 'Icons only, labels on hover';
-
-  @override
-  String idWithValue(String id) {
-    return 'ID $id';
-  }
 
   @override
   String get idle => 'Idle';
@@ -2107,9 +1752,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get importYourWallet => 'Import your wallet';
-
-  @override
-  String get importingSeed => 'Importing seed';
 
   @override
   String inDaysAndHours(int days, int hours) {
@@ -2130,11 +1772,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String inHours(int hours) {
     return 'in $hours h';
-  }
-
-  @override
-  String incomingAmount(String amount, String symbol) {
-    return 'Incoming $amount $symbol';
   }
 
   @override
@@ -2161,9 +1798,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get initializingWalletPleaseWait => 'Initializing wallet, please wait';
 
   @override
-  String get innovateInspireBuild => 'Innovate. Inspire. Build.';
-
-  @override
   String get inputAmountToSend => 'Input an amount to send';
 
   @override
@@ -2185,16 +1819,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Inputted number has too many decimals';
 
   @override
-  String get installFromFile => 'Install from file';
-
-  @override
-  String get installRestartNode => 'Install, restart node';
-
-  @override
-  String get integratedFullNodeEnhancedSecurity =>
-      'Integrated Full Node: enhanced security and privacy';
-
-  @override
   String get invalidAddress => 'Invalid address';
 
   @override
@@ -2211,9 +1835,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get invalidQrCode => 'Invalid QR code';
-
-  @override
-  String get invalidQrCodeException => 'Invalid QR code exception';
 
   @override
   String get invalidSecret => 'Invalid secret';
@@ -2233,26 +1854,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get invalidUrl => 'Invalid URL';
 
   @override
-  String get ip => 'IP';
-
-  @override
   String get issue => 'Issue';
 
   @override
   String get issueFee => 'Issue fee';
 
   @override
-  String get issueToken => 'Issue Token';
-
-  @override
   String get issuedByYou => 'Issued by you';
 
   @override
   String get joinSwap => 'Join swap';
-
-  @override
-  String get joinTheAliensBuildingNom =>
-      'Join the Aliens building the future on Network of Momentum';
 
   @override
   String get joinsProducersWithinAFewMomentums =>
@@ -2316,20 +1927,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get laterTwentyFourHours => 'Later (24h)';
 
   @override
-  String get latestTransactionsDescription =>
-      'This card displays the latest transactions (including ZTS tokens) of your selected address';
-
-  @override
-  String get latestTransactionsTitle => 'Latest Transactions';
-
-  @override
-  String get latestTransactionsTransferDescription =>
-      'This card displays the latest transactions (including ZTS tokens) involving your wallet addresses';
-
-  @override
-  String get launchAnimation => 'Launch';
-
-  @override
   String get launchAtStartup => 'Launch at startup';
 
   @override
@@ -2387,14 +1984,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Links follow the chain. None off chain 1.';
 
   @override
-  String get listContainsAllProjects =>
-      'This card displays a list that contains all the projects';
-
-  @override
-  String get listensClipboardForWalletConnectUri =>
-      'Listens to the values passed to the clipboard and sends a notification when a WalletConnect URI has been copied';
-
-  @override
   String localNodePortAlreadyInUse(String url) {
     return 'Cannot start the bundled embedded node because another process is already listening on $url. Stop the external node and try again.';
   }
@@ -2412,26 +2001,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Local time discrepancy detected. Please confirm your operating system\'s time is correct before conducting P2P swaps.';
 
   @override
-  String get locale => 'Locale';
-
-  @override
   String get lock => 'Lock';
 
   @override
   String get lockAfter => 'Lock after';
 
   @override
-  String lockAfterMinutesOfInactivity(int minutes) {
-    return 'Lock after $minutes minutes of inactivity';
-  }
-
-  @override
   String get lockLowercase => 'lock';
-
-  @override
-  String locked(Object kQsrCoinSymbol) {
-    return '$kQsrCoinSymbol locked';
-  }
 
   @override
   String get lockedText => 'Locked';
@@ -2460,18 +2036,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get makeAnotherDonation => 'Make another donation';
 
   @override
-  String get manageReceivingFunds => 'Manage receiving funds';
-
-  @override
-  String get manageSendingFunds => 'Manage sending funds';
-
-  @override
   String management(Object kQsrCoinSymbol) {
     return '$kQsrCoinSymbol management';
   }
-
-  @override
-  String get mapAnimation => 'Map';
 
   @override
   String get max => 'Max';
@@ -2510,9 +2077,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mintable => 'Mintable';
 
   @override
-  String get mintableToken => 'Mintable token';
-
-  @override
   String get mintingDisabledCannotBeReEnabled =>
       'Minting is disabled and cannot be re-enabled.';
 
@@ -2545,20 +2109,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get momentum => 'momentum';
 
   @override
-  String get momentumHash => 'Momentum hash';
-
-  @override
-  String get momentumHeight => 'Momentum height';
-
-  @override
-  String momentumPercentageGiven(Object percentage) {
-    return 'Momentum percentage given: $percentage';
-  }
-
-  @override
-  String get momentumReward => 'Momentum reward';
-
-  @override
   String get momentums => 'Momentums';
 
   @override
@@ -2587,14 +2137,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'More Plasma is required to perform complex transactions. Please fuse enough QSR before proceeding.';
 
   @override
-  String moreVotesNeededForQuorum(int count) {
-    return '$count more votes needed to achieve quorum';
-  }
-
-  @override
-  String get moreYesThanNoVotes => 'More yes than no votes';
-
-  @override
   String get move => 'move';
 
   @override
@@ -2605,9 +2147,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get name => 'Name';
-
-  @override
-  String get nameAndAddresses => 'Name and addresses';
 
   @override
   String get nameAndSymbol => 'Name and symbol';
@@ -2621,10 +2160,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String nameUpdated(String name) {
     return '$name updated';
   }
-
-  @override
-  String get necessaryBudgetToCompletePhase =>
-      'Necessary budget to successfully complete this phase';
 
   @override
   String get needYourPillar => 'need your pillar';
@@ -2676,13 +2211,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get no => 'no';
 
   @override
-  String get noAccountBlocksAvailable => 'No account blocks available';
-
-  @override
   String get noActivePairings => 'No active pairings';
-
-  @override
-  String get noActiveProjects => 'No active projects';
 
   @override
   String get noActiveSessions => 'No active sessions';
@@ -2703,16 +2232,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noItemsFound => 'No items founds';
 
   @override
-  String get noMatchingPhases => 'No matching phases found';
-
-  @override
-  String get noMoreItems => 'No more items';
-
-  @override
   String get noNotifications => 'No notifications';
-
-  @override
-  String get noP2pSwaps => 'No P2P swaps';
 
   @override
   String get noPeersFound => 'No peers found';
@@ -2721,16 +2241,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noPendingTransactions => 'No pending transactions';
 
   @override
-  String get noProjectsFound => 'No projects found';
-
-  @override
   String get noProjectsYet => 'No projects yet';
 
   @override
   String get noResults => 'No results';
-
-  @override
-  String get noRewardsCollect => 'No rewards to collect';
 
   @override
   String get noRewardsInLastWeek => 'No rewards in the last week';
@@ -2751,15 +2265,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noTransactionsYet => 'No transactions yet';
 
   @override
-  String noVotesCount(int count) {
-    return '$count No votes';
-  }
-
-  @override
   String get noWalletAddressSelected => 'No wallet address is selected.';
-
-  @override
-  String get noZtsTokensAvailable => 'No ZTS tokens available';
 
   @override
   String get node => 'Node';
@@ -2801,9 +2307,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get nodeInformationUnavailable => 'Node information is unavailable';
-
-  @override
   String get nodeManagement => 'Node Management';
 
   @override
@@ -2821,9 +2324,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get nodes => 'Nodes';
 
   @override
-  String get nonAlphanetChainIdentifier => 'Non-alphanet chain identifier';
-
-  @override
   String get noneCaps => 'NONE';
 
   @override
@@ -2831,9 +2331,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get noneYet => 'None yet';
-
-  @override
-  String get normal => 'Normal';
 
   @override
   String get notAValidKeystoreFile => 'Not a valid keystore file';
@@ -2845,21 +2342,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get notConnectedToNetwork => 'Not connected to the network';
 
   @override
-  String get notEnoughMomentums => 'Not enough momentums';
-
-  @override
-  String get notEnoughYesVotes => 'Not enough yes votes';
-
-  @override
   String get notifications => 'Notifications';
 
   @override
   String get now => 'now';
-
-  @override
-  String numberOfDecimals(Object number) {
-    return 'Number of decimals: $number';
-  }
 
   @override
   String get numberRequired => 'Number required';
@@ -2888,14 +2374,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get offline => 'Offline';
 
   @override
-  String get ok => 'OK';
-
-  @override
   String get oldest => 'Oldest';
-
-  @override
-  String get oldestSwapDeletedWhenFull =>
-      'The oldest swap entry will be deleted when a new swap is started.';
 
   @override
   String get on => 'On';
@@ -2908,9 +2387,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get onClose => 'On close';
 
   @override
-  String get onScreenQrScanner => 'On-screen QR Scanner';
-
-  @override
   String get oneBlockWithOptionalMessage =>
       'One account block with optional UTF-8 message';
 
@@ -2920,9 +2396,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get onlyAccepted => 'Only accepted';
-
-  @override
-  String get onlyMacOsSupported => 'Only macOS is supported at the moment';
 
   @override
   String get open => 'open';
@@ -2945,100 +2418,25 @@ class AppLocalizationsEn extends AppLocalizations {
   String get options => 'Options';
 
   @override
-  String get originals => 'Originals';
-
-  @override
   String get otherAddresses => 'Other addresses';
-
-  @override
-  String get otherWalletOptions => 'Other wallet options';
-
-  @override
-  String get ownZtsToken => 'You own this ZTS token';
 
   @override
   String get owner => 'Owner';
 
   @override
-  String ownerWithAddress(String address) {
-    return 'Owner $address';
-  }
-
-  @override
   String get p2pSeedersOptional => 'P2P seeders (optional)';
-
-  @override
-  String get p2pSwapCounterpartyAddressDescription =>
-      'The address of the trading partner for the swap.';
-
-  @override
-  String get p2pSwapFillDetails => 'Fill in the swap details';
 
   @override
   String get p2pSwapGeneratingPlasma => 'Please wait while Plasma is generated';
 
   @override
-  String p2pSwapHours(Object hours) {
-    return '$hours hours';
-  }
-
-  @override
-  String get p2pSwapJoinDescription =>
-      'Join a native swap started by a counterparty.';
-
-  @override
-  String get p2pSwapMachineOnly =>
-      'The swap must be completed on this machine.';
-
-  @override
-  String get p2pSwapOptionsDescription =>
-      'Starting and joining P2P swaps can be done from this card.';
-
-  @override
-  String get p2pSwapOptionsTitle => 'P2P Swap Options';
-
-  @override
   String get p2pSwapOwnAddressError => 'Cannot swap with your own address';
-
-  @override
-  String p2pSwapReclaimFunds(String duration) {
-    return 'You can reclaim your funds in <highlight>$duration</highlight> if the counterparty fails to join the swap.';
-  }
-
-  @override
-  String get p2pSwapStart => 'Start swap';
-
-  @override
-  String get p2pSwapStartDescription =>
-      'Start a native swap with a counterparty.';
-
-  @override
-  String get p2pSwapWaitForCounterparty =>
-      'After starting the swap, wait for the counterparty to join the swap with the agreed upon amount.';
-
-  @override
-  String get p2pSwapWarningDescription =>
-      'Please note that the P2P swap is an experimental feature and may result in funds being lost.\n\nUse the feature with caution and consider splitting large swaps into multiple smaller ones.';
-
-  @override
-  String get p2pSwapWarningTitle => 'Before continuing';
-
-  @override
-  String get p2pSwaps => 'P2P Swaps';
-
-  @override
-  String get p2pSwapsConductedWithWallet =>
-      'This card displays a list of P2P swaps that have been conducted with this wallet.';
 
   @override
   String get pages => 'Pages';
 
   @override
   String get pagesLowercase => 'pages';
-
-  @override
-  String get pagesOnThisComputerMayConnect =>
-      'Pages on this computer may ask to connect.';
 
   @override
   String get paid => 'Paid';
@@ -3087,20 +2485,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get peers => 'Peers';
 
   @override
-  String get peersAvailable => 'Peers available';
-
-  @override
-  String get peersConnected => 'Peers connected';
-
-  @override
   String get pending => 'Pending';
-
-  @override
-  String get pendingTransactionsDescription =>
-      'This card displays the pending transactions (including ZTS tokens) for the selected address';
-
-  @override
-  String get pendingTransactionsTitle => 'Pending Transactions';
 
   @override
   String get percentageDelegationRewardsGiven =>
@@ -3109,9 +2494,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get percentageOfMomentumRewards =>
       'Percentage of momentum rewards given to the delegators';
-
-  @override
-  String get permissionRequired => 'Permission required';
 
   @override
   String phaseBelongsToProject(String projectId) {
@@ -3125,13 +2507,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get phaseDetails => 'Phase details';
 
   @override
-  String get phaseList => 'Phase List';
-
-  @override
   String get phaseName => 'Phase name';
-
-  @override
-  String get phaseNeedsVoting => 'Phase needs voting';
 
   @override
   String get phaseUrl => 'Phase URL';
@@ -3150,23 +2526,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pillar => 'Pillar';
 
   @override
-  String get pillarCollectDescription =>
-      'This card displays your current Pillar rewards (either from your Pillar Node or from your delegation) that are ready to be collected. If there are any rewards available, you will be able to collect them. In order to receive rewards, the Pillar Node needs to be not only registered in the network, but also deployed (use znn-controller for this operation) and it must produce momentums';
-
-  @override
-  String get pillarCollectTitle => 'Pillar Collect';
-
-  @override
   String get pillarDelegationError => 'Pillar delegation error';
 
   @override
   String get pillarDetails => 'Pillar details';
-
-  @override
-  String get pillarMomentumAddress => 'Pillar momentum address';
-
-  @override
-  String get pillarMomentumRewards => 'Pillar momentum rewards';
 
   @override
   String get pillarName => 'Pillar name';
@@ -3188,18 +2551,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pillarRewardAddress => 'Pillar reward address';
 
   @override
-  String get pillarRewardsBlockCreated =>
-      'Successfully created block for collecting the pillar rewards. It will take at least 30 seconds for the data to update and to be able to receive the rewards.';
-
-  @override
-  String get pillarRewardsDescription =>
-      'This card displays a chart with your Pillar rewards. Pillar rewards are generated either by operating a Pillar Node or from delegations to a Pillar Node';
-
-  @override
   String get pillarRewardsTitle => 'Pillar Rewards';
-
-  @override
-  String get pillarStats => 'Pillar Stats';
 
   @override
   String get pillarUpdate => 'Pillar update';
@@ -3209,26 +2561,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get pillars => 'Pillars';
-
-  @override
-  String pillarsCanStillVote(int count) {
-    return '$count Pillars that can still cast a vote';
-  }
-
-  @override
-  String get pillarsDescription =>
-      'This card displays the number of active Pillars in the network';
-
-  @override
-  String pillarsListDescription(Object kZnnCoinSymbol) {
-    return 'This card displays Pillar Nodes that are currently active in the network. The list contains the name of the Pillar, the associated producer address, the weight (total number of delegations) and your delegation status. You can choose to delegate your $kZnnCoinSymbol balance to any Pillar in order to receive delegation rewards in $kZnnCoinSymbol. You can undelegate the balance at any time, without any penalties. Minimum delegation amount is 1 $kZnnCoinSymbol per address';
-  }
-
-  @override
-  String get pillarsListTitle => 'Pillars List';
-
-  @override
-  String get pillarsTitle => 'Pillars';
 
   @override
   String pillarsWithNumber(Object number) {
@@ -3248,31 +2580,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get plasmaFusingError => 'Error while fusing Plasma';
 
   @override
-  String get plasmaGenerationIdle => 'Plasma generation idle';
-
-  @override
-  String plasmaStatsDescription(Object kQsrCoinSymbol) {
-    return 'This card displays information about current Plasma level for each wallet address. Plasma is used as an anti-spam mechanism. More Plasma you have per address, more transactions you will be able to send or receive on that address. Low or insufficient Plasma will require proof-of-work for generation. Fuse 10 $kQsrCoinSymbol or more in order to obtain Plasma for any given address\n\nInsufficient Plasma: Proof-of-work for Plasma generation; limited to 1 transaction per momentum\nLow Plasma: between 10 and 50 $kQsrCoinSymbol\nAverage Plasma: between 50 and 119 $kQsrCoinSymbol\nHigh Plasma: over 120 $kQsrCoinSymbol; recommended to make complex transactions (deploy Pillars, Sentinels, staking and issuing ZTS tokens)';
-  }
-
-  @override
-  String get plasmaStatsTitle => 'Plasma Stats';
-
-  @override
-  String get playLaunch => 'Play launch';
-
-  @override
   String get pleaseScanValidWalletConnectQr =>
       'Please scan a valid WalletConnect QR code';
 
   @override
   String get powWillBeGenerated => 'PoW will be generated (usually about 25 s)';
-
-  @override
-  String get preferences => 'Preferences';
-
-  @override
-  String get pressToReceive => 'Press to receive the transaction';
 
   @override
   String get preview => 'Preview';
@@ -3328,13 +2640,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get projectHasNoPhases => 'The project has no phases';
 
   @override
-  String get projectList => 'Project List';
-
-  @override
   String get projectName => 'Project name';
-
-  @override
-  String get projectStats => 'Project Stats';
 
   @override
   String get projectSubmitted => 'Project submitted';
@@ -3362,21 +2668,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get qsrAmount => 'QSR Amount';
 
   @override
-  String quasarTransactions(Object quasar) {
-    return '$quasar transactions';
-  }
-
-  @override
   String get quickNavigationHint => 'Jump to a page, action, or address...';
 
   @override
   String get quorum => 'Quorum';
-
-  @override
-  String get quorumAchieved => 'Quorum achieved';
-
-  @override
-  String get quorumNotAchieved => 'Quorum not achieved';
 
   @override
   String get randomAlien => 'A random alien';
@@ -3398,25 +2693,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get ready => 'Ready';
 
   @override
-  String get realtimeStats => 'Realtime Stats';
-
-  @override
-  String realtimeStatsDescription(
-    Object kQsrCoinSymbol,
-    Object kZnnCoinSymbol,
-  ) {
-    return 'This card displays the number of $kZnnCoinSymbol and $kQsrCoinSymbol transactions. For example, a delegation is considered a $kZnnCoinSymbol transaction from the network\'s perspective. Every interaction with the network embedded contracts is internally considered a transaction';
-  }
-
-  @override
   String get receive => 'Receive';
 
   @override
   String get receiveAddress => 'Receive address';
-
-  @override
-  String get receiveSwappedFundsToAddress =>
-      'You will receive the swapped funds to this address.';
 
   @override
   String get receiveTransactionFailed => 'Receive transaction failed';
@@ -3428,9 +2708,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String receivedInLastSevenDaysFound(int count) {
     return 'Received something in the last 7 days · $count found';
   }
-
-  @override
-  String get receiver => 'Receiver';
 
   @override
   String get receiving => 'Receiving';
@@ -3456,9 +2733,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'If you have lost access to the machine that a swap was started on, the expired deposit can be reclaimed with the deposit ID.\n\nIf you don\'t have the deposit ID, please refer to the swap tutorial for instructions on how to find it using a block explorer.';
 
   @override
-  String get reclaimFunds => 'Reclaim funds';
-
-  @override
   String get reclaimFundsIfCounterpartyFails =>
       'You can reclaim your funds if the counterparty fails to complete the swap.';
 
@@ -3468,9 +2742,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get reclaimable => 'Reclaimable';
-
-  @override
-  String get reclaimableFunds => 'Reclaimable funds';
 
   @override
   String get reclaimed => 'Reclaimed';
@@ -3510,22 +2781,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get registerAnotherPillar => 'Register another Pillar';
 
   @override
-  String get registerPillar => 'Register Pillar';
-
-  @override
   String get registerSentinel => 'Register Sentinel';
 
   @override
   String get registered => 'Registered';
 
   @override
-  String get registeredUse => ' registered. Use ';
-
-  @override
   String get rejected => 'Rejected';
-
-  @override
-  String get remaining => 'Remaining';
 
   @override
   String remainingBudgetForNextPhases(
@@ -3628,16 +2890,10 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get revocationWindowOpen => 'Revocation window is open';
-
-  @override
   String get revoked => 'Revoked';
 
   @override
   String get reward => 'Reward';
-
-  @override
-  String get rewardAddress => 'Reward address';
 
   @override
   String get rewardSharing => 'Reward sharing';
@@ -3686,28 +2942,12 @@ class AppLocalizationsEn extends AppLocalizations {
       'Scan the WalletConnect QR from the dApp';
 
   @override
-  String get scanWalletConnectQrUsingCamera =>
-      'Scan a WalletConnect QR code using the built-in camera of this device';
-
-  @override
-  String get scanWalletConnectQrUsingOnScreenScanner =>
-      'Scan the WalletConnect QR code using an on-screen QR scanner. This requires the screen recording permission';
-
-  @override
   String get screenRecordingPermissionRequired =>
       'Screen Recording permission is required to scan and process the on-screen WalletConnect QR code';
 
   @override
   String get screenshotDetectedDeleteImmediately =>
       'Screenshot detected — delete it from Photos and iCloud immediately';
-
-  @override
-  String get searchByIdNameDescriptionUrl =>
-      'Search by id, name, description, or URL';
-
-  @override
-  String get searchByIdOwnerNameDescriptionUrl =>
-      'Search by id, owner, name, description, or URL';
 
   @override
   String get searchPlaceholder => 'Search';
@@ -3718,19 +2958,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get searchTokenHint =>
       'Search by name, symbol, owner, or token standard';
-
-  @override
-  String get searching => 'Searching';
-
-  @override
-  String secondsAgo(int count) {
-    return '$count s ago';
-  }
-
-  @override
-  String secondsCount(int count) {
-    return '$count s';
-  }
 
   @override
   String get secret => 'Secret';
@@ -3795,17 +3022,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get selectAddress => 'Select address';
 
   @override
-  String get selectDefaultAddressForOperations =>
-      'Select the default address that will be used throughout the wallet for any network operation';
-
-  @override
-  String get selectDuration => 'Select duration';
-
-  @override
-  String get selectOptionToAccessWallet =>
-      'Select an option to access your wallet';
-
-  @override
   String get selectRemoteNodeExplanation =>
       'Connect to a remote Zenon node to synchronize your wallet with the Network of Momentum.';
 
@@ -3840,10 +3056,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sender => 'Sender';
 
   @override
-  String get senderAddressDescription =>
-      'The address from which the transaction will be sent';
-
-  @override
   String sendingAmount(String amount, String symbol) {
     return 'Sending $amount $symbol';
   }
@@ -3868,52 +3080,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sentinel => 'Sentinel';
 
   @override
-  String get sentinelAddress => 'Sentinel Address';
-
-  @override
-  String get sentinelCollectDescription =>
-      'This card displays your current Sentinel rewards that are ready to be collected. If there are any rewards available, you will be able to collect them. In order to receive rewards, the Sentinel Node needs to be not only registered in the network, but also deployed (use znn-controller for this operation) and it must have >90% daily uptime';
-
-  @override
-  String get sentinelCollectTitle => 'Sentinel Collect';
-
-  @override
-  String get sentinelDetectedOnThisAddress =>
-      'Sentinel detected on this address';
-
-  @override
   String get sentinelRegistered => 'Sentinel registered';
-
-  @override
-  String get sentinelRewardsBlockCreated =>
-      'Successfully created block for collecting the sentinel rewards. It will take at least 30 seconds for the data to update and to be able to receive the rewards.';
-
-  @override
-  String get sentinelRewardsDescription =>
-      'This card displays a chart with your Sentinel rewards from your Sentinel Node';
 
   @override
   String get sentinelRewardsTitle => 'Sentinel Rewards';
 
   @override
-  String get sentinelStats => 'Sentinel Stats';
-
-  @override
   String get sentinels => 'Sentinels';
-
-  @override
-  String get sentinelsDescription =>
-      'This card displays the number of active Sentinels in the network';
-
-  @override
-  String get sentinelsListDescription =>
-      'This card displays information about the Sentinels that are currently active in the network';
-
-  @override
-  String get sentinelsListTitle => 'Sentinels List';
-
-  @override
-  String get sessionTopic => 'Session Topic';
 
   @override
   String sessionsAndPairingsCount(int sessions, int pairings) {
@@ -3933,15 +3106,8 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get setBudgetForProject => 'Set a budget for the project';
-
-  @override
   String get setPasswordToEncryptWallet =>
       'Set a strong password to encrypt your wallet on this device';
-
-  @override
-  String get setZnnNodeToConnect =>
-      'This card allows one to set the ZNN Node used to connect to. By default the wallet is connected to the Embedded Node. If you are running a local ZNN Node, please use the localhost option';
 
   @override
   String get settingUpHardwareWallet => 'Setting up hardware wallet…';
@@ -3998,9 +3164,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get signFile => 'Sign file';
 
   @override
-  String get signMessage => 'Sign a message';
-
-  @override
   String get signature => 'Signature';
 
   @override
@@ -4016,23 +3179,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get small => 'Small';
 
   @override
-  String get socialMedia => 'Social Media';
-
-  @override
-  String get someNodeInformationUnavailable =>
-      'Some node information is unavailable';
-
-  @override
   String get somethingWentWrong => 'Something went wrong';
 
   @override
-  String get sortByLastUpdate => 'Sort by last update';
-
-  @override
   String get spawn => 'Spawn';
-
-  @override
-  String get spawnAPillar => 'Spawn a pillar';
 
   @override
   String get spawnASentinel => 'Spawn a sentinel';
@@ -4048,13 +3198,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get stake => 'Stake';
-
-  @override
-  String get stakeCollectDescription =>
-      'This card displays your current staking rewards that are ready to be collected. If there are any rewards available, you will be able to collect them';
-
-  @override
-  String get stakeCollectTitle => 'Stake Collect';
 
   @override
   String get staked => 'Staked';
@@ -4079,36 +3222,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stakes => 'Stakes';
 
   @override
-  String get stakesListDescription =>
-      'This card displays information about the stake entries for the selected address';
-
-  @override
-  String get stakesListTitle => 'Stakes';
-
-  @override
   String get staking => 'Staking';
 
   @override
   String get stakingDuration => 'Staking duration';
 
   @override
-  String get stakingRewardsBlockCreated =>
-      'Successfully created block for collecting the staking rewards. It will take at least 30 seconds for the data to update and to be able to receive the rewards.';
-
-  @override
-  String get stakingRewardsDescription =>
-      'This card displays a chart with your staking rewards from your staking entries';
-
-  @override
   String get stakingRewardsTitle => 'Staking Rewards';
-
-  @override
-  String get stakingStats => 'Staking Stats';
-
-  @override
-  String stakingStatsDescription(Object kZnnCoinSymbol) {
-    return 'This card displays the number of staking entries and the total $kZnnCoinSymbol that you are currently staking';
-  }
 
   @override
   String get standardTwelveWordPhraseUsedByDefault =>
@@ -4122,10 +3242,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get standaloneZnndConfigDetected =>
       'Standalone znnd configuration detected';
-
-  @override
-  String get startProjectByCreatingPhase =>
-      'Start the project by creating a phase to unlock funds';
 
   @override
   String get startSwap => 'Start swap';
@@ -4175,25 +3291,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get submitProject => 'Submit project';
 
   @override
-  String get successfully => 'successfully';
-
-  @override
   String successfullyAddedNode(String node) {
     return 'Successfully added node $node';
-  }
-
-  @override
-  String successfullyBurned(Object amount, Object symbol) {
-    return 'Successfully burned $amount $symbol';
-  }
-
-  @override
-  String successfullyBurnedRequestedAmount(
-    Object amount,
-    Object hash,
-    Object symbol,
-  ) {
-    return 'You have successfully burned the requested amount: $amount $symbol $hash';
   }
 
   @override
@@ -4204,15 +3303,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String successfullyMinted(Object amount, Object symbol) {
     return 'Successfully minted $amount $symbol';
-  }
-
-  @override
-  String successfullyMintedRequestedAmount(
-    Object amount,
-    Object hash,
-    Object symbol,
-  ) {
-    return 'You have successfully minted the requested amount: $amount $symbol $hash';
   }
 
   @override
@@ -4248,9 +3338,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'The swap will expire too soon for a safe swap.';
 
   @override
-  String get swapHistoryFull => 'Swap history is full';
-
-  @override
   String get swapJoined => 'Swap joined.';
 
   @override
@@ -4275,9 +3362,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'The swap was unsuccessful.\nPlease wait for your deposit to expire to reclaim your funds.';
 
   @override
-  String get swapping => 'Swapping';
-
-  @override
   String get swaps => 'Swaps';
 
   @override
@@ -4288,9 +3372,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get switchPillar => 'Switch pillar';
 
   @override
-  String get switchWallet => 'Switch wallet';
-
-  @override
   String get synced => 'Synced';
 
   @override
@@ -4298,21 +3379,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syriusCachePath => 'Syrius cache path';
-
-  @override
-  String get syriusGitBranchName => 'Syrius git branch name';
-
-  @override
-  String get syriusGitCommitDate => 'Syrius git commit date';
-
-  @override
-  String get syriusGitCommitHash => 'Syrius git commit hash';
-
-  @override
-  String get syriusGitCommitMessage => 'Syrius git commit message';
-
-  @override
-  String get syriusGitOriginUrl => 'Syrius git origin url';
 
   @override
   String syriusVersionIsOut(String version) {
@@ -4326,9 +3392,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syriusWalletType => 'Syrius wallet type';
 
   @override
-  String get syriusWalletVersion => 'Syrius wallet version';
-
-  @override
   String get system => 'System';
 
   @override
@@ -4336,17 +3399,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get textScaleChangeFailed => 'Text scale change failed';
-
-  @override
-  String get textScaleChanged => 'Text scale changed';
-
-  @override
-  String textScaleChangedDetails(String scale) {
-    return 'Text scale successfully changed to $scale';
-  }
-
-  @override
-  String get textScaling => 'Text scaling';
 
   @override
   String get textSize => 'Text size';
@@ -4360,14 +3412,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get themeModeChangeFailed => 'Theme mode change failed';
-
-  @override
-  String get themeModeChanged => 'Theme mode changed';
-
-  @override
-  String themeModeChangedDetails(String mode) {
-    return 'Theme mode successfully changed to $mode';
-  }
 
   @override
   String theyJoinWithinOrDepositComesBack(String window) {
@@ -4395,9 +3439,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get time => 'Time';
-
-  @override
-  String get timestamp => 'Timestamp';
 
   @override
   String get to => 'To';
@@ -4433,13 +3474,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get tokenBalanceDescription =>
-      'This card displays information about ZTS tokens that you currently hold in your wallet';
-
-  @override
-  String get tokenBalanceTitle => 'Token Balance';
-
-  @override
   String get tokenBurnTooltip =>
       'When enabled, any holder can burn tokens from their own balance. When disabled, only the token owner can burn.';
 
@@ -4448,12 +3482,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tokenCreation => 'ZNN Check';
-
-  @override
-  String get tokenDetails => 'Details';
-
-  @override
-  String get tokenDomain => 'Token Domain';
 
   @override
   String get tokenDomainCannotBeEmpty => 'Token domain cannot be empty';
@@ -4469,17 +3497,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get tokenIssuanceAddressDescription =>
       'This will be your issuance address';
-
-  @override
-  String get tokenMetrics => 'Metrics';
-
-  @override
-  String get tokenMintableBurnableOptions => 'Mintable and Burnable Options';
-
-  @override
-  String tokenMintableBurnableSubtitle(Object burnable, Object mintable) {
-    return 'Mintable: $mintable\nBurnable: $burnable';
-  }
 
   @override
   String get tokenMintableTooltip =>
@@ -4521,15 +3538,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String tokenSupplyOutOfMax(
-    Object maxSupply,
-    Object symbol,
-    Object totalSupply,
-  ) {
-    return '$totalSupply out of $maxSupply $symbol';
-  }
-
-  @override
   String get tokenSymbol => 'Token Symbol';
 
   @override
@@ -4550,23 +3558,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Token symbol must contain only uppercase letters and numbers';
 
   @override
-  String get tokenTransactions => 'Token Transactions';
-
-  @override
   String get tokenVerified => 'This token is verified.';
 
   @override
   String get tokens => 'Tokens';
 
   @override
-  String get tokensCardDescription =>
-      'This card displays a grid with all the ZTS tokens from the network, including ZTS tokens issued by you';
-
-  @override
   String get topic => 'Topic';
-
-  @override
-  String get total => 'Total';
 
   @override
   String get totalDonationBudget => 'Total donation budget';
@@ -4581,15 +3579,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get totalSupply => 'Total supply';
 
   @override
-  String totalVotesCount(int count) {
-    return '$count votes in total';
-  }
-
-  @override
   String get transactionDetails => 'Transaction details';
-
-  @override
-  String get transactionError => 'Error while receiving transaction';
 
   @override
   String transactionHashWithValue(String hash) {
@@ -4602,40 +3592,10 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get transactions => 'Transactions';
-
-  @override
-  String get transactionsDescription =>
-      'This card displays the total number of transactions settled in the last hour across the network';
-
-  @override
-  String get transactionsLastHour => 'transactions in the last hour';
-
-  @override
   String get transfer => 'Transfer';
 
   @override
-  String get transferDescription =>
-      'Redirects you to the Transfer tab where you can manage sending and receiving funds';
-
-  @override
   String get transferOwnership => 'Transfer ownership';
-
-  @override
-  String get transferTokenOwnership => 'Transfer token ownership';
-
-  @override
-  String transferredTokenOwnership(Object name) {
-    return 'Successfully transferred ownership of $name token';
-  }
-
-  @override
-  String transferredTokenOwnershipToAddress(Object address, Object name) {
-    return 'Successfully transferred ownership of $name token to address $address';
-  }
-
-  @override
-  String get twelveOrTwentyFourWords => '12 or 24 words';
 
   @override
   String get twoBlocksOnePerCoin => 'Two blocks, one per coin';
@@ -4674,17 +3634,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get unavailable => 'Unavailable';
 
   @override
-  String get uncheckToDisableAutoReceiver =>
-      'Uncheck to disable the auto-receiver and receive transactions manually';
-
-  @override
-  String get uncollectedRewards => 'Uncollected rewards';
-
-  @override
   String get undelegate => 'UNDELEGATE';
-
-  @override
-  String get unencryptedConnection => 'Unencrypted connection';
 
   @override
   String get unknownAddress => 'Unknown address';
@@ -4723,9 +3673,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get unsupportedWalletFileType => 'Unsupported wallet file type';
 
   @override
-  String get untilRevocationWindowOpens => 'Until revocation window opens';
-
-  @override
   String get update => 'Update';
 
   @override
@@ -4733,9 +3680,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updatePillar => 'Update Pillar';
-
-  @override
-  String get updatePillarSettings => 'Update Pillar settings';
 
   @override
   String get updateSharedZnndConfig => 'Update shared znnd config?';
@@ -4752,13 +3696,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get uptime => 'Uptime';
 
   @override
-  String get uriInvalid => 'URI invalid';
-
-  @override
   String get url => 'URL';
-
-  @override
-  String get usDateFormat => 'MM/dd/yyyy';
 
   @override
   String get useBundledNode => 'Use bundled node';
@@ -4778,10 +3716,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get useZnnControllerDeploySentinel =>
       'Use znn-controller to deploy your Sentinel node and check its status.';
-
-  @override
-  String get userCanceledQrScanning =>
-      'User canceled the QR scanning operation';
 
   @override
   String get userQrScanCanceled => 'User QR scan canceled';
@@ -4834,9 +3768,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get verifyRecoveryPhrase => 'Verify Recovery Phrase';
 
   @override
-  String get verifySignature => 'Verify a signature';
-
-  @override
   String versionIsOut(String version) {
     return '$version is out';
   }
@@ -4857,21 +3788,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get viewPillar => 'View pillar';
 
   @override
-  String get viewPillars => 'View Pillars';
-
-  @override
   String get viewProjects => 'View projects';
 
   @override
   String get viewSentinels => 'View Sentinels';
-
-  @override
-  String get viewSwapTutorial => 'View swap tutorial';
-
-  @override
-  String visitDomain(Object domain) {
-    return 'Visit $domain';
-  }
 
   @override
   String voteAsPillar(Object pillarName) {
@@ -4880,17 +3800,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get votes => 'Votes';
-
-  @override
-  String get voting => 'Voting';
-
-  @override
-  String get votingClosed => 'Voting closed';
-
-  @override
-  String votingClosesIn(String duration) {
-    return 'Voting closes in $duration';
-  }
 
   @override
   String votingClosesInDaysHours(int days, int hours) {
@@ -4904,12 +3813,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get votingLabel => 'Voting';
-
-  @override
-  String get votingOpen => 'Voting open';
-
-  @override
-  String get votingResults => 'Voting results';
 
   @override
   String waitToReclaimIncorrectDeposit(String expirationDate) {
@@ -4953,31 +3856,16 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get walletAppearanceAndThemeSettings =>
-      'Wallet appearance and theme settings';
-
-  @override
   String get walletBackedUp => 'Wallet Backed Up';
 
   @override
   String get walletConnect => 'WalletConnect';
 
   @override
-  String get walletConnectLink => 'WalletConnect Link';
-
-  @override
   String get walletConnectLinkDetected => 'WalletConnect link detected';
 
   @override
-  String get walletConnectPairingDescription =>
-      'A pairing refers to the initial process of establishing a secure connection between a wallet and the dApp. Once the pairing is complete, a session is established, which allows the dApp to communicate with the wallet securely over the Internet';
-
-  @override
   String get walletConnectPairingList => 'WalletConnect Pairing List';
-
-  @override
-  String get walletConnectSessionDescription =>
-      'A session refers to a live connection between a user\'s wallet and a dApp. A session allows the dApp to communicate with the wallet securely over the Internet';
 
   @override
   String get walletConnectSessionsList => 'WalletConnect Sessions List';
@@ -5018,9 +3906,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get walletNotUnlocked => 'Wallet is not unlocked.';
 
   @override
-  String get walletOptions => 'Wallet Options';
-
-  @override
   String get walletPathNotRegularFile =>
       'Selected wallet path is not a regular file';
 
@@ -5046,29 +3931,16 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get walletSuccessfullyCreated =>
-      'The wallet has been successfully created';
-
-  @override
   String get walletsOnThisComputer => 'Wallets on this computer';
 
   @override
   String get webApp => 'Web app';
 
   @override
-  String get webApps => 'Web apps';
-
-  @override
-  String get websites => 'Websites';
-
-  @override
   String get weight => 'Weight';
 
   @override
   String get welcome => 'Welcome';
-
-  @override
-  String get welcomeBack => 'Welcome Back';
 
   @override
   String get whatChanged => 'What changed';
@@ -5164,18 +4036,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get yesByOwner => 'Yes, by owner';
 
   @override
-  String yesVotesCount(int count) {
-    return '$count Yes votes';
-  }
-
-  @override
   String get yesterday => 'Yesterday';
 
   @override
   String get you => 'you';
-
-  @override
-  String get youAreAllSet => 'You\'re all set';
 
   @override
   String get youAreReceiving => 'You are receiving';
@@ -5186,11 +4050,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get youGotZappedHaveAGreatDay =>
       'You got zapped. Have a great day, alien.';
-
-  @override
-  String youHaveDeposited(Object coins, Object kQsrCoinSymbol) {
-    return 'You have deposited $coins $kQsrCoinSymbol';
-  }
 
   @override
   String get youHold => 'You hold';
@@ -5266,30 +4125,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get zenonNetwork => 'Zenon Network';
 
   @override
-  String get zenonNodeBuildVersion => 'Zenon Node build version';
-
-  @override
-  String get zenonNodeChainIdentifier => 'Zenon Node chain identifier';
-
-  @override
-  String get zenonNodeGitCommitHash => 'Zenon Node git commit hash';
-
-  @override
-  String get zenonNodeKernelVersion => 'Zenon Node kernel version';
-
-  @override
-  String get zenonNodeNumberOfProcessors => 'Zenon Node number of processors';
-
-  @override
-  String get zenonNodeOperatingSystem => 'Zenon Node operating system';
-
-  @override
-  String get zenonNodePlatform => 'Zenon Node platform';
-
-  @override
-  String get zenonNodePlatformVersion => 'Zenon Node platform version';
-
-  @override
   String get zenonOrgCommunity => 'Zenon ORG Community';
 
   @override
@@ -5309,11 +4144,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get zenonTools => 'Zenon Tools';
-
-  @override
-  String zenonTransactions(Object zenon) {
-    return '$zenon transactions';
-  }
 
   @override
   String get zenonTwitter => 'Zenon Twitter';
@@ -5340,9 +4170,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get znnDonationSubmittedQsrFailed =>
       'ZNN donation was submitted, but the QSR donation failed. Retry to submit only the remaining QSR donation.';
-
-  @override
-  String get ztsAnimation => 'ZTS';
 
   @override
   String get accountsToShare => 'Accounts to share';
@@ -5378,8 +4205,4 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get sessionKeysStoredUnencrypted =>
       'WalletConnect session keys are stored unencrypted because OS secure storage is unavailable.';
-
-  @override
-  String get ztsSearchDescription =>
-      'Coins and tokens can be searched by name - \"Zenon\" -, by symbol - \"ZNN\" -, and by token standard - \"zts1znnxxxxxxxxxxxxx9z4ulx\"';
 }

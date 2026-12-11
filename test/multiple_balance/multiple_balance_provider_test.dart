@@ -8,8 +8,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../helpers/hydrated_bloc.dart';
-
 class _MockZenon extends Mock implements Zenon {}
 
 class _MockWsClient extends Mock implements WsClient {}
@@ -19,8 +17,6 @@ class _MockLedger extends Mock implements LedgerApi {}
 class _FakeAddress extends Fake implements Address {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(_FakeAddress());
   });

@@ -1,14 +1,11 @@
 import 'dart:async';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
-import 'package:json_annotation/json_annotation.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/refresh_bloc_mixin.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-part 'multiple_balance_bloc.g.dart';
 
 part 'multiple_balance_event.dart';
 
@@ -16,7 +13,7 @@ part 'multiple_balance_state.dart';
 
 /// A bloc responsible for managing transfer balances for a list of addresses.
 class MultipleBalanceBloc
-    extends HydratedBloc<MultipleBalanceEvent, MultipleBalanceState>
+    extends Bloc<MultipleBalanceEvent, MultipleBalanceState>
     with RefreshBlocMixin {
   /// Creates a new instance of [MultipleBalanceBloc].
   MultipleBalanceBloc({required this.zenon})
@@ -88,15 +85,6 @@ class MultipleBalanceBloc
       Address.parse(address),
     );
   }
-
-  /// Deserializes the state from a JSON map.
-  @override
-  MultipleBalanceState? fromJson(Map<String, dynamic> json) =>
-      MultipleBalanceState.fromJson(json);
-
-  /// Serializes the current state into a JSON map for persistence.
-  @override
-  Map<String, dynamic>? toJson(MultipleBalanceState state) => state.toJson();
 
   @override
   Future<void> close() async {

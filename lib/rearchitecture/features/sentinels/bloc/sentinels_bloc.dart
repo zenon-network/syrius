@@ -4,13 +4,7 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// A bloc that fetches the list of active sentinels.
 class SentinelsBloc extends InfiniteListBloc<SentinelInfo> {
   /// {@macro default_constructor}
-  SentinelsBloc({required super.zenon, super.pageSize = kPageSize})
-    : super(
-        fromJsonT: (Object? map) => SentinelInfo.fromJson(
-          map! as Map<String, dynamic>,
-        ),
-        toJsonT: (SentinelInfo sentinelInfo) => sentinelInfo.toJson(),
-      );
+  SentinelsBloc({required super.zenon, super.pageSize = kPageSize});
 
   int? _totalCount;
 

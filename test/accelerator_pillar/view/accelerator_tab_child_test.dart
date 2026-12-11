@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
@@ -17,8 +16,6 @@ import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/error_widge
 import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/loading_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/tab_children_widgets/accelerator_tab_child.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-import '../../helpers/hydrated_bloc.dart';
 
 class _TestSelectedAddressNotifier extends SelectedAddressNotifier {
   void select(String address) {
@@ -77,8 +74,6 @@ Widget _bodyHarness(AcceleratorPillarState state) {
 }
 
 void main() {
-  initHydratedStorage();
-
   final Address owner = _address(1);
   final Address producer = _address(2);
   final Address stranger = _address(3);
@@ -204,17 +199,15 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<SelectedAddressNotifier>.value(
           value: addressNotifier,
-          child: Layout(
-            child: MaterialApp(
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: Scaffold(
-                body: AcceleratorTabChild(
-                  onStepperNotificationSeeMorePressed: () {},
-                  pillarBloc: pillarBloc,
-                  balanceBloc: balanceBloc,
-                  projectListBloc: projectListBloc,
-                ),
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: AcceleratorTabChild(
+                onStepperNotificationSeeMorePressed: () {},
+                pillarBloc: pillarBloc,
+                balanceBloc: balanceBloc,
+                projectListBloc: projectListBloc,
               ),
             ),
           ),
@@ -252,22 +245,23 @@ void main() {
     testWidgets(
       'shows pillar voting prompt count for producer pillar account',
       (WidgetTester tester) async {
-      final PillarInfo pillar = _pillar('prod-pillar', owner, producer);
-      kSelectedAddress = producer.toString();
-      when(() => pillarBloc.state).thenReturn(
-        AcceleratorPillarPopulated(
-          address: producer,
-          pillarInfo: pillar,
-          activePillarCount: 30,
-        ),
-      );
+        final PillarInfo pillar = _pillar('prod-pillar', owner, producer);
+        kSelectedAddress = producer.toString();
+        when(() => pillarBloc.state).thenReturn(
+          AcceleratorPillarPopulated(
+            address: producer,
+            pillarInfo: pillar,
+            activePillarCount: 30,
+          ),
+        );
 
-      await pumpTab(tester);
+        await pumpTab(tester);
 
-      expect(find.text('need your pillar'), findsOneWidget);
-      expect(find.text('Needs voting'), findsNothing);
-      expect(find.text('Already voted'), findsNothing);
-    });
+        expect(find.text('need your pillar'), findsOneWidget);
+        expect(find.text('Needs voting'), findsNothing);
+        expect(find.text('Already voted'), findsNothing);
+      },
+    );
 
     testWidgets(
       'dispatches AcceleratorPillarRequested when selected address changes',
@@ -292,7 +286,7 @@ void main() {
     );
 
     testWidgets(
-      'preserves displayed search query when AcceleratorProjectsCard rebuilds '
+      'preserves displayed search query when AcceleratorTabChild rebuilds '
       'after address change loading',
       (WidgetTester tester) async {
         final StreamController<AcceleratorPillarState> pillarStates =
@@ -317,8 +311,7 @@ void main() {
 
         await pumpTab(tester);
 
-        // Simulate address change moving through loading (unmounting card)
-        // and back to populated (reconstructing AcceleratorProjectsCard).
+        // Simulate address change moving through loading and back to populated.
         pillarStates.add(AcceleratorPillarLoading(address: producer));
         await tester.pump();
         pillarStates.add(

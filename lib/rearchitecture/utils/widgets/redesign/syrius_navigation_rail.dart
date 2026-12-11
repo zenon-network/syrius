@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_vector_icons/flutter_vector_icons.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
@@ -88,8 +87,8 @@ class SyriusNavigationRail extends StatelessWidget {
             onTap: () => onTabSelected(Tabs.transfer),
           ),
           _RailItem(
-            icon: MaterialCommunityIcons.chart_donut,
-            activeIcon: MaterialCommunityIcons.chart_donut,
+            icon: Icons.donut_large_outlined,
+            activeIcon: Icons.donut_large_rounded,
             label: context.l10n.staking,
             shortcutHint: '$mod 3',
             selected: activeTab == Tabs.staking && !isNotificationsOpen,
@@ -133,8 +132,8 @@ class SyriusNavigationRail extends StatelessWidget {
             onTap: () => onTabSelected(Tabs.p2pSwap),
           ),
           _RailItem(
-            icon: MaterialCommunityIcons.rocket_outline,
-            activeIcon: MaterialCommunityIcons.rocket,
+            icon: Icons.rocket_outlined,
+            activeIcon: Icons.rocket_rounded,
             label: context.l10n.accelerator,
             shortcutHint: '$mod 8',
             selected: activeTab == Tabs.accelerator && !isNotificationsOpen,

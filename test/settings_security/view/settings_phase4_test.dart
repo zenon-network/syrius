@@ -4,7 +4,6 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
@@ -14,7 +13,6 @@ import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_theme_notifier.dart';
@@ -27,8 +25,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-import '../../helpers/hydrated_bloc.dart';
 
 class _MockZenon extends Mock implements Zenon {}
 
@@ -50,8 +46,6 @@ class _MockSharedPrefsService extends Mock implements SharedPrefsService {}
 class _FakeAddress extends Fake implements Address {}
 
 void main() {
-  initHydratedStorage();
-
   const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
 
   late _MockZenon mockZenon;
@@ -263,18 +257,16 @@ void main() {
           BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
           BlocProvider<NodeSyncStatusCubit>.value(value: syncCubit),
         ],
-        child: Layout(
-          child: MaterialApp(
-            theme: AppTheme.darkTheme,
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            routes: routes ?? const <String, WidgetBuilder>{},
-            home: Scaffold(
-              body: SettingsTabChild(
-                () {},
-                onStepperNotificationSeeMorePressed: () {},
-                onNodeChangedCallback: () {},
-              ),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          routes: routes ?? const <String, WidgetBuilder>{},
+          home: Scaffold(
+            body: SettingsTabChild(
+              () {},
+              onStepperNotificationSeeMorePressed: () {},
+              onNodeChangedCallback: () {},
             ),
           ),
         ),

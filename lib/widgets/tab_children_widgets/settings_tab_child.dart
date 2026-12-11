@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ai_barcode_scanner/ai_barcode_scanner.dart' hide Address;
 import 'package:file_selector/file_selector.dart';
@@ -30,7 +31,23 @@ import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 import 'package:zxing2/qrcode.dart';
 
-part 'settings_sections.dart';
+part 'settings/settings_about_pane.dart';
+part 'settings/settings_addresses_pane.dart';
+part 'settings/settings_apps_pane.dart';
+part 'settings/settings_display_pane.dart';
+part 'settings/settings_modals.dart';
+part 'settings/settings_node_cards.dart';
+part 'settings/settings_node_dialogs.dart';
+part 'settings/settings_node_pane.dart';
+part 'settings/settings_security_pane.dart';
+part 'settings/settings_shared_widgets.dart';
+part 'settings/settings_wallet_pane.dart';
+
+/// Builds the live WalletConnect link pairing dialog directly for widget tests.
+@visibleForTesting
+Widget buildConnectWalletLinkDialogForTest({
+  required WalletConnectPairBloc pairBloc,
+}) => _ConnectWalletLinkDialog(pairBloc: pairBloc);
 
 /// Redesigned split-pane Settings screen matching mockups Screens 30–37.
 class SettingsTabChild extends StatelessWidget {
@@ -42,6 +59,8 @@ class SettingsTabChild extends StatelessWidget {
     @visibleForTesting this.nodeManagementBloc,
     @visibleForTesting this.peersBloc,
     @visibleForTesting this.aboutBloc,
+    @visibleForTesting this.settingsSecurityBloc,
+    @visibleForTesting this.settingsBackupCubit,
     super.key,
   });
 
@@ -60,6 +79,14 @@ class SettingsTabChild extends StatelessWidget {
   /// Optional injected [AboutBloc] for widget tests.
   @visibleForTesting
   final AboutBloc? aboutBloc;
+
+  /// Optional injected [SettingsSecurityBloc] for widget tests.
+  @visibleForTesting
+  final SettingsSecurityBloc? settingsSecurityBloc;
+
+  /// Optional injected [SettingsBackupCubit] for widget tests.
+  @visibleForTesting
+  final SettingsBackupCubit? settingsBackupCubit;
 
   @override
   Widget build(BuildContext context) {
@@ -91,18 +118,26 @@ class SettingsTabChild extends StatelessWidget {
             create: (_) => NodeManagementBloc(
               checkChainIdMismatch: true,
               resetHtlcBlockHeightOnChange: true,
-            )..add(const NodeManagementChainIdLoaded()),
+            ),
           ),
-        BlocProvider<SettingsSecurityBloc>(
-          create: (_) => SettingsSecurityBloc(),
-        ),
+        if (settingsSecurityBloc != null)
+          BlocProvider<SettingsSecurityBloc>.value(value: settingsSecurityBloc!)
+        else
+          BlocProvider<SettingsSecurityBloc>(
+            create: (_) => SettingsSecurityBloc(),
+          ),
         BlocProvider<SettingsDisplayCubit>(
           create: (_) => SettingsDisplayCubit(),
         ),
         BlocProvider<SettingsWalletOptionsBloc>(
           create: (_) => SettingsWalletOptionsBloc(),
         ),
-        BlocProvider<SettingsBackupCubit>(create: (_) => SettingsBackupCubit()),
+        if (settingsBackupCubit != null)
+          BlocProvider<SettingsBackupCubit>.value(value: settingsBackupCubit!)
+        else
+          BlocProvider<SettingsBackupCubit>(
+            create: (_) => SettingsBackupCubit(),
+          ),
         if (peersBloc != null)
           BlocProvider<PeersBloc>.value(value: peersBloc!)
         else
@@ -143,6 +178,7 @@ class SettingsTabChild extends StatelessWidget {
             _onStepperNotificationSeeMorePressed,
         onNodeChangedCallback: _onNodeChangedCallback,
         hasWeb3: hasWeb3,
+        loadChainIdOnMount: nodeManagementBloc == null,
       ),
     );
   }
@@ -154,12 +190,14 @@ class _SettingsWorkspaceView extends StatefulWidget {
     required this.onStepperNotificationSeeMorePressed,
     required this.onNodeChangedCallback,
     required this.hasWeb3,
+    required this.loadChainIdOnMount,
   });
 
   final VoidCallback onChangeAutoLockTime;
   final VoidCallback onStepperNotificationSeeMorePressed;
   final VoidCallback onNodeChangedCallback;
   final bool hasWeb3;
+  final bool loadChainIdOnMount;
 
   @override
   State<_SettingsWorkspaceView> createState() => _SettingsWorkspaceViewState();
@@ -168,6 +206,7 @@ class _SettingsWorkspaceView extends StatefulWidget {
 class _SettingsWorkspaceViewState extends State<_SettingsWorkspaceView> {
   ShellNavigationController? _nav;
   SettingsSection _section = SettingsSection.addresses;
+  final Set<SettingsSection> _visitedSections = <SettingsSection>{};
 
   @override
   void didChangeDependencies() {
@@ -182,17 +221,26 @@ class _SettingsWorkspaceViewState extends State<_SettingsWorkspaceView> {
         _nav!.settingsSection.addListener(_onNavSectionChanged);
       }
     }
+    _visitedSections.add(_section);
   }
 
   void _onNavSectionChanged() {
     final SettingsSection next = _nav!.settingsSection.value;
     if (next != _section && mounted) {
-      setState(() => _section = next);
+      setState(() {
+        _section = next;
+        _visitedSections.add(next);
+      });
     }
   }
 
   void _selectSection(SettingsSection section) {
-    setState(() => _section = section);
+    if (section != _section || !_visitedSections.contains(section)) {
+      setState(() {
+        _section = section;
+        _visitedSections.add(section);
+      });
+    }
     _nav?.requestSettingsSection(section);
   }
 
@@ -267,37 +315,56 @@ class _SettingsWorkspaceViewState extends State<_SettingsWorkspaceView> {
           child: IndexedStack(
             index: _section.index,
             children: <Widget>[
-              const SingleChildScrollView(
-                padding: EdgeInsets.only(bottom: 16),
-                child: _AddressesSettingsPane(),
-              ),
-              SingleChildScrollView(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: _NodeSettingsPane(
-                  onNodeChangedCallback: widget.onNodeChangedCallback,
-                ),
-              ),
-              SingleChildScrollView(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: _SecuritySettingsPane(
-                  onChangeAutoLockTime: widget.onChangeAutoLockTime,
-                  onStepperNotificationSeeMorePressed:
-                      widget.onStepperNotificationSeeMorePressed,
-                ),
-              ),
-              const SingleChildScrollView(
-                padding: EdgeInsets.only(bottom: 16),
-                child: _DisplaySettingsPane(),
-              ),
-              const SingleChildScrollView(
-                padding: EdgeInsets.only(bottom: 16),
-                child: _WalletSettingsPane(),
-              ),
-              SingleChildScrollView(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: _AppsSettingsPane(hasWeb3: widget.hasWeb3),
-              ),
-              const _AboutSettingsPane(),
+              if (_visitedSections.contains(SettingsSection.addresses))
+                const _AddressesSettingsPane()
+              else
+                const SizedBox.shrink(),
+              if (_visitedSections.contains(SettingsSection.node))
+                SingleChildScrollView(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: _NodeSettingsPane(
+                    onNodeChangedCallback: widget.onNodeChangedCallback,
+                    loadChainIdOnMount: widget.loadChainIdOnMount,
+                  ),
+                )
+              else
+                const SizedBox.shrink(),
+              if (_visitedSections.contains(SettingsSection.security))
+                SingleChildScrollView(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: _SecuritySettingsPane(
+                    onChangeAutoLockTime: widget.onChangeAutoLockTime,
+                    onStepperNotificationSeeMorePressed:
+                        widget.onStepperNotificationSeeMorePressed,
+                  ),
+                )
+              else
+                const SizedBox.shrink(),
+              if (_visitedSections.contains(SettingsSection.display))
+                const SingleChildScrollView(
+                  padding: EdgeInsets.only(bottom: 16),
+                  child: _DisplaySettingsPane(),
+                )
+              else
+                const SizedBox.shrink(),
+              if (_visitedSections.contains(SettingsSection.wallet))
+                const SingleChildScrollView(
+                  padding: EdgeInsets.only(bottom: 16),
+                  child: _WalletSettingsPane(),
+                )
+              else
+                const SizedBox.shrink(),
+              if (_visitedSections.contains(SettingsSection.apps))
+                SingleChildScrollView(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: _AppsSettingsPane(hasWeb3: widget.hasWeb3),
+                )
+              else
+                const SizedBox.shrink(),
+              if (_visitedSections.contains(SettingsSection.about))
+                const _AboutSettingsPane()
+              else
+                const SizedBox.shrink(),
             ],
           ),
         ),

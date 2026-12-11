@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/blocs.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/constants/constants.dart';
@@ -10,13 +9,7 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// Bloc that loads Plasma stats for wallet addresses.
 class PlasmaStatsBloc extends InfiniteListBloc<PlasmaInfoWrapper> {
   /// Creates a [PlasmaStatsBloc].
-  PlasmaStatsBloc({required super.zenon, super.pageSize = kPageSize})
-    : super(
-        fromJsonT: (Object? map) => PlasmaInfoWrapper.fromJson(
-          map! as Map<String, dynamic>,
-        ),
-        toJsonT: (PlasmaInfoWrapper info) => info.toJson(),
-      );
+  PlasmaStatsBloc({required super.zenon, super.pageSize = kPageSize});
 
   @override
   Future<List<PlasmaInfoWrapper>> paginationFetch({
@@ -45,16 +38,21 @@ class PlasmaStatsBloc extends InfiniteListBloc<PlasmaInfoWrapper> {
   Future<List<PlasmaInfoWrapper>> _getPlasmas({
     required List<String?> addresses,
   }) async {
-    final List<PlasmaInfoWrapper> plasmaInfoWrapper = await Future.wait(
-      addresses.map((String? e) => _getPlasma(e!)).toList(),
+    final List<String> validAddresses = addresses
+        .whereType<String>()
+        .where((String a) => a.isNotEmpty)
+        .toList(growable: false);
+    if (validAddresses.isEmpty) {
+      return const <PlasmaInfoWrapper>[];
+    }
+    return await Future.wait<PlasmaInfoWrapper>(
+      validAddresses.map(_getPlasma).toList(growable: false),
     );
-
-    return plasmaInfoWrapper;
   }
 
   Future<PlasmaInfoWrapper> _getPlasma(String address) async {
     try {
-      final PlasmaInfo plasmaInfo = await zenon!.embedded.plasma.get(
+      final PlasmaInfo plasmaInfo = await zenon.embedded.plasma.get(
         Address.parse(address),
       );
       return PlasmaInfoWrapper(address: address, plasmaInfo: plasmaInfo);

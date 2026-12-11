@@ -185,16 +185,15 @@ level and enumerated explicitly in `test/bend/coverage.json`:
     `can_submit_vote` / `non_pillar_never_votes`, `clamped_bar_*`,
     `quorum_progress_bar_conserved`), many of which are additionally covered by
     ordinary Dart unit/BLoC/widget tests linked in `coverage.json`;
-  - The **8** normative target laws below.
-- **8 normative target laws (`normative_target_laws` in `coverage.json`,
+  - The **3** normative target laws below.
+- **3 normative target laws (`normative_target_laws` in `coverage.json`,
   mechanically enforced as a subset of `model_only_laws`)**, where the Bend
-  model intentionally specifies a stricter target contract than current `lib/`:
-  - `plasma_staking` (5): `cancel_timer_stopped_idempotent`,
-    `cancel_timer_terminates_cleanly`, `cancel_timer_no_storm_after_zero`
-    (`lib/widgets/reusable_widgets/cancel_timer.dart` leaves its 1s periodic
-    timer running at `<= 0s`; deferred widget fix); `stake_lock_expired_at_or_past`,
-    `stake_lock_positive_countdown_before_exp` (`StakesCard` uses strict `<`,
-    leaving a 0s gap at `nowMs == exp*1000`).
+  model intentionally specifies a stricter target contract than current `lib/`
+  (the 5 former `plasma_staking` widget gaps for `CancelTimer` and `StakesCard`
+  were resolved by retiring those legacy widgets: `StakingTabChild` removed the
+  1 Hz polling timer altogether and checks `expirationTimestamp <= nowSec`, and
+  `PlasmaTabChild` schedules a one-shot refresh timer only while non-revocable
+  entries remain rather than running a 1 Hz periodic loop):
   - `pillars_sentinels` (2): `deposit_confirm_rejects_zero_amount`,
     `deposit_confirm_strictly_increases` (`PillarDepositQsrBloc` /
     `SentinelDepositQsrBloc` rely on UI validators rather than re-checking
@@ -219,7 +218,15 @@ level and enumerated explicitly in `test/bend/coverage.json`:
 - **Network & concurrency**: Arbitrary WebSocket/RPC packet loss, WalletConnect
   relay behavior, and all Dart async microtask / isolate / OS thread
   interleavings are NOT exhaustively proved; state-machine models prove
-  abstract transition invariants over modeled event sequences.
+  abstract transition invariants over modeled event sequences. In particular,
+  the root 3-second leading-edge pointer/keyboard activity throttle in
+  `lib/main.dart` (strictly shorter than the 1-minute minimum auto-lock
+  interval, preserving `LockBloc` transition invariants without modifying
+  `LockBloc`) and post-decryption unlock concurrency in
+  `InitUtils.initWalletAfterDecryption` (overlapping node/WebSocket startup,
+  SQLCipher swap DB open/migration, and post-unlock Hive box opens strictly
+  after `recordLegacyHtlcSwapOwnerIfNeeded()` completes) are verified by Dart
+  unit/widget/benchmark tests rather than modeled in Bend.
 - **Multi-wallet isolation & per-wallet metadata persistence**: The
   `wallet_lifecycle` and `tx_pipeline` Bend models prove single-wallet state
   transitions (unlock attempt counting, auto-erase threshold, remaining-attempt
@@ -282,8 +289,9 @@ preserved and documented below.
    Previously checked `znnAmount <= 0 && qsrAmount <= 0`, allowing a negative
    leg whenever the other leg was positive. Extracted `isValidDonationAmounts`
    enforcing `znnAmount >= 0 && qsrAmount >= 0 && (znnAmount > 0 || qsrAmount > 0)`.
-5. **`PillarsCard` momentum uptime `isInfinite` crash**
-   (`lib/rearchitecture/features/pillars/view/pillars_card.dart`): Previously
+5. **Momentum uptime `isInfinite` crash**
+   (`lib/rearchitecture/features/pillars/utils/pillar_momentum_utils.dart`,
+   wired live into `PillarsTabChild`; legacy `PillarsCard` retired): Previously
    checked only `percentage.isNaN`, causing `double.infinity.round()` to throw
    when `expectedMomentums == 0 && producedMomentums > 0`. Extracted
    `computeMomentumUptimePercentage(int produced, int expected)` guarding
@@ -294,28 +302,31 @@ preserved and documented below.
    leaving prior green segments stuck on screen. Extracted
    `classifyPasswordStrength` with exhaustive switching over
    `PasswordStrengthTier`.
-7. **`AmountTextField` MAX button clamping, parse safety & disabled state**
-   (`lib/rearchitecture/utils/widgets/amount_text_field.dart`): Previously only
+7. **MAX amount clamping & parse safety**
+   (`lib/rearchitecture/utils/functions/amount_max_utils.dart`, wired live into
+   `TransferTabChild`, `PlasmaTabChild`, `StakingTabChild`, and
+   `TokensTabChild`; legacy `AmountTextField` retired): Previously only
    updated when `currentBalance < maxBalance` (ignoring amounts exceeding
    `maxBalance`), threw on unparseable or over-precision text, and kept MAX
-   clickable when `enabled == false`. Extracted `resolveMaxAmountText`, guarded
-   `parts.length <= 2` and `parts[1].length <= selectedToken.decimals` before
-   `extractDecimals`, and gated MAX on `_enabled != false`.
-8. **`AcceleratorProjectListItem` unified vote-summary delegation**
-   (`lib/rearchitecture/features/accelerator_projects/widgets/accelerator_project_list_item.dart`):
-   Delegated quorum (`> 33%`), majority, and clamped progress-bar calculations
-   to `computeAcceleratorVoteSummary` and replaced direct `voteBreakdown.total`
-   reads with `summary.totalVotes` so rendered tooltips and bars use the exact
-   conformance-checked non-negative totals.
+   clickable when disabled. Extracted `resolveMaxAmountText` and
+   `resolveMaxAmountTextFromInput`, guarding `parts.length <= 2` and
+   `parts[1].length <= selectedToken.decimals` before `extractDecimals`.
+8. **Accelerator-Z unified vote-summary delegation**
+   (`lib/rearchitecture/features/accelerator_projects/utils/accelerator_vote_summary.dart`,
+   wired live into `AcceleratorTabChild` and `ProjectDetailsScreen`; legacy
+   `AcceleratorProjectListItem` retired): Delegated quorum (`> 33%`), majority,
+   and clamped progress-bar calculations to `computeAcceleratorVoteSummary` so
+   rendered tooltips and bars use the exact conformance-checked non-negative
+   totals.
 9. **`PlasmaStatsBloc` pagination slice clamping**
    (`lib/rearchitecture/features/plasma_stats/bloc/plasma_stats_bloc.dart`):
    Clamped `start` and `end` indices to `[0, kDefaultAddressList.length]` before
    calling `kDefaultAddressList.sublist(start, end)` so out-of-range page
    indices cannot throw `RangeError`.
-10. **`TokensCard` trimmed search query consistency**
-    (`lib/rearchitecture/features/tokens/view/tokens_card.dart`): Trimmed
-    `value.text` before switching between `_buildTokensList()` and
-    `_buildSearchToken(...)` and compared `state.query != searchQuery.trim()`,
+10. **ZTS trimmed search query consistency**
+    (`lib/widgets/tab_children_widgets/tokens_tab_child.dart`; legacy
+    `TokensCard` retired): Trims search text before switching between the main
+    token list and search results and compares against the trimmed query,
     preventing whitespace-only or padded search input from stalling on an
     indefinite loading spinner.
 11. **`NoMService.revalidateInteractiveRequest` authoritative lock guard**
@@ -337,44 +348,58 @@ pure helpers are wired live into Syrius production code:
   `classifyPasswordStrength`
 - `lib/rearchitecture/utils/functions/tokens.dart`: `compareAssets`, `sortAssets`
 - `lib/rearchitecture/utils/functions/amount_max_utils.dart`:
-  `resolveMaxAmountText`
+  `resolveMaxAmountText`, `resolveMaxAmountTextFromInput` (wired live into
+  `TransferTabChild`, `PlasmaTabChild`, `StakingTabChild`, and
+  `TokensTabChild`)
 - `lib/rearchitecture/utils/functions/pillar_qsr_deposit_utils.dart`:
-  `PillarQsrDepositSummary`, `computePillarQsrDepositSummary` (shared by
-  `PillarQsrManagementStep` and `SentinelQsrManagementStep`)
+  `PillarQsrDepositSummary`, `computePillarQsrDepositSummary` (wired into
+  `NodeQsrManagementStep` in
+  `lib/rearchitecture/features/pillars/widgets/node_creation_steps.dart`,
+  wrapped by `PillarQsrManagementStep` and `SentinelQsrManagementStep`)
 - `lib/rearchitecture/features/lock/utils/auto_lock_utils.dart`:
-  `shouldAutoLockOnTimer` (used by `_MainAppContainerState._createAutoLockTimer`)
+  `shouldAutoLockOnTimer` (used by
+  `_MainAppContainerState._onAutoLockDeadlineReached`; the monotonic one-shot
+  deadline reschedule and fail-closed bounded HTLC-check timeout guard sit
+  outside the pure decision predicate)
 - `lib/rearchitecture/features/pillars/utils/pillar_momentum_utils.dart`:
-  `computeMomentumUptimePercentage`
+  `computeMomentumUptimePercentage` (wired live into `PillarsTabChild` /
+  `NodesWorkspaceView`)
 - `lib/rearchitecture/features/pillars/utils/pillar_rules_utils.dart`:
   `canDelegateWithZnnBalance`, `isValidPillarRewardPercentage`,
   `computeOwnerRewardPercentage`, `canCollectPillarRewards`,
   `canCollectSentinelRewards`, `hasPillarRewardHistory`,
   `hasSentinelRewardHistory`, `hasSufficientSpawnPlasma`,
-  `hasSufficientSpawnZnn`
+  `hasSufficientSpawnZnn` (delegation and reward-collection predicates wired
+  live into `PillarsTabChild` / `NodesWorkspaceView` and `DashboardTabChild`)
 - `lib/rearchitecture/features/fused_plasma/utils/fusion_expiration_utils.dart`:
-  `isFusionRevocable`, `computeFusionCountdownSeconds`
+  `isFusionRevocable`, `computeFusionCountdownSeconds` (wired live into
+  `FusedPlasmaBloc` and `PlasmaTabChild`)
 - `lib/rearchitecture/features/fuse_plasma/utils/fuse_plasma_validation_utils.dart`:
-  `isIntegerQsrAmount`, `canFusePlasma`
+  `isIntegerQsrAmount`, `truncateToWholeQsr`, `canFusePlasma` (wired live into
+  `PlasmaTabChild`)
 - `lib/rearchitecture/features/create_stake/utils/stake_duration_utils.dart`:
   `stakeDurationForMonths`, `isValidStakeMonths`, `buildValidStakeDurations`,
   `canCreateStake`
 - `lib/rearchitecture/features/stake_collect/utils/stake_reward_utils.dart`:
   `canCollectStakeRewards`, `hasStakingRewardHistory` (wired live into
-  `StakeCollectCard` (`stake_collect_card.dart`) and
-  `StakingRewardsHistoryBloc` (`staking_rewards_history_bloc.dart`))
+  `StakingTabChild` (`staking_tab_child.dart`), `DashboardTabChild`
+  (`dashboard_tab_child.dart`), and `StakingRewardsHistoryBloc`
+  (`staking_rewards_history_bloc.dart`))
 - `lib/rearchitecture/features/tokens/utils/token_capabilities.dart`:
   `TokenCapabilities`, `evaluateTokenCapabilities`, `canMintTokenAmount`,
-  `canBurnTokenAmount`
+  `canBurnTokenAmount` (wired live into `TokensTabChild`)
 - `lib/rearchitecture/features/create_token_stepper/utils/token_validation_utils.dart`:
   `kTokenDomainMaxLength`, `isValidTokenDecimals`, `isValidTokenDomainLength`,
   `validateTokenNameError`, `validateTokenSymbolError`,
   `validateTokenDomainError`, `resolveEffectiveTokenMaxSupply`,
   `validateTokenSupplyMetrics`
 - `lib/rearchitecture/features/accelerator_projects/utils/accelerator_vote_summary.dart`:
-  `AcceleratorVoteSummary`, `computeAcceleratorVoteSummary`
+  `AcceleratorVoteSummary`, `computeAcceleratorVoteSummary` (wired live into
+  `AcceleratorTabChild` and `ProjectDetailsScreen`)
 - `lib/rearchitecture/features/accelerator_projects/utils/accelerator_lifecycle_utils.dart`:
   `hasSufficientProjectCreationFee`, `isValidAcceleratorProjectBudget`,
-  `canCreateAcceleratorPhase`, `canUpdateAcceleratorPhase`
+  `canCreateAcceleratorPhase`, `canUpdateAcceleratorPhase` (phase creation and
+  edit gates wired live into `ProjectDetailsScreen`)
 - `lib/rearchitecture/features/accelerator_donation_stepper/bloc/submit_donation_bloc.dart`:
   `isValidDonationAmounts`
 - `lib/rearchitecture/features/initial_htlc_validation/utils/htlc_window_utils.dart`:
@@ -413,15 +438,17 @@ tracked for dedicated follow-up fixes:
   reclaimed while another unresolved swap kept sync polling active,
   `_getReclaimUpdate` could transition `completed -> unsuccessful`. Tracked for
   a dedicated `lib/` hardening fix.
-- **`CancelTimer` periodic timer lifecycle**
-  (`lib/widgets/reusable_widgets/cancel_timer.dart`): `Timer.periodic(1s)` is
-  not cancelled upon reaching zero and lacks `didUpdateWidget` handling; the
-  ideal clean-termination invariant is formalized in `plasma_staking` and
-  tracked for a dedicated widget fix.
-- **`InfiniteScrollTable` / `InfiniteScrollGrid` pagination wedge**:
-  `_isRequestingMore` only resets in `didUpdateWidget` when `items` identity or
-  `hasReachedMax` changes, so a failed page fetch can leave bottom-scroll
-  pagination stalled until refresh.
+- **Legacy pre-redesign widgets retired**: `CancelTimer`, `StakesCard`,
+  `InfiniteScrollTable`, `InfiniteScrollGrid`, `PillarsCard`, `AmountTextField`,
+  `AcceleratorProjectListItem`, `TokensCard`, `TokenCard`, `SettingsNodeTile`,
+  and `WalletConnectUriCard` have been retired in favor of the live redesigned
+  tabs (`PlasmaTabChild`, `StakingTabChild`, `PillarsTabChild`,
+  `TransferTabChild`, `AcceleratorTabChild`, `ProjectDetailsScreen`,
+  `TokensTabChild`, and `SettingsTabChild` / `_ConnectWalletLinkDialog`, which
+  also enforces the stale-revision clear guard on incoming WalletConnect URIs).
+  `BalanceCubit` and `HideWidgetCubit` are retained as small Bend-conformance
+  tested cubits (`tx_pipeline_conformance_test.dart`,
+  `wallet_lifecycle_conformance_test.dart`).
 - **String/date utility edge cases** (`lib/utils/extensions.dart`,
   `lib/utils/format_utils.dart`): `extractDecimals` maps bare `"."` with
   `decimals > 0` to `0`; `ShortString.short` assumes `length >= 6`;
@@ -498,7 +525,7 @@ flutter test --no-pub --exclude-tags chain,bend
 
 Stage 1 audits **407 laws across 12 proof suites** (root `LAWS.bend` + 11 domain
 `LAWS.bend` files across **36 audited `.bend` files** — **300** oracle-exercised
-domain laws and **107** model-only laws, of which **8** are normative targets),
+domain laws and **107** model-only laws, of which **3** are normative targets),
 and Stage 2 also checks and Lean-verifies the **47 shared lemmas** in
 `test/bend/common/nat.bend`, for a grand total of **454 Lean-verified laws**.
 Vector counts below reflect the default `--depth 3 --seed 1` run (exhaustive
@@ -515,12 +542,12 @@ short sequences + deterministic seeded histories scale with `--depth` and
 | `test/bend/node_sync/` | 48 | 12 (0) | Pass | 8 | 76 | `node_sync_conformance_test.dart` | 2 / 2 | `node_management`, `sync_info_extension`, `node_sync_status_cubit`, `node_utils`, `about`, `notifications`, `settings_wallet_options` |
 | `test/bend/wallet_connect/` | 38 | 1 (0) | Pass | 14 | 91 | `wallet_connect_conformance_test.dart` | 2 / 3 | `wallet_connect_uri_utils`, `wallet_connect_request_utils`, `wallet_connect_metadata_utils`, `web3wallet_service` namespaces/revalidation, `nom_service` lock/send/signer/sign-payload guards |
 | `test/bend/wc_crash_safety/` | 36 | 8 (0) | Pass | 12 | 58 | `wc_crash_safety_conformance_test.dart` | 2 / 2 | `sticky_fallback_secure_store`, `ConfirmingRelayClient`, `web3wallet_service` reset barriers, generation fencing, topic epochs & idempotent delivery |
-| `test/bend/plasma_staking/` | 27 | 14 (5) | Pass | 10 | 83 | `plasma_staking_conformance_test.dart` | 2 / 5 | `fuse_plasma`, `fused_plasma`, `fusion_expiration_utils`, `fuse_plasma_validation_utils`, `cancel_plasma`, `plasma_stats`, `create_stake`, `stake_duration_utils`, `stakes`, `staking`, `stake_collect`, `stake_reward_utils`, `staking_rewards_history`, `cancel_timer` |
+| `test/bend/plasma_staking/` | 27 | 14 (0) | Pass | 10 | 83 | `plasma_staking_conformance_test.dart` | 2 / 5 | `fuse_plasma`, `fused_plasma`, `fusion_expiration_utils`, `fuse_plasma_validation_utils`, `cancel_plasma`, `plasma_stats`, `create_stake`, `stake_duration_utils`, `stakes`, `staking`, `stake_collect`, `stake_reward_utils`, `staking_rewards_history`, `plasma_tab_child`, `staking_tab_child` |
 | `test/bend/pillars_sentinels/` | 26 | 12 (2) | Pass | 9 | 82 | `pillars_sentinels_conformance_test.dart` | 2 / 6 | `pillars`, `pillar_rules_utils`, `create_pillar_*`, `deploy_pillar`, `update_pillar*`, `revoke_pillar`, `delegation*`, `undelegate`, `sentinels*`, `pillar_qsr_deposit_utils`, `pillar_momentum_utils` |
 | `test/bend/tokens_zts/` | 28 | 5 (0) | Pass | 8 | 78 | `tokens_zts_conformance_test.dart` | 2 / 3 | `tokens`, `create_token*`, `token_validation_utils`, `mint_token`, `burn_token`, `transfer_token`, `token_favorite`, `search_token`, `token_capabilities`, `zts_utils` |
 | `test/bend/p2p_htlc/` | 35 | 10 (1) | Pass | 9 | 61 | `p2p_htlc_conformance_test.dart` | 2 / 3 | `p2p_swap`, `initial_htlc_validation`, `htlc_window_utils`, `reclaim_deposit`, `htlc_swaps_dao`, 2-phase SQLCipher rekey, legacy migrator, `swap_storage_error_sanitizer` |
 | `test/bend/accelerator/` | 28 | 6 (0) | Pass | 7 | 57 | `accelerator_conformance_test.dart` | 2 / 4 | `accelerator_pillar`, `accelerator_projects`, `accelerator_lifecycle_utils`, `accelerator_project_details`, `accelerator_vote_summary`, `accelerator_donation_stepper`, `create_project_stepper`, `create_phase_stepper`, `update_phase_stepper` |
-| **Total** | **454** | **107 (8)** | **13/13 Pass** | **107** | **860** | **11 suites** | **23 / 36** | **All 11 wallet domains + root + shared Nat library** |
+| **Total** | **454** | **107 (3)** | **13/13 Pass** | **107** | **860** | **11 suites** | **23 / 36** | **All 11 wallet domains + root + shared Nat library** |
 
 ---
 

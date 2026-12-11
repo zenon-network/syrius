@@ -4,14 +4,12 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/onboarding_password_view.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -40,13 +38,11 @@ class _FakeWalletDefinition extends Fake implements WalletDefinition {
 }
 
 Widget _buildDesktopApp(Widget home, {ThemeData? theme}) {
-  return Layout(
-    child: MaterialApp(
-      theme: theme ?? AppTheme.darkTheme,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: home,
-    ),
+  return MaterialApp(
+    theme: theme ?? AppTheme.darkTheme,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: home,
   );
 }
 
@@ -54,6 +50,34 @@ void _configureDesktopViewport(WidgetTester tester) {
   tester.view.physicalSize = const Size(1400, 950);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+}
+
+Future<void> _pumpUntilDecryptFailure(
+  WidgetTester tester,
+  DecryptWalletFileBloc bloc,
+) async {
+  for (int i = 0; i < 100 && bloc.state is! DecryptWalletFileFailure; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
+}
+
+Future<void> _pumpUntilFound(
+  WidgetTester tester,
+  Finder finder, {
+  int maxAttempts = 240,
+}) async {
+  for (int i = 0; i < maxAttempts; i += 1) {
+    if (finder.evaluate().isNotEmpty) {
+      return;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
 }
 
 void main() {
@@ -152,22 +176,20 @@ void main() {
         await tester.pumpWidget(
           ChangeNotifierProvider<ValueNotifier<List<String>>>.value(
             value: exportedSeeds,
-            child: Layout(
-              child: MaterialApp(
-                theme: AppTheme.darkTheme,
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
-                supportedLocales: AppLocalizations.supportedLocales,
-                builder: (BuildContext context, Widget? child) => MediaQuery(
-                  data: MediaQuery.of(
-                    context,
-                  ).copyWith(textScaler: const TextScaler.linear(0.6)),
-                  child: child ?? const SizedBox.shrink(),
-                ),
-                initialRoute: AccessWalletScreen.route,
-                routes: <String, WidgetBuilder>{
-                  AccessWalletScreen.route: (_) => const AccessWalletScreen(),
-                },
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (BuildContext context, Widget? child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(0.6)),
+                child: child ?? const SizedBox.shrink(),
               ),
+              initialRoute: AccessWalletScreen.route,
+              routes: <String, WidgetBuilder>{
+                AccessWalletScreen.route: (_) => const AccessWalletScreen(),
+              },
             ),
           ),
         );
@@ -328,6 +350,7 @@ void main() {
         await tester.tap(
           find.byKey(const Key('import_wallet_continue_button')),
         );
+        await _pumpUntilFound(tester, find.byType(ImportWalletPasswordScreen));
         await tester.pumpAndSettle();
 
         expect(find.byType(ImportWalletPasswordScreen), findsOneWidget);
@@ -437,8 +460,7 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'pass');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilDecryptFailure(tester, bloc);
 
           expect(
             find.text('Wallet file is too large to be a valid keystore file'),
@@ -477,8 +499,7 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'pass');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilDecryptFailure(tester, bloc);
 
           expect(find.text('Wallet file does not exist'), findsOneWidget);
         } finally {
@@ -519,8 +540,7 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'pass');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilDecryptFailure(tester, bloc);
 
           expect(find.text('Not a valid keystore file'), findsOneWidget);
         } finally {
@@ -555,8 +575,7 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'pass');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilDecryptFailure(tester, bloc);
 
           expect(
             find.text('Selected wallet path is not a regular file'),
@@ -707,8 +726,8 @@ void main() {
         await tester.enterText(find.byType(TextFormField), 'GoodPass1!');
         await tester.pump();
         await tester.tap(find.text('Continue'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
+        await _pumpUntilFound(tester, find.byType(ImportWalletPasswordScreen));
+        await tester.pumpAndSettle();
 
         expect(find.byType(ImportWalletPasswordScreen), findsOneWidget);
         expect(find.text('Create a wallet password'), findsOneWidget);
@@ -784,6 +803,10 @@ void main() {
         await tester.tap(
           find.byKey(const Key('import_wallet_continue_button')),
         );
+        await _pumpUntilFound(
+          tester,
+          find.text('This wallet is already on this computer (Main).'),
+        );
         await tester.pumpAndSettle();
 
         expect(find.byType(ImportWalletPasswordScreen), findsNothing);
@@ -838,8 +861,10 @@ void main() {
           await tester.enterText(find.byType(TextFormField), 'GoodPass1!');
           await tester.pump();
           await tester.tap(find.text('Continue'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 50));
+          await _pumpUntilFound(
+            tester,
+            find.text('This wallet is already on this computer (Vault).'),
+          );
 
           expect(find.byType(ImportWalletPasswordScreen), findsNothing);
           expect(

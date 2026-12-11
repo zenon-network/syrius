@@ -1,6 +1,5 @@
 import 'package:hex/hex.dart';
 import 'package:logging/logging.dart';
-import 'package:validators/validators.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/l10n/app_localizations_resolver.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -412,11 +411,130 @@ class InputValidators {
     }
   }
 
+  static final RegExp _urlTldPattern = RegExp(
+    r'^(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{1,59})$',
+  );
+
+  static final RegExp _printableAsciiUrlChars = RegExp(r'^[\x21-\x7E]+$');
+
+  static final RegExp _digitsOnlyPattern = RegExp(r'^\d+$');
+
+  static final RegExp _schemeWithoutSlashesPattern = RegExp(
+    '^[A-Za-z][A-Za-z0-9+.-]*:',
+  );
+
+  static const int _kMaxUrlLength = 2083;
+
+  static bool _isValidPortString(String rawPort) {
+    if (rawPort.isEmpty || !_digitsOnlyPattern.hasMatch(rawPort)) {
+      return false;
+    }
+    final int? port = int.tryParse(rawPort);
+    return port != null && port >= 1 && port <= 65535;
+  }
+
+  static bool _isValidHttpsUrl(String? value) {
+    if (value == null ||
+        value.isEmpty ||
+        value.length > _kMaxUrlLength ||
+        !_printableAsciiUrlChars.hasMatch(value) ||
+        value.contains(r'\') ||
+        value.startsWith('//')) {
+      return false;
+    }
+    final String candidate;
+    if (value.contains('://')) {
+      candidate = value;
+    } else {
+      final Match? schemePrefix = _schemeWithoutSlashesPattern.firstMatch(
+        value,
+      );
+      if (schemePrefix != null) {
+        final String beforeColon = value.substring(0, schemePrefix.end - 1);
+        // Reject scheme-without-slashes (e.g. `https:example.com`,
+        // `javascript:alert(1)`, `mailto:a@b.com`) while still allowing
+        // protocol-less `host.tld:port` URLs.
+        if (!beforeColon.contains('.')) {
+          return false;
+        }
+      }
+      candidate = 'https://$value';
+    }
+
+    final int schemeEnd = candidate.indexOf('://');
+    final String rawScheme = candidate.substring(0, schemeEnd).toLowerCase();
+    if (rawScheme != 'https') {
+      return false;
+    }
+    final String rest = candidate.substring(schemeEnd + 3);
+    final int authorityEnd = rest.indexOf(RegExp('[/?#]'));
+    final String rawAuthority = authorityEnd == -1
+        ? rest
+        : rest.substring(0, authorityEnd);
+    if (rawAuthority.isEmpty || rawAuthority.contains('@')) {
+      return false;
+    }
+    if (rawAuthority.startsWith('[')) {
+      final int closeBracket = rawAuthority.indexOf(']');
+      if (closeBracket == -1) {
+        return false;
+      }
+      final String afterBracket = rawAuthority.substring(closeBracket + 1);
+      if (afterBracket.isNotEmpty) {
+        if (!afterBracket.startsWith(':') ||
+            !_isValidPortString(afterBracket.substring(1))) {
+          return false;
+        }
+      }
+    } else {
+      final int colonIndex = rawAuthority.indexOf(':');
+      if (colonIndex != -1) {
+        if (rawAuthority.indexOf(':', colonIndex + 1) != -1 ||
+            !_isValidPortString(rawAuthority.substring(colonIndex + 1))) {
+          return false;
+        }
+      }
+    }
+
+    try {
+      final Uri? uri = Uri.tryParse(candidate);
+      if (uri == null ||
+          uri.scheme.toLowerCase() != 'https' ||
+          !uri.hasAuthority ||
+          uri.userInfo.isNotEmpty) {
+        return false;
+      }
+      if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) {
+        return false;
+      }
+      final String host = uri.host;
+      if (host.isEmpty || host.length > 253) {
+        return false;
+      }
+      if (host.contains(':')) {
+        return _isValidIpv6(host);
+      }
+      final List<String> labels = host.split('.');
+      final bool isAllNumericLabels = labels.every(_digitsOnlyPattern.hasMatch);
+      if (isAllNumericLabels) {
+        return _isValidIpv4(host);
+      }
+      if (labels.length < 2 || !_hostnamePattern.hasMatch(host)) {
+        return false;
+      }
+      final String tld = labels.last;
+      if (!_urlTldPattern.hasMatch(tld) || tld.endsWith('-')) {
+        return false;
+      }
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   /// Validates that [value] is a valid HTTPS URL.
   static String? checkUrl(String? value, {AppLocalizations? l10n}) {
-    final List<String> protocols = <String>['https'];
-
-    if (isURL(value, protocols: protocols)) {
+    if (_isValidHttpsUrl(value)) {
       return null;
     }
     return (l10n ?? resolveAppLocalizations()).invalidUrl;

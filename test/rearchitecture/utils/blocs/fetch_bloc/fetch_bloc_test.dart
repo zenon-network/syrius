@@ -6,8 +6,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/fetch_blo
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class FakeAddress extends Fake implements Address {}
@@ -16,12 +14,7 @@ class FakeAddress extends Fake implements Address {}
 class TestData {
   const TestData({required this.value});
 
-  factory TestData.fromJson(Map<String, dynamic> json) =>
-      TestData(value: json['value'] as String);
-
   final String value;
-
-  Map<String, dynamic> toJson() => <String, dynamic>{'value': value};
 
   @override
   bool operator ==(Object other) =>
@@ -35,10 +28,7 @@ class TestFetchBloc extends FetchBloc<TestData> {
   TestFetchBloc({
     required super.zenon,
     required this.getDataCallback,
-  }) : super(
-         fromJsonT: TestData.fromJson,
-         toJsonT: (TestData data) => data.toJson(),
-       );
+  });
 
   final Future<TestData> Function(Address address) getDataCallback;
 
@@ -48,8 +38,6 @@ class TestFetchBloc extends FetchBloc<TestData> {
 }
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(FakeAddress());
   });
@@ -71,48 +59,6 @@ void main() {
         getDataCallback: (Address address) async => testData,
       );
       expect(bloc.state, const FetchInitial<TestData>());
-    });
-
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        final TestFetchBloc bloc = TestFetchBloc(
-          zenon: mockZenon,
-          getDataCallback: (Address address) async => testData,
-        );
-
-        const FetchInitial<TestData> initialState = FetchInitial<TestData>();
-        final Map<String, dynamic>? serialized = bloc.toJson(initialState);
-        final FetchState<TestData> deserialized = bloc.fromJson(serialized!);
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize populated state', () {
-        final TestFetchBloc bloc = TestFetchBloc(
-          zenon: mockZenon,
-          getDataCallback: (Address address) async => testData,
-        );
-
-        final FetchPopulated<TestData> successState = FetchPopulated<TestData>(
-          data: testData,
-        );
-        final Map<String, dynamic>? serialized = bloc.toJson(successState);
-        final FetchState<TestData> deserialized = bloc.fromJson(serialized!);
-        expect(deserialized, equals(successState));
-      });
-
-      test('can (de)serialize failure state', () {
-        final TestFetchBloc bloc = TestFetchBloc(
-          zenon: mockZenon,
-          getDataCallback: (Address address) async => testData,
-        );
-
-        final FetchFailure<TestData> failureState = FetchFailure<TestData>(
-          exception: syriusException,
-        );
-        final Map<String, dynamic>? serialized = bloc.toJson(failureState);
-        final FetchState<TestData> deserialized = bloc.fromJson(serialized!);
-        expect(deserialized, equals(failureState));
-      });
     });
 
     blocTest<TestFetchBloc, FetchState<TestData>>(

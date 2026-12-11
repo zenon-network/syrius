@@ -4,13 +4,7 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// A bloc that fetches stake entries for a wallet address.
 class StakesBloc extends InfiniteListBloc<StakeEntry> {
   /// Creates a new [StakesBloc].
-  StakesBloc({required super.zenon, super.pageSize = kPageSize})
-    : super(
-        fromJsonT: (Object? map) => StakeEntry.fromJson(
-          map! as Map<String, dynamic>,
-        ),
-        toJsonT: (StakeEntry stakeEntry) => stakeEntry.toJson(),
-      );
+  StakesBloc({required super.zenon, super.pageSize = kPageSize});
 
   BigInt? _totalStakedAmount;
 

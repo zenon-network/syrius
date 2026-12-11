@@ -6,13 +6,17 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buildcontext_extension.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 
 /// Shared [Hero] tag linking [SplashScreen]'s full-window black stage to the
 /// 118px black brand well at the head of [LockTabChild] (Screen 39 settle).
 const String kSplashBrandHeroTag = 'syrius_splash_brand_well';
+
+/// Asset path for the optimized Syrius splash dotLottie animation shared
+/// between [SplashScreen] and [LockTabChild] via `Lottie.cache`.
+const String kSplashLottieAssetPath = 'assets/lottie/ic_anim_splash.lottie';
 
 /// Animated startup screen matching mockups Screens 38–39 (`#launch` and
 /// `#launch-settle`).
@@ -77,60 +81,93 @@ class _View extends StatefulWidget {
 class _ViewState extends State<_View> {
   late final Future<LottieComposition> _composition;
   final FocusNode _focusNode = FocusNode();
-  Timer? _initTimer;
-  bool _initScheduled = false;
+  Timer? _introTimer;
+  PerfSpan? _introWaitSpan;
+  bool _introCompleted = false;
   bool _flowStarted = false;
+  bool _hasNavigated = false;
+  SplashDestination? _pendingDestination;
+
+  bool get _skipIntroForMaintenanceFlow =>
+      widget._flow == SplashFlow.resetWallet ||
+      widget._flow == SplashFlow.deleteCache;
 
   @override
   void initState() {
     super.initState();
-    _composition =
-        widget._compositionFuture ??
-        AssetLottie('assets/lottie/ic_anim_splash.json').load();
-    if (widget._flow == SplashFlow.resetWallet) {
-      // Do not delay wallet reset / auto-erase behind the splash animation
-      // timer: begin erasing local wallet files immediately on mount.
-      _initScheduled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) {
-          return;
-        }
-        _startSplashFlow();
-      });
+    _composition = _loadSplashComposition();
+
+    // Start app initialization immediately on mount in parallel with loading
+    // and playing the splash Lottie so navigating at intro completion (or
+    // user skip) incurs zero post-intro wait.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      _startSplashFlow();
+    });
+
+    if (_skipIntroForMaintenanceFlow) {
+      // Do not delay wallet reset / auto-erase or cache deletion behind the
+      // splash intro animation timer.
+      _introCompleted = true;
     } else {
-      unawaited(_scheduleInitializationOnLoad());
+      unawaited(_scheduleIntroCompletion());
     }
   }
 
-  Future<void> _scheduleInitializationOnLoad() async {
+  Future<LottieComposition> _loadSplashComposition() async {
+    final PerfSpan? loadSpan = PerfTrace.startAsyncSpan('splash_lottie_load');
+    try {
+      return await (widget._compositionFuture ??
+          syriusAssetLottie(kSplashLottieAssetPath).load());
+    } finally {
+      loadSpan?.finish();
+    }
+  }
+
+  Future<void> _scheduleIntroCompletion() async {
     try {
       final LottieComposition composition = await _composition;
-      if (!mounted || _initScheduled || _flowStarted) {
+      if (!mounted || _introCompleted) {
         return;
       }
-      _initScheduled = true;
-      _initTimer = Timer(composition.duration, () {
-        if (!mounted) {
-          return;
-        }
-        _startSplashFlow();
-      });
+      _introWaitSpan = PerfTrace.startAsyncSpan('splash_intro_wait');
+      _introTimer = Timer(composition.duration, _onIntroCompleted);
     } on Object catch (_) {
-      if (!mounted || _initScheduled || _flowStarted) {
+      if (!mounted || _introCompleted) {
         return;
       }
-      _initScheduled = true;
-      _startSplashFlow();
+      _onIntroCompleted();
+    }
+  }
+
+  void _finishIntroWaitSpan() {
+    final PerfSpan? span = _introWaitSpan;
+    _introWaitSpan = null;
+    span?.finish();
+  }
+
+  void _onIntroCompleted() {
+    if (_introCompleted) {
+      return;
+    }
+    _introTimer?.cancel();
+    _introTimer = null;
+    _finishIntroWaitSpan();
+    _introCompleted = true;
+    final SplashDestination? pending = _pendingDestination;
+    if (pending != null && mounted) {
+      _pendingDestination = null;
+      _completeNavigation(pending);
     }
   }
 
   void _skipIntro() {
-    if (_flowStarted) {
-      return;
+    _onIntroCompleted();
+    if (!_flowStarted && mounted) {
+      _startSplashFlow();
     }
-    _initTimer?.cancel();
-    _initScheduled = true;
-    _startSplashFlow();
   }
 
   void _startSplashFlow({bool force = false}) {
@@ -143,11 +180,33 @@ class _ViewState extends State<_View> {
         flow: widget._flow,
         initApp: () async {
           if (mounted) {
-            await widget._initApp(context);
+            final PerfSpan? initAppSpan = PerfTrace.startAsyncSpan(
+              'splash_init_app',
+            );
+            try {
+              await widget._initApp(context);
+            } finally {
+              initAppSpan?.finish();
+            }
           }
         },
       ),
     );
+  }
+
+  static bool _isModifierKey(LogicalKeyboardKey key) {
+    return key == LogicalKeyboardKey.meta ||
+        key == LogicalKeyboardKey.metaLeft ||
+        key == LogicalKeyboardKey.metaRight ||
+        key == LogicalKeyboardKey.control ||
+        key == LogicalKeyboardKey.controlLeft ||
+        key == LogicalKeyboardKey.controlRight ||
+        key == LogicalKeyboardKey.alt ||
+        key == LogicalKeyboardKey.altLeft ||
+        key == LogicalKeyboardKey.altRight ||
+        key == LogicalKeyboardKey.shift ||
+        key == LogicalKeyboardKey.shiftLeft ||
+        key == LogicalKeyboardKey.shiftRight;
   }
 
   @override
@@ -158,7 +217,12 @@ class _ViewState extends State<_View> {
         focusNode: _focusNode,
         autofocus: true,
         onKeyEvent: (FocusNode node, KeyEvent event) {
-          if (event is KeyDownEvent) {
+          if (event is KeyDownEvent &&
+              !_skipIntroForMaintenanceFlow &&
+              !_isModifierKey(event.logicalKey) &&
+              !HardwareKeyboard.instance.isMetaPressed &&
+              !HardwareKeyboard.instance.isControlPressed &&
+              !HardwareKeyboard.instance.isAltPressed) {
             _skipIntro();
           }
           return KeyEventResult.ignored;
@@ -226,26 +290,27 @@ class _ViewState extends State<_View> {
                           ),
                         ),
                       ),
-                      Positioned(
-                        bottom: 26,
-                        left: 24,
-                        right: 24,
-                        child: IgnorePointer(
-                          child: Center(
-                            child: Text(
-                              context.l10n.clickOrPressAKeyToSkip,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                letterSpacing: 0.48,
-                                color: Color(0xFF5A5F5A),
-                                fontWeight: FontWeight.w400,
-                                decoration: TextDecoration.none,
+                      if (!_skipIntroForMaintenanceFlow)
+                        Positioned(
+                          bottom: 26,
+                          left: 24,
+                          right: 24,
+                          child: IgnorePointer(
+                            child: Center(
+                              child: Text(
+                                context.l10n.clickOrPressAKeyToSkip,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  letterSpacing: 0.48,
+                                  color: Color(0xFF5A5F5A),
+                                  fontWeight: FontWeight.w400,
+                                  decoration: TextDecoration.none,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -260,8 +325,17 @@ class _ViewState extends State<_View> {
   void _onSplashStateChanged(BuildContext context, SplashState state) {
     switch (state) {
       case SplashNavigateTo(:final SplashDestination destination):
-        _navigateTo(context, destination);
+        if (_introCompleted) {
+          _completeNavigation(destination);
+        } else {
+          _pendingDestination = destination;
+        }
       case SplashFailure(:final Object error, :final bool failedWhileClearing):
+        _introTimer?.cancel();
+        _introTimer = null;
+        _finishIntroWaitSpan();
+        _introCompleted = true;
+        _pendingDestination = null;
         unawaited(
           _handleSplashFailure(error, failedWhileClearing: failedWhileClearing),
         );
@@ -272,13 +346,28 @@ class _ViewState extends State<_View> {
     }
   }
 
+  void _completeNavigation(SplashDestination destination) {
+    if (_hasNavigated || !mounted) {
+      return;
+    }
+    _hasNavigated = true;
+    if (kPerfTraceEnabled) {
+      PerfTrace.milestone(
+        'splash_done',
+        args: <String, Object?>{'destination': destination.name},
+      );
+      if (PerfTrace.maybeExitAfter('splash_done')) {
+        return;
+      }
+    }
+    _navigateTo(context, destination);
+  }
+
   Future<void> _handleSplashFailure(
     Object error, {
     required bool failedWhileClearing,
   }) async {
-    if (failedWhileClearing &&
-        (widget._flow == SplashFlow.resetWallet ||
-            widget._flow == SplashFlow.deleteCache)) {
+    if (failedWhileClearing && _skipIntroForMaintenanceFlow) {
       final bool retry =
           await showDialogWithNoAndYesOptions(
             context: context,
@@ -329,7 +418,8 @@ class _ViewState extends State<_View> {
 
   @override
   void dispose() {
-    _initTimer?.cancel();
+    _introTimer?.cancel();
+    _finishIntroWaitSpan();
     _focusNode.dispose();
     super.dispose();
   }

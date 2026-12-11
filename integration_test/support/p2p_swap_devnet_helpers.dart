@@ -3,14 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
-import 'package:flutter/foundation.dart'
-    show
-        DiagnosticsNode,
-        FlutterError,
-        FlutterErrorDetails,
-        FlutterExceptionHandler,
-        debugPrint;
-import 'package:flutter/widgets.dart' show DebugCreator, Element, RenderObject;
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:json_rpc_2/json_rpc_2.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
@@ -18,8 +11,6 @@ import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/buttons/instruction_button.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/reusable_widgets/loading_info_text.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 import 'devnet_bdd_helpers.dart';
@@ -614,68 +605,3 @@ Future<AccountBlock> waitForHtlcPayoutUnreceivedBlock({
 /// Decodes an HTLC ABI call payload from [encodedData].
 BlockData? decodeHtlcBlockData(List<int> encodedData) =>
     AccountBlockUtils.getDecodedBlockData(Definitions.htlc, encodedData);
-
-/// Runs [action] while ignoring only the known debug-mode `RenderFlex`
-/// overflow emitted by `InstructionButton`'s `AnimatedCrossFade` when its
-/// `LoadingInfoText` (`Row`, height 24) is constrained to the narrower idle
-/// label width.
-///
-/// All other Flutter errors (including overflows from any other widget) are
-/// forwarded unchanged to the active handler.
-Future<T> runIgnoringInstructionButtonCrossFadeOverflow<T>(
-  Future<T> Function() action,
-) async {
-  final FlutterExceptionHandler? previousHandler = FlutterError.onError;
-  FlutterError.onError = (FlutterErrorDetails details) {
-    if (_isInstructionButtonLoadingOverflow(details)) {
-      return;
-    }
-    if (previousHandler != null) {
-      previousHandler(details);
-    } else {
-      FlutterError.presentError(details);
-    }
-  };
-  try {
-    return await action();
-  } finally {
-    FlutterError.onError = previousHandler;
-  }
-}
-
-bool _isInstructionButtonLoadingOverflow(FlutterErrorDetails details) {
-  if (details.library != 'rendering library' ||
-      !details.exceptionAsString().startsWith('A RenderFlex overflowed by ')) {
-    return false;
-  }
-
-  final Iterable<DiagnosticsNode>? nodes = details.informationCollector?.call();
-  if (nodes == null) {
-    return false;
-  }
-
-  final StringBuffer buffer = StringBuffer();
-  for (final DiagnosticsNode node in nodes) {
-    final Object? value = node.value;
-    if (value is RenderObject) {
-      final Object? debugCreator = value.debugCreator;
-      if (debugCreator is DebugCreator && debugCreator.element.mounted) {
-        final Element element = debugCreator.element;
-        return element.findAncestorWidgetOfExactType<LoadingInfoText>() !=
-                null &&
-            element.findAncestorWidgetOfExactType<InstructionButton>() != null;
-      }
-    }
-    buffer.writeln(node.toDescription());
-    for (final DiagnosticsNode property in node.getProperties()) {
-      if (property.name == 'creator') {
-        buffer.writeln('${property.name}: ${property.value}');
-      }
-    }
-  }
-  final String summary = buffer.toString();
-  // Fallback when the RenderObject is not directly exposed on the diagnostics
-  // node: InstructionButton is the only widget in the app that renders
-  // LoadingInfoText directly inside AnimatedCrossFade's FadeTransition.
-  return summary.contains('Row ← LoadingInfoText ← FadeTransition');
-}

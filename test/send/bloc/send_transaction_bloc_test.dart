@@ -8,8 +8,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exce
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class MockZenonAddressUtils extends Mock implements ZenonAddressUtils {}
 
 class MockAccountBlockUtils extends Mock implements AccountBlockUtils {}
@@ -17,8 +15,6 @@ class MockAccountBlockUtils extends Mock implements AccountBlockUtils {}
 class FakeAddress extends Fake implements Address {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     final BigInt testAmount = BigInt.from(1000);
     final TokenStandard tokenStandard = znnZts;
@@ -71,10 +67,9 @@ void main() {
     unawaited(sendTransactionBloc.close());
   });
 
-  group('non-hydrated isolation', () {
+  group('instance isolation', () {
     test(
-      'separate instances start fresh without hydrating prior state or '
-      'writing to HydratedBloc.storage',
+      'separate instances start fresh without sharing prior send state',
       () async {
         final SendTransactionBloc first = SendTransactionBloc(
           accountBlockUtilsHelper: mockAccountBlockUtils,

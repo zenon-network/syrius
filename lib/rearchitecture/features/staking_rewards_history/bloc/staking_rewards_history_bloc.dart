@@ -8,10 +8,7 @@ class StakingRewardsHistoryBloc extends FetchBloc<RewardHistoryList> {
   /// Creates a new instance.
   StakingRewardsHistoryBloc({
     required super.zenon,
-  }) : super(
-         fromJsonT: RewardHistoryList.fromJson,
-         toJsonT: (RewardHistoryList list) => list.toJson(),
-       );
+  });
 
   @override
   Future<RewardHistoryList> getData({required Address address}) async {

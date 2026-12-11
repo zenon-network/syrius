@@ -99,11 +99,13 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
     }
     _unlockRefreshTimer?.cancel();
     _scheduledUnlockHeight = earliestExpiration;
-    final int blocksUntilRevocable = math.max(
-      earliestExpiration - lastHeight + 1,
-      1,
+    final int countdownSec = computeFusionCountdownSeconds(
+      lastMomentumHeight: lastHeight,
+      expirationHeight: earliestExpiration,
     );
-    final Duration delay = kIntervalBetweenMomentums * blocksUntilRevocable;
+    final Duration delay = Duration(
+      seconds: countdownSec + kIntervalBetweenMomentums.inSeconds,
+    );
     final FusedPlasmaBloc fusedBloc = context.read<FusedPlasmaBloc>();
     _unlockRefreshTimer = Timer(delay, () {
       _scheduledUnlockHeight = null;
@@ -605,6 +607,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
             )
           else
             SyriusGradientButton(
+              key: const Key('plasma_open_fuse_drawer_button'),
               label: context.l10n.fuse,
               icon: Icons.bolt_rounded,
               height: 38,
@@ -628,25 +631,31 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
         BigInt.zero;
     final String amountText = _amountController.text.trim();
     final String beneficiary = _beneficiaryController.text.trim();
+    final BigInt wholeMaxQsr = truncateToWholeQsr(availableQsr);
 
     final String? amountError = amountText.isNotEmpty
-        ? InputValidators.correctValue(
-            amountText,
-            availableQsr,
-            kQsrCoin.decimals,
-            fuseMinQsrAmount,
-            canBeEqualToMin: true,
-            l10n: context.l10n,
-          )
+        ? (!isIntegerQsrAmount(amountText)
+              ? context.l10n.enterWholeNumberAmount
+              : InputValidators.correctValue(
+                  amountText,
+                  wholeMaxQsr,
+                  kQsrCoin.decimals,
+                  fuseMinQsrAmount,
+                  canBeEqualToMin: true,
+                  l10n: context.l10n,
+                ))
         : null;
     final String? addrError = beneficiary.isNotEmpty
         ? InputValidators.checkAddress(beneficiary, l10n: context.l10n)
         : null;
     final bool valid =
-        amountText.isNotEmpty &&
-        beneficiary.isNotEmpty &&
         amountError == null &&
-        addrError == null;
+        addrError == null &&
+        canFusePlasma(
+          amountText: amountText,
+          maxQsrBalance: availableQsr,
+          beneficiaryAddress: beneficiary,
+        );
 
     final String? knownLabel =
         uiPrefs.contactLabelFor(beneficiary) ??
@@ -675,6 +684,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                     ),
                     const SizedBox(height: 8),
                     TextField(
+                      key: const Key('fuse_plasma_amount_field'),
                       controller: _amountController,
                       onChanged: (_) => setState(() {}),
                       inputFormatters: FormatUtils.getAmountTextInputFormatters(
@@ -697,11 +707,23 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                             children: <Widget>[
                               InkWell(
                                 borderRadius: BorderRadius.circular(4),
-                                onTap: availableQsr > BigInt.zero
-                                    ? () => setState(() {
-                                        _amountController.text = availableQsr
-                                            .addDecimals(kQsrCoin.decimals);
-                                      })
+                                onTap: wholeMaxQsr > BigInt.zero
+                                    ? () {
+                                        final String? nextText =
+                                            resolveMaxAmountTextFromInput(
+                                              maxBalance: wholeMaxQsr,
+                                              decimals: kQsrCoin.decimals,
+                                              currentText:
+                                                  isIntegerQsrAmount(amountText)
+                                                  ? amountText
+                                                  : '',
+                                            );
+                                        if (nextText != null) {
+                                          setState(() {
+                                            _amountController.text = nextText;
+                                          });
+                                        }
+                                      }
                                     : null,
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
@@ -756,6 +778,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                       )
                     else
                       TextField(
+                        key: const Key('fuse_plasma_beneficiary_address_field'),
                         controller: _beneficiaryController,
                         onChanged: (_) => setState(() {}),
                         style: tokens.monoStyle(
@@ -779,6 +802,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
               ),
               const SizedBox(width: 12),
               SyriusGradientButton(
+                key: const Key('fuse_plasma_submit_button'),
                 height: 42,
                 isLoading: _fusing,
                 label: amountText.isNotEmpty
@@ -829,6 +853,7 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
         children: <Widget>[
           Expanded(
             child: InkWell(
+              key: const Key('fuse_plasma_beneficiary_display'),
               onTap: () => setState(() => _editingCustomBeneficiary = true),
               child: Row(
                 children: <Widget>[
@@ -1114,12 +1139,12 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                   (isOwnWallet
                       ? ZenonAddressUtils.getLabel(beneStr)
                       : _shorten(beneStr));
-              final int remainingBlocks = math.max(
-                entry.expirationHeight - lastHeight,
-                0,
+              final Duration remainingDur = Duration(
+                seconds: computeFusionCountdownSeconds(
+                  lastMomentumHeight: lastHeight,
+                  expirationHeight: entry.expirationHeight,
+                ),
               );
-              final Duration remainingDur =
-                  kIntervalBetweenMomentums * remainingBlocks;
 
               return AnimatedSize(
                 duration: const Duration(milliseconds: 200),
@@ -1522,7 +1547,10 @@ class _BreathingPlasmaBoltState extends State<_BreathingPlasmaBolt>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    final bool canAnimate =
+        !MediaQuery.disableAnimationsOf(context) &&
+        WidgetsBinding.instance is WidgetsFlutterBinding;
+    if (!canAnimate) {
       _controller
         ..stop()
         ..value = 0.5;

@@ -65,6 +65,19 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
   static List<String> _defaultWalletAddresses() =>
       kDefaultAddressList.whereType<String>().toList();
 
+  @override
+  void onEvent(ProjectListEvent event) {
+    // Supersede any in-flight request (including post-paint background vote
+    // lookups) synchronously when a newer non-debounced load/filter event is
+    // queued, preventing a stale emission before Bloc dispatches the handler.
+    if (event is ProjectListRequested ||
+        event is ProjectListFilterTagToggled ||
+        event is ProjectListPillarUpdated) {
+      _requestGeneration += 1;
+    }
+    super.onEvent(event);
+  }
+
   Future<void> _onProjectListRequested(
     ProjectListRequested event,
     Emitter<ProjectListState> emit,
@@ -268,22 +281,18 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
             .toList();
         if (votingProjects.isNotEmpty) {
           try {
-            final Set<Hash> votedProjects = await _getVotedProjectIdsByPillar(
-              pillarInfo.name,
-              votingProjects,
-            );
+            final ({Set<Hash> projectIds, Set<Hash> phaseIds}) voted =
+                await _getVotedProjectAndPhaseIdsByPillar(
+                  pillarInfo.name,
+                  votingProjects,
+                );
             if (emit.isDone || requestId != _requestGeneration) return;
-            final Set<Hash> votedPhases = await _getVotedPhaseIdsByPillar(
-              pillarInfo.name,
-              votingProjects,
-            );
-            if (emit.isDone || requestId != _requestGeneration) return;
-            if (votedProjects != state.votedProjectIds ||
-                votedPhases != state.votedPhaseIds) {
+            if (voted.projectIds != state.votedProjectIds ||
+                voted.phaseIds != state.votedPhaseIds) {
               emit(
                 state.copyWith(
-                  votedProjectIds: votedProjects,
-                  votedPhaseIds: votedPhases,
+                  votedProjectIds: voted.projectIds,
+                  votedPhaseIds: voted.phaseIds,
                 ),
               );
             }
@@ -357,11 +366,7 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
     required PillarInfo? pillarInfo,
   }) async {
     if (selectedTags.isEmpty) {
-      return (
-        projects: projects,
-        votedProjectIds: null,
-        votedPhaseIds: null,
-      );
+      return (projects: projects, votedProjectIds: null, votedPhaseIds: null);
     }
 
     final List<String> walletAddresses = _walletAddressesProvider();
@@ -384,14 +389,10 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
 
     if (pillarInfo != null &&
         selectedTags.contains(AcceleratorProjectFilterTag.needsVoting)) {
-      votedProjectIds ??= await _getVotedProjectIdsByPillar(
-        pillarInfo.name,
-        snapshot,
-      );
-      votedPhaseIds ??= await _getVotedPhaseIdsByPillar(
-        pillarInfo.name,
-        snapshot,
-      );
+      final ({Set<Hash> projectIds, Set<Hash> phaseIds}) voted =
+          await _getVotedProjectAndPhaseIdsByPillar(pillarInfo.name, snapshot);
+      votedProjectIds = voted.projectIds;
+      votedPhaseIds = voted.phaseIds;
       filtered = snapshot.where(
         (Project project) =>
             (project.status == AcceleratorProjectStatus.voting &&
@@ -407,14 +408,12 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
     if (pillarInfo != null &&
         selectedTags.contains(AcceleratorProjectFilterTag.alreadyVoted)) {
       final List<Project> current = filtered.toList();
-      votedProjectIds ??= await _getVotedProjectIdsByPillar(
-        pillarInfo.name,
-        current,
-      );
-      votedPhaseIds ??= await _getVotedPhaseIdsByPillar(
-        pillarInfo.name,
-        current,
-      );
+      if (votedProjectIds == null || votedPhaseIds == null) {
+        final ({Set<Hash> projectIds, Set<Hash> phaseIds}) voted =
+            await _getVotedProjectAndPhaseIdsByPillar(pillarInfo.name, current);
+        votedProjectIds ??= voted.projectIds;
+        votedPhaseIds ??= voted.phaseIds;
+      }
       filtered = current.where(
         (Project project) =>
             (project.status == AcceleratorProjectStatus.voting &&
@@ -434,41 +433,53 @@ class ProjectListBloc extends Bloc<ProjectListEvent, ProjectListState>
     );
   }
 
-  Future<Set<Hash>> _getVotedProjectIdsByPillar(
+  /// Queries Pillar votes for both project IDs and phase IDs in a single
+  /// `embedded.accelerator.getPillarVotes` RPC call.
+  Future<({Set<Hash> projectIds, Set<Hash> phaseIds})>
+  _getVotedProjectAndPhaseIdsByPillar(
     String pillarName,
     Iterable<Project> projects,
   ) async {
-    final List<String> ids = projects
-        .map((Project project) => project.id.toString())
-        .toList();
-    if (ids.isEmpty) {
-      return <Hash>{};
-    }
-    final List<PillarVote?> pillarVotes = await _zenon.embedded.accelerator
-        .getPillarVotes(pillarName, ids);
-    return pillarVotes
-        .whereType<PillarVote>()
-        .map((PillarVote vote) => vote.id)
-        .toSet();
-  }
+    final Set<Hash> projectIdSet = <Hash>{};
+    final Set<Hash> phaseIdSet = <Hash>{};
+    final List<String> allIds = <String>[];
+    final Set<String> seenIds = <String>{};
 
-  Future<Set<Hash>> _getVotedPhaseIdsByPillar(
-    String pillarName,
-    Iterable<Project> projects,
-  ) async {
-    final List<String> ids = projects
-        .expand((Project project) => project.phaseIds)
-        .map((Hash id) => id.toString())
-        .toList();
-    if (ids.isEmpty) {
-      return <Hash>{};
+    for (final Project project in projects) {
+      projectIdSet.add(project.id);
+      final String projectIdString = project.id.toString();
+      if (seenIds.add(projectIdString)) {
+        allIds.add(projectIdString);
+      }
+      for (final Hash phaseId in project.phaseIds) {
+        phaseIdSet.add(phaseId);
+        final String phaseIdString = phaseId.toString();
+        if (seenIds.add(phaseIdString)) {
+          allIds.add(phaseIdString);
+        }
+      }
     }
+
+    if (allIds.isEmpty) {
+      return (projectIds: <Hash>{}, phaseIds: <Hash>{});
+    }
+
     final List<PillarVote?> pillarVotes = await _zenon.embedded.accelerator
-        .getPillarVotes(pillarName, ids);
-    return pillarVotes
-        .whereType<PillarVote>()
-        .map((PillarVote vote) => vote.id)
-        .toSet();
+        .getPillarVotes(pillarName, allIds);
+    final Set<Hash> votedProjectIds = <Hash>{};
+    final Set<Hash> votedPhaseIds = <Hash>{};
+    for (final PillarVote? vote in pillarVotes) {
+      if (vote == null) {
+        continue;
+      }
+      if (projectIdSet.contains(vote.id)) {
+        votedProjectIds.add(vote.id);
+      }
+      if (phaseIdSet.contains(vote.id)) {
+        votedPhaseIds.add(vote.id);
+      }
+    }
+    return (projectIds: votedProjectIds, phaseIds: votedPhaseIds);
   }
 
   EventTransformer<ProjectListSearchChanged> _debounceSearchRestartable(

@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -83,7 +82,6 @@ Future<void> initializeDevnetIntegrationTests() async {
   );
   setChainIdentifier(chainIdentifier: momentum.chainIdentifier);
 
-  HydratedBloc.storage = InMemoryHydratedStorage();
   _registerTestServices();
 
   final KeyStore wallet = KeyStore.fromMnemonic(
@@ -190,25 +188,6 @@ class DevnetWalletFile extends WalletFile {
     _isClosed = true;
     _isOpen = false;
   }
-}
-
-class InMemoryHydratedStorage implements Storage {
-  final Map<String, dynamic> _storage = <String, dynamic>{};
-
-  @override
-  Future<void> clear() async => _storage.clear();
-
-  @override
-  Future<void> close() async {}
-
-  @override
-  Future<void> delete(String key) async => _storage.remove(key);
-
-  @override
-  dynamic read(String key) => _storage[key];
-
-  @override
-  Future<void> write(String key, dynamic value) async => _storage[key] = value;
 }
 
 class TestNotificationsBloc extends NotificationsBloc {

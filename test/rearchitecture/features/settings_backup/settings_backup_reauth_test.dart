@@ -2,21 +2,44 @@ import 'dart:async';
 
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
-import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/export_wallet/export_wallet.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/settings_backup/settings_backup.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_theme_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notifiers/default_address_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/notifiers/text_scaling_notifier.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/pair.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-class _MockStorage extends Mock implements Storage {}
+class _MockZenon extends Mock implements Zenon {}
+
+class _MockWsClient extends Mock implements WsClient {}
+
+class _MockLedgerApi extends Mock implements LedgerApi {}
+
+class _MockStatsApi extends Mock implements StatsApi {}
+
+class _MockNodeSyncStatusCubit extends MockCubit<NodeSyncStatusState>
+    implements NodeSyncStatusCubit {}
+
+class _MockMultipleBalanceBloc
+    extends MockBloc<MultipleBalanceEvent, MultipleBalanceState>
+    implements MultipleBalanceBloc {}
+
+class _FakeAddress extends Fake implements Address {}
 
 class _FakeSharedPrefsService extends SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
@@ -211,27 +234,111 @@ void main() {
     );
   });
 
-  group('SettingsBackupCard re-authentication widget test', () {
+  group('SettingsTabChild Backup re-authentication widget test', () {
+    setUpAll(() {
+      registerFallbackValue(_FakeAddress());
+    });
+
     testWidgets(
-      'gates Backup wallet action behind reauthenticate callback before '
+      'gates Seed vault Export action behind reauthenticate callback before '
       'pushing ExportWalletInfoScreen',
       (WidgetTester tester) async {
-        tester.view.physicalSize = const Size(1200, 800);
+        tester.view.physicalSize = const Size(1400, 1200);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        final _MockStorage mockStorage = _MockStorage();
-        when(() => mockStorage.read(any())).thenReturn(null);
-        when(
-          () => mockStorage.write(any(), any<dynamic>()),
-        ).thenAnswer((_) async {});
-        when(() => mockStorage.delete(any())).thenAnswer((_) async {});
-        when(mockStorage.clear).thenAnswer((_) async {});
-        HydratedBloc.storage = mockStorage;
+        const String selfAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d';
 
-        final SharedPrefsService? previousPrefs = sharedPrefsService;
-        sharedPrefsService = _FakeSharedPrefsService();
-        addTearDown(() => sharedPrefsService = previousPrefs);
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWsClient = _MockWsClient();
+        final _MockLedgerApi mockLedgerApi = _MockLedgerApi();
+        final _MockStatsApi mockStatsApi = _MockStatsApi();
+        when(() => mockZenon.wsClient).thenReturn(mockWsClient);
+        when(() => mockZenon.ledger).thenReturn(mockLedgerApi);
+        when(() => mockZenon.stats).thenReturn(mockStatsApi);
+        when(mockWsClient.stop).thenReturn(null);
+        when(
+          () => mockWsClient.restartedStream,
+        ).thenAnswer((_) => const Stream<bool>.empty());
+        when(() => mockLedgerApi.getAccountInfoByAddress(any())).thenAnswer(
+          (_) async => AccountInfo(
+            address: selfAddress,
+            blockCount: 1,
+            balanceInfoList: const <BalanceInfoListItem>[],
+          ),
+        );
+        when(
+          () => mockLedgerApi.getAccountBlocksByHeight(any(), any(), any()),
+        ).thenAnswer(
+          (_) async => AccountBlockList(count: 0, list: <AccountBlock>[]),
+        );
+        when(mockLedgerApi.getFrontierMomentum).thenAnswer(
+          (_) async => Momentum.fromJson(<String, dynamic>{
+            'version': 1,
+            'chainIdentifier': 1,
+            'hash': emptyHash.toString(),
+            'previousHash': emptyHash.toString(),
+            'height': 100,
+            'timestamp': 1700000000,
+            'data': '',
+            'content': const <dynamic>[],
+            'changesHash': emptyHash.toString(),
+            'publicKey': '',
+            'signature': '',
+            'producer': selfAddress,
+          }),
+        );
+        when(mockStatsApi.networkInfo).thenAnswer(
+          (_) async => NetworkInfo.fromJson(const <String, dynamic>{
+            'numPeers': 2,
+            'self': <String, dynamic>{'publicKey': 'pk', 'ip': '127.0.0.1'},
+            'peers': <dynamic>[],
+          }),
+        );
+        when(mockStatsApi.processInfo).thenAnswer(
+          (_) async => ProcessInfo.fromJson(const <String, dynamic>{
+            'version': 'v0.0.8',
+            'commit': 'abcdef12',
+          }),
+        );
+        when(mockStatsApi.osInfo).thenAnswer(
+          (_) async => OsInfo.fromJson(const <String, dynamic>{
+            'os': 'macos',
+            'platform': 'darwin',
+            'platformFamily': 'darwin',
+            'platformVersion': '15.0',
+            'kernelVersion': '25.0',
+            'memoryTotal': 16000000000,
+            'memoryFree': 8000000000,
+            'numCPU': 8,
+            'numGoroutine': 20,
+          }),
+        );
+
+        final Zenon? previousZenon = app.zenon;
+        final SharedPrefsService? previousPrefs = app.sharedPrefsService;
+        final String? previousSelectedAddress = kSelectedAddress;
+        final List<String?> previousAddressList = List<String?>.from(
+          kDefaultAddressList,
+        );
+        final Map<String, String> previousAddressLabels =
+            Map<String, String>.from(kAddressLabelMap);
+        final String? previousCurrentNode = kCurrentNode;
+
+        app.zenon = mockZenon;
+        app.sharedPrefsService = _FakeSharedPrefsService();
+        kSelectedAddress = selfAddress;
+        kDefaultAddressList = <String?>[selfAddress];
+        kAddressLabelMap = <String, String>{selfAddress: 'Address 1'};
+        kCurrentNode = kEmbeddedNode;
+        addTearDown(() {
+          app.zenon = previousZenon;
+          app.sharedPrefsService = previousPrefs;
+          kSelectedAddress = previousSelectedAddress;
+          kDefaultAddressList = previousAddressList;
+          kAddressLabelMap = previousAddressLabels;
+          kCurrentNode = previousCurrentNode;
+        });
 
         bool allowReauth = false;
         final _FakeWalletFile walletFile = _FakeWalletFile(
@@ -241,21 +348,66 @@ void main() {
         final SettingsBackupCubit cubit = SettingsBackupCubit(
           walletFile: walletFile,
           requireReauthentication: true,
+          reauthenticate: () async => allowReauth,
         );
         addTearDown(cubit.close);
 
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        final ShellNavigationController shellNav = ShellNavigationController();
+        final SelectedAddressNotifier addrNotifier = SelectedAddressNotifier();
+        final AppThemeNotifier themeNotifier = AppThemeNotifier();
+        final TextScalingNotifier textScalingNotifier = TextScalingNotifier();
+        final _MockNodeSyncStatusCubit syncCubit = _MockNodeSyncStatusCubit();
+        final _MockMultipleBalanceBloc balanceBloc = _MockMultipleBalanceBloc();
+        final SyncInfo synced = SyncInfo.fromJson(const <String, dynamic>{
+          'state': 2,
+          'currentHeight': 100,
+          'targetHeight': 100,
+        });
+        when(() => syncCubit.state).thenReturn(
+          NodeSyncStatusState(
+            status: TimerStatus.success,
+            data: Pair<SyncState, SyncInfo>(SyncState.syncDone, synced),
+          ),
+        );
+        when(() => balanceBloc.state).thenReturn(const MultipleBalanceState());
+        addTearDown(() {
+          uiPrefs.dispose();
+          shellNav.dispose();
+          addrNotifier.dispose();
+          themeNotifier.dispose();
+          textScalingNotifier.dispose();
+        });
+
         await tester.pumpWidget(
-          MaterialApp(
-            theme: AppTheme.darkTheme,
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(
-              body: SizedBox(
-                width: 600,
-                height: 400,
-                child: SettingsBackupCard(
-                  cubit: cubit,
-                  reauthenticate: () async => allowReauth,
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              Provider<ShellNavigationController>.value(value: shellNav),
+              ChangeNotifierProvider<SelectedAddressNotifier>.value(
+                value: addrNotifier,
+              ),
+              ChangeNotifierProvider<AppThemeNotifier>.value(
+                value: themeNotifier,
+              ),
+              ChangeNotifierProvider<TextScalingNotifier>.value(
+                value: textScalingNotifier,
+              ),
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+              BlocProvider<NodeSyncStatusCubit>.value(value: syncCubit),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: SettingsTabChild(
+                  () {},
+                  onStepperNotificationSeeMorePressed: () {},
+                  onNodeChangedCallback: () {},
+                  settingsBackupCubit: cubit,
                 ),
               ),
             ),
@@ -263,19 +415,24 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Expand "Backup wallet" panel.
-        await tester.tap(find.text('Backup wallet').first);
+        await tester.tap(find.text('Security'));
         await tester.pumpAndSettle();
 
+        final Finder exportButton = find.widgetWithText(
+          SyriusPillButton,
+          'Export',
+        );
+        await tester.ensureVisible(exportButton);
+
         // Denied re-auth must NOT navigate to ExportWalletInfoScreen.
-        await tester.tap(find.text('Backup wallet').last);
+        await tester.tap(exportButton);
         await tester.pumpAndSettle();
         expect(walletFile.accessCount, 0);
         expect(find.byType(ExportWalletInfoScreen), findsNothing);
 
         // Approved re-auth navigates to ExportWalletInfoScreen.
         allowReauth = true;
-        await tester.tap(find.text('Backup wallet').last);
+        await tester.tap(exportButton);
         await tester.pumpAndSettle();
         expect(walletFile.accessCount, 1);
         expect(find.byType(ExportWalletInfoScreen), findsOneWidget);

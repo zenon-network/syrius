@@ -5,10 +5,10 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui';
 
+import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:hex/hex.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
@@ -260,10 +260,7 @@ class EmbeddedNode {
       throw invalidZnnLibPathException;
     }
 
-    final List<int> fileBytes = await File(libraryPath).readAsBytes();
-    final String actualSha256 = HEX
-        .encode(await Crypto.sha256Bytes(fileBytes))
-        .toLowerCase();
+    final String actualSha256 = await computeFileSha256Hex(File(libraryPath));
     // Note: macOS release builds currently bundle libznn.dylib unmodified into
     // Contents/Resources, so its bytes match the upstream manifest SHA-256. If
     // macOS Developer ID notarization is enabled later, `codesign` will rewrite
@@ -343,6 +340,14 @@ class EmbeddedNode {
       await initializeNodeLib();
     }
     _stopNodeFunction!();
+  }
+
+  /// Computes the lowercase hexadecimal SHA-256 digest of [file] by streaming
+  /// chunks via [File.openRead] without buffering the entire file in memory.
+  @visibleForTesting
+  static Future<String> computeFileSha256Hex(File file) async {
+    final Digest digest = await sha256.bind(file.openRead()).first;
+    return digest.toString();
   }
 
   /// Signals the running embedded node isolate to stop.

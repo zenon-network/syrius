@@ -1,22 +1,18 @@
 import 'dart:async';
-import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:get_it/get_it.dart';
 import 'package:hive_ce/hive_ce.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
-import 'package:layout/layout.dart';
 import 'package:logging/logging.dart';
-import 'package:nested/nested.dart';
-import 'package:overlay_support/overlay_support.dart';
 import 'package:path/path.dart' as path;
 import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
 import 'package:retry/retry.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
@@ -46,6 +42,30 @@ SharedPrefsService? sharedPrefsService;
 /// Global WalletConnect Web3 wallet service instance.
 IWeb3WalletService? web3WalletService;
 
+/// Active buffered log file writer initialized in [main].
+SyriusLogWriter? _syriusLogWriter;
+
+/// Best-effort bounded flush and close of the active file log writer before
+/// process termination.
+Future<void> flushSyriusLogWriterForExit({
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  final SyriusLogWriter? writer = _syriusLogWriter;
+  if (writer == null) {
+    return;
+  }
+  try {
+    await writer.flushAndClose().timeout(timeout);
+  } on Object {
+    // Never block or throw during process shutdown.
+  }
+}
+
+/// Tracks whether lazy HTLC services were instantiated during this session so
+/// `onWindowClose` does not construct them solely to stop/close them.
+bool _htlcSwapSyncInstantiated = false;
+bool _htlcSwapStorageInstantiated = false;
+
 const String _znnDataDirectoryName = String.fromEnvironment(
   'ZNN_DATA_DIRECTORY',
 );
@@ -67,6 +87,10 @@ const int kMaxLogFiles = 5;
 /// Maximum size (in bytes) of a single Syrius log file before rotation.
 const int kMaxLogFileBytes = 512 * 1024;
 
+/// Default leading-edge throttle window for root pointer/keyboard activity
+/// notifications forwarded to [LockBloc].
+const Duration kDefaultActivityResetThrottle = Duration(seconds: 3);
+
 final RegExp _wcUriLogPattern = RegExp(
   r'''wc:[^\s"'}\],]+''',
   caseSensitive: false,
@@ -87,7 +111,6 @@ final RegExp _sensitiveQueryLogPattern = RegExp(
 /// Redacts sensitive wallet secrets, encrypted keystore JSON fields, and
 /// WalletConnect / deep-link URIs before log entries are emitted to console or
 /// disk.
-@visibleForTesting
 String redactSensitiveLogText(String input) {
   return input
       .replaceAll(_wcUriLogPattern, 'wc:[REDACTED]')
@@ -138,7 +161,6 @@ void pruneSyriusLogDirectory(
     // Best-effort log rotation cleanup.
   }
 }
-
 /// Root navigator key used for global navigation outside build contexts.
 final GlobalKey<NavigatorState> globalNavigatorKey =
     GlobalKey<NavigatorState>();
@@ -182,7 +204,14 @@ Future<void> initializeLocalNotifications({
 Future<void> initializeDesktopNotifications() => initializeLocalNotifications();
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  PerfTrace.markProcessStart();
+
+  final int bindingSpan = PerfTrace.beginSync('binding_init');
+  try {
+    WidgetsFlutterBinding.ensureInitialized();
+  } finally {
+    PerfTrace.endSync('binding_init', bindingSpan);
+  }
   Bloc.observer = CustomBlocObserver();
 
   final PlatformCapabilities capabilities =
@@ -196,112 +225,178 @@ Future<void> main() async {
     registerProtocolHandler(kDeepLinkingUrlScheme);
   }
 
-  final ZnnPaths znnPaths = await configureAppZnnDataDirectories(
-    capabilities: capabilities,
-    customDirectoryName: _znnDataDirectoryName,
-  );
+  // Kick off desktop window subsystem initialization early so its platform
+  // channel calls overlap with data-directory, Hive, community-node, and
+  // SharedPrefs initialization.
+  final Future<void> hostWindowInitFuture = () async {
+    final PerfSpan? hostWindowSpan = PerfTrace.startAsyncSpan(
+      'host_window_init',
+    );
+    try {
+      await hostWindowService.initialize();
+    } finally {
+      hostWindowSpan?.finish();
+    }
+  }();
 
-  // Scrub any legacy plaintext hydrated_bloc Hive files left on disk by earlier
-  // releases, then back HydratedBloc with wallet-scoped in-memory storage so
-  // financial state never touches disk in cleartext.
-  await purgeLegacyPlaintextHydratedStorage(
-    capabilities: capabilities,
-    paths: znnPaths,
-    customDirectoryName: _znnDataDirectoryName,
-  );
-  HydratedBloc.storage = InMemoryHydratedStorage();
+  final ZnnPaths znnPaths;
+  final PerfSpan? znnPathsSpan = PerfTrace.startAsyncSpan('znn_paths_init');
+  try {
+    znnPaths = await configureAppZnnDataDirectories(
+      capabilities: capabilities,
+      customDirectoryName: _znnDataDirectoryName,
+    );
+  } finally {
+    znnPathsSpan?.finish();
+  }
+
+  // Legacy plaintext hydrated_bloc box scrubbing runs asynchronously
+  // post-first-frame so cold start is never blocked.
   Provider.debugCheckInvalidValueType = null;
 
-  Hive.init(znnPaths.cache.path);
-
-  // Setup logger with redaction and bounded file rotation
   final Directory syriusLogDir = Directory(
     path.join(znnPaths.cache.path, 'log'),
   );
-  if (!syriusLogDir.existsSync()) {
-    syriusLogDir.createSync(recursive: true);
-  }
-  pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
-  int logRotationSequence = 0;
-  File currentLogFile = File(
-    '${syriusLogDir.path}${path.separator}'
-    'syrius-${DateTime.now().millisecondsSinceEpoch}-$logRotationSequence.log',
-  );
-  int currentLogBytes = 0;
-  Future<void> logWriteChain = Future<void>.value();
 
-  Logger.root.level = kDebugMode ? Level.ALL : Level.WARNING;
-  Logger.root.onRecord.listen((LogRecord record) {
-    final String rawLine =
-        '${record.level.name} ${record.loggerName} ${record.message} '
-        '${record.time}: ${record.error} ${record.stackTrace}\n';
-    final String sanitizedLine = redactSensitiveLogText(rawLine);
-    if (kDebugMode) {
-      print(sanitizedLine);
-    }
-    final int lineBytes = utf8.encode(sanitizedLine).length;
-    logWriteChain = logWriteChain.then((_) async {
-      try {
-        if (currentLogBytes + lineBytes > kMaxLogFileBytes) {
-          logRotationSequence += 1;
-          currentLogFile = File(
-            '${syriusLogDir.path}${path.separator}'
-            'syrius-${DateTime.now().millisecondsSinceEpoch}-'
-            '$logRotationSequence.log',
-          );
-          currentLogBytes = 0;
-          pruneSyriusLogDirectory(syriusLogDir, maxFiles: kMaxLogFiles - 1);
+  final int hiveAndLoggerSpan = PerfTrace.beginSync('hive_and_logger_init');
+  try {
+    Hive
+      ..init(znnPaths.cache.path)
+      ..registerAdapters();
+
+    final SyriusLogWriter logWriter = SyriusLogWriter(
+      logDirectory: syriusLogDir,
+      echoInDebugMode: true,
+    );
+    _syriusLogWriter = logWriter;
+
+    Logger.root.level = kDebugMode ? Level.ALL : Level.WARNING;
+    Logger.root.onRecord.listen(logWriter.writeRecord);
+  } finally {
+    PerfTrace.endSync('hive_and_logger_init', hiveAndLoggerSpan);
+  }
+
+  final int wcAndSetupSpan = PerfTrace.beginSync('wc_create_and_setup_sl');
+  try {
+    web3WalletService = Web3WalletService();
+    web3WalletService!.create();
+
+    // Setup services
+    setup(capabilities: capabilities, hostWindowService: hostWindowService);
+  } finally {
+    PerfTrace.endSync('wc_create_and_setup_sl', wcAndSetupSpan);
+  }
+
+  final PerfSpan? communityNodesAndPrefsSpan = PerfTrace.startAsyncSpan(
+    'community_nodes_and_prefs',
+  );
+  try {
+    await Future.wait<void>(<Future<void>>[
+      hostWindowInitFuture,
+      _loadDefaultCommunityNodes(),
+      () async {
+        if (sharedPrefsService == null) {
+          sharedPrefsService = await sl.getAsync<SharedPrefsService>();
+        } else {
+          await sharedPrefsService!.checkIfBoxIsOpen();
         }
-        await currentLogFile.writeAsString(
-          sanitizedLine,
-          mode: FileMode.append,
-          flush: true,
-        );
-        currentLogBytes += lineBytes;
-      } on Object {
-        // Avoid crashing the app if log storage is full or temporarily locked.
-      }
-    });
-  });
-
-  await hostWindowService.initialize();
-
-  web3WalletService = Web3WalletService();
-  web3WalletService!.create();
-
-  // Setup services
-  setup(capabilities: capabilities, hostWindowService: hostWindowService);
-
-  unawaited(
-    retry(
-      () => web3WalletService!.init(),
-      retryIf: (Exception e) => e is SocketException || e is TimeoutException,
-      maxAttempts: 0x7FFFFFFFFFFFFFFF,
-    ),
-  );
-
-  await initializeLocalNotifications(capabilities: capabilities);
-
-  // Setup tray manager on desktop platforms
-  if (capabilities.supportsSystemTray) {
-    hostWindowService.setupTray();
-  }
-
-  // Load default community nodes from assets
-  await _loadDefaultCommunityNodes();
-
-  // Register Hive adapters
-  Hive.registerAdapters();
-
-  if (sharedPrefsService == null) {
-    sharedPrefsService = await sl.getAsync<SharedPrefsService>();
-  } else {
-    await sharedPrefsService!.checkIfBoxIsOpen();
+      }(),
+    ]);
+  } finally {
+    communityNodesAndPrefsSpan?.finish();
   }
 
   unawaited(hostWindowService.configureInitialWindow(sharedPrefsService));
 
-  runApp(const MyApp());
+  final int runAppSpan = PerfTrace.beginSync('run_app');
+  try {
+    runApp(const MyApp());
+  } finally {
+    PerfTrace.endSync('run_app', runAppSpan);
+  }
+  if (kPerfTraceEnabled) {
+    PerfTrace.milestone('run_app');
+  }
+
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (kPerfTraceEnabled) {
+      PerfTrace.milestone('first_frame');
+      if (PerfTrace.maybeExitAfter('first_frame')) {
+        return;
+      }
+    }
+
+    unawaited(
+      _runPostFirstFrameStartupTasks(
+        capabilities: capabilities,
+        hostWindowService: hostWindowService,
+        znnPaths: znnPaths,
+      ),
+    );
+  });
+}
+
+Future<void> _runPostFirstFrameStartupTasks({
+  required PlatformCapabilities capabilities,
+  required HostWindowService hostWindowService,
+  required ZnnPaths znnPaths,
+}) async {
+  // Scrub any legacy plaintext hydrated_bloc Hive files left on disk by
+  // earlier releases without blocking initial render.
+  unawaited(() async {
+    final PerfSpan? purgeHydratedSpan = PerfTrace.startAsyncSpan(
+      'purge_legacy_hydrated',
+    );
+    try {
+      await purgeLegacyPlaintextHydratedStorage(
+        capabilities: capabilities,
+        paths: znnPaths,
+        customDirectoryName: _znnDataDirectoryName,
+      );
+    } finally {
+      purgeHydratedSpan?.finish();
+    }
+  }());
+
+  // Prune stale rotated log files asynchronously.
+  if (_syriusLogWriter != null) {
+    unawaited(_syriusLogWriter!.pruneAsync());
+  }
+
+  // Defer local notifications and system tray setup until after first frame.
+  unawaited(() async {
+    final PerfSpan? notificationsAndTraySpan = PerfTrace.startAsyncSpan(
+      'notifications_and_tray',
+    );
+    try {
+      await initializeLocalNotifications(capabilities: capabilities);
+      if (capabilities.supportsSystemTray) {
+        hostWindowService.setupTray();
+      }
+    } on Object catch (e, stackTrace) {
+      Logger('main').log(
+        Level.WARNING,
+        'Post-frame notifications/tray initialization failed',
+        e,
+        stackTrace,
+      );
+    } finally {
+      notificationsAndTraySpan?.finish();
+    }
+  }());
+
+  // Defer WalletConnect relay/keychain initialization post-first-frame while
+  // preserving create() + pending reset markers registered before runApp().
+  final IWeb3WalletService? wcService = web3WalletService;
+  if (wcService != null) {
+    unawaited(
+      retry(
+        wcService.init,
+        retryIf: (Exception e) => e is SocketException || e is TimeoutException,
+        maxAttempts: 0x7FFFFFFFFFFFFFFF,
+      ),
+    );
+  }
 }
 
 /// Loads default community nodes from `assets/community-nodes.json` and merges
@@ -341,6 +436,9 @@ void setup({
   MobilePrivacyScreenService? mobilePrivacyScreenService,
   WalletVault? walletVault,
 }) {
+  _htlcSwapSyncInstantiated = false;
+  _htlcSwapStorageInstantiated = false;
+
   final PlatformCapabilities resolvedCapabilities =
       capabilities ?? RuntimePlatformCapabilities.current();
   if (!sl.isRegistered<PlatformCapabilities>()) {
@@ -377,9 +475,10 @@ void setup({
       (SharedPrefsService? value) => value!,
     ),
   );
-  sl.registerLazySingleton<HtlcSwapLocalStorageApi>(
-    HtlcSwapLocalStorageApi.new,
-  );
+  sl.registerLazySingleton<HtlcSwapLocalStorageApi>(() {
+    _htlcSwapStorageInstantiated = true;
+    return HtlcSwapLocalStorageApi();
+  });
   sl.registerLazySingleton<HtlcSwapRepository>(
     () => HtlcSwapRepository(
       chainIdProvider: () => kNodeChainId,
@@ -393,8 +492,8 @@ void setup({
   // Initialize WalletConnect service
   sl.registerSingleton<IWeb3WalletService>(web3WalletService!);
   for (final NoMChainId chainId in NoMChainId.values) {
-    sl.registerSingleton<IChain>(
-      NoMService(reference: chainId),
+    sl.registerLazySingleton<IChain>(
+      () => NoMService(reference: chainId),
       instanceName: chainId.chain(),
     );
   }
@@ -408,28 +507,28 @@ void setup({
     )
     ..registerSingleton<MultipleBalanceBloc>(MultipleBalanceBloc(zenon: zenon!))
     ..registerSingleton<AutoReceiveTxWorker>(AutoReceiveTxWorker())
-    ..registerSingleton<NotificationsBloc>(NotificationsBloc());
-  sl.registerSingleton<HtlcSwapUnlockService>(
-    HtlcSwapUnlockService(
-      accountBlockUtils: AccountBlockUtils(publishSuccessNotification: false),
-      zenon: sl<Zenon>(),
-    ),
-  );
-  sl.registerSingleton<HtlcSwapAutoUnlockService>(
-    HtlcSwapAutoUnlockService(
-      notificationsBloc: sl<NotificationsBloc>(),
-      syncMonitor: sl<NodeSyncMonitor>(),
-      unlockService: sl<HtlcSwapUnlockService>(),
-    ),
-  );
-
-  sl.registerSingleton<HtlcSwapSyncService>(
-    HtlcSwapSyncService(
-      swapRepository: sl<HtlcSwapRepository>(),
-      autoUnlockService: sl<HtlcSwapAutoUnlockService>(),
-      zenon: sl<Zenon>(),
-    ),
-  );
+    ..registerSingleton<NotificationsBloc>(NotificationsBloc())
+    ..registerLazySingleton<HtlcSwapUnlockService>(
+      () => HtlcSwapUnlockService(
+        accountBlockUtils: AccountBlockUtils(publishSuccessNotification: false),
+        zenon: sl<Zenon>(),
+      ),
+    )
+    ..registerLazySingleton<HtlcSwapAutoUnlockService>(
+      () => HtlcSwapAutoUnlockService(
+        notificationsBloc: sl<NotificationsBloc>(),
+        syncMonitor: sl<NodeSyncMonitor>(),
+        unlockService: sl<HtlcSwapUnlockService>(),
+      ),
+    )
+    ..registerLazySingleton<HtlcSwapSyncService>(() {
+      _htlcSwapSyncInstantiated = true;
+      return HtlcSwapSyncService(
+        swapRepository: sl<HtlcSwapRepository>(),
+        autoUnlockService: sl<HtlcSwapAutoUnlockService>(),
+        zenon: sl<Zenon>(),
+      );
+    });
 
   sl.registerSingleton<ReceivePort>(
     ReceivePort(),
@@ -442,11 +541,29 @@ void setup({
 
   sl
     ..registerSingleton<PowGeneratingStatusBloc>(PowGeneratingStatusBloc())
-    ..registerSingleton<AppUiPreferencesNotifier>(AppUiPreferencesNotifier())
-    ..registerSingleton<FiatPriceService>(FiatPriceService())
+    ..registerSingleton<AppUiPreferencesNotifier>(
+      AppUiPreferencesNotifier(loadImmediately: false),
+    )
+    ..registerLazySingleton<FiatPriceService>(
+      FiatPriceService.new,
+      dispose: (FiatPriceService service) => service.dispose(),
+    )
     ..registerSingleton<InFlightTxTracker>(InFlightTxTracker())
-    ..registerSingleton<ReleaseUpdateService>(ReleaseUpdateService());
+    ..registerLazySingleton<ReleaseUpdateService>(
+      createAppReleaseUpdateService,
+      dispose: (ReleaseUpdateService service) => service.dispose(),
+    );
 }
+
+/// Constructs the app's [ReleaseUpdateService] with lock-screen deferral
+/// wired to `kCurrentPage == Tabs.lock`.
+@visibleForTesting
+ReleaseUpdateService createAppReleaseUpdateService({
+  ReleaseFetcher? fetcher,
+}) => ReleaseUpdateService(
+  fetcher: fetcher,
+  isLockedProvider: () => kCurrentPage == Tabs.lock,
+);
 
 /// Builds the root [MultiBlocProvider] list for [MyApp].
 @visibleForTesting
@@ -458,12 +575,10 @@ List<SingleChildWidget> buildMyAppBlocProviders() => <SingleChildWidget>[
   BlocProvider<PendingTransactionsBloc>.value(
     value: sl.get<PendingTransactionsBloc>(),
   ),
+  // Retained lazily at root so pushed routes above MainAppContainer (such as
+  // MobileSendScreen) can resolve SendTransactionBloc without eager creation.
   BlocProvider<SendTransactionBloc>(create: (_) => SendTransactionBloc()),
   BlocProvider<MultipleBalanceBloc>.value(value: sl.get<MultipleBalanceBloc>()),
-  BlocProvider<AllTokensBloc>(
-    create: (_) =>
-        AllTokensBloc(zenon: zenon!)..add(const AllTokensRequested()),
-  ),
   BlocProvider<PlasmaStatsBloc>(
     create: (_) =>
         PlasmaStatsBloc(zenon: zenon!)..add(const InfiniteListRequested()),
@@ -473,7 +588,28 @@ List<SingleChildWidget> buildMyAppBlocProviders() => <SingleChildWidget>[
 /// Root widget of the Syrius desktop wallet application.
 class MyApp extends StatefulWidget {
   /// Creates the root [MyApp] widget.
-  const MyApp({super.key});
+  const MyApp({
+    @visibleForTesting
+    this.activityResetThrottle = kDefaultActivityResetThrottle,
+    @visibleForTesting this.activityClockMicroseconds,
+    @visibleForTesting this.splashInitApp,
+    super.key,
+  });
+
+  /// Leading-edge throttle window applied to root pointer/keyboard activity
+  /// resets forwarded to [LockBloc].
+  @visibleForTesting
+  final Duration activityResetThrottle;
+
+  /// Optional monotonic microsecond clock override for deterministic throttle
+  /// tests and microbenchmarks.
+  @visibleForTesting
+  final int Function()? activityClockMicroseconds;
+
+  /// Optional override for [SplashScreen]'s initialization callback in widget
+  /// tests.
+  @visibleForTesting
+  final Future<void> Function(BuildContext context)? splashInitApp;
 
   @override
   State<StatefulWidget> createState() {
@@ -484,6 +620,8 @@ class MyApp extends StatefulWidget {
 class _MyAppState extends State<MyApp>
     with WindowListener, WidgetsBindingObserver {
   final FocusNode _keyboardFocusNode = FocusNode();
+  final Stopwatch _activityStopwatch = Stopwatch()..start();
+  int? _lastActivityDispatchUs;
   late final PlatformCapabilities _capabilities = platformCapabilities;
   late final HostWindowService _hostWindowService = resolveHostWindowService(
     capabilities: _capabilities,
@@ -500,8 +638,25 @@ class _MyAppState extends State<MyApp>
     _privacyScreenService.resumeEvaluationPending.addListener(
       _syncPrivacyCurtain,
     );
-    unawaited(initPlatformState());
     super.initState();
+  }
+
+  void _notifyUserActivity(LockBloc lockBloc) {
+    if (kCurrentPage == Tabs.lock) {
+      return;
+    }
+    final int throttleUs = widget.activityResetThrottle.inMicroseconds;
+    if (throttleUs > 0) {
+      final int nowUs = widget.activityClockMicroseconds != null
+          ? widget.activityClockMicroseconds!()
+          : _activityStopwatch.elapsedMicroseconds;
+      final int? lastUs = _lastActivityDispatchUs;
+      if (lastUs != null && nowUs - lastUs < throttleUs) {
+        return;
+      }
+      _lastActivityDispatchUs = nowUs;
+    }
+    lockBloc.add(const LockTimerResetRequested());
   }
 
   @override
@@ -522,15 +677,6 @@ class _MyAppState extends State<MyApp>
         _privacyCurtainVisible = shouldObscure;
       });
     }
-  }
-
-  // Platform messages are asynchronous, so we initialize in an async method
-  Future<void> initPlatformState() async {
-    kLocalIpAddress = await NetworkUtils.getLocalIpAddress(
-      InternetAddressType.IPv4,
-    );
-
-    if (!mounted) return;
   }
 
   @override
@@ -584,7 +730,7 @@ class _MyAppState extends State<MyApp>
             )
           else
             ChangeNotifierProvider<ReleaseUpdateService>(
-              create: (_) => ReleaseUpdateService(),
+              create: (_) => createAppReleaseUpdateService(),
             ),
           ChangeNotifierProvider<ValueNotifier<List<String>>>(
             create: (_) => ValueNotifier<List<String>>(<String>[]),
@@ -595,75 +741,62 @@ class _MyAppState extends State<MyApp>
           builder:
               (BuildContext context, AppThemeNotifier appThemeNotifier, _) {
                 final LockBloc lockBloc = context.read<LockBloc>();
-                return OverlaySupport(
-                  child: Listener(
-                    onPointerSignal: (PointerSignalEvent event) {
-                      if (event is PointerScrollEvent) {
-                        lockBloc.add(const LockTimerResetRequested());
-                      }
-                    },
-                    onPointerCancel: (_) =>
-                        lockBloc.add(const LockTimerResetRequested()),
-                    onPointerDown: (_) =>
-                        lockBloc.add(const LockTimerResetRequested()),
-                    onPointerHover: (_) =>
-                        lockBloc.add(const LockTimerResetRequested()),
-                    onPointerMove: (_) =>
-                        lockBloc.add(const LockTimerResetRequested()),
-                    onPointerUp: (_) =>
-                        lockBloc.add(const LockTimerResetRequested()),
-                    child: MouseRegion(
-                      onEnter: (_) =>
-                          lockBloc.add(const LockTimerResetRequested()),
-                      onExit: (_) =>
-                          lockBloc.add(const LockTimerResetRequested()),
-                      child: KeyboardListener(
-                        focusNode: _keyboardFocusNode,
-                        onKeyEvent: (KeyEvent event) {
-                          lockBloc.add(const LockTimerResetRequested());
-                        },
-                        child: MobilePrivacyCurtain(
-                          visible: _privacyCurtainVisible,
-                          child: Layout(
-                            child: MaterialApp(
-                              title: 's y r i u s',
-                              navigatorKey: globalNavigatorKey,
-                              debugShowCheckedModeBanner: false,
-                              theme: AppTheme.lightTheme,
-                              darkTheme: AppTheme.darkTheme,
-                              themeMode: appThemeNotifier.currentThemeMode,
-                              initialRoute: SplashScreen.route,
-                              scrollBehavior: RemoveOverscrollEffect(),
-                              localizationsDelegates:
-                                  AppLocalizations.localizationsDelegates,
-                              supportedLocales:
-                                  AppLocalizations.supportedLocales,
-                              routes: <String, WidgetBuilder>{
-                                AccessWalletScreen.route:
-                                    (BuildContext context) =>
-                                        const AccessWalletScreen(),
-                                SplashScreen.route: (BuildContext context) =>
-                                    const SplashScreen(),
-                                MainAppContainer.route:
-                                    (BuildContext context) =>
-                                        const MainAppContainer(),
-                                NodeManagementScreen.route: (_) =>
-                                    const NodeManagementScreen(),
-                              },
-                              onGenerateRoute: (RouteSettings settings) {
-                                if (settings.name == SyriusErrorWidget.route) {
-                                  final CustomSyriusErrorWidgetArguments args =
-                                      settings.arguments!
-                                          as CustomSyriusErrorWidgetArguments;
-                                  return MaterialPageRoute<dynamic>(
-                                    builder: (BuildContext context) =>
-                                        SyriusErrorWidget(args.errorText),
-                                  );
-                                }
-                                return null;
-                              },
-                            ),
-                          ),
+                return Listener(
+                  onPointerSignal: (PointerSignalEvent event) {
+                    if (event is PointerScrollEvent) {
+                      _notifyUserActivity(lockBloc);
+                    }
+                  },
+                  onPointerCancel: (_) => _notifyUserActivity(lockBloc),
+                  onPointerDown: (_) => _notifyUserActivity(lockBloc),
+                  onPointerHover: (_) => _notifyUserActivity(lockBloc),
+                  onPointerMove: (_) => _notifyUserActivity(lockBloc),
+                  onPointerUp: (_) => _notifyUserActivity(lockBloc),
+                  child: MouseRegion(
+                    onEnter: (_) => _notifyUserActivity(lockBloc),
+                    onExit: (_) => _notifyUserActivity(lockBloc),
+                    child: KeyboardListener(
+                      focusNode: _keyboardFocusNode,
+                      onKeyEvent: (KeyEvent event) {
+                        _notifyUserActivity(lockBloc);
+                      },
+                      child: MobilePrivacyCurtain(
+                        visible: _privacyCurtainVisible,
+                        child: MaterialApp(
+                          title: 's y r i u s',
+                          navigatorKey: globalNavigatorKey,
+                          debugShowCheckedModeBanner: false,
+                          theme: AppTheme.lightTheme,
+                          darkTheme: AppTheme.darkTheme,
+                          themeMode: appThemeNotifier.currentThemeMode,
+                          initialRoute: SplashScreen.route,
+                          scrollBehavior: RemoveOverscrollEffect(),
+                          localizationsDelegates:
+                              AppLocalizations.localizationsDelegates,
+                          supportedLocales:
+                              AppLocalizations.supportedLocales,
+                          routes: <String, WidgetBuilder>{
+                            AccessWalletScreen.route: (BuildContext context) =>
+                                const AccessWalletScreen(),
+                            SplashScreen.route: (BuildContext context) =>
+                                SplashScreen(initApp: widget.splashInitApp),
+                            MainAppContainer.route: (BuildContext context) =>
+                                const MainAppContainer(),
+                            NodeManagementScreen.route: (_) =>
+                                const NodeManagementScreen(),
+                          },
+                          onGenerateRoute: (RouteSettings settings) {
+                            if (settings.name == SyriusErrorWidget.route) {
+                              final CustomSyriusErrorWidgetArguments args =
+                                  settings.arguments!
+                                      as CustomSyriusErrorWidgetArguments;
+                              return MaterialPageRoute<dynamic>(
+                                builder: (BuildContext context) =>
+                                    SyriusErrorWidget(args.errorText),
+                              );
+                            }
+                            return null;
+                          },
                         ),
                       ),
                     ),
@@ -680,20 +813,25 @@ class _MyAppState extends State<MyApp>
     await _hostWindowService.persistWindowBounds(sharedPrefsService);
 
     sl<Zenon>().wsClient.stop();
-    unawaited(Future<void>.delayed(const Duration(seconds: 60), () => exit(0)));
-    await sl<HtlcSwapSyncService>().stop();
-    await sl<HtlcSwapLocalStorageApi>().close();
-    if (sl.isRegistered<FiatPriceService>()) {
-      sl<FiatPriceService>().dispose();
+    unawaited(
+      Future<void>.delayed(const Duration(seconds: 60), () async {
+        await flushSyriusLogWriterForExit(timeout: const Duration(seconds: 1));
+        exit(0);
+      }),
+    );
+    if (_htlcSwapSyncInstantiated && sl.isRegistered<HtlcSwapSyncService>()) {
+      await sl<HtlcSwapSyncService>().stop();
+    }
+    if (_htlcSwapStorageInstantiated &&
+        sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+      await sl<HtlcSwapLocalStorageApi>().close();
     }
     if (sl.isRegistered<InFlightTxTracker>()) {
       sl<InFlightTxTracker>().dispose();
     }
-    if (sl.isRegistered<ReleaseUpdateService>()) {
-      sl<ReleaseUpdateService>().dispose();
-    }
     await NodeUtils.closeEmbeddedNode(isAppShutdown: true);
     await sl.reset();
+    await flushSyriusLogWriterForExit();
     super.onWindowClose();
     deactivate();
     dispose();

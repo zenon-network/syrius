@@ -23,6 +23,35 @@ void main() {
           counterHtlcId: 'counter-htlc-id',
         ),
       );
+
+      final HtlcSwap clearedSwap = updatedSwap.copyWith(
+        counterHtlcId: null,
+        toAmount: null,
+        toToken: null,
+      );
+      expect(clearedSwap.state, P2pSwapState.active);
+      expect(clearedSwap.counterHtlcId, isNull);
+      expect(clearedSwap.toAmount, isNull);
+      expect(clearedSwap.toToken, isNull);
+      expect(clearedSwap.hashLock, swap.hashLock);
+      expect(
+        () => updatedSwap.copyWith(counterHtlcId: 123),
+        throwsArgumentError,
+      );
+      expect(
+        () => updatedSwap.copyWith(toAmount: 'not-a-bigint'),
+        throwsArgumentError,
+      );
+    });
+
+    test('toString redacts preimage secret', () {
+      const String secretPreimage = 'deadbeef0123456789abcdef';
+      final HtlcSwap swap = _buildSwap().copyWith(preimage: secretPreimage);
+
+      final String rendered = swap.toString();
+      expect(rendered, isNot(contains(secretPreimage)));
+      expect(rendered, contains('preimage: [REDACTED]'));
+      expect(_buildSwap().toString(), contains('preimage: null'));
     });
 
     test('round-trips an HTLC swap through polymorphic JSON', () {

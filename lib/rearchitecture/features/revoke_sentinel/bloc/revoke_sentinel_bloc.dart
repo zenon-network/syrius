@@ -8,7 +8,20 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'revoke_sentinel_event.dart';
 
-part 'revoke_sentinel_state.dart';
+/// Base state for [RevokeSentinelBloc].
+typedef RevokeSentinelState = ActionState<RevokeSentinelBloc>;
+
+/// Initial state before sentinel revocation starts.
+typedef RevokeSentinelInitial = ActionInitial<RevokeSentinelBloc>;
+
+/// Loading state while sentinel revocation is in progress.
+typedef RevokeSentinelLoading = ActionLoading<RevokeSentinelBloc>;
+
+/// Success state emitted when sentinel revocation completes.
+typedef RevokeSentinelDone = ActionDone<RevokeSentinelBloc>;
+
+/// Failure state emitted when sentinel revocation fails.
+typedef RevokeSentinelFailure = ActionFailure<RevokeSentinelBloc>;
 
 /// A bloc that helps with revoking a sentinel.
 class RevokeSentinelBloc
@@ -26,12 +39,13 @@ class RevokeSentinelBloc
   final AccountBlockUtils _accountBlockUtils;
   final ZenonAddressUtils _zenonAddressUtils;
 
-  FutureOr<void> _onRevokeSentinelRequested(
+  Future<void> _onRevokeSentinelRequested(
     RevokeSentinelRequested event,
     Emitter<RevokeSentinelState> emit,
-  ) async {
-    try {
-      emit(const RevokeSentinelLoading());
+  ) => runAction<RevokeSentinelBloc>(
+    emit: emit,
+    onError: addError,
+    action: () async {
       final AccountBlockTemplate transactionParams = _zenon.embedded.sentinel
           .revoke();
       await _accountBlockUtils.createAccountBlock(
@@ -39,16 +53,7 @@ class RevokeSentinelBloc
         'disassemble Sentinel',
         waitForRequiredPlasma: true,
       );
-
       _zenonAddressUtils.refreshBalance();
-
-      emit(const RevokeSentinelDone());
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(RevokeSentinelFailure(exception: e));
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(RevokeSentinelFailure(exception: FailureException()));
-    }
-  }
+    },
+  );
 }

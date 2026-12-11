@@ -45,7 +45,7 @@ Always source icons and logos directly from the repository rather than re-drawin
 | `website/static/img/syrius-logo.svg` | SVG (`64×64` viewBox) | Web navbar & hero badge (dark rounded tile `#1E201E → #111211`, subtle green-to-blue stroke, 4-point ZNN green star emblem) |
 | `website/static/img/favicon.svg` | SVG (`64×64` viewBox) | High-contrast browser favicon on `#141514` matte tile |
 | `website/static/img/syrius-icon.png` | PNG | Social/OpenGraph preview icon |
-| `assets/svg/` | SVG vector assets | In-wallet domain iconography (`ic_pillars_dashboard.svg`, `ic_sentinels_dashboard.svg`, `ic_swap_icon.svg`, `ic_hardware_wallet.svg`, `walletconnect-logo.svg`, seed & onboarding icons) |
+| `assets/svg/` | SVG vector assets | In-wallet domain iconography (`ic_pillars_dashboard.svg`, `ic_sentinels_dashboard.svg`, seed & onboarding icons) |
 
 ### Logo Do's and Don'ts
 

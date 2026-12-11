@@ -5,7 +5,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/rearchitecture.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-import '../../helpers/hydrated_bloc.dart';
 
 class MockZenon extends Mock implements Zenon {}
 
@@ -16,8 +15,6 @@ class MockLedger extends Mock implements LedgerApi {}
 class FakeAddress extends Fake implements Address {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(FakeAddress());
   });
@@ -68,65 +65,6 @@ void main() {
         zenon: mockZenon,
       );
       expect(balanceCubit.state.status, TimerStatus.initial);
-    });
-
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        const BalanceState initialState = BalanceState();
-
-        final Map<String, dynamic>? serialized = balanceCubit.toJson(
-          initialState,
-        );
-        final BalanceState? deserialized = balanceCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize loading state', () {
-        const BalanceState loadingState = BalanceState(
-          status: TimerStatus.loading,
-        );
-
-        final Map<String, dynamic>? serialized = balanceCubit.toJson(
-          loadingState,
-        );
-        final BalanceState? deserialized = balanceCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(loadingState));
-      });
-
-      test('can (de)serialize success state', () {
-        final BalanceState balanceState = BalanceState(
-          data: accountInfo,
-          status: TimerStatus.success,
-        );
-
-        final Map<String, dynamic>? serialized = balanceCubit.toJson(
-          balanceState,
-        );
-        final BalanceState? deserialized = balanceCubit.fromJson(
-          serialized!,
-        );
-
-        expect(deserialized, balanceState);
-      });
-
-      test('can (de)serialize failure state', () {
-        final BalanceState failureState = BalanceState(
-          status: TimerStatus.failure,
-          error: balanceException,
-        );
-
-        final Map<String, dynamic>? serialized = balanceCubit.toJson(
-          failureState,
-        );
-        final BalanceState? deserialized = balanceCubit.fromJson(
-          serialized!,
-        );
-        expect(deserialized, equals(failureState));
-      });
     });
 
     group('fetchDataPeriodically', () {

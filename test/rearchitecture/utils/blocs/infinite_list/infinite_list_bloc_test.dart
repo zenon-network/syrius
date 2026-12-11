@@ -7,8 +7,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/infinite_
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class FakeAddress extends Fake implements Address {}
@@ -18,10 +16,7 @@ class TestInfiniteListBloc extends InfiniteListBloc<int> {
     required super.zenon,
     required this.paginationFetchCallback,
     super.pageSize = 2,
-  }) : super(
-         fromJsonT: (Object? value) => value! as int,
-         toJsonT: (int value) => value,
-       );
+  });
 
   final Future<List<int>> Function(
     Address? address,
@@ -39,8 +34,6 @@ class TestInfiniteListBloc extends InfiniteListBloc<int> {
 }
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(FakeAddress());
   });

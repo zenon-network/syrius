@@ -162,15 +162,14 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
         _provideOrCreate<StakesBloc>(
           widget.stakesBloc,
           (_) =>
-              _AddressScopedStakesBloc(addressString, zenon: zenon!)
+              StakesBloc(zenon: zenon!)
                 ..add(InfiniteListRefreshRequested(address: address)),
         ),
         _provideOrCreate<UncollectedStakingRewardsBloc>(
           widget.uncollectedStakingRewardsBloc,
-          (_) => _AddressScopedUncollectedStakingRewardsBloc(
-            addressString,
-            zenon: zenon!,
-          )..add(FetchRequestData(address: address)),
+          (_) =>
+              UncollectedStakingRewardsBloc(zenon: zenon!)
+                ..add(FetchRequestData(address: address)),
         ),
         _provideOrCreate<CancelStakeBloc>(
           widget.cancelStakeBloc,
@@ -188,10 +187,9 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
         ),
         _provideOrCreate<UncollectedPillarRewardsBloc>(
           widget.uncollectedPillarRewardsBloc,
-          (_) => _AddressScopedUncollectedPillarRewardsBloc(
-            addressString,
-            zenon: zenon!,
-          )..add(FetchRequestData(address: address)),
+          (_) =>
+              UncollectedPillarRewardsBloc(zenon: zenon!)
+                ..add(FetchRequestData(address: address)),
         ),
         _provideOrCreate<DelegationBloc>(
           widget.delegationBloc,
@@ -210,7 +208,7 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
         _provideOrCreate<FusedPlasmaBloc>(
           widget.fusedPlasmaBloc,
           (_) =>
-              _AddressScopedFusedPlasmaBloc(addressString, zenon: zenon!)
+              FusedPlasmaBloc(zenon: zenon!)
                 ..add(InfiniteListRefreshRequested(address: address)),
         ),
         _provideOrCreate<FusePlasmaBloc>(
@@ -2074,60 +2072,4 @@ bool _isFetchStateMatchingAddress<T extends Object>(
   } on Object {
     return true;
   }
-}
-
-class _AddressScopedStakesBloc extends StakesBloc {
-  _AddressScopedStakesBloc(this._storageId, {required super.zenon});
-
-  final String _storageId;
-
-  @override
-  String get storagePrefix => 'MobileStakesBloc';
-
-  @override
-  String get id => '_$_storageId';
-}
-
-class _AddressScopedUncollectedStakingRewardsBloc
-    extends UncollectedStakingRewardsBloc {
-  _AddressScopedUncollectedStakingRewardsBloc(
-    this._storageId, {
-    required super.zenon,
-  });
-
-  final String _storageId;
-
-  @override
-  String get storagePrefix => 'MobileUncollectedStakingRewardsBloc';
-
-  @override
-  String get id => '_$_storageId';
-}
-
-class _AddressScopedUncollectedPillarRewardsBloc
-    extends UncollectedPillarRewardsBloc {
-  _AddressScopedUncollectedPillarRewardsBloc(
-    this._storageId, {
-    required super.zenon,
-  });
-
-  final String _storageId;
-
-  @override
-  String get storagePrefix => 'MobileUncollectedPillarRewardsBloc';
-
-  @override
-  String get id => '_$_storageId';
-}
-
-class _AddressScopedFusedPlasmaBloc extends FusedPlasmaBloc {
-  _AddressScopedFusedPlasmaBloc(this._storageId, {required super.zenon});
-
-  final String _storageId;
-
-  @override
-  String get storagePrefix => 'MobileFusedPlasmaBloc';
-
-  @override
-  String get id => '_$_storageId';
 }

@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -18,8 +17,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-class _MockStorage extends Mock implements Storage {}
 
 class _MockMultipleBalanceBloc
     extends MockBloc<MultipleBalanceEvent, MultipleBalanceState>
@@ -186,7 +183,6 @@ void main() {
   });
 
   group('MobileSendScreen look-alike and CodeRabbit hardening', () {
-    late _MockStorage mockStorage;
     late _MockMultipleBalanceBloc mockBalanceBloc;
     late _MockLatestTransactionsBloc mockLatestBloc;
     late _MockSendTransactionBloc mockSendBloc;
@@ -223,15 +219,6 @@ void main() {
     setUp(() async {
       previousSelectedAddress = kSelectedAddress;
       previousAddressList = List<String?>.of(kDefaultAddressList);
-
-      mockStorage = _MockStorage();
-      when(() => mockStorage.read(any())).thenReturn(null);
-      when(
-        () => mockStorage.write(any(), any<dynamic>()),
-      ).thenAnswer((_) async {});
-      when(() => mockStorage.delete(any())).thenAnswer((_) async {});
-      when(mockStorage.clear).thenAnswer((_) async {});
-      HydratedBloc.storage = mockStorage;
 
       kSelectedAddress = ownPrimary;
       kDefaultAddressList = <String?>[ownPrimary, ownSecondary];

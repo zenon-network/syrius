@@ -36,6 +36,9 @@ class AcceleratorPillarBloc
     emit(AcceleratorPillarLoading(address: event.address));
 
     try {
+      final Future<int?>? prefetchedPillarCount = kNumOfPillars == null
+          ? _tryFetchPillarCount()
+          : null;
       final ResolvedPillarResult resolved = await resolvePillarForAddress(
         zenon: _zenon,
         address: event.address,
@@ -45,7 +48,9 @@ class AcceleratorPillarBloc
 
       int? activePillarCount = resolved.activePillarCount ?? kNumOfPillars;
       if (activePillarCount == null) {
-        activePillarCount = await _tryFetchPillarCount();
+        activePillarCount = prefetchedPillarCount != null
+            ? await prefetchedPillarCount
+            : await _tryFetchPillarCount();
         if (emit.isDone) return;
       }
       if (activePillarCount != null && activePillarCount > 0) {

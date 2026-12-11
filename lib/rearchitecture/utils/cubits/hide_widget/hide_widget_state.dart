@@ -17,7 +17,6 @@ enum HideWidgetStatus {
 
 /// A class designed to tell us the current state of the two operations:
 /// hiding or un-hiding a widget
-@JsonSerializable()
 class HideWidgetState extends Equatable {
   /// Creates a new instance.
   const HideWidgetState({
@@ -31,10 +30,6 @@ class HideWidgetState extends Equatable {
     : this(
         status: HideWidgetStatus.initial,
       );
-
-  /// Creates a new instance from a JSON map.
-  factory HideWidgetState.fromJson(Map<String, dynamic> json) =>
-      _$HideWidgetStateFromJson(json);
 
   /// An exception that occurred during the hiding or un-hiding operation.
   final SyriusException? exception;
@@ -60,7 +55,4 @@ class HideWidgetState extends Equatable {
       status: status ?? this.status,
     );
   }
-
-  /// Converts this instance to a JSON map.
-  Map<String, dynamic> toJson() => _$HideWidgetStateToJson(this);
 }

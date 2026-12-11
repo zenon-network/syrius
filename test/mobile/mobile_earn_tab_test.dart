@@ -4,7 +4,6 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -15,36 +14,10 @@ import 'package:zenon_syrius_wallet_flutter/mobile/mobile.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/notifiers.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-class _InMemoryStorage implements Storage {
-  final Map<String, dynamic> _data = <String, dynamic>{};
-
-  @override
-  dynamic read(String key) => _data[key];
-
-  @override
-  Future<void> write(String key, dynamic value) async {
-    _data[key] = value;
-  }
-
-  @override
-  Future<void> delete(String key) async {
-    _data.remove(key);
-  }
-
-  @override
-  Future<void> clear() async {
-    _data.clear();
-  }
-
-  @override
-  Future<void> close() async {}
-}
 
 class _MockZenon extends Mock implements Zenon {}
 
@@ -114,7 +87,6 @@ void main() {
   const String addressA = 'z1qxemdeddedxt0kenxxxxxxxxxxxxxxxxh9amk0';
   const String addressB = 'z1qxemdeddedxstakexxxxxxxxxxxxxxxxjv8v62';
 
-  late _InMemoryStorage storage;
   late _MockZenon mockZenon;
   late _MockWsClient mockWsClient;
   late _MockLedgerApi mockLedgerApi;
@@ -211,9 +183,6 @@ void main() {
   setUp(() async {
     previousZenon = zenon;
     previousSelectedAddress = kSelectedAddress;
-
-    storage = _InMemoryStorage();
-    HydratedBloc.storage = storage;
 
     wsRestartController = StreamController<bool>.broadcast();
     mockZenon = _MockZenon();
@@ -884,8 +853,7 @@ void main() {
     );
 
     testWidgets(
-      'scopes Earn BLoCs and hydrated entries to active address on account '
-      'switch',
+      'scopes Earn BLoCs and entries to active address on account switch',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
@@ -948,7 +916,7 @@ void main() {
         expect(find.text('99 ZNN'), findsNothing);
 
         // Switch active address to B -> Earn must re-key & load B's stakes
-        // without leaking A's hydrated entries!
+        // without leaking A's cached entries!
         kSelectedAddress = addressB;
         selectedAddressNotifier.changeSelectedAddress(addressB);
         await tester.pumpAndSettle();
@@ -956,7 +924,7 @@ void main() {
         expect(find.text('42 ZNN'), findsNothing);
         expect(find.text('99 ZNN'), findsOneWidget);
 
-        // Switch back to A -> A's address-scoped hydrated entries restore.
+        // Switch back to A -> Earn re-keys & reloads A's entries cleanly.
         kSelectedAddress = addressA;
         selectedAddressNotifier.changeSelectedAddress(addressA);
         await tester.pumpAndSettle();

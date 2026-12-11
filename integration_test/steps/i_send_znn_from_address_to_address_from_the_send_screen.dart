@@ -6,12 +6,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
+import '../support/devnet_bdd_helpers.dart';
 import '../support/devnet_test_context.dart';
 
 /// Usage: I send <amount> ZNN from <sender> address to <recipient> address from the Send screen
@@ -26,6 +30,8 @@ Future<void> iSendZnnFromAddressToAddressFromTheSendScreen(
   final Address expectedSenderAddress = Address.parse(sender);
   final BigInt blockchainAmount = amount.extractDecimals(coinDecimals);
   final SendTransactionBloc sendTransactionBloc = SendTransactionBloc();
+  final PendingTransactionsBloc pendingTransactionsBloc =
+      PendingTransactionsBloc(zenon: app.zenon!);
 
   final AccountInfo accountInfo = await app.zenon!.ledger
       .getAccountInfoByAddress(expectedSenderAddress);
@@ -34,36 +40,6 @@ Future<void> iSendZnnFromAddressToAddressFromTheSendScreen(
     greaterThanOrEqualTo(blockchainAmount),
     reason: 'Devnet sender does not have enough ZNN for the test transfer',
   );
-
-  await tester.pumpWidget(
-    MaterialApp(
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: BlocProvider<MultipleBalanceBloc>.value(
-          value: app.sl<MultipleBalanceBloc>(),
-          child: BlocProvider<SendTransactionBloc>.value(
-            value: sendTransactionBloc,
-            child: const SendCard(),
-          ),
-        ),
-      ),
-    ),
-  );
-  app.sl<MultipleBalanceBloc>().add(
-    MultipleBalanceFetch(addresses: <String>[sender]),
-  );
-  await tester.pumpAndSettle();
-
-  await tester.enterText(
-    find.byKey(const Key('send_recipient_field')),
-    recipient,
-  );
-  await tester.enterText(find.byKey(const Key('send_amount_field')), amount);
-  await tester.pumpAndSettle();
-
-  await tester.tap(find.byKey(const Key('send_submit_button')));
-  await tester.pumpAndSettle();
 
   final Completer<AccountBlockTemplate> completer =
       Completer<AccountBlockTemplate>();
@@ -82,44 +58,72 @@ Future<void> iSendZnnFromAddressToAddressFromTheSendScreen(
       });
 
   try {
-    await tester.tap(find.byKey(const Key('dialog_yes_button')));
-    context.sentBlock = await _pumpUntilComplete(tester, completer.future);
+    configureDesktopTestViewport(tester);
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: <SingleChildWidget>[
+          ChangeNotifierProvider<AppUiPreferencesNotifier>(
+            create: (_) => AppUiPreferencesNotifier(),
+          ),
+          ChangeNotifierProvider<SelectedAddressNotifier>(
+            create: (_) => SelectedAddressNotifier(),
+          ),
+          BlocProvider<MultipleBalanceBloc>.value(
+            value: app.sl<MultipleBalanceBloc>(),
+          ),
+          BlocProvider<SendTransactionBloc>.value(value: sendTransactionBloc),
+          BlocProvider<PendingTransactionsBloc>.value(
+            value: pendingTransactionsBloc,
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(body: TransferTabChild()),
+        ),
+      ),
+    );
+    app.sl<MultipleBalanceBloc>().add(
+      MultipleBalanceFetch(addresses: <String>[sender]),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('send_recipient_field')),
+      recipient,
+    );
+    await tester.enterText(find.byKey(const Key('send_amount_field')), amount);
+    await tester.pumpAndSettle();
+
+    final Finder submitButton = find.byKey(const Key('send_submit_button'));
+    await pumpUntilEnabledGradientButton(
+      tester,
+      submitButton,
+      description: 'TransferTabChild send submit button',
+    );
+    await tester.ensureVisible(submitButton);
+    await tester.tap(submitButton);
+    await tester.pumpAndSettle();
+
+    final Finder confirmButton = find.byKey(
+      const Key('send_confirm_dialog_button'),
+    );
+    await pumpUntilFound(
+      tester,
+      confirmButton,
+      description: 'Send confirmation dialog button',
+    );
+    await tester.tap(confirmButton);
+    context.sentBlock = await pumpUntilComplete<AccountBlockTemplate>(
+      tester,
+      completer.future,
+      'send transaction success',
+    );
   } finally {
     await subscription.cancel();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pendingTransactionsBloc.close();
     await sendTransactionBloc.close();
   }
-}
-
-Future<T> _pumpUntilComplete<T>(WidgetTester tester, Future<T> future) async {
-  T? result;
-  Object? error;
-  StackTrace? stackTrace;
-  bool completed = false;
-
-  unawaited(
-    future.then(
-      (T value) {
-        result = value;
-        completed = true;
-      },
-      onError: (Object e, StackTrace s) {
-        error = e;
-        stackTrace = s;
-        completed = true;
-      },
-    ),
-  );
-
-  final DateTime deadline = DateTime.now().add(const Duration(seconds: 90));
-  while (!completed && DateTime.now().isBefore(deadline)) {
-    await tester.pump(const Duration(milliseconds: 100));
-  }
-
-  if (!completed) {
-    throw TimeoutException('Timed out waiting for send transaction success');
-  }
-  if (error != null) {
-    Error.throwWithStackTrace(error!, stackTrace!);
-  }
-  return result as T;
 }

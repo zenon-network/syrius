@@ -8,8 +8,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/cubits/timer_cu
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../../helpers/hydrated_bloc.dart';
-
 class _RecordingBlocObserver extends BlocObserver {
   final List<Object> errors = <Object>[];
 
@@ -27,16 +25,6 @@ class MockWsClient extends Mock implements WsClient {}
 class TestTimerState extends TimerState<int> {
   const TestTimerState({super.status, super.data, super.error});
 
-  factory TestTimerState.fromJson(Map<String, dynamic> json) => TestTimerState(
-    status: TimerStatus.values.firstWhere(
-      (TimerStatus s) => s.name == json['status'],
-    ),
-    data: json['data'] as int?,
-    error: json['error'] == null
-        ? null
-        : SyriusException.fromJson(json['error'] as Map<String, dynamic>),
-  );
-
   @override
   TimerState<int> copyWith({
     TimerStatus? status,
@@ -49,12 +37,6 @@ class TestTimerState extends TimerState<int> {
       error: error ?? this.error,
     );
   }
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-    'status': status.name,
-    'data': data,
-    'error': error?.toJson(),
-  };
 }
 
 class TestTimerCubit extends TimerCubit<int, TestTimerState> {
@@ -68,18 +50,9 @@ class TestTimerCubit extends TimerCubit<int, TestTimerState> {
 
   @override
   Future<int> fetch() => fetchCallback();
-
-  @override
-  TestTimerState? fromJson(Map<String, dynamic> json) =>
-      TestTimerState.fromJson(json);
-
-  @override
-  Map<String, dynamic>? toJson(TestTimerState state) => state.toJson();
 }
 
 void main() {
-  initHydratedStorage();
-
   group('TimerCubit', () {
     late MockZenon mockZenon;
     late MockWsClient mockWsClient;

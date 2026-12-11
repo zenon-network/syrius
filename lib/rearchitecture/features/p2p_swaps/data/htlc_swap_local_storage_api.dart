@@ -1,3 +1,7 @@
+// Async dart:io checks are used intentionally to avoid blocking the UI isolate
+// during wallet unlock and per-wallet swap database recovery.
+// ignore_for_file: avoid_slow_async_io
+
 import 'dart:io';
 
 import 'package:drift/drift.dart'
@@ -138,7 +142,7 @@ class HtlcSwapLocalStorageApi {
     bool restoredFromQuarantine = false;
     String? quarantinedPath;
 
-    if (shouldQuarantine && !_storageFile.existsSync()) {
+    if (shouldQuarantine && !await _storageFile.exists()) {
       restoredFromQuarantine = await _restoreMatchingQuarantinedDatabase(
         encryptionKey,
       );
@@ -155,7 +159,7 @@ class HtlcSwapLocalStorageApi {
       }
 
       bool recovered = false;
-      if (_rekeyBackupFile.existsSync()) {
+      if (await _rekeyBackupFile.exists()) {
         try {
           final HtlcSwapsDatabase backupConnection = await _openConnection(
             _rekeyBackupFile,
@@ -250,11 +254,11 @@ class HtlcSwapLocalStorageApi {
 
   Future<String?> _quarantineUnreadableDatabase(Object error) async {
     String? quarantinedPath;
-    if (_storageFile.existsSync()) {
+    if (await _storageFile.exists()) {
       final int timestamp = DateTime.now().millisecondsSinceEpoch;
       String candidatePath = '${_storageFile.path}.corrupt.$timestamp';
       int suffix = 1;
-      while (File(candidatePath).existsSync()) {
+      while (await File(candidatePath).exists()) {
         candidatePath = '${_storageFile.path}.corrupt.$timestamp.$suffix';
         suffix += 1;
       }
@@ -265,7 +269,7 @@ class HtlcSwapLocalStorageApi {
     }
 
     final File walFile = File('${_storageFile.path}-wal');
-    if (walFile.existsSync()) {
+    if (await walFile.exists()) {
       try {
         if (quarantinedPath != null) {
           await _renameFile(walFile, '$quarantinedPath-wal');
@@ -281,7 +285,7 @@ class HtlcSwapLocalStorageApi {
       }
     }
     final File shmFile = File('${_storageFile.path}-shm');
-    if (shmFile.existsSync()) {
+    if (await shmFile.exists()) {
       try {
         await shmFile.delete();
       } on FileSystemException {
@@ -303,7 +307,7 @@ class HtlcSwapLocalStorageApi {
     String? excludePath,
   }) async {
     final Directory parent = _storageFile.parent;
-    if (!parent.existsSync()) {
+    if (!await parent.exists()) {
       return false;
     }
 
@@ -314,7 +318,7 @@ class HtlcSwapLocalStorageApi {
         : null;
     final List<_QuarantinedCandidate> candidates = <_QuarantinedCandidate>[];
 
-    for (final FileSystemEntity entity in parent.listSync()) {
+    await for (final FileSystemEntity entity in parent.list()) {
       if (entity is! File) {
         continue;
       }
@@ -342,7 +346,7 @@ class HtlcSwapLocalStorageApi {
           : 0;
       DateTime lastModified;
       try {
-        lastModified = entity.lastModifiedSync();
+        lastModified = await entity.lastModified();
       } on FileSystemException {
         lastModified = DateTime.fromMillisecondsSinceEpoch(0);
       }
@@ -407,10 +411,10 @@ class HtlcSwapLocalStorageApi {
 
       final File candidateWal = File('${candidate.file.path}-wal');
       final File targetWal = File('${_storageFile.path}-wal');
-      if (candidateWal.existsSync()) {
+      if (await candidateWal.exists()) {
         File? displacedTargetWal;
-        if (targetWal.existsSync()) {
-          final String displacedPath = _uniqueSidecarPath(
+        if (await targetWal.exists()) {
+          final String displacedPath = await _uniqueSidecarPath(
             '${targetWal.path}.displaced',
           );
           try {
@@ -420,10 +424,11 @@ class HtlcSwapLocalStorageApi {
             // Preserve existing target WAL if it cannot be moved aside.
           }
         }
-        if (!targetWal.existsSync()) {
+        if (!await targetWal.exists()) {
           try {
             await _renameFile(candidateWal, targetWal.path);
-            if (displacedTargetWal != null && displacedTargetWal.existsSync()) {
+            if (displacedTargetWal != null &&
+                await displacedTargetWal.exists()) {
               try {
                 await displacedTargetWal.delete();
               } on FileSystemException {
@@ -432,7 +437,8 @@ class HtlcSwapLocalStorageApi {
             }
           } on FileSystemException {
             // Restore displaced target WAL if moving candidateWal fails.
-            if (displacedTargetWal != null && displacedTargetWal.existsSync()) {
+            if (displacedTargetWal != null &&
+                await displacedTargetWal.exists()) {
               try {
                 await _renameFile(displacedTargetWal, targetWal.path);
               } on FileSystemException {
@@ -451,7 +457,7 @@ class HtlcSwapLocalStorageApi {
         File('${candidate.file.path}-shm'),
         File('${_storageFile.path}-shm'),
       ]) {
-        if (shmFile.existsSync()) {
+        if (await shmFile.exists()) {
           try {
             await shmFile.delete();
           } on FileSystemException {
@@ -474,11 +480,11 @@ class HtlcSwapLocalStorageApi {
     return false;
   }
 
-  String _uniqueSidecarPath(String prefix) {
+  Future<String> _uniqueSidecarPath(String prefix) async {
     final int timestamp = DateTime.now().millisecondsSinceEpoch;
     String candidatePath = '$prefix.$timestamp';
     int suffix = 1;
-    while (File(candidatePath).existsSync()) {
+    while (await File(candidatePath).exists()) {
       candidatePath = '$prefix.$timestamp.$suffix';
       suffix += 1;
     }
@@ -489,15 +495,15 @@ class HtlcSwapLocalStorageApi {
     File candidate,
     List<int> encryptionKey,
   ) async {
-    if (!candidate.existsSync()) {
+    if (!await candidate.exists()) {
       return false;
     }
     try {
-      if (candidate.lengthSync() <= 0) {
+      if (await candidate.length() <= 0) {
         return false;
       }
     } on FileSystemException {
-      if (!candidate.existsSync()) {
+      if (!await candidate.exists()) {
         return false;
       }
       rethrow;
@@ -589,16 +595,17 @@ class HtlcSwapLocalStorageApi {
     await _deleteSqliteFiles(targetFile);
     await _deleteSqliteFiles(File('${targetFile.path}.rekey-backup'));
     final Directory parent = targetFile.parent;
-    if (parent.existsSync()) {
+    if (await parent.exists()) {
       final String corruptPrefix =
           '${path.basename(targetFile.path).toLowerCase()}.corrupt.';
-      for (final FileSystemEntity entity in parent.listSync()) {
+      await for (final FileSystemEntity entity in parent.list()) {
         if (entity is! File) {
           continue;
         }
-        if (path.basename(
-          entity.path,
-        ).toLowerCase().startsWith(corruptPrefix)) {
+        if (path
+            .basename(entity.path)
+            .toLowerCase()
+            .startsWith(corruptPrefix)) {
           try {
             await entity.delete();
           } on FileSystemException {
@@ -637,8 +644,8 @@ class HtlcSwapLocalStorageApi {
       );
       if (purgeOrphanedPerWalletDatabases) {
         final Directory dir = _cacheDirectory ?? znnDefaultPaths.cache;
-        if (dir.existsSync()) {
-          for (final FileSystemEntity entity in dir.listSync()) {
+        if (await dir.exists()) {
+          await for (final FileSystemEntity entity in dir.list()) {
             if (entity is! File) {
               continue;
             }
@@ -675,12 +682,12 @@ class HtlcSwapLocalStorageApi {
       return;
     }
     final File legacyBackup = File('${_legacyDatabaseFile.path}.rekey-backup');
-    if (_storageFile.existsSync()) {
+    if (await _storageFile.exists()) {
       // Resume an interrupted legacy migration if the primary file was already
       // moved and its legacy rekey backup was left behind.
-      if (!_legacyDatabaseFile.existsSync() &&
-          legacyBackup.existsSync() &&
-          !_rekeyBackupFile.existsSync()) {
+      if (!await _legacyDatabaseFile.exists() &&
+          await legacyBackup.exists() &&
+          !await _rekeyBackupFile.exists()) {
         try {
           await _renameFile(legacyBackup, _rekeyBackupFile.path);
         } on FileSystemException {
@@ -689,8 +696,8 @@ class HtlcSwapLocalStorageApi {
       }
       return;
     }
-    if (!_legacyDatabaseFile.existsSync()) {
-      if (legacyBackup.existsSync() && !_rekeyBackupFile.existsSync()) {
+    if (!await _legacyDatabaseFile.exists()) {
+      if (await legacyBackup.exists() && !await _rekeyBackupFile.exists()) {
         try {
           final HtlcSwapsDatabase backupConnection = await _openConnection(
             legacyBackup,
@@ -725,11 +732,11 @@ class HtlcSwapLocalStorageApi {
     await _renameFile(_legacyDatabaseFile, _storageFile.path);
     for (final String suffix in <String>['-wal', '-shm']) {
       final File sidecar = File('${_legacyDatabaseFile.path}$suffix');
-      if (sidecar.existsSync()) {
+      if (await sidecar.exists()) {
         await sidecar.delete();
       }
     }
-    if (legacyBackup.existsSync() && !_rekeyBackupFile.existsSync()) {
+    if (await legacyBackup.exists() && !await _rekeyBackupFile.exists()) {
       await _renameFile(legacyBackup, _rekeyBackupFile.path);
     }
   }
@@ -917,7 +924,7 @@ class HtlcSwapLocalStorageApi {
 
   Future<void> _restoreRekeyBackup(List<int> oldEncryptionKey) async {
     await _closeConnection();
-    if (!_rekeyBackupFile.existsSync()) {
+    if (!await _rekeyBackupFile.exists()) {
       throw StateError('The HTLC swaps rekey backup does not exist');
     }
 
@@ -929,7 +936,7 @@ class HtlcSwapLocalStorageApi {
   Future<void> _deleteSqliteFiles(File storageFile) async {
     for (final String suffix in <String>['', '-wal', '-shm']) {
       final File file = File('${storageFile.path}$suffix');
-      if (file.existsSync()) {
+      if (await file.exists()) {
         await file.delete();
       }
     }

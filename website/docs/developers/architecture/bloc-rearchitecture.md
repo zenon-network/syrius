@@ -115,58 +115,40 @@ class PillarsBloc extends InfiniteListBloc<PillarInfo> {
 
 Custom BLoCs that query the Zenon node can mix in `RefreshBlocMixin` (`lib/rearchitecture/utils/blocs/refresh_bloc_mixin.dart`), call `listenToWsRestart(...)` in the constructor, and call `await cancelStreamSubscription()` inside `close()`.
 
-## The `{{Feature}}Card` + `_View` + `_Populated` Widget Pattern
+## The Tab / Feature Shell + Private `_View` Widget Pattern
 
-A feature widget that depends on a BLoC separates **dependency injection** from **state consumption** and **populated UI rendering**:
+A redesigned screen or feature widget that depends on BLoCs separates **dependency injection** from **state consumption** and **populated UI rendering**:
 
-1. **Public `{{Feature}}Card` widget** — Initializes and injects feature-scoped BLoCs via `BlocProvider` / `MultiBlocProvider`, then renders `const _View()`.
-2. **Private `_View` widget** — Consumes the BLoC via `BlocBuilder` / `BlocListener`, wraps content in `NewCardScaffold` (wired to `isLoadingListenable` and refresh callbacks), and switches over loading, error, and populated states.
-3. **Private `_Populated` widget** — Renders the loaded state cleanly without cluttering `_View`.
+1. **Public tab / feature shell widget** — Initializes and injects feature-scoped BLoCs via `BlocProvider` / `MultiBlocProvider`, then renders a private view widget (e.g., `_TokensWorkspaceView`).
+2. **Private view widget** — Consumes BLoCs via `BlocBuilder` / `BlocListener`, composes redesigned primitives (`SyriusCard`, `SyriusPaginatedListView`, `SyriusLoadingWidget`, `SyriusErrorWidget`), and switches cleanly over loading, error, and populated states.
+3. **Private section / row widgets** — Render focused loaded UI slices without cluttering the top-level view.
 
-See `PillarsCard` (`lib/rearchitecture/features/pillars/view/pillars_card.dart`) and `PillarRewardsCard` (`lib/rearchitecture/features/pillar_rewards_history/view/pillar_rewards_card.dart`) as canonical reference implementations:
+See `TokensTabChild` (`lib/widgets/tab_children_widgets/tokens_tab_child.dart`) and `PillarsTabChild` (`lib/widgets/tab_children_widgets/pillars_tab_child.dart`) for live reference implementations:
 
 ```dart
-class PillarsCard extends StatelessWidget {
-  const PillarsCard({super.key});
+class TokensTabChild extends StatelessWidget {
+  const TokensTabChild({
+    required this._onStepperNotificationSeeMorePressed,
+    super.key,
+  });
+
+  final VoidCallback _onStepperNotificationSeeMorePressed;
 
   @override
   Widget build(BuildContext context) {
     return MultiBlocProvider(
       providers: <SingleChildWidget>[
-        BlocProvider<DelegationBloc>(
-          create: (_) => DelegationBloc(
-            accountBlockUtils: AccountBlockUtils(),
-            zenon: zenon!,
-          ),
+        BlocProvider<TokensBloc>(
+          create: (_) =>
+              TokensBloc(zenon: zenon!)..add(const InfiniteListRequested()),
+        ),
+        BlocProvider<SearchTokenBloc>(
+          create: (_) => SearchTokenBloc(zenon: zenon!),
         ),
       ],
-      child: const _View(),
-    );
-  }
-}
-
-class _View extends StatelessWidget {
-  const _View();
-
-  @override
-  Widget build(BuildContext context) {
-    return NewCardScaffold(
-      data: _buildCardData(context: context),
-      isRefreshLoading: context.read<PillarsBloc>().isLoadingListenable,
-      onRefreshPressed: () {
-        context.read<PillarsBloc>().add(const InfiniteListRefreshRequested());
-      },
-      body: BlocBuilder<PillarsBloc, InfiniteListState<PillarInfo>>(
-        builder: (_, InfiniteListState<PillarInfo> state) {
-          return switch (state.status) {
-            InfiniteListStatus.initial => const SyriusLoadingWidget(),
-            InfiniteListStatus.failure => SyriusErrorWidget(state.error!),
-            InfiniteListStatus.success => _Populated(
-              hasReachedMax: state.hasReachedMax,
-              pillars: state.data!,
-            ),
-          };
-        },
+      child: _TokensWorkspaceView(
+        onStepperNotificationSeeMorePressed:
+            _onStepperNotificationSeeMorePressed,
       ),
     );
   }

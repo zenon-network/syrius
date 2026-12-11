@@ -206,31 +206,6 @@ class LocalizedSyriusException extends SyriusException {
         arguments: <String, Object>{'expirationDate': expirationDate},
       );
 
-  /// Deserializes a [LocalizedSyriusException] from [json], falling back to a
-  /// plain [SyriusException] if [json] contains an unrecognized error code.
-  static SyriusException fromJsonOrFallback(Map<String, dynamic> json) {
-    final String? codeName = json['code'] as String?;
-    final SyriusErrorCode? code = SyriusErrorCode.values.firstWhereOrNull(
-      (SyriusErrorCode value) => value.name == codeName,
-    );
-    if (code == null) {
-      return SyriusException((json['message'] as String?) ?? '');
-    }
-
-    final Map<String, Object> parsedArguments = <String, Object>{};
-    final Object? rawArguments = json['arguments'];
-    if (rawArguments is Map<String, dynamic>) {
-      for (final MapEntry<String, dynamic> entry in rawArguments.entries) {
-        final Object? value = entry.value;
-        if (value != null) {
-          parsedArguments[entry.key] = value;
-        }
-      }
-    }
-
-    return LocalizedSyriusException(code, arguments: parsedArguments);
-  }
-
   /// Machine-readable error code mapped at the presentation boundary.
   final SyriusErrorCode code;
 
@@ -240,14 +215,6 @@ class LocalizedSyriusException extends SyriusException {
   @override
   String localizedMessage(AppLocalizations l10n) =>
       _resolveMessage(code, arguments, l10n);
-
-  @override
-  Map<String, dynamic> toJson() => <String, dynamic>{
-    'runtimeType': 'LocalizedSyriusException',
-    'code': code.name,
-    'arguments': arguments,
-    'message': message,
-  };
 
   @override
   bool operator ==(Object other) {

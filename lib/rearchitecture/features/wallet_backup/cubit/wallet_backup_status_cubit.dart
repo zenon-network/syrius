@@ -124,15 +124,33 @@ class WalletBackupStatusCubit extends Cubit<WalletBackupStatusState> {
       if (client.wsClient.status() != WebsocketStatus.running) {
         return false;
       }
-      for (final String rawAddress in addresses) {
-        final String trimmed = rawAddress.trim();
-        if (trimmed.isEmpty) {
-          continue;
-        }
-        final AccountBlockList unreceived = await client.ledger
-            .getUnreceivedBlocksByAddress(Address.parse(trimmed), pageSize: 1);
-        if ((unreceived.count ?? 0) > 0 ||
-            (unreceived.list?.isNotEmpty ?? false)) {
+      const int maxConcurrency = 6;
+      final List<String> trimmedAddresses = addresses
+          .map((String rawAddress) => rawAddress.trim())
+          .where((String trimmed) => trimmed.isNotEmpty)
+          .toList(growable: false);
+      for (
+        int start = 0;
+        start < trimmedAddresses.length;
+        start += maxConcurrency
+      ) {
+        final int end = start + maxConcurrency < trimmedAddresses.length
+            ? start + maxConcurrency
+            : trimmedAddresses.length;
+        final List<bool> results = await Future.wait<bool>(<Future<bool>>[
+          for (int i = start; i < end; i += 1)
+            client.ledger
+                .getUnreceivedBlocksByAddress(
+                  Address.parse(trimmedAddresses[i]),
+                  pageSize: 1,
+                )
+                .then(
+                  (AccountBlockList unreceived) =>
+                      (unreceived.count ?? 0) > 0 ||
+                      (unreceived.list?.isNotEmpty ?? false),
+                ),
+        ]);
+        if (results.any((bool hasPending) => hasPending)) {
           return true;
         }
       }

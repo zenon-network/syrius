@@ -6,8 +6,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exce
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class MockEmbedded extends Mock implements EmbeddedApi {}
@@ -21,8 +19,6 @@ class MockZenonAddressUtils extends Mock implements ZenonAddressUtils {}
 class MockAccountBlockTemplate extends Mock implements AccountBlockTemplate {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(AccountBlockTemplate(blockType: 1));
   });

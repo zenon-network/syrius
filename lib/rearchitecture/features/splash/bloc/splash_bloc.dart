@@ -12,7 +12,6 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
-import 'package:zenon_syrius_wallet_flutter/services/in_memory_hydrated_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -41,7 +40,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function()? closeAndDeleteWalletFile,
     Future<void> Function()? clearBiometricCredential,
     this._clearBiometricCredentialForWallet,
-    Future<void> Function()? clearHydratedStorage,
     this._readWalletFileEntry,
     this._clearWalletBackupStatus,
     Future<List<WalletFileMetadata>> Function(String deletingWalletPath)?
@@ -77,7 +75,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _closeAndDeleteWalletFile =
            closeAndDeleteWalletFile ?? _defaultCloseAndDeleteWalletFile,
        _clearBiometricCredentialOverride = clearBiometricCredential,
-       _clearHydratedStorage = clearHydratedStorage ?? clearHydratedBlocStorage,
        _discoverRemainingWallets =
            discoverRemainingWallets ??
            (closeAndDeleteWalletFile == null && deleteCacheBox == null
@@ -120,7 +117,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function()? _clearBiometricCredentialOverride;
   final Future<void> Function(String? walletPath)?
   _clearBiometricCredentialForWallet;
-  final Future<void> Function() _clearHydratedStorage;
   final Future<WalletFileEntry?> Function(String walletPath)?
   _readWalletFileEntry;
   final Future<void> Function()? _clearWalletBackupStatus;
@@ -279,10 +275,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       await _deleteKeyStoreBox();
       pending.keyStoreBoxDeleted = true;
     }
-    if (!pending.hydratedStorageCleared) {
-      await _clearHydratedStorage();
-      pending.hydratedStorageCleared = true;
-    }
     if (!pending.backupStatusCleared) {
       await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
       pending.backupStatusCleared = true;
@@ -368,7 +360,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       await _closeAndDeleteWalletFile();
       pending.fileDeleted = true;
     }
-    await _clearHydratedStorage();
     await _stopHtlcSwapSync();
     await _closeHtlcSwapStorage();
     if (!pending.biometricCleared) {
@@ -750,7 +741,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   Future<void> _deleteCacheOnly() async {
-    await _clearHydratedStorage();
     await _stopHtlcSwapSync();
     await _closeHtlcSwapStorage();
     await _closeHive();
@@ -905,7 +895,12 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   static String? _defaultGetSelectedNode() =>
       sharedPrefsService?.get(kSelectedNodeKey) as String?;
 
-  static void _defaultExitApp() => exit(0);
+  static void _defaultExitApp() {
+    unawaited(() async {
+      await flushSyriusLogWriterForExit();
+      exit(0);
+    }());
+  }
 }
 
 class _SurvivingWalletResetSnapshot {
@@ -934,7 +929,6 @@ class _PendingFullWalletReset {
   final bool verifiedNoRemainingWallets;
   bool fileDeleted = false;
   bool keyStoreBoxDeleted = false;
-  bool hydratedStorageCleared = false;
   bool backupStatusCleared = false;
   bool cacheDeleted = false;
   bool htlcDataDeleted = false;

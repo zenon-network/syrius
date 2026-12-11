@@ -7,4 +7,3 @@ export 'services/htlc_swap_auto_unlock_service.dart';
 export 'services/htlc_swap_sync_service.dart';
 export 'services/htlc_swap_unlock_service.dart';
 export 'utils/swap_storage_error_sanitizer.dart';
-export 'view/view.dart';
