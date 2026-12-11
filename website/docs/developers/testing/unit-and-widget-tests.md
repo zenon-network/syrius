@@ -190,7 +190,7 @@ When adding tests for other subsystems, mirror these existing files under `test/
 | --- | --- |
 | `FetchBloc` | `test/uncollected_pillar_rewards/bloc/uncollected_pillar_rewards_bloc_test.dart` |
 | `InfiniteListBloc` | `test/pillars/bloc/pillars_bloc_test.dart`, `test/sentinels/bloc/sentinels_bloc_test.dart` |
-| Feature Widget Tests | `test/notifications/view/notifications_card_test.dart`, `test/onboarding/view/onboarding_screens_test.dart`, `test/tokens/view/tokens_card_test.dart` |
+| Feature Widget Tests | `test/notifications/view/syrius_notification_drawer_test.dart`, `test/onboarding/view/onboarding_screens_test.dart`, `test/tokens/view/tokens_tab_child_test.dart` |
 | Drift DAO & HTLC Services | `test/p2p_swaps/data/htlc_swaps_dao_test.dart`, `test/p2p_swaps/services/htlc_swap_sync_service_test.dart` |
 | Hive Adapters | `test/hive/hive_adapters_test.dart` |
 | WalletConnect / Reown Services | `test/services/web3wallet_service_test.dart`, `test/services/nom_service_test.dart` |

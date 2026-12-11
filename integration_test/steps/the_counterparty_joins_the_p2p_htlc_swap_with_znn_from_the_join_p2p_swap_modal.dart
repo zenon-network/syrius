@@ -79,23 +79,21 @@ Future<void> theCounterpartyJoinsTheP2pHtlcSwapWithZnnFromTheJoinP2pSwapModal(
     final Finder amountField = find.byKey(
       const Key('join_p2p_swap_amount_field'),
     );
-    await runIgnoringInstructionButtonCrossFadeOverflow<void>(() async {
-      await tester.tap(validateButton);
-      await pumpUntilFound(
-        tester,
-        amountField,
-        description: 'Join P2P Swap amount field after HTLC validation',
-        checkFailure: () {
-          final InitialHtlcValidationState state = validationBloc.state;
-          if (state is InitialHtlcValidationFailure) {
-            fail(
-              'Initial HTLC validation failed for $initialHtlcId: '
-              '${state.exception}',
-            );
-          }
-        },
-      );
-    });
+    await tester.tap(validateButton);
+    await pumpUntilFound(
+      tester,
+      amountField,
+      description: 'Join P2P Swap amount field after HTLC validation',
+      checkFailure: () {
+        final InitialHtlcValidationState state = validationBloc.state;
+        if (state is InitialHtlcValidationFailure) {
+          fail(
+            'Initial HTLC validation failed for $initialHtlcId: '
+            '${state.exception}',
+          );
+        }
+      },
+    );
     await tester.enterText(amountField, counterAmount);
     await tester.pump(const Duration(milliseconds: 200));
 
@@ -113,24 +111,21 @@ Future<void> theCounterpartyJoinsTheP2pHtlcSwapWithZnnFromTheJoinP2pSwapModal(
     final JoinP2pSwapBloc joinBloc = BlocProvider.of<JoinP2pSwapBloc>(
       tester.element(find.byType(JoinP2pSwapForm)),
     );
-    final String? returnedSwapId =
-        await runIgnoringInstructionButtonCrossFadeOverflow<String?>(() async {
-          await tester.tap(joinButton);
-          return await pumpUntilComplete<String?>(
-            tester,
-            dialogResultCompleter.future,
-            'JoinP2pSwapModal completion',
-            checkFailure: () {
-              final JoinP2pSwapState state = joinBloc.state;
-              if (state is JoinP2pSwapFailure) {
-                fail(
-                  'JoinP2pSwapBloc failed while joining $initialHtlcId: '
-                  '${state.exception}',
-                );
-              }
-            },
+    await tester.tap(joinButton);
+    final String? returnedSwapId = await pumpUntilComplete<String?>(
+      tester,
+      dialogResultCompleter.future,
+      'JoinP2pSwapModal completion',
+      checkFailure: () {
+        final JoinP2pSwapState state = joinBloc.state;
+        if (state is JoinP2pSwapFailure) {
+          fail(
+            'JoinP2pSwapBloc failed while joining $initialHtlcId: '
+            '${state.exception}',
           );
-        });
+        }
+      },
+    );
     expect(returnedSwapId, initialHtlcId.toString());
 
     final HtlcSwap? joinedSwap = await swapContext.counterpartyRepository

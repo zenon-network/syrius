@@ -285,7 +285,8 @@ void main() {
 
         expect(worker.pool, isEmpty);
         expect(worker.running, isFalse);
-        expect(txReceivedCalls, 2);
+        // Coalesced balance/tx refresh fires once when the active batch drains.
+        expect(txReceivedCalls, 1);
         expect(notifications, hasLength(2));
         expect(
           notifications.every(
@@ -668,5 +669,147 @@ void main() {
         expect(worker.running, isFalse);
       },
     );
+
+    test('addHash routes stats.syncInfo through NodeSyncMonitor when backed by '
+        'the same Zenon client', () async {
+      final NodeSyncMonitor syncMonitor = NodeSyncMonitor(zenon: mockZenon);
+      final AutoReceiveTxWorker worker = AutoReceiveTxWorker(
+        zenonProvider: () => mockZenon,
+        syncMonitorProvider: () => syncMonitor,
+        accountBlockUtilsProvider: () => mockAccountBlockUtils,
+        isAutoReceiveEnabled: () => autoReceiveEnabled,
+        isHtlcAutoUnlocking: () => htlcUnlocking,
+        onRefreshPendingTransactions: () => refreshPendingCalls += 1,
+        onTransactionReceived: () => txReceivedCalls += 1,
+        addressLabelResolver: (String address) => 'Address 1',
+      );
+      addTearDown(worker.close);
+
+      await Future.wait<void>(<Future<void>>[
+        worker.addHash(hash1),
+        worker.addHash(hash2),
+      ]);
+
+      expect(worker.pool, hasLength(2));
+      verify(() => mockStatsApi.syncInfo()).called(1);
+    });
+
+    test(
+      'addHash sets hasDroppedHashesWhileUnsynced when node is unsynced',
+      () async {
+        when(() => mockStatsApi.syncInfo()).thenAnswer(
+          (_) async => SyncInfo.fromJson(<String, dynamic>{
+            'state': SyncState.syncing.index,
+            'currentHeight': 0,
+            'targetHeight': 0,
+          }),
+        );
+        final AutoReceiveTxWorker worker = buildWorker();
+        addTearDown(worker.close);
+
+        expect(worker.hasDroppedHashesWhileUnsynced, isFalse);
+        await worker.addHash(hash1);
+        expect(worker.pool, isEmpty);
+        expect(worker.hasDroppedHashesWhileUnsynced, isTrue);
+
+        worker.clearDroppedHashesWhileUnsynced();
+        expect(worker.hasDroppedHashesWhileUnsynced, isFalse);
+      },
+    );
+
+    testWidgets(
+      'autoReceive fires trailing-debounced UI refresh mid-batch during slow '
+      'PoW receives without waiting for entire pool to drain',
+      (WidgetTester tester) async {
+        final Completer<AccountBlockTemplate> secondReceiveCompleter =
+            Completer<AccountBlockTemplate>();
+        int receiveCalls = 0;
+        when(
+          () => mockAccountBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            address: any(named: 'address'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenAnswer((_) {
+          receiveCalls += 1;
+          if (receiveCalls == 1) {
+            return Future<AccountBlockTemplate>.value(testTemplate);
+          }
+          return secondReceiveCompleter.future;
+        });
+
+        final AutoReceiveTxWorker worker = AutoReceiveTxWorker(
+          zenonProvider: () => mockZenon,
+          accountBlockUtilsProvider: () => mockAccountBlockUtils,
+          isAutoReceiveEnabled: () => autoReceiveEnabled,
+          isHtlcAutoUnlocking: () => htlcUnlocking,
+          onRefreshPendingTransactions: () => refreshPendingCalls += 1,
+          onTransactionReceived: () => txReceivedCalls += 1,
+          addressLabelResolver: (String address) => 'Address 1',
+        );
+        addTearDown(worker.close);
+
+        worker
+          ..enqueueForTesting(hash1)
+          ..enqueueForTesting(hash2);
+
+        final Future<void> drainFuture = worker.autoReceive();
+        await tester.pump();
+        // Block 1 finished; Block 2 is still waiting on PoW.
+        expect(receiveCalls, 2);
+        expect(txReceivedCalls, 0);
+
+        // Trailing debounce fires mid-batch while Block 2 is still in PoW!
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(txReceivedCalls, 1);
+
+        // Completing Block 2 flushes its refresh on loop exit.
+        secondReceiveCompleter.complete(testTemplate);
+        await drainFuture;
+        expect(txReceivedCalls, 2);
+      },
+    );
+
+    test('autoReceive still fires onTransactionReceived when clearPool runs '
+        'mid-batch after a block was already received', () async {
+      final Completer<AccountBlockTemplate> secondBlockCompleter =
+          Completer<AccountBlockTemplate>();
+      int receiveCalls = 0;
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) {
+        receiveCalls += 1;
+        if (receiveCalls == 1) {
+          return Future<AccountBlockTemplate>.value(testTemplate);
+        }
+        return secondBlockCompleter.future;
+      });
+
+      final AutoReceiveTxWorker worker = buildWorker();
+      addTearDown(worker.close);
+
+      worker
+        ..enqueueForTesting(hash1)
+        ..enqueueForTesting(hash2);
+
+      final Future<void> drainFuture = worker.autoReceive();
+      await Future<void>.delayed(Duration.zero);
+      expect(receiveCalls, 2);
+
+      // clearPool() runs mid-batch while Block 2 is in flight after Block 1
+      // already succeeded.
+      worker.clearPool();
+      secondBlockCompleter.complete(testTemplate);
+      await drainFuture;
+
+      // UI refresh MUST NOT be suppressed by `_poolGeneration` mismatch!
+      expect(txReceivedCalls, 1);
+    });
   });
 }

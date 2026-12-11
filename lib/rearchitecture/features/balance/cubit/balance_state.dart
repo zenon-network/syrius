@@ -5,7 +5,6 @@ part of 'balance_cubit.dart';
 ///
 /// The data hold, when the status is [TimerStatus.success], is of type
 /// [AccountInfo].
-@JsonSerializable(explicitToJson: true)
 class BalanceState extends TimerState<AccountInfo> {
   /// Constructs a new BalanceState.
   ///
@@ -16,12 +15,6 @@ class BalanceState extends TimerState<AccountInfo> {
     super.data,
     super.error,
   });
-
-  /// {@template instance_from_json}
-  /// Creates a new instance from a JSON map.
-  /// {@endtemplate}
-  factory BalanceState.fromJson(Map<String, dynamic> json) =>
-      _$BalanceStateFromJson(json);
 
   /// {@template state_copy_with}
   /// Creates a copy of the current state with updated values for [status],
@@ -40,9 +33,4 @@ class BalanceState extends TimerState<AccountInfo> {
       error: error ?? this.error,
     );
   }
-
-  /// {@template state_to_json}
-  /// Converts this instance to a JSON map.
-  /// {@endtemplate}
-  Map<String, dynamic> toJson() => _$BalanceStateToJson(this);
 }

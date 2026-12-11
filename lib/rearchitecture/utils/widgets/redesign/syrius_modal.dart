@@ -6,6 +6,19 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/buil
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/syrius_theme_tokens.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/syrius_buttons.dart';
 
+class _SyriusBlurredDialogScope extends InheritedWidget {
+  const _SyriusBlurredDialogScope({required super.child});
+
+  static bool of(BuildContext context) {
+    return context.getInheritedWidgetOfExactType<_SyriusBlurredDialogScope>() !=
+        null;
+  }
+
+  @override
+  bool updateShouldNotify(covariant _SyriusBlurredDialogScope oldWidget) =>
+      false;
+}
+
 /// Shows a modal dialog over a softly blurred backdrop with a 6 px spring rise
 /// matching Screens 05, 06, 12, and 27.
 Future<T?> showSyriusBlurredDialog<T>({
@@ -29,8 +42,7 @@ Future<T?> showSyriusBlurredDialog<T>({
           Animation<double> animation,
           Animation<double> secondaryAnimation,
         ) {
-          return BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+          return _SyriusBlurredDialogScope(
             child: Padding(
               padding: padding,
               child: Align(
@@ -62,13 +74,16 @@ Future<T?> showSyriusBlurredDialog<T>({
           );
           return FadeTransition(
             opacity: curved,
-            child: AnimatedBuilder(
-              animation: curved,
-              builder: (_, Widget? inner) => Transform.translate(
-                offset: Offset(0, 6 * (1 - curved.value)),
-                child: inner,
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+              child: AnimatedBuilder(
+                animation: curved,
+                builder: (_, Widget? inner) => Transform.translate(
+                  offset: Offset(0, 6 * (1 - curved.value)),
+                  child: inner,
+                ),
+                child: child,
               ),
-              child: child,
             ),
           );
         },
@@ -131,6 +146,68 @@ class SyriusModalShell extends StatelessWidget {
                 child: child,
               );
 
+        final bool hasAncestorBlur = _SyriusBlurredDialogScope.of(context);
+        final Widget modalSurface = Container(
+          decoration: BoxDecoration(
+            color: tokens.glassSurface,
+            borderRadius: radius,
+            border: Border.all(color: tokens.border),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
+                child: Row(
+                  children: <Widget>[
+                    if (leadingIcon != null) ...<Widget>[
+                      Icon(
+                        leadingIcon,
+                        size: 18,
+                        color: leadingIconColor ?? tokens.znnInk,
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: tokens.textPrimary,
+                        ),
+                      ),
+                    ),
+                    ?headerTrailing,
+                    if (showCloseButton)
+                      IconButton(
+                        iconSize: 17,
+                        splashRadius: 16,
+                        color: tokens.textMuted,
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close),
+                      ),
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: tokens.border),
+              body,
+              if (actions.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: actions,
+                  ),
+                ),
+            ],
+          ),
+        );
+
         return DecoratedBox(
           decoration: BoxDecoration(
             borderRadius: radius,
@@ -144,69 +221,12 @@ class SyriusModalShell extends StatelessWidget {
           ),
           child: ClipRRect(
             borderRadius: radius,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: tokens.glassSurface,
-                  borderRadius: radius,
-                  border: Border.all(color: tokens.border),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
-                      child: Row(
-                        children: <Widget>[
-                          if (leadingIcon != null) ...<Widget>[
-                            Icon(
-                              leadingIcon,
-                              size: 18,
-                              color: leadingIconColor ?? tokens.znnInk,
-                            ),
-                            const SizedBox(width: 8),
-                          ],
-                          Expanded(
-                            child: Text(
-                              title,
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.textPrimary,
-                              ),
-                            ),
-                          ),
-                          ?headerTrailing,
-                          if (showCloseButton)
-                            IconButton(
-                              iconSize: 17,
-                              splashRadius: 16,
-                              color: tokens.textMuted,
-                              onPressed: () => Navigator.of(context).pop(),
-                              icon: const Icon(Icons.close),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Divider(height: 1, color: tokens.border),
-                    body,
-                    if (actions.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-                        child: Wrap(
-                          alignment: WrapAlignment.end,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: actions,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
+            child: hasAncestorBlur
+                ? modalSurface
+                : BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                    child: modalSurface,
+                  ),
           ),
         );
       },

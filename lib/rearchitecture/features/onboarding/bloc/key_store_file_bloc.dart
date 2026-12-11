@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
@@ -122,12 +123,11 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
             .where((String w) => w.isNotEmpty)
             .toList();
         if (Mnemonic.validateMnemonic(words)) {
-          final KeyStore keyStore = KeyStore.fromMnemonic(words.join(' '));
-          final Address baseAddr = await (await keyStore.getAccount())
-              .getAddress();
-          final WalletFileMetadata? existing = await duplicateFinder(
-            baseAddr.toString(),
+          final String joinedMnemonic = words.join(' ');
+          final String baseAddr = await _deriveBaseAddressInIsolate(
+            joinedMnemonic,
           );
+          final WalletFileMetadata? existing = await duplicateFinder(baseAddr);
           if (existing != null) {
             throw WalletException(
               'This wallet is already on this computer '
@@ -256,4 +256,13 @@ class KeyStoreFileBloc extends Bloc<KeyStoreFileEvent, KeyStoreFileState> {
   static WalletFile? _defaultGetWalletFile() => kWalletFile;
 
   static String? _defaultGetWalletPath() => kWalletPath;
+
+  static Future<String> _deriveBaseAddressInIsolate(String mnemonic) {
+    return Isolate.run<String>(() => _deriveBaseAddressFromMnemonic(mnemonic));
+  }
+
+  static Future<String> _deriveBaseAddressFromMnemonic(String mnemonic) async {
+    final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);
+    return (await (await keyStore.getAccount()).getAddress()).toString();
+  }
 }

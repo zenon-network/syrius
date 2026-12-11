@@ -616,9 +616,6 @@ class _ViewState extends State<_View> {
     }
 
     final int totalPillars = activePillarCount ?? kNumOfPillars ?? 0;
-    final int quorumNeeded = totalPillars > 0
-        ? (totalPillars * 33) ~/ 100 + 1
-        : 33;
 
     return ListView.separated(
       itemCount: projects.length,
@@ -633,7 +630,7 @@ class _ViewState extends State<_View> {
           project: project,
           uiPrefs: uiPrefs,
           needsPillarVote: needsVote,
-          quorumNeeded: quorumNeeded,
+          totalPillars: totalPillars,
           onTap: () {
             unawaited(
               _openProjectDetails(
@@ -699,7 +696,7 @@ class _AcceleratorProjectRow extends StatelessWidget {
     required this.project,
     required this.uiPrefs,
     required this.needsPillarVote,
-    required this.quorumNeeded,
+    required this.totalPillars,
     required this.onTap,
     super.key,
   });
@@ -709,7 +706,7 @@ class _AcceleratorProjectRow extends StatelessWidget {
   final Project project;
   final AppUiPreferencesNotifier? uiPrefs;
   final bool needsPillarVote;
-  final int quorumNeeded;
+  final int totalPillars;
   final VoidCallback onTap;
 
   String _formatAmount(BigInt raw) {
@@ -784,8 +781,16 @@ class _AcceleratorProjectRow extends StatelessWidget {
         kAddressLabelMap[ownerStr] ??
         project.owner.toShortString();
     final VoteBreakdown votes = project.voteBreakdown;
-    final int abstain = (votes.total - votes.yes - votes.no).clamp(0, 1 << 20);
-    final bool reachedQuorum = votes.total >= quorumNeeded;
+    final AcceleratorVoteSummary summary = computeAcceleratorVoteSummary(
+      yes: votes.yes,
+      no: votes.no,
+      total: votes.total,
+      totalPillars: totalPillars,
+    );
+    final int abstain = (summary.totalVotes - summary.decisiveVotes).clamp(
+      0,
+      1 << 20,
+    );
 
     return InkWell(
       onTap: onTap,
@@ -852,15 +857,15 @@ class _AcceleratorProjectRow extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   SyriusVoteBreakdownBar(
-                    yesCount: votes.yes,
-                    noCount: votes.no,
+                    yesCount: summary.yesVotes,
+                    noCount: summary.noVotes,
                     abstainCount: abstain,
                     width: 88,
                   ),
                   const SizedBox(width: 10),
                   Flexible(
                     child: Text(
-                      '${votes.yes} · ${votes.no} · $abstain',
+                      '${summary.yesVotes} · ${summary.noVotes} · $abstain',
                       overflow: TextOverflow.ellipsis,
                       style: tokens.monoStyle(
                         fontSize: 11.5,
@@ -875,10 +880,12 @@ class _AcceleratorProjectRow extends StatelessWidget {
             SizedBox(
               width: 90,
               child: Text(
-                '${votes.total} of $quorumNeeded',
+                summary.quorumNeeded > 0
+                    ? '${summary.totalVotes} of ${summary.quorumNeeded}'
+                    : '${summary.totalVotes}',
                 style: tokens.monoStyle(
                   fontSize: 12.5,
-                  color: reachedQuorum
+                  color: summary.quorumReached
                       ? tokens.textPrimary
                       : tokens.textSecondary,
                 ),

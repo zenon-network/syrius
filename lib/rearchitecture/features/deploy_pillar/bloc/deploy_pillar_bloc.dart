@@ -9,7 +9,20 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'deploy_pillar_event.dart';
 
-part 'deploy_pillar_state.dart';
+/// Base state for [DeployPillarBloc].
+typedef DeployPillarState = AccountBlockActionState<DeployPillarBloc>;
+
+/// Initial state before pillar deployment starts.
+typedef DeployPillarInitial = AccountBlockActionInitial<DeployPillarBloc>;
+
+/// Loading state while pillar deployment is in progress.
+typedef DeployPillarLoading = AccountBlockActionLoading<DeployPillarBloc>;
+
+/// Success state carrying the published registration block.
+typedef DeployPillarDone = AccountBlockActionDone<DeployPillarBloc>;
+
+/// Failure state emitted when pillar deployment fails.
+typedef DeployPillarFailure = AccountBlockActionFailure<DeployPillarBloc>;
 
 /// A bloc that registers a new pillar on-chain.
 class DeployPillarBloc extends Bloc<DeployPillarEvent, DeployPillarState> {
@@ -26,12 +39,13 @@ class DeployPillarBloc extends Bloc<DeployPillarEvent, DeployPillarState> {
   final AccountBlockUtils _accountBlockUtils;
   final ZenonAddressUtils _zenonAddressUtils;
 
-  FutureOr<void> _onDeployPillarRequested(
+  Future<void> _onDeployPillarRequested(
     DeployPillarRequested event,
     Emitter<DeployPillarState> emit,
-  ) async {
-    try {
-      emit(const DeployPillarLoading());
+  ) => runAccountBlockAction<DeployPillarBloc>(
+    emit: emit,
+    onError: addError,
+    action: () async {
       if (await _pillarNameAlreadyExists(event.pillarName)) {
         throw PillarNameAlreadyExistsException();
       }
@@ -49,21 +63,11 @@ class DeployPillarBloc extends Bloc<DeployPillarEvent, DeployPillarState> {
             'register Pillar',
             waitForRequiredPlasma: true,
           );
-
       _zenonAddressUtils.refreshBalance();
-
-      emit(DeployPillarDone(accountBlock: response));
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(DeployPillarFailure(exception: e));
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(DeployPillarFailure(exception: FailureException()));
-    }
-  }
+      return response;
+    },
+  );
 
   Future<bool> _pillarNameAlreadyExists(String pillarName) async =>
-      !(await _zenon.embedded.pillar.checkNameAvailability(
-        pillarName,
-      ));
+      !(await _zenon.embedded.pillar.checkNameAvailability(pillarName));
 }

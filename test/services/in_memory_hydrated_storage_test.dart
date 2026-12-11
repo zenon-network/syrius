@@ -3,54 +3,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
+import 'package:hive_ce/hive_ce.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/services/in_memory_hydrated_storage.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 void main() {
-  group('InMemoryHydratedStorage', () {
-    test('isolates reads and writes per wallet scope and wipes all scopes on '
-        'clear', () async {
-      String activeWallet = 'wallet_a';
-      final InMemoryHydratedStorage storage = InMemoryHydratedStorage(
-        scopeResolver: () => activeWallet,
-      );
-
-      await storage.write('MultipleBalanceBloc', <String, Object>{'znn': 10});
-      expect(storage.read('MultipleBalanceBloc'), <String, Object>{'znn': 10});
-
-      // Switching wallets must not expose Wallet A's cached state.
-      activeWallet = 'wallet_b';
-      expect(storage.read('MultipleBalanceBloc'), isNull);
-
-      await storage.write('MultipleBalanceBloc', <String, Object>{'znn': 99});
-      expect(storage.read('MultipleBalanceBloc'), <String, Object>{'znn': 99});
-
-      await storage.clear();
-      expect(storage.read('MultipleBalanceBloc'), isNull);
-      activeWallet = 'wallet_a';
-      expect(storage.read('MultipleBalanceBloc'), isNull);
-    });
-
-    test(
-      'clearHydratedBlocStorage clears active HydratedBloc.storage',
-      () async {
-        final InMemoryHydratedStorage storage = InMemoryHydratedStorage(
-          scopeResolver: () => 'wallet_a',
-        );
-        HydratedBloc.storage = storage;
-
-        await storage.write('k', 'v');
-        expect(storage.read('k'), 'v');
-
-        await clearHydratedBlocStorage();
-        expect(storage.read('k'), isNull);
-      },
-    );
-  });
-
   group('purgeLegacyPlaintextHydratedStorage', () {
     late Directory tempRoot;
 
@@ -58,7 +17,8 @@ void main() {
       tempRoot = Directory.systemTemp.createTempSync('syrius_legacy_hydrated_');
     });
 
-    tearDown(() {
+    tearDown(() async {
+      await Hive.close();
       if (tempRoot.existsSync()) {
         tempRoot.deleteSync(recursive: true);
       }
@@ -87,16 +47,13 @@ void main() {
 
       // Create a genuine legacy hydrated_bloc Hive box containing Syrius
       // bloc storage keys in the desktop temp directory.
-      final HydratedStorage legacyStorage = await HydratedStorage.build(
-        storageDirectory: HydratedStorageDirectory(fakeTemp.path),
+      final Box<dynamic> legacyBox = await Hive.openBox<dynamic>(
+        'hydrated_box',
+        path: fakeTemp.path,
       );
-      await legacyStorage.write('MultipleBalanceBloc', <String, Object>{
-        'znn': 10,
-      });
-      await legacyStorage.write('ActivePillarsCubit', <String, Object>{
-        'count': 30,
-      });
-      await legacyStorage.close();
+      await legacyBox.put('MultipleBalanceBloc', <String, Object>{'znn': 10});
+      await legacyBox.put('ActivePillarsCubit', <String, Object>{'count': 30});
+      await legacyBox.close();
 
       final File tempHive = File(path.join(fakeTemp.path, 'hydrated_box.hive'));
       final File tempLock = File(path.join(fakeTemp.path, 'hydrated_box.lock'));
@@ -135,18 +92,19 @@ void main() {
         // including a value string that happens to mention a Syrius bloc name
         // (must not fool frame-key inspection), plus a previously deleted
         // Syrius key that is no longer live.
-        final HydratedStorage foreignStorage = await HydratedStorage.build(
-          storageDirectory: HydratedStorageDirectory(fakeTemp.path),
+        final Box<dynamic> foreignBox = await Hive.openBox<dynamic>(
+          'hydrated_box',
+          path: fakeTemp.path,
         );
-        await foreignStorage.write('OtherAppCounterCubit', <String, Object>{
+        await foreignBox.put('OtherAppCounterCubit', <String, Object>{
           'count': 42,
           'note': 'MultipleBalanceBloc ActivePillarsCubit',
         });
-        await foreignStorage.write('MultipleBalanceBloc', <String, Object>{
+        await foreignBox.put('MultipleBalanceBloc', <String, Object>{
           'old': true,
         });
-        await foreignStorage.delete('MultipleBalanceBloc');
-        await foreignStorage.close();
+        await foreignBox.delete('MultipleBalanceBloc');
+        await foreignBox.close();
 
         final File tempHive = File(
           path.join(fakeTemp.path, 'hydrated_box.hive'),
@@ -169,10 +127,11 @@ void main() {
         expect(tempLock.existsSync(), isTrue);
 
         // Verify the other app's box was never corrupted or emptied.
-        final HydratedStorage reopened = await HydratedStorage.build(
-          storageDirectory: HydratedStorageDirectory(fakeTemp.path),
+        final Box<dynamic> reopened = await Hive.openBox<dynamic>(
+          'hydrated_box',
+          path: fakeTemp.path,
         );
-        expect(reopened.read('OtherAppCounterCubit'), <String, Object>{
+        expect(reopened.get('OtherAppCounterCubit'), <String, Object>{
           'count': 42,
           'note': 'MultipleBalanceBloc ActivePillarsCubit',
         });
@@ -290,16 +249,13 @@ void main() {
 
       // 1. Mixed string keys: Syrius + another Flutter app share the same
       // hydrated_box.hive in system temp.
-      final HydratedStorage mixedStorage = await HydratedStorage.build(
-        storageDirectory: HydratedStorageDirectory(fakeTemp.path),
+      final Box<dynamic> mixedBox = await Hive.openBox<dynamic>(
+        'hydrated_box',
+        path: fakeTemp.path,
       );
-      await mixedStorage.write('MultipleBalanceBloc', <String, Object>{
-        'znn': 10,
-      });
-      await mixedStorage.write('OtherAppCounterCubit', <String, Object>{
-        'count': 7,
-      });
-      await mixedStorage.close();
+      await mixedBox.put('MultipleBalanceBloc', <String, Object>{'znn': 10});
+      await mixedBox.put('OtherAppCounterCubit', <String, Object>{'count': 7});
+      await mixedBox.close();
 
       final File tempHive = File(path.join(fakeTemp.path, 'hydrated_box.hive'));
       final File tempLock = File(path.join(fakeTemp.path, 'hydrated_box.lock'))
@@ -372,13 +328,12 @@ void main() {
         final Directory fakeTemp = Directory(path.join(tempRoot.path, 'tmp'))
           ..createSync(recursive: true);
 
-        final HydratedStorage syriusStorage = await HydratedStorage.build(
-          storageDirectory: HydratedStorageDirectory(fakeTemp.path),
+        final Box<dynamic> syriusBox = await Hive.openBox<dynamic>(
+          'hydrated_box',
+          path: fakeTemp.path,
         );
-        await syriusStorage.write('MultipleBalanceBloc', <String, Object>{
-          'znn': 5,
-        });
-        await syriusStorage.close();
+        await syriusBox.put('MultipleBalanceBloc', <String, Object>{'znn': 5});
+        await syriusBox.close();
 
         final File tempHive = File(
           path.join(fakeTemp.path, 'hydrated_box.hive'),
@@ -403,6 +358,54 @@ void main() {
         expect(tempHive.existsSync(), isFalse);
         expect(foreignCompacted.existsSync(), isTrue);
         expect(tempLock.existsSync(), isTrue);
+      },
+    );
+
+    test(
+      'recognizes and purges legacy shared-temp boxes containing pre-redesign '
+      'hydrated keys (BalanceCubit, HideWidgetCubit, SettingsGeneralCubit, '
+      'TokensBloc)',
+      () async {
+        final ZnnPaths paths = ZnnPaths(
+          main: Directory(path.join(tempRoot.path, 'znn')),
+          wallet: Directory(path.join(tempRoot.path, 'znn', 'wallet')),
+          cache: Directory(path.join(tempRoot.path, 'znn', 'syrius')),
+        );
+        final Directory fakeTemp = Directory(path.join(tempRoot.path, 'tmp'))
+          ..createSync(recursive: true);
+
+        final Box<dynamic> legacyBox = await Hive.openBox<dynamic>(
+          'hydrated_box',
+          path: fakeTemp.path,
+        );
+        await legacyBox.put('BalanceCubit', <String, Object>{'znn': 1});
+        await legacyBox.put('HideWidgetCubit', <String, Object>{
+          'isHidden': true,
+        });
+        await legacyBox.put('SettingsGeneralCubit', <String, Object>{
+          'autoLock': 5,
+        });
+        await legacyBox.put('TokensBloc', <String, Object>{'count': 2});
+        await legacyBox.close();
+
+        final File tempHive = File(
+          path.join(fakeTemp.path, 'hydrated_box.hive'),
+        );
+        final File tempLock = File(
+          path.join(fakeTemp.path, 'hydrated_box.lock'),
+        )..writeAsStringSync('');
+
+        expect(isLegacyHiveBoxSyriusExclusive(tempHive), isTrue);
+
+        await purgeLegacyPlaintextHydratedStorage(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          paths: paths,
+          customDirectoryName: '',
+          getTempDirectory: () async => fakeTemp,
+        );
+
+        expect(tempHive.existsSync(), isFalse);
+        expect(tempLock.existsSync(), isFalse);
       },
     );
   });

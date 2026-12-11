@@ -1,18 +1,15 @@
 import 'dart:async';
 
+import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
-import 'package:json_annotation/json_annotation.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/refresh_bloc_mixin.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/constants/api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/functions/functions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-part 'infinite_list_bloc.g.dart';
 
 part 'infinite_list_event.dart';
 
@@ -36,12 +33,10 @@ part 'infinite_list_state.dart';
 /// address. In this case, an initial state is emitted, with an empty list,
 /// followed by fetching page 0 for the new address.
 abstract class InfiniteListBloc<T>
-    extends HydratedBloc<InfiniteListEvent, InfiniteListState<T>>
+    extends Bloc<InfiniteListEvent, InfiniteListState<T>>
     with RefreshBlocMixin {
   /// Creates a new instance.
   InfiniteListBloc({
-    required this.fromJsonT,
-    required this.toJsonT,
     required this.zenon,
     required this.pageSize,
   }) : super(InfiniteListState<T>.initial()) {
@@ -76,12 +71,6 @@ abstract class InfiniteListBloc<T>
 
   /// THe number of results to be returned per page.
   final int pageSize;
-
-  /// Method that helps deserializing the generic [T] type
-  final T Function(Object?) fromJsonT;
-
-  /// Method that helps serializing the generic [T] type
-  final Object? Function(T) toJsonT;
 
   final ValueNotifier<bool> _isLoading = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _isLoadingMore = ValueNotifier<bool>(false);
@@ -245,16 +234,6 @@ abstract class InfiniteListBloc<T>
     emit(InfiniteListState<T>.initial());
     await _fetchFirstPage(address: event.address, emit: emit);
   }
-
-  /// Deserializes the JSON map into a [InfiniteListState].
-  @override
-  InfiniteListState<T>? fromJson(Map<String, dynamic> json) =>
-      InfiniteListState<T>.fromJson(json, fromJsonT);
-
-  /// Serializes the current state into a JSON map.
-  @override
-  Map<String, dynamic>? toJson(InfiniteListState<T> state) =>
-      state.toJson(toJsonT);
 
   @override
   Future<void> close() async {

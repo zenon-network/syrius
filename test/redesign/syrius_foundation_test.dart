@@ -9,7 +9,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -20,7 +19,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/fiat_price_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -32,8 +30,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/zap_message_codec.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-import '../helpers/hydrated_bloc.dart';
 
 class _MockZenon extends Mock implements Zenon {}
 
@@ -171,13 +167,11 @@ AccountBlock _buildConfirmedBlock({
 });
 
 Widget _wrapApp(Widget child, {ThemeData? theme}) {
-  return Layout(
-    child: MaterialApp(
-      theme: theme ?? AppTheme.darkTheme,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(body: child),
-    ),
+  return MaterialApp(
+    theme: theme ?? AppTheme.darkTheme,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(body: child),
   );
 }
 
@@ -294,8 +288,6 @@ AccountBlock _buildTransferBlock({
 }
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(_FakeAddress());
     registerFallbackValue(_FakeAccountBlockTemplate());

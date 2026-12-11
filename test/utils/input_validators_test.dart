@@ -596,7 +596,175 @@ void main() {
           isNull,
         );
         expect(
+          InputValidators.checkUrl('HTTPS://ZENON.NETWORK/Docs', l10n: custom),
+          isNull,
+        );
+        expect(
+          InputValidators.checkUrl(
+            'https://medium.com/@zenon/article',
+            l10n: custom,
+          ),
+          isNull,
+        );
+        expect(
+          InputValidators.checkUrl(
+            'https://sub.zenon.network:443/docs/proposal?id=1#top',
+            l10n: custom,
+          ),
+          isNull,
+        );
+        expect(
+          InputValidators.checkUrl('https://1.2.3.4/path', l10n: custom),
+          isNull,
+        );
+        expect(
+          InputValidators.checkUrl('https://[2001:db8::1]/path', l10n: custom),
+          isNull,
+        );
+        expect(
+          InputValidators.checkUrl(
+            'https://[2001:db8::1]:8443/path',
+            l10n: custom,
+          ),
+          isNull,
+        );
+        expect(
+          InputValidators.checkUrl('https://example.xn--p1ai', l10n: custom),
+          isNull,
+        );
+        expect(
+          InputValidators.checkUrl('https://example.XN--P1AI', l10n: custom),
+          isNull,
+        );
+        expect(
           InputValidators.checkUrl('http://insecure.example', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl(null, l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('zenon.network', l10n: custom),
+          isNull,
+        );
+        expect(
+          InputValidators.checkUrl('zenon.network:443/docs', l10n: custom),
+          isNull,
+        );
+        expect(
+          InputValidators.checkUrl('https:zenon.network', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('javascript:alert(1)', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('//zenon.network', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('not-a-url', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://localhost', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('localhost', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl(
+            'https://user:pass@zenon.network',
+            l10n: custom,
+          ),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://@zenon.network', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('@zenon.network', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('zenon.network:', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://zenon.network:', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://[2001:db8::1]:', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://zenon.network:+443', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('zenon.network:+443', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://zenon.network:-443', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://zenon.network:0', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl(
+            'https://zenon.network:99999',
+            l10n: custom,
+          ),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl(r'https://zenon.network\evil', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl(
+            'https://zenon.network/\u202Etxt',
+            l10n: custom,
+          ),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl(
+            'https://zenon\u200B.network',
+            l10n: custom,
+          ),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl(
+            'https://zenon.network/a b',
+            l10n: custom,
+          ),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://-bad.example', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://example.123', l10n: custom),
+          '[L10N] invalidUrl',
+        );
+        expect(
+          InputValidators.checkUrl('https://999.1.2.3', l10n: custom),
           '[L10N] invalidUrl',
         );
 

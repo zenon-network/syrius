@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -41,6 +40,15 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       vsync: this,
       duration: const Duration(milliseconds: 420),
     )..forward();
+    if (kPerfTraceEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        PerfTrace.milestone('access_ready');
+        PerfTrace.maybeExitAfter('access_ready');
+      });
+    }
   }
 
   @override
@@ -105,8 +113,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                     final Widget artwork = isCompact
                         ? SizedBox.square(
                             dimension: globeSize,
-                            child: Lottie.asset(
-                              'assets/lottie/ic_anim_welcome.json',
+                            child: syriusLottieAsset(
+                              'assets/lottie/ic_anim_welcome.lottie',
                               animate:
                                   !MediaQuery.disableAnimationsOf(context) &&
                                   WidgetsBinding.instance
@@ -131,8 +139,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                 child: SizedBox(
                                   width: globeSize * (836 / 470),
                                   height: globeSize,
-                                  child: Lottie.asset(
-                                    'assets/lottie/ic_anim_welcome.json',
+                                  child: syriusLottieAsset(
+                                    'assets/lottie/ic_anim_welcome.lottie',
                                     animate:
                                         !MediaQuery.disableAnimationsOf(
                                           context,

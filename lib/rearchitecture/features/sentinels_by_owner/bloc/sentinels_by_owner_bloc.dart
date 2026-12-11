@@ -8,16 +8,7 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// address-based features.
 class SentinelsByOwnerBloc extends FetchBloc<List<SentinelInfo>> {
   /// {@macro default_constructor}
-  SentinelsByOwnerBloc({required super.zenon})
-    : super(
-        fromJsonT: (Map<String, dynamic> data) =>
-            List.castFrom<dynamic, Map<String, dynamic>>(
-              data['list'],
-            ).map(SentinelInfo.fromJson).toList(),
-        toJsonT: (List<SentinelInfo> list) => <String, dynamic>{
-          'list': list.map((SentinelInfo entry) => entry.toJson()).toList(),
-        },
-      );
+  SentinelsByOwnerBloc({required super.zenon});
 
   @override
   Future<List<SentinelInfo>> getData({required Address address}) async {

@@ -70,7 +70,7 @@
     "model_only_domain_laws": 90,
     "model_only_root_laws": 17,
     "model_only_laws_total": 107,
-    "normative_target_laws": 8,
+    "normative_target_laws": 3,
     "model_faults": 23,
     "dart_faults": 36
   },
@@ -222,7 +222,10 @@
         "lib/widgets/reusable_widgets/progress_bars.dart",
         "lib/rearchitecture/utils/widgets/exchange_rate.dart",
         "lib/rearchitecture/utils/functions/amount_max_utils.dart",
-        "lib/rearchitecture/utils/widgets/amount_text_field.dart",
+        "lib/widgets/tab_children_widgets/transfer_tab_child.dart",
+        "lib/widgets/tab_children_widgets/plasma_tab_child.dart",
+        "lib/widgets/tab_children_widgets/staking_tab_child.dart",
+        "lib/widgets/tab_children_widgets/tokens_tab_child.dart",
         "lib/rearchitecture/features/settings_addresses/bloc/settings_addresses_bloc.dart",
         "lib/rearchitecture/utils/url_protocol/protocol.dart"
       ],
@@ -638,7 +641,8 @@
       ],
       "source_files": [
         "lib/rearchitecture/features/node_management/bloc/node_management_bloc.dart",
-        "lib/rearchitecture/features/node_management/widgets/settings_node_tile.dart",
+        "lib/widgets/tab_children_widgets/settings/settings_node_pane.dart",
+        "lib/widgets/tab_children_widgets/settings/settings_node_dialogs.dart",
         "lib/rearchitecture/features/node_sync_status/cubit/node_sync_status_cubit.dart",
         "lib/rearchitecture/utils/extensions/sync_info_extension.dart",
         "lib/utils/node_utils.dart",
@@ -769,7 +773,7 @@
         "lib/rearchitecture/utils/wallet_connect_metadata_utils.dart",
         "lib/services/web3wallet_service.dart",
         "lib/services/nom_service.dart",
-        "lib/rearchitecture/features/wallet_connect_uri/view/wallet_connect_uri_card.dart"
+        "lib/widgets/tab_children_widgets/settings/settings_modals.dart"
       ],
       "evidence": [
         {
@@ -793,7 +797,7 @@
           "kind": "unit"
         },
         {
-          "file": "test/wallet_connect_uri/view/wallet_connect_uri_card_test.dart",
+          "file": "test/wallet_connect_uri/view/connect_wallet_link_dialog_test.dart",
           "kind": "unit"
         }
       ],
@@ -816,7 +820,7 @@
       "oracle_op_count": 14,
       "oracle_vectors_default": 91,
       "model_only_laws": {
-        "wallet_connect.uri_card_clears_iff_revision_matches": "widget-bound WalletConnectUriCard stale-revision clear guard (unit-tested in wallet_connect_uri_card_test.dart; model-only in Bend conformance)"
+        "wallet_connect.uri_card_clears_iff_revision_matches": "widget-bound _ConnectWalletLinkDialog stale-revision clear guard in settings/settings_modals.dart (unit-tested in connect_wallet_link_dialog_test.dart; model-only in Bend conformance)"
       },
       "normative_target_laws": {}
     },
@@ -986,8 +990,8 @@
         "lib/rearchitecture/features/fuse_plasma/bloc/fuse_plasma_bloc.dart",
         "lib/rearchitecture/features/plasma_stats/bloc/plasma_stats_bloc.dart",
         "lib/rearchitecture/features/staking/cubit/staking_cubit.dart",
-        "lib/rearchitecture/features/stakes/view/stakes_card.dart",
-        "lib/widgets/reusable_widgets/cancel_timer.dart",
+        "lib/widgets/tab_children_widgets/staking_tab_child.dart",
+        "lib/widgets/tab_children_widgets/plasma_tab_child.dart",
         "lib/utils/constants.dart",
         "lib/rearchitecture/features/fused_plasma/utils/fusion_expiration_utils.dart",
         "lib/rearchitecture/features/fuse_plasma/utils/fuse_plasma_validation_utils.dart",
@@ -1041,23 +1045,17 @@
         "plasma_staking.plasma_for_qsr_monotone": "arbitrary-precision Nat inductive sibling of U32-oracle-exercised plasma_for_qsr_u32",
         "plasma_staking.op_plasma_strict_order": "kilo-unit Nat ordering sibling of U32-oracle-exercised op_plasma_u32",
         "plasma_staking.meets_plasma_monotone": "pure monotonicity lemma over threshold predicate (thresholds exercised via op_plasma_u32)",
-        "plasma_staking.cancel_timer_stopped_idempotent": "normative target for CancelTimer post-zero countdown behavior (deferred widget fix)",
-        "plasma_staking.cancel_timer_terminates_cleanly": "normative target for CancelTimer post-zero countdown behavior (deferred widget fix)",
-        "plasma_staking.cancel_timer_no_storm_after_zero": "normative target for CancelTimer post-zero countdown behavior (deferred widget fix)",
+        "plasma_staking.cancel_timer_stopped_idempotent": "widget-bound countdown timer contract; legacy 1Hz CancelTimer retired (StakingTabChild removed the 1Hz polling timer altogether and PlasmaTabChild schedules a one-shot refresh timer only while non-revocable entries remain; model-only in Bend conformance)",
+        "plasma_staking.cancel_timer_terminates_cleanly": "widget-bound countdown timer contract; legacy 1Hz CancelTimer retired (StakingTabChild removed the 1Hz polling timer altogether and PlasmaTabChild schedules a one-shot refresh timer only while non-revocable entries remain; model-only in Bend conformance)",
+        "plasma_staking.cancel_timer_no_storm_after_zero": "widget-bound countdown timer contract; legacy 1Hz CancelTimer retired (StakingTabChild removed the 1Hz polling timer altogether and PlasmaTabChild schedules a one-shot refresh timer only while non-revocable entries remain; model-only in Bend conformance)",
         "plasma_staking.page_slice_start_le_end": "PlasmaStatsBloc page-slice clamping model (fixed in lib/ and unit-tested in plasma_stats_bloc_test.dart; model-only in Bend conformance)",
         "plasma_staking.page_slice_end_le_len": "PlasmaStatsBloc page-slice clamping model (fixed in lib/ and unit-tested in plasma_stats_bloc_test.dart; model-only in Bend conformance)",
         "plasma_staking.stake_duration_strictly_monotone": "arbitrary-precision Nat inductive sibling of U32-oracle-exercised stake_duration_u32",
-        "plasma_staking.stake_lock_expired_at_or_past": "normative target for StakesCard exact-zero expiration boundary (widget-bound countdown)",
-        "plasma_staking.stake_lock_positive_countdown_before_exp": "normative target for StakesCard exact-zero expiration boundary (widget-bound countdown)",
+        "plasma_staking.stake_lock_expired_at_or_past": "widget-bound stake lock <= nowSec boundary satisfied by StakingTabChild after retiring legacy StakesCard (model-only in Bend conformance)",
+        "plasma_staking.stake_lock_positive_countdown_before_exp": "widget-bound stake lock countdown boundary satisfied by StakingTabChild after retiring legacy StakesCard (model-only in Bend conformance)",
         "plasma_staking.epoch_day_monotone": "reward-history chart x-axis epoch-day monotonicity model (model-only in Bend conformance)"
       },
-      "normative_target_laws": {
-        "plasma_staking.cancel_timer_stopped_idempotent": "CancelTimer periodic timer does not cancel at 0s (deferred widget fix)",
-        "plasma_staking.cancel_timer_terminates_cleanly": "CancelTimer periodic timer does not cancel at 0s (deferred widget fix)",
-        "plasma_staking.cancel_timer_no_storm_after_zero": "CancelTimer periodic timer does not cancel at 0s (deferred widget fix)",
-        "plasma_staking.stake_lock_expired_at_or_past": "StakesCard uses strict < leaving a 0s gap at nowMs == exp*1000 (widget-bound)",
-        "plasma_staking.stake_lock_positive_countdown_before_exp": "StakesCard exact-zero expiration boundary (widget-bound)"
-      }
+      "normative_target_laws": {}
     },
     {
       "area": "pillars_sentinels",
@@ -1110,7 +1108,8 @@
       "source_files": [
         "lib/rearchitecture/utils/functions/pillar_qsr_deposit_utils.dart",
         "lib/rearchitecture/features/pillars/utils/pillar_momentum_utils.dart",
-        "lib/rearchitecture/features/pillars/view/pillars_card.dart",
+        "lib/widgets/tab_children_widgets/pillars_tab_child.dart",
+        "lib/rearchitecture/features/pillars/widgets/node_creation_steps.dart",
         "lib/rearchitecture/features/create_pillar_stepper/widgets/pillar_qsr_management_step.dart",
         "lib/rearchitecture/features/create_sentinel_stepper/widgets/sentinel_qsr_management_step.dart",
         "lib/rearchitecture/features/pillar_deposit_qsr/bloc/pillar_deposit_qsr_bloc.dart",
@@ -1237,8 +1236,7 @@
       ],
       "source_files": [
         "lib/rearchitecture/features/tokens/utils/token_capabilities.dart",
-        "lib/rearchitecture/features/tokens/widgets/token_card.dart",
-        "lib/rearchitecture/features/tokens/view/tokens_card.dart",
+        "lib/widgets/tab_children_widgets/tokens_tab_child.dart",
         "lib/rearchitecture/features/token_favorite/bloc/token_favorite_bloc.dart",
         "lib/rearchitecture/features/create_token_stepper/bloc/issue_token_bloc.dart",
         "lib/rearchitecture/features/mint_token/bloc/mint_token_bloc.dart",
@@ -1272,7 +1270,7 @@
           "kind": "unit"
         },
         {
-          "file": "test/burn_token/token_card_test.dart",
+          "file": "test/burn_token/tokens_tab_burn_capability_test.dart",
           "kind": "unit"
         }
       ],
@@ -1292,7 +1290,7 @@
         "tokens_zts.issue_step_monotone": "Create Token UI stepper monotonicity state machine (model-only in Bend conformance)",
         "tokens_zts.issue_plasma_gate": "Create Token UI stepper plasma gate (model-only in Bend conformance)",
         "tokens_zts.issue_prerequisite_gates": "Create Token UI stepper prerequisite gates (model-only in Bend conformance)",
-        "tokens_zts.search_trimmed_settled_not_loading": "TokensCard trimmed-query loading guard (fixed in lib/ and unit-tested; model-only in Bend conformance)",
+        "tokens_zts.search_trimmed_settled_not_loading": "TokensTabChild trimmed-query loading guard (fixed in lib/ and unit-tested; model-only in Bend conformance)",
         "tokens_zts.search_excludes_native_and_invalidates_cache": "SearchTokenBloc native-exclusion and cache-invalidation model (model-only in Bend conformance)"
       },
       "normative_target_laws": {}
@@ -1484,7 +1482,8 @@
       ],
       "source_files": [
         "lib/rearchitecture/features/accelerator_projects/utils/accelerator_vote_summary.dart",
-        "lib/rearchitecture/features/accelerator_projects/widgets/accelerator_project_list_item.dart",
+        "lib/widgets/tab_children_widgets/accelerator_tab_child.dart",
+        "lib/rearchitecture/features/accelerator_project_details/view/project_details_screen.dart",
         "lib/rearchitecture/features/accelerator_donation_stepper/bloc/submit_donation_bloc.dart",
         "lib/rearchitecture/features/create_project_stepper/bloc/create_project_bloc.dart",
         "lib/rearchitecture/features/create_phase_stepper/bloc/create_phase_bloc.dart",
@@ -1510,7 +1509,7 @@
           "kind": "unit"
         },
         {
-          "file": "test/accelerator_projects/widgets/accelerator_project_list_item_test.dart",
+          "file": "test/accelerator_projects/widgets/project_details_voting_test.dart",
           "kind": "unit"
         },
         {

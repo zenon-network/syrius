@@ -18,8 +18,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../helpers/hydrated_bloc.dart';
-
 class _MockZenon extends Mock implements Zenon {}
 
 class _MockWsClient extends Mock implements WsClient {}
@@ -95,8 +93,6 @@ Token _buildToken({
 );
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(_FakeAddress());
     registerFallbackValue(_FakeHash());
@@ -592,6 +588,129 @@ void main() {
         pendingCancel.complete(cancelBlock);
         await tester.pump(const Duration(milliseconds: 300));
 
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'PlasmaTabChild settles under pumpAndSettle with animations enabled and '
+      'opens Fuse drawer with BDD providers',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockMomentum frontier = _MockMomentum();
+        when(() => frontier.height).thenReturn(20);
+        when(mockLedger.getFrontierMomentum).thenAnswer((_) async => frontier);
+        when(
+          () => mockPlasmaApi.getEntriesByAddress(
+            any(),
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer(
+          (_) async => FusionEntryList.fromJson(const <String, dynamic>{
+            'qsrAmount': '0',
+            'count': 0,
+            'list': <Map<String, dynamic>>[],
+          }),
+        );
+
+        final PlasmaInfo plasmaInfo = PlasmaInfo.fromJson(
+          const <String, dynamic>{
+            'currentPlasma': 0,
+            'maxPlasma': 0,
+            'qsrAmount': '0',
+          },
+        );
+        final InfiniteListState<PlasmaInfoWrapper> statsState =
+            InfiniteListState<PlasmaInfoWrapper>(
+              status: InfiniteListStatus.success,
+              data: <PlasmaInfoWrapper>[
+                PlasmaInfoWrapper(
+                  address: myAddress.toString(),
+                  plasmaInfo: plasmaInfo,
+                ),
+              ],
+              hasReachedMax: true,
+            );
+        when(() => mockPlasmaStatsBloc.state).thenReturn(statsState);
+        whenListen<InfiniteListState<PlasmaInfoWrapper>>(
+          mockPlasmaStatsBloc,
+          Stream<InfiniteListState<PlasmaInfoWrapper>>.value(statsState),
+          initialState: statsState,
+        );
+
+        final AccountInfo qsrAccount = AccountInfo(
+          address: myAddress.toString(),
+          blockCount: 1,
+          balanceInfoList: <BalanceInfoListItem>[
+            BalanceInfoListItem(
+              token: kQsrCoin,
+              balance: BigInt.from(50) * BigInt.from(100000000),
+            ),
+          ],
+        );
+        final MultipleBalanceState balanceState = MultipleBalanceState(
+          status: MultipleBalanceStatus.success,
+          data: <String, AccountInfo>{myAddress.toString(): qsrAccount},
+        );
+        when(() => mockBalanceBloc.state).thenReturn(balanceState);
+        whenListen<MultipleBalanceState>(
+          mockBalanceBloc,
+          Stream<MultipleBalanceState>.value(balanceState),
+          initialState: balanceState,
+        );
+
+        // Intentionally do NOT set MediaQuery(disableAnimations: true) so
+        // _BreathingPlasmaBolt exercises its WidgetsFlutterBinding test guard.
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>(
+                create: (_) => AppUiPreferencesNotifier(),
+              ),
+              ChangeNotifierProvider<SelectedAddressNotifier>(
+                create: (_) => SelectedAddressNotifier(),
+              ),
+              ChangeNotifierProvider<PlasmaGeneratedNotifier>(
+                create: (_) => PlasmaGeneratedNotifier(),
+              ),
+              BlocProvider<MultipleBalanceBloc>.value(value: mockBalanceBloc),
+              BlocProvider<PlasmaStatsBloc>.value(value: mockPlasmaStatsBloc),
+              BlocProvider<PowGeneratingStatusBloc>(
+                create: (_) => PowGeneratingStatusBloc(),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: const Scaffold(body: PlasmaTabChild()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder openDrawerButton = find.byKey(
+          const Key('plasma_open_fuse_drawer_button'),
+        );
+        expect(openDrawerButton, findsOneWidget);
+        await tester.tap(openDrawerButton);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('fuse_plasma_amount_field')),
+          '10',
+        );
+        await tester.pumpAndSettle();
+
+        final SyriusGradientButton submitButton = tester
+            .widget<SyriusGradientButton>(
+              find.byKey(const Key('fuse_plasma_submit_button')),
+            );
+        expect(submitButton.onPressed, isNotNull);
         expect(tester.takeException(), isNull);
       },
     );

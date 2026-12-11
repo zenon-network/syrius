@@ -7,10 +7,7 @@ class UncollectedPillarRewardsBloc extends FetchBloc<UncollectedReward> {
   /// {@macro default_constructor}
   UncollectedPillarRewardsBloc({
     required super.zenon,
-  }) : super(
-         fromJsonT: UncollectedReward.fromJson,
-         toJsonT: (UncollectedReward data) => data.toJson(),
-       );
+  });
 
   @override
   Future<UncollectedReward> getData({required Address address}) =>

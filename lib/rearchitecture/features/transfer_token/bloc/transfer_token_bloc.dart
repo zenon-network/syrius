@@ -8,7 +8,20 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'transfer_token_event.dart';
 
-part 'transfer_token_state.dart';
+/// Base state for [TransferTokenBloc].
+typedef TransferTokenState = AccountBlockActionState<TransferTokenBloc>;
+
+/// Initial state before a token transfer or flag update starts.
+typedef TransferTokenInitial = AccountBlockActionInitial<TransferTokenBloc>;
+
+/// Loading state while a token transfer or flag update is in progress.
+typedef TransferTokenLoading = AccountBlockActionLoading<TransferTokenBloc>;
+
+/// Success state carrying the published token update block.
+typedef TransferTokenDone = AccountBlockActionDone<TransferTokenBloc>;
+
+/// Failure state emitted when a token transfer or flag update fails.
+typedef TransferTokenFailure = AccountBlockActionFailure<TransferTokenBloc>;
 
 /// A bloc that transfers ownership of a ZTS token on-chain.
 class TransferTokenBloc extends Bloc<TransferTokenEvent, TransferTokenState> {
@@ -24,13 +37,13 @@ class TransferTokenBloc extends Bloc<TransferTokenEvent, TransferTokenState> {
   final AccountBlockUtils _accountBlockUtils;
   final Zenon _zenon;
 
-  FutureOr<void> _onTransferTokenRequested(
+  Future<void> _onTransferTokenRequested(
     TransferTokenRequested event,
     Emitter<TransferTokenState> emit,
-  ) async {
-    try {
-      emit(const TransferTokenLoading());
-
+  ) => runAccountBlockAction<TransferTokenBloc>(
+    emit: emit,
+    onError: addError,
+    action: () {
       final AccountBlockTemplate transactionParams = _zenon.embedded.token
           .updateToken(
             event.token.tokenStandard,
@@ -38,64 +51,47 @@ class TransferTokenBloc extends Bloc<TransferTokenEvent, TransferTokenState> {
             event.token.isMintable,
             event.token.isBurnable,
           );
+      return _accountBlockUtils.createAccountBlock(
+        transactionParams,
+        'transfer token',
+        waitForRequiredPlasma: true,
+      );
+    },
+  );
 
-      final AccountBlockTemplate response = await _accountBlockUtils
-          .createAccountBlock(
-            transactionParams,
-            'transfer token',
-            waitForRequiredPlasma: true,
-          );
-
-      emit(TransferTokenDone(accountBlock: response));
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(TransferTokenFailure(exception: e));
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(TransferTokenFailure(exception: FailureException()));
-    }
-  }
-
-  FutureOr<void> _onUpdateTokenFlagsRequested(
+  Future<void> _onUpdateTokenFlagsRequested(
     UpdateTokenFlagsRequested event,
     Emitter<TransferTokenState> emit,
   ) async {
-    try {
+    if (!event.token.isMintable && event.isMintable) {
       emit(const TransferTokenLoading());
-
-      if (!event.token.isMintable && event.isMintable) {
-        emit(
-          TransferTokenFailure(
-            exception: SyriusException(
-              'Mintable cannot be re-enabled once disabled.',
-            ),
+      emit(
+        TransferTokenFailure(
+          exception: SyriusException(
+            'Mintable cannot be re-enabled once disabled.',
           ),
-        );
-        return;
-      }
-
-      final AccountBlockTemplate transactionParams = _zenon.embedded.token
-          .updateToken(
-            event.token.tokenStandard,
-            event.token.owner,
-            event.isMintable,
-            event.isBurnable,
-          );
-
-      final AccountBlockTemplate response = await _accountBlockUtils
-          .createAccountBlock(
-            transactionParams,
-            'update token flags',
-            waitForRequiredPlasma: true,
-          );
-
-      emit(TransferTokenDone(accountBlock: response));
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(TransferTokenFailure(exception: e));
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(TransferTokenFailure(exception: FailureException()));
+        ),
+      );
+      return;
     }
+
+    await runAccountBlockAction<TransferTokenBloc>(
+      emit: emit,
+      onError: addError,
+      action: () {
+        final AccountBlockTemplate transactionParams = _zenon.embedded.token
+            .updateToken(
+              event.token.tokenStandard,
+              event.token.owner,
+              event.isMintable,
+              event.isBurnable,
+            );
+        return _accountBlockUtils.createAccountBlock(
+          transactionParams,
+          'update token flags',
+          waitForRequiredPlasma: true,
+        );
+      },
+    );
   }
 }

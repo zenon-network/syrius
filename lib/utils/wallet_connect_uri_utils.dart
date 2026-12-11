@@ -54,6 +54,27 @@ bool isWalletConnectUri(String rawLink, {bool isWindows = false}) {
   return extractWalletConnectUri(rawLink, isWindows: isWindows) != null;
 }
 
+/// Returns the first valid WalletConnect v2 URI found in [barcodeValues], or
+/// `null` if none of the scanned payloads contain a valid URI.
+String? extractWalletConnectUriFromBarcodes(
+  Iterable<String?> barcodeValues, {
+  bool isWindows = false,
+}) {
+  for (final String? rawValue in barcodeValues) {
+    if (rawValue == null) {
+      continue;
+    }
+    final String? extracted = extractWalletConnectUri(
+      rawValue,
+      isWindows: isWindows,
+    );
+    if (extracted != null) {
+      return extracted;
+    }
+  }
+  return null;
+}
+
 bool _isValidWalletConnectUri(String value) {
   final String normalized = value.trim();
   final RegExpMatch? match = RegExp(

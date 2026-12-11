@@ -15,27 +15,54 @@ abstract interface class FavoriteTokensRepository {
   Future<void> remove(TokenStandard tokenStandard);
 }
 
-/// A Hive-backed [FavoriteTokensRepository].
+/// A Hive-backed [FavoriteTokensRepository] that lazily opens
+/// [kFavoriteTokensBox] on demand.
 final class HiveFavoriteTokensRepository implements FavoriteTokensRepository {
-  /// Creates a repository using the wallet's favorite-token box.
+  /// Creates a repository using `favoriteTokensBox` or lazily opening
+  /// [kFavoriteTokensBox] when needed.
   HiveFavoriteTokensRepository({Box<dynamic>? favoriteTokensBox})
-    : _favoriteTokensBox =
-          favoriteTokensBox ?? Hive.box<dynamic>(kFavoriteTokensBox);
+    : this._(favoriteTokensBox);
 
-  final Box<dynamic> _favoriteTokensBox;
+  HiveFavoriteTokensRepository._(this._favoriteTokensBox);
+
+  Box<dynamic>? _favoriteTokensBox;
+
+  Box<dynamic>? _openBoxIfAvailable() {
+    if (_favoriteTokensBox != null) {
+      return _favoriteTokensBox;
+    }
+    if (Hive.isBoxOpen(kFavoriteTokensBox)) {
+      return _favoriteTokensBox = Hive.box<dynamic>(kFavoriteTokensBox);
+    }
+    return null;
+  }
+
+  Future<Box<dynamic>> _ensureBoxOpen() async {
+    final Box<dynamic>? existing = _openBoxIfAvailable();
+    if (existing != null) {
+      return existing;
+    }
+    return _favoriteTokensBox = await Hive.openBox<dynamic>(kFavoriteTokensBox);
+  }
 
   @override
-  bool contains(TokenStandard tokenStandard) =>
-      _favoriteTokensBox.values.contains(tokenStandard.toString());
+  bool contains(TokenStandard tokenStandard) {
+    final Box<dynamic>? box = _openBoxIfAvailable();
+    if (box == null) {
+      return false;
+    }
+    return box.values.contains(tokenStandard.toString());
+  }
 
   @override
   Future<void> add(TokenStandard tokenStandard) async {
     try {
-      if (contains(tokenStandard)) {
+      final Box<dynamic> box = await _ensureBoxOpen();
+      if (box.values.contains(tokenStandard.toString())) {
         return;
       }
 
-      await _favoriteTokensBox.add(tokenStandard.toString());
+      await box.add(tokenStandard.toString());
     } on AddingToFavoriteTokensException {
       rethrow;
     } on Object catch (error, stackTrace) {
@@ -49,14 +76,13 @@ final class HiveFavoriteTokensRepository implements FavoriteTokensRepository {
   @override
   Future<void> remove(TokenStandard tokenStandard) async {
     try {
-      final int index = _favoriteTokensBox.values.toList().indexOf(
-        tokenStandard.toString(),
-      );
+      final Box<dynamic> box = await _ensureBoxOpen();
+      final int index = box.values.toList().indexOf(tokenStandard.toString());
       if (index == -1) {
         return;
       }
 
-      await _favoriteTokensBox.deleteAt(index);
+      await box.deleteAt(index);
     } on RemovingFromFavoriteTokensException {
       rethrow;
     } on Object catch (error, stackTrace) {

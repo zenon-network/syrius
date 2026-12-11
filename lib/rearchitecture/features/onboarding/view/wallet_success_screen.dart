@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -63,8 +62,8 @@ class _View extends StatelessWidget {
           children: <Widget>[
             Positioned.fill(
               child: IgnorePointer(
-                child: Lottie.asset(
-                  'assets/lottie/ic_anim_map.json',
+                child: syriusLottieAsset(
+                  'assets/lottie/ic_anim_map.lottie',
                   animate:
                       !MediaQuery.disableAnimationsOf(context) &&
                       WidgetsBinding.instance is WidgetsFlutterBinding,

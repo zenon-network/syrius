@@ -391,10 +391,8 @@ class InFlightTxTracker extends ChangeNotifier {
           )
           .toList();
 
+      final List<InFlightTx> toPoll = <InFlightTx>[];
       for (final InFlightTx tx in waiting) {
-        if (_disposed || _generation != pollGeneration) {
-          break;
-        }
         final DateTime watchStart = tx.broadcastAt ?? tx.createdAt;
         if (now.difference(watchStart) >= _maxWatchDuration) {
           _items.removeWhere((InFlightTx item) => item.id == tx.id);
@@ -402,38 +400,52 @@ class InFlightTxTracker extends ChangeNotifier {
           changed = true;
           continue;
         }
-        try {
-          final AccountBlock? block = await _blockFetcher(
-            tx.hash!,
-          ).timeout(_blockFetchTimeout);
-          if (_disposed || _generation != pollGeneration) {
-            break;
-          }
-          final AccountBlockConfirmationDetail? detail =
-              block?.confirmationDetail;
-          if (detail != null) {
-            final bool stillTracked = _items.any(
-              (InFlightTx item) => item.id == tx.id,
+        toPoll.add(tx);
+      }
+
+      if (toPoll.isNotEmpty && !_disposed && _generation == pollGeneration) {
+        final List<({InFlightTx tx, AccountBlock? block})> polledResults =
+            await Future.wait<({InFlightTx tx, AccountBlock? block})>(
+              toPoll.map((InFlightTx tx) async {
+                try {
+                  final AccountBlock? block = await _blockFetcher(
+                    tx.hash!,
+                  ).timeout(_blockFetchTimeout);
+                  return (tx: tx, block: block);
+                } on Object catch (error, stackTrace) {
+                  Logger('InFlightTxTracker').log(
+                    Level.FINE,
+                    'Polling block ${tx.hash} failed; will retry',
+                    error,
+                    stackTrace,
+                  );
+                  return (tx: tx, block: null);
+                }
+              }),
             );
-            if (!stillTracked) {
-              continue;
+
+        if (!_disposed && _generation == pollGeneration) {
+          for (final ({InFlightTx tx, AccountBlock? block}) entry
+              in polledResults) {
+            final AccountBlockConfirmationDetail? detail =
+                entry.block?.confirmationDetail;
+            if (detail != null) {
+              final bool stillTracked = _items.any(
+                (InFlightTx item) => item.id == entry.tx.id,
+              );
+              if (!stillTracked) {
+                continue;
+              }
+              final InFlightTx confirmed = entry.tx.copyWith(
+                status: InFlightTxStatus.confirmed,
+                momentumHeight: detail.momentumHeight,
+                confirmedAt: _now(),
+              );
+              _items.removeWhere((InFlightTx item) => item.id == entry.tx.id);
+              confirmedBatch.add(confirmed);
+              changed = true;
             }
-            final InFlightTx confirmed = tx.copyWith(
-              status: InFlightTxStatus.confirmed,
-              momentumHeight: detail.momentumHeight,
-              confirmedAt: _now(),
-            );
-            _items.removeWhere((InFlightTx item) => item.id == tx.id);
-            confirmedBatch.add(confirmed);
-            changed = true;
           }
-        } on Object catch (error, stackTrace) {
-          Logger('InFlightTxTracker').log(
-            Level.FINE,
-            'Polling block ${tx.hash} failed; will retry',
-            error,
-            stackTrace,
-          );
         }
       }
     } finally {

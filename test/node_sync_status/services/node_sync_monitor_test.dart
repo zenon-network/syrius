@@ -49,13 +49,41 @@ void main() {
       verify(() => statsApi.syncInfo()).called(1);
     });
 
-    test('fetches fresh sync info after a request completes', () async {
-      when(() => statsApi.syncInfo()).thenAnswer((_) async => syncInfo);
+    test('serves cached sync info within short TTL and refetches after expiry '
+        'or invalidation', () async {
+      int fakeNowMs = 1000;
+      int rpcCalls = 0;
+      final NodeSyncMonitor timedMonitor = NodeSyncMonitor(
+        zenon: zenon,
+        nowMsProvider: () => fakeNowMs,
+      );
+      when(() => statsApi.syncInfo()).thenAnswer((_) async {
+        rpcCalls += 1;
+        return syncInfo;
+      });
 
-      await monitor.fetch();
-      await monitor.fetch();
+      expect(await timedMonitor.fetch(), same(syncInfo));
+      fakeNowMs += 2000;
+      expect(await timedMonitor.fetch(), same(syncInfo));
+      expect(rpcCalls, 1);
+      verify(() => statsApi.syncInfo()).called(1);
 
-      verify(() => statsApi.syncInfo()).called(2);
+      // Force refresh bypasses TTL cache.
+      await timedMonitor.fetch(forceRefresh: true);
+      expect(rpcCalls, 2);
+      verify(() => statsApi.syncInfo()).called(1);
+
+      // Invalidate forces next fetch to hit RPC.
+      timedMonitor.invalidate();
+      await timedMonitor.fetch();
+      expect(rpcCalls, 3);
+      verify(() => statsApi.syncInfo()).called(1);
+
+      // Advancing past TTL expires cache naturally.
+      fakeNowMs += 3000;
+      await timedMonitor.fetch();
+      expect(rpcCalls, 4);
+      verify(() => statsApi.syncInfo()).called(1);
     });
 
     test('can retry after a request fails', () async {

@@ -90,15 +90,12 @@ Future<void> theInitiatorStartsAP2pHtlcSwapOfZnnFromTheStartP2pSwapModal(
     await tester.ensureVisible(submitButton);
     await tester.pump(const Duration(milliseconds: 100));
 
-    final HtlcSwap createdSwap =
-        await runIgnoringInstructionButtonCrossFadeOverflow<HtlcSwap>(() async {
-          await tester.tap(submitButton);
-          return await pumpUntilComplete<HtlcSwap>(
-            tester,
-            swapCompleter.future,
-            'StartP2pSwapBloc completion',
-          );
-        });
+    await tester.tap(submitButton);
+    final HtlcSwap createdSwap = await pumpUntilComplete<HtlcSwap>(
+      tester,
+      swapCompleter.future,
+      'StartP2pSwapBloc completion',
+    );
     await tester.pump(const Duration(milliseconds: 200));
 
     final HtlcSwap? storedSwap = await swapContext.initiatorRepository

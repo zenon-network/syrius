@@ -287,10 +287,10 @@ class ZenonAddressUtils {
 
   /// Opens the address labels box, restores per-wallet labels, seeds defaults
   /// for every address missing a label, and loads [kAddressLabelMap].
-  static Future<void> setAddressLabels() async {
-    final Box<dynamic> addressLabelsBox = await Hive.openBox<dynamic>(
-      kAddressLabelsBox,
-    );
+  static Future<void> setAddressLabels({bool snapshot = true}) async {
+    final Box<dynamic> addressLabelsBox = Hive.isBoxOpen(kAddressLabelsBox)
+        ? Hive.box<dynamic>(kAddressLabelsBox)
+        : await Hive.openBox<dynamic>(kAddressLabelsBox);
 
     final String? baseAddress = kDefaultAddressList.isNotEmpty
         ? kDefaultAddressList.first
@@ -323,7 +323,9 @@ class ZenonAddressUtils {
       }
     }
     _initAddressLabels(addressLabelsBox);
-    await snapshotActiveWalletAddresses();
+    if (snapshot) {
+      await snapshotActiveWalletAddresses();
+    }
   }
 
   /// Initializes [kSelectedAddress] from per-wallet or persisted preferences,
@@ -364,10 +366,13 @@ class ZenonAddressUtils {
   /// Opens the addresses box, snapshots/restores per-wallet derived addresses
   /// for [walletFile] (deriving initial addresses only when no snapshot
   /// exists), and loads [kDefaultAddressList].
-  static Future<void> setAddresses(WalletFile? walletFile) async {
-    final Box<dynamic> addressesBox = await Hive.openBox<dynamic>(
-      kAddressesBox,
-    );
+  static Future<void> setAddresses(
+    WalletFile? walletFile, {
+    bool snapshot = true,
+  }) async {
+    final Box<dynamic> addressesBox = Hive.isBoxOpen(kAddressesBox)
+        ? Hive.box<dynamic>(kAddressesBox)
+        : await Hive.openBox<dynamic>(kAddressesBox);
 
     String? baseAddress;
     if (walletFile != null) {
@@ -429,7 +434,9 @@ class ZenonAddressUtils {
     }
 
     _initAddresses(addressesBox);
-    await snapshotActiveWalletAddresses();
+    if (snapshot) {
+      await snapshotActiveWalletAddresses();
+    }
   }
 
   static List<String>? _readPersistedAddresses(String baseAddress) {

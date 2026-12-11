@@ -1,6 +1,5 @@
 import 'package:equatable/equatable.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
-import 'package:json_annotation/json_annotation.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
@@ -8,15 +7,13 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-part 'hide_widget_cubit.g.dart';
-
 part 'hide_widget_state.dart';
 
 /// A bloc that handles saving whether a widget is hidden or not
 ///
 /// When the user wants to make the widget visible, it checks that the provided
 /// wallet password is correct
-class HideWidgetCubit extends HydratedCubit<HideWidgetState> {
+class HideWidgetCubit extends Cubit<HideWidgetState> {
   /// Creates a new instance with an initial state
   HideWidgetCubit({
     Future<WalletFile> Function(String walletPath, String password)?
@@ -36,10 +33,6 @@ class HideWidgetCubit extends HydratedCubit<HideWidgetState> {
   _markWidgetAsHiddenCallback;
 
   static String? _defaultWalletPath() => kWalletPath;
-
-  @override
-  HideWidgetState? fromJson(Map<String, dynamic> json) =>
-      HideWidgetState.fromJson(json);
 
   /// A method that handles saving the widget as hidden or not
   Future<void> saveValue({
@@ -103,9 +96,6 @@ class HideWidgetCubit extends HydratedCubit<HideWidgetState> {
       isHidden,
     );
   }
-
-  @override
-  Map<String, dynamic>? toJson(HideWidgetState state) => state.toJson();
 
   @override
   void onError(Object error, StackTrace stackTrace) {

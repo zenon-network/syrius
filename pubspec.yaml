@@ -9,7 +9,6 @@ environment:
 dependencies:
   ai_barcode_scanner: ^8.2.0
   app_links: ^7.0.0
-  auto_size_text: ^3.0.0
   big_decimal: ^0.7.0
   bloc: ^9.0.0
   bloc_concurrency: ^0.3.0
@@ -19,7 +18,6 @@ dependencies:
   dotted_border: ^3.1.0
   drift: ^2.34.4
   equatable: ^2.0.5
-  expandable: ^5.0.1
   ffi: ^2.1.0
   file_selector: ^1.0.0
   # Use this commit for now because it solves a UI issue, to be updated when version > 1.2.0
@@ -27,38 +25,27 @@ dependencies:
     git:
       url: https://github.com/imaNNeo/fl_chart.git
       ref: f3a575827312b8f12628b66d12d08066eb4d2570
-  flip_card: ^0.7.0
   flutter:
     sdk: flutter
   flutter_bloc: ^9.1.0
-  flutter_flip_card: ^0.0.5
   flutter_local_notifications: ^22.3.0
   flutter_localizations:
     sdk: flutter
   flutter_secure_storage: ^10.0.0
-  flutter_staggered_grid_view: ^0.7.0
   flutter_svg: ^2.0.0+1
-  flutter_vector_icons: ^2.0.0
-  freezed_annotation: ^3.1.0
   get_it: ^8.3.0
   hex: ^0.2.0
   hive_ce: ^2.19.3
-  hydrated_bloc: ^11.0.0
   image: ^4.0.10
   intl: ^0.20.2
   json_annotation: ^4.9.0
   json_rpc_2: ^4.0.0
   launch_at_startup: ^0.5.1
-  layout: ^1.0.2
   local_auth: ^2.3.0
   logging: ^1.2.0
   lottie: ^3.1.2
-  marquee_widget: ^1.2.0
   mutex: ^3.1.0
-  nested: ^1.0.0
-  number_selector: ^1.0.5
   open_filex: ^4.3.2
-  overlay_support: ^2.1.0
   package_info_plus: ^9.0.0
   path: ^1.8.2
   path_provider: ^2.1.0
@@ -74,8 +61,6 @@ dependencies:
   styled_text: ^10.0.0
   tray_manager: ^0.7.0
   url_launcher: ^6.1.12
-  validators: ^3.0.0
-  version: ^3.0.0
   wakelock_plus: ^1.1.1
   win32: ^5.9.0
   window_manager: ^0.5.1
@@ -105,7 +90,6 @@ dev_dependencies:
   drift_dev: 2.34.0
   flutter_test:
     sdk: flutter
-  freezed: ^3.2.0
   hive_ce_generator: ^1.11.2
   integration_test:
     sdk: flutter

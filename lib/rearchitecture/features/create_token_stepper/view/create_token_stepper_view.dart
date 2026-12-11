@@ -167,7 +167,12 @@ class _CreateTokenStepperViewState extends State<CreateTokenStepperView> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  _buildCompactStepBar(tokens, steps, stepIndex),
+                  SyriusCompactStepBar(
+                    steps: steps,
+                    currentStep: stepIndex,
+                    connectorWidth: 16,
+                    connectorHorizontalMargin: 6,
+                  ),
                   Expanded(child: stepPane),
                 ],
               );
@@ -237,89 +242,6 @@ class _CreateTokenStepperViewState extends State<CreateTokenStepperView> {
           },
         );
       },
-    );
-  }
-
-  Widget _buildCompactStepBar(
-    SyriusThemeTokens tokens,
-    List<String> steps,
-    int currentStep,
-  ) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: tokens.border)),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: <Widget>[
-            for (int i = 0; i < steps.length; i++) ...<Widget>[
-              if (i > 0)
-                Container(
-                  width: 16,
-                  height: 1,
-                  margin: const EdgeInsets.symmetric(horizontal: 6),
-                  color: i <= currentStep
-                      ? tokens.znnGreen.withValues(alpha: 0.45)
-                      : tokens.border,
-                ),
-              _buildCompactStepChip(tokens, i, steps[i], currentStep),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCompactStepChip(
-    SyriusThemeTokens tokens,
-    int index,
-    String label,
-    int currentStep,
-  ) {
-    final bool completed = index < currentStep;
-    final bool active = index == currentStep;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Container(
-          width: 20,
-          height: 20,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: completed ? tokens.znnGreen : Colors.transparent,
-            border: Border.all(
-              color: completed || active ? tokens.znnGreen : tokens.border,
-              width: 1.4,
-            ),
-          ),
-          child: completed
-              ? Icon(
-                  Icons.check,
-                  size: 12,
-                  color: tokens.gradientButtonForeground,
-                )
-              : Text(
-                  '${index + 1}',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    color: active ? tokens.znnGreen : tokens.textMuted,
-                  ),
-                ),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            color: active ? tokens.textPrimary : tokens.textMuted,
-          ),
-        ),
-      ],
     );
   }
 

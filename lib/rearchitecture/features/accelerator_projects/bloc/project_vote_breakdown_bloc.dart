@@ -30,15 +30,24 @@ class ProjectVoteBreakdownBloc
     emit(const ProjectVoteBreakdownLoading());
 
     try {
-      final VoteBreakdown voteBreakdown = await _zenon.embedded.accelerator
-          .getVoteBreakdown(event.projectId);
-      if (emit.isDone) return;
-
+      final VoteBreakdown voteBreakdown;
       List<PillarVote?>? pillarVotes;
       if (event.pillarName != null) {
-        pillarVotes = await _zenon.embedded.accelerator.getPillarVotes(
-          event.pillarName!,
-          <String>[event.projectId.toString()],
+        final List<Object?> results = await Future.wait<Object?>(
+          <Future<Object?>>[
+            _zenon.embedded.accelerator.getVoteBreakdown(event.projectId),
+            _zenon.embedded.accelerator.getPillarVotes(
+              event.pillarName!,
+              <String>[event.projectId.toString()],
+            ),
+          ],
+        );
+        if (emit.isDone) return;
+        voteBreakdown = results[0]! as VoteBreakdown;
+        pillarVotes = results[1] as List<PillarVote?>?;
+      } else {
+        voteBreakdown = await _zenon.embedded.accelerator.getVoteBreakdown(
+          event.projectId,
         );
         if (emit.isDone) return;
       }

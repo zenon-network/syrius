@@ -8,7 +8,20 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'cancel_plasma_event.dart';
 
-part 'cancel_plasma_state.dart';
+/// Base state for [CancelPlasmaBloc].
+typedef CancelPlasmaState = ActionState<CancelPlasmaBloc>;
+
+/// Initial state before cancelling a Plasma fusion.
+typedef CancelPlasmaInitial = ActionInitial<CancelPlasmaBloc>;
+
+/// Loading state while cancelling a Plasma fusion.
+typedef CancelPlasmaLoading = ActionLoading<CancelPlasmaBloc>;
+
+/// Success state emitted when a Plasma fusion is cancelled.
+typedef CancelPlasmaDone = ActionDone<CancelPlasmaBloc>;
+
+/// Failure state emitted when cancelling a Plasma fusion fails.
+typedef CancelPlasmaFailure = ActionFailure<CancelPlasmaBloc>;
 
 /// A bloc that helps with cancelling revocable Plasma fusions.
 class CancelPlasmaBloc extends Bloc<CancelPlasmaEvent, CancelPlasmaState> {
@@ -25,32 +38,21 @@ class CancelPlasmaBloc extends Bloc<CancelPlasmaEvent, CancelPlasmaState> {
   final Zenon _zenon;
   final ZenonAddressUtils _zenonAddressUtils;
 
-  FutureOr<void> _onCancelPlasmaRequested(
+  Future<void> _onCancelPlasmaRequested(
     CancelPlasmaRequested event,
     Emitter<CancelPlasmaState> emit,
-  ) async {
-    try {
-      emit(const CancelPlasmaLoading());
+  ) => runAction<CancelPlasmaBloc>(
+    emit: emit,
+    onError: addError,
+    action: () async {
       final AccountBlockTemplate transactionParams = _zenon.embedded.plasma
-          .cancel(
-            event.plasmaHash,
-          );
-
+          .cancel(event.plasmaHash);
       await _accountBlockUtils.createAccountBlock(
         transactionParams,
         'cancel Plasma',
         waitForRequiredPlasma: true,
       );
-
       _zenonAddressUtils.refreshBalance();
-
-      emit(const CancelPlasmaDone());
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(CancelPlasmaFailure(exception: e));
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(CancelPlasmaFailure(exception: FailureException()));
-    }
-  }
+    },
+  );
 }

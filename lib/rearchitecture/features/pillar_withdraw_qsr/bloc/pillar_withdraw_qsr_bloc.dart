@@ -8,10 +8,22 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'pillar_withdraw_qsr_event.dart';
 
-part 'pillar_withdraw_qsr_state.dart';
+/// Base state for [PillarWithdrawQsrBloc].
+typedef PillarWithdrawQsrState = ActionState<PillarWithdrawQsrBloc>;
 
-/// A bloc that helps with withdrawing the deposited QSR for the pillar
-/// creation
+/// Initial state before withdrawing deposited Pillar QSR.
+typedef PillarWithdrawQsrInitial = ActionInitial<PillarWithdrawQsrBloc>;
+
+/// Loading state while Pillar QSR withdrawal is in progress.
+typedef PillarWithdrawQsrLoading = ActionLoading<PillarWithdrawQsrBloc>;
+
+/// Success state emitted once the Pillar QSR withdrawal is confirmed.
+typedef PillarWithdrawQsrPopulated = ActionDone<PillarWithdrawQsrBloc>;
+
+/// Failure state emitted when Pillar QSR withdrawal fails.
+typedef PillarWithdrawQsrFailure = ActionFailure<PillarWithdrawQsrBloc>;
+
+/// A bloc that withdraws deposited QSR for pillar creation.
 class PillarWithdrawQsrBloc
     extends Bloc<PillarWithdrawQsrEvent, PillarWithdrawQsrState> {
   /// Creates a new [PillarWithdrawQsrBloc].
@@ -38,70 +50,21 @@ class PillarWithdrawQsrBloc
   final Duration _confirmationTimeout;
   final Duration _snapshotReadTimeout;
 
-  FutureOr<void> _onWithdrawQsrRequested(
+  Future<void> _onWithdrawQsrRequested(
     PillarWithdrawQsrRequested event,
     Emitter<PillarWithdrawQsrState> emit,
-  ) async {
-    try {
-      emit(const PillarWithdrawQsrLoading());
-      final AccountBlockTemplate transactionParams = _zenon.embedded.pillar
-          .withdrawQsr();
-      final BigInt? initialDepositedQsr = await _readDepositedQsr(
-        event.address,
-      );
-      if (isClosed) {
-        return;
-      }
-
-      await _accountBlockUtils.createAccountBlock(
-        transactionParams,
-        'withdraw ${kQsrCoin.symbol} from Pillar Slot',
-        address: event.address,
-        waitForRequiredPlasma: true,
-      );
-      if (isClosed) {
-        return;
-      }
-
-      if (initialDepositedQsr == null || initialDepositedQsr > BigInt.zero) {
-        await pollUntilConfirmed<BigInt>(
-          fetch: () => _zenon.embedded.pillar.getDepositedQsr(event.address),
-          isConfirmed: (BigInt deposited) => initialDepositedQsr != null
-              ? deposited < initialDepositedQsr
-              : deposited == BigInt.zero,
-          pollInterval: _pollInterval,
-          timeout: _confirmationTimeout,
-          isCancelled: () => isClosed,
-        );
-      }
-
-      if (isClosed) {
-        return;
-      }
-
-      emit(const PillarWithdrawQsrPopulated());
-
-      _zenonAddressUtils.refreshBalance();
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      if (!isClosed) {
-        emit(PillarWithdrawQsrFailure(exception: e));
-      }
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      if (!isClosed) {
-        emit(PillarWithdrawQsrFailure(exception: FailureException()));
-      }
-    }
-  }
-
-  Future<BigInt?> _readDepositedQsr(Address address) async {
-    try {
-      return await _zenon.embedded.pillar
-          .getDepositedQsr(address)
-          .timeout(_snapshotReadTimeout);
-    } on Object {
-      return null;
-    }
-  }
+  ) => runNodeWithdrawQsr<PillarWithdrawQsrBloc>(
+    address: event.address,
+    accountBlockUtils: _accountBlockUtils,
+    zenonAddressUtils: _zenonAddressUtils,
+    buildWithdrawBlock: _zenon.embedded.pillar.withdrawQsr,
+    getDepositedQsr: _zenon.embedded.pillar.getDepositedQsr,
+    plasmaReason: 'withdraw ${kQsrCoin.symbol} from Pillar Slot',
+    pollInterval: _pollInterval,
+    confirmationTimeout: _confirmationTimeout,
+    snapshotReadTimeout: _snapshotReadTimeout,
+    isClosed: () => isClosed,
+    emit: emit,
+    onError: addError,
+  );
 }

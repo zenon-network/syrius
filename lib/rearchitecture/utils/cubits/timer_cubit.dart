@@ -1,8 +1,8 @@
 import 'dart:async';
 
+import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart' show protected;
-import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/balance/balance.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -19,7 +19,7 @@ part 'timer_state.dart';
 ///
 /// The generic type [S] represents the type of the states emitted by the bloc.
 /// [S] extends [TimerState]
-abstract class TimerCubit<T, S extends TimerState<T>> extends HydratedCubit<S> {
+abstract class TimerCubit<T, S extends TimerState<T>> extends Cubit<S> {
   /// Constructs a [TimerCubit] with the provided [zenon] client and initial
   /// state.
   ///
@@ -49,6 +49,21 @@ abstract class TimerCubit<T, S extends TimerState<T>> extends HydratedCubit<S> {
   /// The interval at which to fetch the data again.
   final Duration refreshInterval;
 
+  /// Effective interval used for the next scheduled auto-refresh timer.
+  ///
+  /// Subclasses may override this to adapt polling cadence (for example,
+  /// backing off while steady-state synced).
+  @protected
+  Duration get nextRefreshInterval => refreshInterval;
+
+  /// Whether a scheduled auto-refresh tick should be skipped without invoking
+  /// [fetch] (for example, while the wallet is locked).
+  ///
+  /// The auto-refresh timer still reschedules so polling resumes automatically
+  /// once this returns `false`.
+  @protected
+  bool get shouldSkipScheduledRefresh => false;
+
   /// Fetches data of type [T] that is managed by the bloc.
   ///
   /// This method needs to be implemented by subclasses, and it should define
@@ -58,13 +73,17 @@ abstract class TimerCubit<T, S extends TimerState<T>> extends HydratedCubit<S> {
   Future<T> fetch();
 
   /// Returns a [Timer] that triggers the auto-refresh functionality after
-  /// [refreshInterval].
+  /// [nextRefreshInterval].
   ///
   /// This method cancels any existing timers and initiates a new periodic
   /// fetch cycle by calling [fetchDataPeriodically].
-  Timer _getAutoRefreshTimer() => Timer(refreshInterval, () {
+  Timer _getAutoRefreshTimer() => Timer(nextRefreshInterval, () {
     _cancelAutoRefresh();
     if (isClosed) {
+      return;
+    }
+    if (shouldSkipScheduledRefresh) {
+      _startAutoRefresh();
       return;
     }
     unawaited(fetchDataPeriodically());

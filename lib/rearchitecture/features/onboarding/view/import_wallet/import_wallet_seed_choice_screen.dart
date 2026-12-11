@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:flutter/material.dart';
+import 'package:logging/logging.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -374,11 +376,17 @@ class _ViewState extends State<_View> {
     setState(() => _isCheckingDuplicate = true);
     WalletFileMetadata? existing;
     try {
-      final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);
-      final Address baseAddress = await (await keyStore.getAccount())
-          .getAddress();
-      existing = await _findExistingWallet(baseAddress.toString());
-    } on Object catch (_) {
+      final String baseAddress = await deriveSeedChoiceBaseAddressInIsolate(
+        mnemonic,
+      );
+      existing = await _findExistingWallet(baseAddress);
+    } on Exception catch (error, stackTrace) {
+      Logger('ImportWalletSeedChoiceScreen').log(
+        Level.WARNING,
+        'Duplicate wallet lookup failed during mnemonic import',
+        error,
+        stackTrace,
+      );
       existing = null;
     }
     if (!context.mounted) {
@@ -395,4 +403,18 @@ class _ViewState extends State<_View> {
     setState(() => _isCheckingDuplicate = false);
     NavigationUtils.push(context, ImportWalletPasswordScreen(mnemonic));
   }
+}
+
+/// Derives the base Bech32 address for [mnemonic] on a worker isolate.
+///
+/// Kept as a top-level function so the `Isolate.run` closure cannot capture a
+/// widget `State` (`this`).
+@visibleForTesting
+Future<String> deriveSeedChoiceBaseAddressInIsolate(String mnemonic) {
+  return Isolate.run<String>(() => _deriveSeedChoiceBaseAddress(mnemonic));
+}
+
+Future<String> _deriveSeedChoiceBaseAddress(String mnemonic) async {
+  final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);
+  return (await (await keyStore.getAccount()).getAddress()).toString();
 }

@@ -4,9 +4,9 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
-import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_connect_camera/wallet_connect_camera.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_connect_pair/wallet_connect_pair.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/wallet_connect_uri_utils.dart';
 
 class _MockWeb3WalletService extends Mock implements IWeb3WalletService {}
 

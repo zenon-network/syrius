@@ -27,6 +27,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   /// Creates an [AutoReceiveTxWorker].
   AutoReceiveTxWorker({
     Zenon Function()? zenonProvider,
+    NodeSyncMonitor? Function()? syncMonitorProvider,
     AccountBlockUtils Function()? accountBlockUtilsProvider,
     bool Function()? isAutoReceiveEnabled,
     bool Function()? isHtlcAutoUnlocking,
@@ -35,7 +36,11 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
     String Function(String address)? addressLabelResolver,
     void Function(WalletNotification notification)? onNotification,
     AppLocalizations Function()? l10nProvider,
+    @visibleForTesting
+    this._refreshDebounce = const Duration(milliseconds: 400),
   }) : _zenonProvider = zenonProvider ?? _defaultZenonProvider,
+       _syncMonitorProvider =
+           syncMonitorProvider ?? _defaultSyncMonitorProvider,
        _accountBlockUtilsProvider =
            accountBlockUtilsProvider ?? AccountBlockUtils.new,
        _isAutoReceiveEnabled =
@@ -53,6 +58,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
        super(const AutoReceiveTxState());
 
   final Zenon Function() _zenonProvider;
+  final NodeSyncMonitor? Function() _syncMonitorProvider;
   final AccountBlockUtils Function() _accountBlockUtilsProvider;
   final bool Function() _isAutoReceiveEnabled;
   final bool Function() _isHtlcAutoUnlocking;
@@ -61,13 +67,26 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   final String Function(String address) _addressLabelResolver;
   final void Function(WalletNotification notification) _onNotification;
   final AppLocalizations Function() _l10nProvider;
+  final Duration _refreshDebounce;
 
   final Queue<Hash> _pool = Queue<Hash>();
   bool _running = false;
   int _poolGeneration = 0;
+  bool _hasDroppedHashesWhileUnsynced = false;
+  Timer? _refreshDebounceTimer;
+  bool _hasPendingRefresh = false;
 
   /// Read-only view of pending block hashes queued for auto-receive.
   UnmodifiableListView<Hash> get pool => UnmodifiableListView<Hash>(_pool);
+
+  /// Whether [addHash] dropped at least one unreceived block hash in the
+  /// current session because the node reported an unsynced state.
+  bool get hasDroppedHashesWhileUnsynced => _hasDroppedHashesWhileUnsynced;
+
+  /// Clears the dropped-hash flag once a post-sync recovery sweep is scheduled.
+  void clearDroppedHashesWhileUnsynced() {
+    _hasDroppedHashesWhileUnsynced = false;
+  }
 
   /// Enqueues [hash] directly into the pool for tests without querying node
   /// sync status, emitting the updated [AutoReceiveTxState].
@@ -86,6 +105,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   /// in-flight async pool-population operations started before this clear.
   void clearPool() {
     _poolGeneration += 1;
+    _hasDroppedHashesWhileUnsynced = false;
     _pool.clear();
     _safeEmit(
       AutoReceiveTxState(
@@ -181,13 +201,21 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
                 address: toAddress,
                 waitForRequiredPlasma: true,
               );
-          if (isClosed || generation != _poolGeneration) {
+          if (isClosed) {
+            break;
+          }
+          if (generation != _poolGeneration) {
+            // This receive block already succeeded on-chain before clearPool()
+            // ran; refresh UI balances/txs even as we stop draining the old
+            // queue.
+            _scheduleTransactionReceivedRefresh();
             break;
           }
           if (_pool.isNotEmpty && _pool.first == currentHash) {
             _pool.removeFirst();
           }
-          _onSuccess(response, toAddress.toString());
+          _sendSuccessNotification(response, toAddress.toString());
+          _scheduleTransactionReceivedRefresh();
         } on RpcException catch (e, stackTrace) {
           if (isClosed || generation != _poolGeneration) {
             break;
@@ -224,8 +252,36 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
       }
     } finally {
       _running = false;
+      // Flush any trailing-debounced refresh immediately on loop exit without
+      // gating on `_poolGeneration`, so already-received blocks always update
+      // balances/transactions promptly even if clearPool() ran mid-batch.
+      _flushTransactionReceivedRefresh();
       _emitStatus();
     }
+  }
+
+  void _scheduleTransactionReceivedRefresh() {
+    _hasPendingRefresh = true;
+    _refreshDebounceTimer?.cancel();
+    if (_refreshDebounce <= Duration.zero) {
+      _flushTransactionReceivedRefresh();
+      return;
+    }
+    _refreshDebounceTimer = Timer(
+      _refreshDebounce,
+      _flushTransactionReceivedRefresh,
+    );
+  }
+
+  void _flushTransactionReceivedRefresh() {
+    _refreshDebounceTimer?.cancel();
+    _refreshDebounceTimer = null;
+    if (!_hasPendingRefresh || isClosed) {
+      _hasPendingRefresh = false;
+      return;
+    }
+    _hasPendingRefresh = false;
+    _onTransactionReceived();
   }
 
   /// Enqueues [hash] when the connected node is synced and the hash is not
@@ -234,20 +290,37 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   Future<void> addHash(Hash hash) async {
     final int generation = _poolGeneration;
     try {
-      final SyncInfo syncInfo = await _zenonProvider().stats.syncInfo();
+      final Zenon activeZenon = _zenonProvider();
+      final NodeSyncMonitor? syncMonitor = _syncMonitorProvider();
+      final SyncInfo syncInfo =
+          syncMonitor != null && identical(syncMonitor.zenon, activeZenon)
+          ? await syncMonitor.fetch()
+          : await activeZenon.stats.syncInfo();
       if (isClosed || generation != _poolGeneration) {
         return;
       }
-      if (!_pool.contains(hash) && syncInfo.isSynced) {
-        _onRefreshPendingTransactions();
-        _pool.add(hash);
-        _emitStatus();
+      if (!_pool.contains(hash)) {
+        if (syncInfo.isSynced) {
+          _onRefreshPendingTransactions();
+          _pool.add(hash);
+          _emitStatus();
+        } else {
+          _hasDroppedHashesWhileUnsynced = true;
+        }
       }
     } on Object catch (e, stackTrace) {
       Logger(
         'AutoReceiveTxWorker',
       ).log(Level.WARNING, 'addHash', e, stackTrace);
     }
+  }
+
+  @override
+  Future<void> close() async {
+    _refreshDebounceTimer?.cancel();
+    _refreshDebounceTimer = null;
+    _hasPendingRefresh = false;
+    await super.close();
   }
 
   void _emitStatus() {
@@ -322,6 +395,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   }
 
   static Zenon _defaultZenonProvider() => zenon!;
+
+  static NodeSyncMonitor? _defaultSyncMonitorProvider() =>
+      sl.isRegistered<NodeSyncMonitor>() ? sl<NodeSyncMonitor>() : null;
 
   static bool _defaultIsAutoReceiveEnabled() =>
       sharedPrefsService!.get(

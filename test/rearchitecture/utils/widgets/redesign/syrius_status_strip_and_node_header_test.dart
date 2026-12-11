@@ -4,7 +4,6 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -17,8 +16,6 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-import '../../../../helpers/hydrated_bloc.dart';
 
 class _MockNodeSyncStatusCubit extends MockCubit<NodeSyncStatusState>
     implements NodeSyncStatusCubit {}
@@ -58,8 +55,6 @@ class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
 class _FakeWalletNotification extends Fake implements WalletNotification {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(_FakeWalletNotification());
   });
@@ -399,9 +394,9 @@ void main() {
         when(() => mockZenon.wsClient).thenReturn(mockWs);
         when(() => mockZenon.stats).thenReturn(mockStats);
         when(() => mockZenon.ledger).thenReturn(mockLedger);
-        when(() => mockWs.restartedStream).thenAnswer(
-          (_) => const Stream<bool>.empty(),
-        );
+        when(
+          () => mockWs.restartedStream,
+        ).thenAnswer((_) => const Stream<bool>.empty());
         when(mockWs.status).thenReturn(WebsocketStatus.running);
         when(mockWs.isClosed).thenReturn(false);
         when(() => mockWs.url).thenReturn(kLocalhostDefaultNodeUrl);
@@ -459,10 +454,9 @@ void main() {
             _MockNodeManagementRepository();
         String currentNode = kEmbeddedNode;
         when(repo.shuffleCommunityNodes).thenReturn(null);
-        when(repo.getAvailableNodes).thenReturn(<String>[
-          kEmbeddedNode,
-          remoteNode,
-        ]);
+        when(
+          repo.getAvailableNodes,
+        ).thenReturn(<String>[kEmbeddedNode, remoteNode]);
         when(
           () => repo.getCurrentNode(fallback: any(named: 'fallback')),
         ).thenAnswer((_) => currentNode);
@@ -473,9 +467,9 @@ void main() {
         when(() => repo.isDefaultNode(kEmbeddedNode)).thenReturn(true);
         when(() => repo.isDefaultNode(remoteNode)).thenReturn(false);
         when(() => repo.isCommunityNode(any())).thenReturn(false);
-        when(() => repo.probeNodeChainId(remoteNode)).thenAnswer(
-          (_) async => const NodeChainProbeResult.probed(73404),
-        );
+        when(
+          () => repo.probeNodeChainId(remoteNode),
+        ).thenAnswer((_) async => const NodeChainProbeResult.probed(73404));
         when(
           () => repo.connectToNode(remoteNode),
         ).thenAnswer((_) async => true);
@@ -587,20 +581,18 @@ void main() {
               BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
               BlocProvider<NodeSyncStatusCubit>.value(value: syncCubit),
             ],
-            child: Layout(
-              child: MaterialApp(
-                theme: AppTheme.darkTheme,
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
-                supportedLocales: AppLocalizations.supportedLocales,
-                home: Scaffold(
-                  body: SettingsTabChild(
-                    () {},
-                    onStepperNotificationSeeMorePressed: () {},
-                    onNodeChangedCallback: () => onNodeChangedCalls += 1,
-                    nodeManagementBloc: nodeBloc,
-                    peersBloc: peersBloc,
-                    aboutBloc: aboutBloc,
-                  ),
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: SettingsTabChild(
+                  () {},
+                  onStepperNotificationSeeMorePressed: () {},
+                  onNodeChangedCallback: () => onNodeChangedCalls += 1,
+                  nodeManagementBloc: nodeBloc,
+                  peersBloc: peersBloc,
+                  aboutBloc: aboutBloc,
                 ),
               ),
             ),

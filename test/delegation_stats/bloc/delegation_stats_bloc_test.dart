@@ -5,8 +5,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class MockWsClient extends Mock implements WsClient {}
@@ -18,8 +16,6 @@ class MockPillar extends Mock implements PillarApi {}
 class FakeAddress extends Fake implements Address {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(FakeAddress());
   });
@@ -57,54 +53,6 @@ void main() {
 
     test('initial status is correct', () {
       expect(delegationStatsBloc.state, const FetchInitial<DelegationInfo>());
-    });
-
-    group('fromJson/toJson', () {
-      test('can (de)serialize initial state', () {
-        const FetchInitial<DelegationInfo> initialState =
-            FetchInitial<DelegationInfo>();
-
-        final Map<String, dynamic>? serialized = delegationStatsBloc.toJson(
-          initialState,
-        );
-        final FetchState<DelegationInfo> deserialized = delegationStatsBloc
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(initialState));
-      });
-
-      test('can (de)serialize success state', () {
-        final FetchPopulated<DelegationInfo> successState =
-            FetchPopulated<DelegationInfo>(
-              data: delegationInfo,
-            );
-
-        final Map<String, dynamic>? serialized = delegationStatsBloc.toJson(
-          successState,
-        );
-        final FetchState<DelegationInfo> deserialized = delegationStatsBloc
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(successState));
-      });
-
-      test('can (de)serialize failure state', () {
-        final FetchFailure<DelegationInfo> failureState =
-            FetchFailure<DelegationInfo>(
-              exception: delegationException,
-            );
-
-        final Map<String, dynamic>? serialized = delegationStatsBloc.toJson(
-          failureState,
-        );
-        final FetchState<DelegationInfo> deserialized = delegationStatsBloc
-            .fromJson(
-              serialized!,
-            );
-        expect(deserialized, equals(failureState));
-      });
     });
 
     group('FetchRequestData event', () {

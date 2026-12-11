@@ -68,9 +68,12 @@ enum FeatureDisplayMode {
 /// choice, feature display modes, named address book contacts, seen zap
 /// hashes, and recipient recency timestamps.
 class AppUiPreferencesNotifier extends ChangeNotifier {
-  /// Creates an [AppUiPreferencesNotifier] initialized from persisted prefs.
-  AppUiPreferencesNotifier() {
-    loadFromPrefs();
+  /// Creates an [AppUiPreferencesNotifier], optionally loading persisted prefs
+  /// immediately when [loadImmediately] is `true`.
+  AppUiPreferencesNotifier({bool loadImmediately = true}) {
+    if (loadImmediately) {
+      loadFromPrefs();
+    }
   }
 
   static const int _kMaxSeenZapsPerAddress = 250;

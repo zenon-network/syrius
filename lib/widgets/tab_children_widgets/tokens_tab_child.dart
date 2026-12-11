@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -72,6 +73,16 @@ class _TokensWorkspaceView extends StatefulWidget {
 
 class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
   final TextEditingController _searchController = TextEditingController();
+  final ValueNotifier<String> _searchQueryNotifier = ValueNotifier<String>('');
+  final ValueNotifier<bool> _isSearchingNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<_TokenFilter> _filterNotifier =
+      ValueNotifier<_TokenFilter>(_TokenFilter.held);
+  final ValueNotifier<String?> _expandedZtsNotifier = ValueNotifier<String?>(
+    null,
+  );
+  final ValueNotifier<int> _favoritesVersionNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> _actionStateVersionNotifier = ValueNotifier<int>(0);
+
   final Map<String, BurnTokenBloc> _burnBlocs = <String, BurnTokenBloc>{};
   final Map<String, StreamSubscription<BurnTokenState>> _burnSubscriptions =
       <String, StreamSubscription<BurnTokenState>>{};
@@ -90,28 +101,95 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
   final Map<String, StreamSubscription<TransferTokenState>>
   _flagsSubscriptions = <String, StreamSubscription<TransferTokenState>>{};
   final Map<String, int> _flagsSuccessNonces = <String, int>{};
-  _TokenFilter _filter = _TokenFilter.held;
-  String? _expandedZts;
+
+  // Cached per-ZTS TokenFavoriteBlocs created lazily on user interaction so
+  // scrolling/searching across hundreds of tokens allocates zero BLoCs.
+  final Map<String, TokenFavoriteBloc> _favoriteBlocs =
+      <String, TokenFavoriteBloc>{};
+  final Map<String, StreamSubscription<TokenFavoriteState>>
+  _favoriteSubscriptions = <String, StreamSubscription<TokenFavoriteState>>{};
+
+  // Cached favorites set invalidated automatically via Hive box watch events
+  // and local toggle completions.
+  Set<String>? _cachedFavoriteStandards;
+  Box<dynamic>? _watchedFavoriteBox;
+  StreamSubscription<BoxEvent>? _favoriteBoxSubscription;
+
+  // Memoized balance map per AccountInfo snapshot for O(1) row lookups.
+  AccountInfo? _cachedBalanceAccount;
+  Map<TokenStandard, BigInt> _cachedBalanceMap =
+      const <TokenStandard, BigInt>{};
+
+  // Memoized filtered token list for the paginated All/Held/Favorites table.
+  List<Token>? _cachedFilterSource;
+  int _cachedFilterSourceLength = -1;
+  _TokenFilter? _cachedFilterMode;
+  AccountInfo? _cachedFilterAccount;
+  int _cachedFilterFavoritesVersion = -1;
+  List<Token> _cachedFilteredTokens = const <Token>[];
 
   @override
   void initState() {
     super.initState();
-    if (sl.isRegistered<MultipleBalanceBloc>()) {
-      sl<MultipleBalanceBloc>().add(
-        MultipleBalanceFetch(
-          addresses: kDefaultAddressList.whereType<String>().toList(),
-        ),
-      );
+    _searchController.addListener(_onSearchControllerChanged);
+    _maybeFetchBalances();
+  }
+
+  void _maybeFetchBalances() {
+    if (!sl.isRegistered<MultipleBalanceBloc>()) {
+      return;
+    }
+    final MultipleBalanceBloc balanceBloc = sl<MultipleBalanceBloc>();
+    final List<String> addresses = kDefaultAddressList
+        .whereType<String>()
+        .toList();
+    if (addresses.isEmpty) {
+      return;
+    }
+    final MultipleBalanceState current = balanceBloc.state;
+    if (current.status == MultipleBalanceStatus.loading) {
+      return;
+    }
+    final Map<String, AccountInfo>? existingData = current.data;
+    final bool hasAllAddresses =
+        current.status == MultipleBalanceStatus.success &&
+        existingData != null &&
+        addresses.every(existingData.containsKey);
+    if (!hasAllAddresses) {
+      balanceBloc.add(MultipleBalanceFetch(addresses: addresses));
+    }
+  }
+
+  void _onSearchControllerChanged() {
+    final String trimmed = _searchController.text.trim();
+    if (_searchQueryNotifier.value != trimmed) {
+      _searchQueryNotifier.value = trimmed;
+    }
+    final bool isSearching = trimmed.isNotEmpty;
+    if (_isSearchingNotifier.value != isSearching) {
+      _isSearchingNotifier.value = isSearching;
     }
   }
 
   @override
   void dispose() {
+    _searchController
+      ..removeListener(_onSearchControllerChanged)
+      ..dispose();
+    _searchQueryNotifier.dispose();
+    _isSearchingNotifier.dispose();
+    _filterNotifier.dispose();
+    _expandedZtsNotifier.dispose();
+    _favoritesVersionNotifier.dispose();
+    _actionStateVersionNotifier.dispose();
+    if (_favoriteBoxSubscription != null) {
+      unawaited(_favoriteBoxSubscription!.cancel());
+    }
     _burnBlocs.keys.toList().forEach(_disposeBurnBloc);
     _mintBlocs.keys.toList().forEach(_disposeMintBloc);
     _transferBlocs.keys.toList().forEach(_disposeTransferBloc);
     _flagsBlocs.keys.toList().forEach(_disposeFlagsBloc);
-    _searchController.dispose();
+    _favoriteBlocs.keys.toList().forEach(_disposeFavoriteBloc);
     super.dispose();
   }
 
@@ -165,6 +243,24 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
     }
   }
 
+  void _disposeFavoriteBloc(String zts) {
+    final StreamSubscription<TokenFavoriteState>? sub = _favoriteSubscriptions
+        .remove(zts);
+    final TokenFavoriteBloc? bloc = _favoriteBlocs.remove(zts);
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    if (bloc != null) {
+      unawaited(bloc.close());
+    }
+  }
+
+  void _bumpActionState() {
+    if (mounted) {
+      _actionStateVersionNotifier.value += 1;
+    }
+  }
+
   void _submitBurn(Token token, BigInt amount) {
     final String zts = token.tokenStandard.toString();
     if (_burnBlocs.containsKey(zts)) {
@@ -195,10 +291,10 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
           ),
         );
       }
-      setState(() {});
+      _bumpActionState();
     });
     bloc.add(BurnTokenRequested(amount: amount, token: token));
-    setState(() {});
+    _bumpActionState();
   }
 
   void _submitMint(Token token, BigInt amount, Address beneficiaryAddress) {
@@ -248,7 +344,7 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
           ),
         );
       }
-      setState(() {});
+      _bumpActionState();
     });
     bloc.add(
       MintTokenRequested(
@@ -257,7 +353,7 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
         token: token,
       ),
     );
-    setState(() {});
+    _bumpActionState();
   }
 
   void _submitTransferOwnership(Token token, Address newOwnerAddress) {
@@ -291,12 +387,12 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
           ),
         );
       }
-      setState(() {});
+      _bumpActionState();
     });
     bloc.add(
       TransferTokenRequested(newOwnerAddress: newOwnerAddress, token: token),
     );
-    setState(() {});
+    _bumpActionState();
   }
 
   void _submitUpdateFlags(
@@ -334,7 +430,7 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
           ),
         );
       }
-      setState(() {});
+      _bumpActionState();
     });
     bloc.add(
       UpdateTokenFlagsRequested(
@@ -343,16 +439,134 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
         isBurnable: isBurnable,
       ),
     );
-    setState(() {});
+    _bumpActionState();
   }
 
   Set<String> _favoriteStandards() {
     if (!Hive.isBoxOpen(kFavoriteTokensBox)) {
+      if (_favoriteBoxSubscription != null) {
+        unawaited(_favoriteBoxSubscription!.cancel());
+        _favoriteBoxSubscription = null;
+      }
+      _watchedFavoriteBox = null;
+      _cachedFavoriteStandards = null;
       return const <String>{};
     }
-    return Hive.box<dynamic>(
-      kFavoriteTokensBox,
-    ).values.map((dynamic v) => v.toString()).toSet();
+
+    final Box<dynamic> box = Hive.box<dynamic>(kFavoriteTokensBox);
+    if (!identical(box, _watchedFavoriteBox)) {
+      if (_favoriteBoxSubscription != null) {
+        unawaited(_favoriteBoxSubscription!.cancel());
+      }
+      _watchedFavoriteBox = box;
+      _cachedFavoriteStandards = null;
+      _favoriteBoxSubscription = box.watch().listen((_) {
+        _onExternalFavoriteBoxChanged();
+      });
+    }
+
+    return _cachedFavoriteStandards ??= box.values
+        .map((dynamic v) => v.toString())
+        .toSet();
+  }
+
+  void _onExternalFavoriteBoxChanged() {
+    _cachedFavoriteStandards = null;
+    // Evict any idle cached favorite blocs whose state may now diverge from
+    // an external Hive box mutation.
+    <String>[
+      for (final MapEntry<String, TokenFavoriteBloc> entry
+          in _favoriteBlocs.entries)
+        if (entry.value.state is! TokenFavoriteLoading) entry.key,
+    ].forEach(_disposeFavoriteBloc);
+    if (mounted) {
+      _favoritesVersionNotifier.value += 1;
+    }
+  }
+
+  TokenFavoriteBloc? _cachedFavoriteBlocFor(String zts) => _favoriteBlocs[zts];
+
+  void _toggleFavorite(Token token, {required bool remove}) {
+    final String zts = token.tokenStandard.toString();
+    TokenFavoriteBloc? bloc = _favoriteBlocs[zts];
+    if (bloc == null) {
+      bloc = TokenFavoriteBloc(tokenStandard: token.tokenStandard);
+      _favoriteBlocs[zts] = bloc;
+      _favoriteSubscriptions[zts] = bloc.stream.listen((
+        TokenFavoriteState state,
+      ) {
+        if (!mounted) {
+          return;
+        }
+        if (state is TokenFavoriteFavorited) {
+          _cachedFavoriteStandards = null;
+          unawaited(_sendFavoriteNotification(token, added: true));
+        } else if (state is TokenFavoriteNotFavorited) {
+          _cachedFavoriteStandards = null;
+          unawaited(_sendFavoriteNotification(token, added: false));
+        } else if (state is TokenFavoriteFailure) {
+          final String title = switch (state.exception) {
+            AddingToFavoriteTokensException() =>
+              context.l10n.errorAddingTokenToFavorites(token.name),
+            RemovingFromFavoriteTokensException() =>
+              context.l10n.errorRemovingTokenFromFavorites(token.name),
+          };
+          unawaited(
+            NotificationUtils.sendNotificationError(state.exception, title),
+          );
+        }
+      });
+      _favoritesVersionNotifier.value += 1;
+    }
+    bloc.add(
+      remove ? const TokenFavoriteRemoved() : const TokenFavoriteAdded(),
+    );
+  }
+
+  Future<void> _sendFavoriteNotification(
+    Token token, {
+    required bool added,
+  }) async {
+    if (sl.isRegistered<NotificationsBloc>()) {
+      await sl.get<NotificationsBloc>().addNotification(
+        WalletNotification(
+          title: added
+              ? context.l10n.tokenAddedToFavorites(token.name)
+              : context.l10n.tokenRemovedFromFavorites(token.name),
+          details: context.l10n.tokenSummary(
+            token.name,
+            token.symbol,
+            token.tokenStandard,
+          ),
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          type: NotificationType.addedTokenFavourite,
+        ),
+      );
+    }
+    if (mounted) {
+      _favoritesVersionNotifier.value += 1;
+    }
+  }
+
+  Map<TokenStandard, BigInt> _balancesForAccount(AccountInfo? accountInfo) {
+    if (identical(_cachedBalanceAccount, accountInfo)) {
+      return _cachedBalanceMap;
+    }
+    _cachedBalanceAccount = accountInfo;
+    final List<BalanceInfoListItem>? list = accountInfo?.balanceInfoList;
+    if (list == null || list.isEmpty) {
+      return _cachedBalanceMap = const <TokenStandard, BigInt>{};
+    }
+    final Map<TokenStandard, BigInt> map = <TokenStandard, BigInt>{};
+    for (final BalanceInfoListItem item in list) {
+      final Token? token = item.token;
+      final BigInt? balance = item.balance;
+      if (token != null && balance != null) {
+        map[token.tokenStandard] = balance;
+      }
+    }
+    _cachedBalanceMap = map;
+    return map;
   }
 
   void _refreshTokens() {
@@ -370,33 +584,254 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
     }
   }
 
+  List<Token> _excludeNative(List<Token> input) {
+    return input
+        .where(
+          (Token token) =>
+              token.tokenStandard != kZnnCoin.tokenStandard &&
+              token.tokenStandard != kQsrCoin.tokenStandard,
+        )
+        .toList();
+  }
+
+  List<Token> _applySegmentFilter(
+    List<Token> items,
+    _TokenFilter filter,
+    Map<TokenStandard, BigInt> balanceMap,
+    Set<String> walletAddresses,
+  ) {
+    return switch (filter) {
+      _TokenFilter.held =>
+        items
+            .where(
+              (Token t) =>
+                  (balanceMap[t.tokenStandard] ?? BigInt.zero) > BigInt.zero ||
+                  walletAddresses.contains(t.owner.toString()),
+            )
+            .toList(),
+      _TokenFilter.favorites => () {
+        final Set<String> favs = _favoriteStandards();
+        return items
+            .where((Token t) => favs.contains(t.tokenStandard.toString()))
+            .toList();
+      }(),
+      _TokenFilter.all => items,
+    };
+  }
+
+  List<Token> _filterTokens(
+    List<Token> all,
+    _TokenFilter filter,
+    AccountInfo? accountInfo,
+    Map<TokenStandard, BigInt> balanceMap,
+    Set<String> walletAddresses,
+    int favoritesVersion,
+  ) {
+    final int effectiveFavVersion = filter == _TokenFilter.favorites
+        ? favoritesVersion
+        : 0;
+    if (identical(_cachedFilterSource, all) &&
+        _cachedFilterSourceLength == all.length &&
+        _cachedFilterMode == filter &&
+        identical(_cachedFilterAccount, accountInfo) &&
+        _cachedFilterFavoritesVersion == effectiveFavVersion) {
+      return _cachedFilteredTokens;
+    }
+
+    final List<Token> nonNative = _excludeNative(all);
+    final List<Token> result;
+    if (filter == _TokenFilter.all) {
+      result = nonNative;
+    } else {
+      final Map<String, Token> merged = <String, Token>{
+        for (final Token t in nonNative) t.tokenStandard.toString(): t,
+      };
+      if (accountInfo?.balanceInfoList != null) {
+        for (final BalanceInfoListItem item in accountInfo!.balanceInfoList!) {
+          final Token? token = item.token;
+          if (token != null &&
+              token.tokenStandard != kZnnCoin.tokenStandard &&
+              token.tokenStandard != kQsrCoin.tokenStandard) {
+            merged.putIfAbsent(token.tokenStandard.toString(), () => token);
+          }
+        }
+      }
+      result = _applySegmentFilter(
+        merged.values.toList(),
+        filter,
+        balanceMap,
+        walletAddresses,
+      );
+    }
+
+    _cachedFilterSource = all;
+    _cachedFilterSourceLength = all.length;
+    _cachedFilterMode = filter;
+    _cachedFilterAccount = accountInfo;
+    _cachedFilterFavoritesVersion = effectiveFavVersion;
+    _cachedFilteredTokens = result;
+    return result;
+  }
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final AppUiPreferencesNotifier uiPrefs = context
-        .watch<AppUiPreferencesNotifier>();
 
-    return Consumer<SelectedAddressNotifier>(
-      builder: (_, _, _) {
-        return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
-          builder: (_, MultipleBalanceState balanceState) {
-            final AccountInfo? selectedAccount =
-                balanceState.data?[kSelectedAddress];
-
-            return Column(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _TokensTopSummaryBar(
+          onStepperNotificationSeeMorePressed:
+              widget.onStepperNotificationSeeMorePressed,
+          onRefreshTokens: _refreshTokens,
+        ),
+        const SizedBox(height: 16),
+        Expanded(
+          child: SyriusCard(
+            padding: EdgeInsets.zero,
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                _buildTopSummaryBar(context, tokens, selectedAccount),
-                const SizedBox(height: 16),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: Row(
+                    children: <Widget>[
+                      ValueListenableBuilder<_TokenFilter>(
+                        valueListenable: _filterNotifier,
+                        builder:
+                            (BuildContext context, _TokenFilter filter, _) {
+                              return SyriusSegmentedControl<_TokenFilter>(
+                                selected: filter,
+                                onChanged: (_TokenFilter next) {
+                                  if (_filterNotifier.value != next) {
+                                    _expandedZtsNotifier.value = null;
+                                    _filterNotifier.value = next;
+                                  }
+                                },
+                                options: <SyriusSegmentOption<_TokenFilter>>[
+                                  SyriusSegmentOption<_TokenFilter>(
+                                    value: _TokenFilter.held,
+                                    label: context.l10n.held,
+                                  ),
+                                  SyriusSegmentOption<_TokenFilter>(
+                                    value: _TokenFilter.favorites,
+                                    label: context.l10n.favorites,
+                                  ),
+                                  SyriusSegmentOption<_TokenFilter>(
+                                    value: _TokenFilter.all,
+                                    label: context.l10n.all,
+                                  ),
+                                ],
+                              );
+                            },
+                      ),
+                      const Spacer(),
+                      SizedBox(
+                        width: 260,
+                        child: SyriusSearchField(
+                          controller: _searchController,
+                          hintText: context.l10n.searchTokenHint,
+                          onChanged: (String value) {
+                            context.read<SearchTokenBloc>().add(
+                              SearchTokenRequested(query: value.trim()),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: tokens.border),
+                const _TokensTableHeader(),
+                Divider(height: 1, color: tokens.border),
                 Expanded(
-                  child: _buildTokensTableCard(
-                    context,
-                    tokens,
-                    selectedAccount,
-                    uiPrefs,
+                  child: Selector<SelectedAddressNotifier, String?>(
+                    selector: (_, _) => kSelectedAddress,
+                    builder:
+                        (BuildContext context, String? selectedAddress, _) {
+                          return BlocBuilder<
+                            MultipleBalanceBloc,
+                            MultipleBalanceState
+                          >(
+                            buildWhen:
+                                (
+                                  MultipleBalanceState previous,
+                                  MultipleBalanceState current,
+                                ) =>
+                                    previous.data?[selectedAddress] !=
+                                    current.data?[selectedAddress],
+                            builder:
+                                (
+                                  BuildContext context,
+                                  MultipleBalanceState balanceState,
+                                ) {
+                                  final AccountInfo? selectedAccount =
+                                      balanceState.data?[selectedAddress];
+                                  final Map<TokenStandard, BigInt> balanceMap =
+                                      _balancesForAccount(selectedAccount);
+                                  final Set<String> walletAddresses =
+                                      kDefaultAddressList
+                                          .whereType<String>()
+                                          .toSet();
+                                  return _buildTokensListBody(
+                                    context,
+                                    selectedAccount: selectedAccount,
+                                    selectedAddress: selectedAddress,
+                                    balanceMap: balanceMap,
+                                    walletAddresses: walletAddresses,
+                                  );
+                                },
+                          );
+                        },
                   ),
                 ),
               ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTokensListBody(
+    BuildContext context, {
+    required AccountInfo? selectedAccount,
+    required String? selectedAddress,
+    required Map<TokenStandard, BigInt> balanceMap,
+    required Set<String> walletAddresses,
+  }) {
+    return ValueListenableBuilder<_TokenFilter>(
+      valueListenable: _filterNotifier,
+      builder: (BuildContext context, _TokenFilter filter, _) {
+        return ValueListenableBuilder<bool>(
+          valueListenable: _isSearchingNotifier,
+          builder: (BuildContext context, bool isSearching, _) {
+            if (filter == _TokenFilter.favorites) {
+              return ValueListenableBuilder<int>(
+                valueListenable: _favoritesVersionNotifier,
+                builder: (BuildContext context, int favVersion, _) {
+                  return _buildFilteredOrSearchedList(
+                    context,
+                    isSearching: isSearching,
+                    filter: filter,
+                    selectedAccount: selectedAccount,
+                    selectedAddress: selectedAddress,
+                    balanceMap: balanceMap,
+                    walletAddresses: walletAddresses,
+                    favoritesVersion: favVersion,
+                  );
+                },
+              );
+            }
+            return _buildFilteredOrSearchedList(
+              context,
+              isSearching: isSearching,
+              filter: filter,
+              selectedAccount: selectedAccount,
+              selectedAddress: selectedAddress,
+              balanceMap: balanceMap,
+              walletAddresses: walletAddresses,
+              favoritesVersion: 0,
             );
           },
         );
@@ -404,285 +839,37 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
     );
   }
 
-  Widget _buildTopSummaryBar(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    AccountInfo? accountInfo,
-  ) {
-    final List<BalanceInfoListItem> heldZts =
-        (accountInfo?.balanceInfoList ?? <BalanceInfoListItem>[])
-            .where(
-              (BalanceInfoListItem item) =>
-                  item.token != null &&
-                  item.balance != null &&
-                  item.balance! > BigInt.zero &&
-                  item.token!.tokenStandard != kZnnCoin.tokenStandard &&
-                  item.token!.tokenStandard != kQsrCoin.tokenStandard,
-            )
-            .toList();
-
-    return BlocBuilder<TokensBloc, InfiniteListState<Token>>(
-      builder: (_, InfiniteListState<Token> tokenState) {
-        final Map<String, Token> known = <String, Token>{
-          for (final Token t in tokenState.data ?? const <Token>[])
-            t.tokenStandard.toString(): t,
-        };
-        for (final BalanceInfoListItem item
-            in accountInfo?.balanceInfoList ?? const <BalanceInfoListItem>[]) {
-          final Token? t = item.token;
-          if (t != null) {
-            known.putIfAbsent(t.tokenStandard.toString(), () => t);
-          }
-        }
-        try {
-          final AllTokensState allState = context.read<AllTokensBloc>().state;
-          if (allState is AllTokensPopulated) {
-            for (final Token t in allState.data) {
-              known.putIfAbsent(t.tokenStandard.toString(), () => t);
-            }
-          }
-        } on ProviderNotFoundException {
-          // Optional AllTokensBloc in standalone widget tests.
-        }
-        final int issuedByYou = known.values
-            .where(
-              (Token t) =>
-                  kDefaultAddressList.contains(t.owner.toString()) &&
-                  t.tokenStandard != kZnnCoin.tokenStandard &&
-                  t.tokenStandard != kQsrCoin.tokenStandard,
-            )
-            .length;
-
-        return SyriusCard(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-          child: Row(
-            children: <Widget>[
-              SyriusHoverLottie(
-                assetPath: 'assets/lottie/ic_anim_zts.json',
-                width: 52,
-                height: 52,
-                fallbackIcon: Icons.toll_outlined,
-                fallbackColor: tokens.znnInk,
+  Widget _buildFilteredOrSearchedList(
+    BuildContext context, {
+    required bool isSearching,
+    required _TokenFilter filter,
+    required AccountInfo? selectedAccount,
+    required String? selectedAddress,
+    required Map<TokenStandard, BigInt> balanceMap,
+    required Set<String> walletAddresses,
+    required int favoritesVersion,
+  }) {
+    if (isSearching) {
+      return _TokenSearchResults(
+        searchQueryListenable: _searchQueryNotifier,
+        buildPopulated: (BuildContext ctx, List<Token> tokens) =>
+            _buildTokenRows(
+              ctx,
+              accountInfo: selectedAccount,
+              selectedAddress: selectedAddress,
+              balanceMap: balanceMap,
+              walletAddresses: walletAddresses,
+              items: _applySegmentFilter(
+                _excludeNative(tokens),
+                filter,
+                balanceMap,
+                walletAddresses,
               ),
-              const SizedBox(width: 16),
-              SyriusMetricBlock(
-                label: context.l10n.youHold,
-                value: '${heldZts.length}',
-                valueSuffix: context.l10n.tokens.toLowerCase(),
-              ),
-              const SizedBox(width: 28),
-              SyriusMetricBlock(
-                label: context.l10n.issuedByYou,
-                value: '$issuedByYou',
-              ),
-              const SizedBox(width: 28),
-              SyriusMetricBlock(
-                label: context.l10n.issueFee,
-                value: '1',
-                valueSuffix: kZnnCoin.symbol,
-                suffixColor: tokens.znnGreen,
-              ),
-              const Spacer(),
-              SyriusGradientButton(
-                label: context.l10n.createToken,
-                icon: Icons.add,
-                height: 38,
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                onPressed: () {
-                  final AllTokensBloc allTokensBloc = context
-                      .read<AllTokensBloc>();
-                  unawaited(
-                    Navigator.push<void>(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (BuildContext routeContext) =>
-                            BlocProvider<AllTokensBloc>.value(
-                              value: allTokensBloc,
-                              child: StepperScreen(
-                                breadcrumbParent: routeContext.l10n.tokens,
-                                title: routeContext.l10n.createToken,
-                                stepper: const CreateTokenStepperPage(),
-                                onStepperNotificationSeeMorePressed:
-                                    widget.onStepperNotificationSeeMorePressed,
-                              ),
-                            ),
-                      ),
-                    ).then((_) {
-                      if (mounted) {
-                        _refreshTokens();
-                      }
-                    }),
-                  );
-                },
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildTokensTableCard(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    AccountInfo? accountInfo,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
-    return SyriusCard(
-      padding: EdgeInsets.zero,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-            child: Row(
-              children: <Widget>[
-                SyriusSegmentedControl<_TokenFilter>(
-                  selected: _filter,
-                  onChanged: (_TokenFilter next) {
-                    setState(() {
-                      _filter = next;
-                      _expandedZts = null;
-                    });
-                  },
-                  options: <SyriusSegmentOption<_TokenFilter>>[
-                    SyriusSegmentOption<_TokenFilter>(
-                      value: _TokenFilter.held,
-                      label: context.l10n.held,
-                    ),
-                    SyriusSegmentOption<_TokenFilter>(
-                      value: _TokenFilter.favorites,
-                      label: context.l10n.favorites,
-                    ),
-                    SyriusSegmentOption<_TokenFilter>(
-                      value: _TokenFilter.all,
-                      label: context.l10n.all,
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                SizedBox(
-                  width: 260,
-                  child: SyriusSearchField(
-                    controller: _searchController,
-                    hintText: context.l10n.searchTokenHint,
-                    onChanged: (String value) {
-                      setState(() {});
-                      context.read<SearchTokenBloc>().add(
-                        SearchTokenRequested(query: value.trim()),
-                      );
-                    },
-                  ),
-                ),
-              ],
+              hasReachedMax: true,
             ),
-          ),
-          Divider(height: 1, color: tokens.border),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
-            child: Row(
-              children: <Widget>[
-                const SizedBox(width: 34),
-                Expanded(
-                  flex: 4,
-                  child: Text(
-                    context.l10n.token.toUpperCase(),
-                    style: tokens.microLabelStyle(),
-                  ),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: Text(
-                    context.l10n.youHold.toUpperCase(),
-                    textAlign: TextAlign.right,
-                    style: tokens.microLabelStyle(),
-                  ),
-                ),
-                const SizedBox(width: 24),
-                Expanded(
-                  flex: 3,
-                  child: Text(
-                    context.l10n.supply.toUpperCase(),
-                    textAlign: TextAlign.right,
-                    style: tokens.microLabelStyle(),
-                  ),
-                ),
-                const SizedBox(width: 24),
-                Expanded(
-                  flex: 3,
-                  child: Text(
-                    context.l10n.owner.toUpperCase(),
-                    style: tokens.microLabelStyle(),
-                  ),
-                ),
-                const SizedBox(width: 24),
-              ],
-            ),
-          ),
-          Divider(height: 1, color: tokens.border),
-          Expanded(
-            child: ValueListenableBuilder<TextEditingValue>(
-              valueListenable: _searchController,
-              builder: (_, TextEditingValue searchValue, _) {
-                if (searchValue.text.trim().isNotEmpty) {
-                  return _buildSearchResults(
-                    context,
-                    tokens,
-                    accountInfo,
-                    uiPrefs,
-                    searchValue.text.trim(),
-                  );
-                }
-                return _buildAllTokensList(
-                  context,
-                  tokens,
-                  accountInfo,
-                  uiPrefs,
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+      );
+    }
 
-  Widget _buildSearchResults(
-    BuildContext context,
-    SyriusThemeTokens themeTokens,
-    AccountInfo? accountInfo,
-    AppUiPreferencesNotifier uiPrefs,
-    String query,
-  ) {
-    return BlocBuilder<SearchTokenBloc, SearchTokenState>(
-      builder: (BuildContext context, SearchTokenState state) {
-        if (state.query != query) {
-          return const SyriusLoadingWidget();
-        }
-        return switch (state) {
-          SearchTokenInitial() ||
-          SearchTokenLoading() => const SyriusLoadingWidget(),
-          SearchTokenFailure(:final SyriusException exception) =>
-            SyriusErrorWidget(exception),
-          SearchTokenPopulated(:final List<Token> tokens) => _buildTokenRows(
-            context,
-            themeTokens,
-            accountInfo,
-            uiPrefs,
-            _applySegmentFilter(_excludeNative(tokens), accountInfo),
-            hasReachedMax: true,
-          ),
-        };
-      },
-    );
-  }
-
-  Widget _buildAllTokensList(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    AccountInfo? accountInfo,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
     return BlocBuilder<TokensBloc, InfiniteListState<Token>>(
       builder: (BuildContext context, InfiniteListState<Token> state) {
         final List<Token>? loadedTokens = state.data;
@@ -695,10 +882,18 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
         }
         return _buildTokenRows(
           context,
-          tokens,
-          accountInfo,
-          uiPrefs,
-          _filterTokens(loadedTokens ?? const <Token>[], accountInfo),
+          accountInfo: selectedAccount,
+          selectedAddress: selectedAddress,
+          balanceMap: balanceMap,
+          walletAddresses: walletAddresses,
+          items: _filterTokens(
+            loadedTokens ?? const <Token>[],
+            filter,
+            selectedAccount,
+            balanceMap,
+            walletAddresses,
+            favoritesVersion,
+          ),
           hasReachedMax: state.hasReachedMax,
           hasLoadMoreError: state.status == InfiniteListStatus.failure,
           dataIdentity: loadedTokens,
@@ -707,66 +902,13 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
     );
   }
 
-  List<Token> _excludeNative(List<Token> input) {
-    return input
-        .where(
-          (Token token) =>
-              token.tokenStandard != kZnnCoin.tokenStandard &&
-              token.tokenStandard != kQsrCoin.tokenStandard,
-        )
-        .toList();
-  }
-
-  List<Token> _applySegmentFilter(List<Token> items, AccountInfo? accountInfo) {
-    final Set<String> favs = _favoriteStandards();
-    return switch (_filter) {
-      _TokenFilter.held =>
-        items
-            .where(
-              (Token t) =>
-                  (accountInfo?.getBalance(t.tokenStandard) ?? BigInt.zero) >
-                      BigInt.zero ||
-                  kDefaultAddressList.contains(t.owner.toString()),
-            )
-            .toList(),
-      _TokenFilter.favorites =>
-        items
-            .where((Token t) => favs.contains(t.tokenStandard.toString()))
-            .toList(),
-      _TokenFilter.all => items,
-    };
-  }
-
-  List<Token> _filterTokens(List<Token> all, AccountInfo? accountInfo) {
-    final List<Token> nonNative = _excludeNative(all);
-    if (_filter == _TokenFilter.all) {
-      return nonNative;
-    }
-
-    final Map<String, Token> merged = <String, Token>{
-      for (final Token t in nonNative) t.tokenStandard.toString(): t,
-    };
-
-    if (accountInfo?.balanceInfoList != null) {
-      for (final BalanceInfoListItem item in accountInfo!.balanceInfoList!) {
-        final Token? token = item.token;
-        if (token != null &&
-            token.tokenStandard != kZnnCoin.tokenStandard &&
-            token.tokenStandard != kQsrCoin.tokenStandard) {
-          merged.putIfAbsent(token.tokenStandard.toString(), () => token);
-        }
-      }
-    }
-
-    return _applySegmentFilter(merged.values.toList(), accountInfo);
-  }
-
   Widget _buildTokenRows(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    AccountInfo? accountInfo,
-    AppUiPreferencesNotifier uiPrefs,
-    List<Token> items, {
+    BuildContext context, {
+    required AccountInfo? accountInfo,
+    required String? selectedAddress,
+    required Map<TokenStandard, BigInt> balanceMap,
+    required Set<String> walletAddresses,
+    required List<Token> items,
     required bool hasReachedMax,
     bool hasLoadMoreError = false,
     Object? dataIdentity,
@@ -775,53 +917,453 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
       return SyriusEmptyState(message: context.l10n.noTokensYet);
     }
 
-    return SyriusPaginatedListView(
-      itemCount: items.length,
-      hasReachedMax: hasReachedMax,
-      hasLoadMoreError: hasLoadMoreError,
-      isLoadingMore: context.read<TokensBloc>().isLoadingMoreListenable,
-      dataIdentity: dataIdentity ?? items,
-      onLoadMore: () =>
-          context.read<TokensBloc>().add(const InfiniteListMoreRequested()),
-      itemBuilder: (BuildContext context, int index) {
-        final Token token = items[index];
-        final String zts = token.tokenStandard.toString();
-        final bool expanded = _expandedZts == zts;
-        return _TokenExpandableRow(
-          key: ValueKey<String>(zts),
-          token: token,
-          accountInfo: accountInfo,
-          hideBalances: uiPrefs.hideBalances,
-          explorerBaseUrl: uiPrefs.selectedExplorer,
-          expanded: expanded,
-          isBurning: _burnBlocs.containsKey(zts),
-          isMinting: _mintBlocs.containsKey(zts),
-          isTransferring: _transferBlocs.containsKey(zts),
-          isUpdatingFlags: _flagsBlocs.containsKey(zts),
-          burnSuccessNonce: _burnSuccessNonces[zts] ?? 0,
-          mintSuccessNonce: _mintSuccessNonces[zts] ?? 0,
-          transferSuccessNonce: _transferSuccessNonces[zts] ?? 0,
-          flagsSuccessNonce: _flagsSuccessNonces[zts] ?? 0,
-          onBurn: (BigInt amount) => _submitBurn(token, amount),
-          onMint: (BigInt amount, Address beneficiary) =>
-              _submitMint(token, amount, beneficiary),
-          onTransferOwnership: (Address newOwner) =>
-              _submitTransferOwnership(token, newOwner),
-          onUpdateFlags:
-              ({required bool isMintable, required bool isBurnable}) =>
-                  _submitUpdateFlags(
-                    token,
-                    isMintable: isMintable,
-                    isBurnable: isBurnable,
-                  ),
-          onToggleExpand: () {
-            setState(() {
-              _expandedZts = expanded ? null : zts;
-            });
+    return Selector<AppUiPreferencesNotifier, bool>(
+      selector: (_, AppUiPreferencesNotifier prefs) => prefs.hideBalances,
+      builder: (BuildContext context, bool hideBalances, _) {
+        return ValueListenableBuilder<int>(
+          valueListenable: _actionStateVersionNotifier,
+          builder: (BuildContext context, _, _) {
+            return SyriusPaginatedListView(
+              itemCount: items.length,
+              hasReachedMax: hasReachedMax,
+              hasLoadMoreError: hasLoadMoreError,
+              isLoadingMore: context.read<TokensBloc>().isLoadingMoreListenable,
+              dataIdentity: dataIdentity ?? items,
+              onLoadMore: () => context.read<TokensBloc>().add(
+                const InfiniteListMoreRequested(),
+              ),
+              itemBuilder: (BuildContext context, int index) {
+                final Token token = items[index];
+                final String zts = token.tokenStandard.toString();
+                final BigInt held =
+                    balanceMap[token.tokenStandard] ?? BigInt.zero;
+                return _TokenExpandableRow(
+                  key: ValueKey<String>(zts),
+                  token: token,
+                  zts: zts,
+                  held: held,
+                  accountInfo: accountInfo,
+                  selectedAddress: selectedAddress,
+                  walletAddresses: walletAddresses,
+                  hideBalances: hideBalances,
+                  expandedZtsListenable: _expandedZtsNotifier,
+                  favoritesVersionListenable: _favoritesVersionNotifier,
+                  favoriteBlocLookup: _cachedFavoriteBlocFor,
+                  isFavoriteLookup: (String key) =>
+                      _favoriteStandards().contains(key),
+                  onToggleFavorite: _toggleFavorite,
+                  isBurning: _burnBlocs.containsKey(zts),
+                  isMinting: _mintBlocs.containsKey(zts),
+                  isTransferring: _transferBlocs.containsKey(zts),
+                  isUpdatingFlags: _flagsBlocs.containsKey(zts),
+                  burnSuccessNonce: _burnSuccessNonces[zts] ?? 0,
+                  mintSuccessNonce: _mintSuccessNonces[zts] ?? 0,
+                  transferSuccessNonce: _transferSuccessNonces[zts] ?? 0,
+                  flagsSuccessNonce: _flagsSuccessNonces[zts] ?? 0,
+                  onBurn: (BigInt amount) => _submitBurn(token, amount),
+                  onMint: (BigInt amount, Address beneficiary) =>
+                      _submitMint(token, amount, beneficiary),
+                  onTransferOwnership: (Address newOwner) =>
+                      _submitTransferOwnership(token, newOwner),
+                  onUpdateFlags:
+                      ({required bool isMintable, required bool isBurnable}) =>
+                          _submitUpdateFlags(
+                            token,
+                            isMintable: isMintable,
+                            isBurnable: isBurnable,
+                          ),
+                  onToggleExpand: () {
+                    _expandedZtsNotifier.value =
+                        _expandedZtsNotifier.value == zts ? null : zts;
+                  },
+                );
+              },
+            );
           },
-          onFavoriteChanged: () => setState(() {}),
         );
       },
+    );
+  }
+}
+
+class _TokensTopSummaryBar extends StatelessWidget {
+  const _TokensTopSummaryBar({
+    required this.onStepperNotificationSeeMorePressed,
+    required this.onRefreshTokens,
+  });
+
+  final VoidCallback onStepperNotificationSeeMorePressed;
+  final VoidCallback onRefreshTokens;
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return SyriusCard(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: Row(
+        children: <Widget>[
+          SyriusHoverLottie(
+            assetPath: 'assets/lottie/ic_anim_zts.lottie',
+            width: 52,
+            height: 52,
+            fallbackIcon: Icons.toll_outlined,
+            fallbackColor: tokens.znnInk,
+          ),
+          const SizedBox(width: 16),
+          const _HeldZtsMetric(),
+          const SizedBox(width: 28),
+          const _IssuedByYouMetric(),
+          const SizedBox(width: 28),
+          SyriusMetricBlock(
+            label: context.l10n.issueFee,
+            value: '1',
+            valueSuffix: kZnnCoin.symbol,
+            suffixColor: tokens.znnGreen,
+          ),
+          const Spacer(),
+          SyriusGradientButton(
+            label: context.l10n.createToken,
+            icon: Icons.add,
+            height: 38,
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            onPressed: () {
+              final AllTokensBloc allTokensBloc = context.read<AllTokensBloc>();
+              unawaited(
+                Navigator.push<void>(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (BuildContext routeContext) =>
+                        BlocProvider<AllTokensBloc>.value(
+                          value: allTokensBloc,
+                          child: StepperScreen(
+                            breadcrumbParent: routeContext.l10n.tokens,
+                            title: routeContext.l10n.createToken,
+                            stepper: const CreateTokenStepperPage(),
+                            onStepperNotificationSeeMorePressed:
+                                onStepperNotificationSeeMorePressed,
+                          ),
+                        ),
+                  ),
+                ).then((_) {
+                  if (context.mounted) {
+                    onRefreshTokens();
+                  }
+                }),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeldZtsMetric extends StatelessWidget {
+  const _HeldZtsMetric();
+
+  @override
+  Widget build(BuildContext context) {
+    return Selector<SelectedAddressNotifier, String?>(
+      selector: (_, _) => kSelectedAddress,
+      builder: (BuildContext context, String? selectedAddress, _) {
+        return BlocSelector<MultipleBalanceBloc, MultipleBalanceState, int>(
+          selector: (MultipleBalanceState state) {
+            final AccountInfo? accountInfo = state.data?[selectedAddress];
+            final List<BalanceInfoListItem>? list =
+                accountInfo?.balanceInfoList;
+            if (list == null || list.isEmpty) {
+              return 0;
+            }
+            int count = 0;
+            for (final BalanceInfoListItem item in list) {
+              final Token? t = item.token;
+              if (t != null &&
+                  item.balance != null &&
+                  item.balance! > BigInt.zero &&
+                  t.tokenStandard != kZnnCoin.tokenStandard &&
+                  t.tokenStandard != kQsrCoin.tokenStandard) {
+                count += 1;
+              }
+            }
+            return count;
+          },
+          builder: (BuildContext context, int heldCount) {
+            return SyriusMetricBlock(
+              label: context.l10n.youHold,
+              value: '$heldCount',
+              valueSuffix: context.l10n.tokens.toLowerCase(),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _IssuedByYouMetric extends StatelessWidget {
+  const _IssuedByYouMetric();
+
+  @override
+  Widget build(BuildContext context) {
+    return Selector<SelectedAddressNotifier, String?>(
+      selector: (_, _) => kSelectedAddress,
+      builder: (BuildContext context, String? selectedAddress, _) {
+        return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
+          buildWhen:
+              (MultipleBalanceState previous, MultipleBalanceState current) =>
+                  previous.data?[selectedAddress] !=
+                  current.data?[selectedAddress],
+          builder: (BuildContext context, MultipleBalanceState balanceState) {
+            final AccountInfo? accountInfo =
+                balanceState.data?[selectedAddress];
+            return BlocSelector<TokensBloc, InfiniteListState<Token>, int>(
+              selector: (InfiniteListState<Token> tokenState) {
+                final Set<String> walletAddresses = kDefaultAddressList
+                    .whereType<String>()
+                    .toSet();
+                final Set<String> ownedStandards = <String>{};
+                for (final Token t in tokenState.data ?? const <Token>[]) {
+                  if (t.tokenStandard != kZnnCoin.tokenStandard &&
+                      t.tokenStandard != kQsrCoin.tokenStandard &&
+                      walletAddresses.contains(t.owner.toString())) {
+                    ownedStandards.add(t.tokenStandard.toString());
+                  }
+                }
+                for (final BalanceInfoListItem item
+                    in accountInfo?.balanceInfoList ??
+                        const <BalanceInfoListItem>[]) {
+                  final Token? t = item.token;
+                  if (t != null &&
+                      t.tokenStandard != kZnnCoin.tokenStandard &&
+                      t.tokenStandard != kQsrCoin.tokenStandard &&
+                      walletAddresses.contains(t.owner.toString())) {
+                    ownedStandards.add(t.tokenStandard.toString());
+                  }
+                }
+                try {
+                  final AllTokensState allState = context
+                      .read<AllTokensBloc>()
+                      .state;
+                  if (allState is AllTokensPopulated) {
+                    for (final Token t in allState.data) {
+                      if (t.tokenStandard != kZnnCoin.tokenStandard &&
+                          t.tokenStandard != kQsrCoin.tokenStandard &&
+                          walletAddresses.contains(t.owner.toString())) {
+                        ownedStandards.add(t.tokenStandard.toString());
+                      }
+                    }
+                  }
+                } on ProviderNotFoundException {
+                  // Optional AllTokensBloc in standalone widget tests.
+                }
+                return ownedStandards.length;
+              },
+              builder: (BuildContext context, int issuedByYou) {
+                return SyriusMetricBlock(
+                  label: context.l10n.issuedByYou,
+                  value: '$issuedByYou',
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _TokensTableHeader extends StatelessWidget {
+  const _TokensTableHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+      child: Row(
+        children: <Widget>[
+          const SizedBox(width: 34),
+          Expanded(
+            flex: 4,
+            child: Text(
+              context.l10n.token.toUpperCase(),
+              style: tokens.microLabelStyle(),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              context.l10n.youHold.toUpperCase(),
+              textAlign: TextAlign.right,
+              style: tokens.microLabelStyle(),
+            ),
+          ),
+          const SizedBox(width: 24),
+          Expanded(
+            flex: 3,
+            child: Text(
+              context.l10n.supply.toUpperCase(),
+              textAlign: TextAlign.right,
+              style: tokens.microLabelStyle(),
+            ),
+          ),
+          const SizedBox(width: 24),
+          Expanded(
+            flex: 3,
+            child: Text(
+              context.l10n.owner.toUpperCase(),
+              style: tokens.microLabelStyle(),
+            ),
+          ),
+          const SizedBox(width: 24),
+        ],
+      ),
+    );
+  }
+}
+
+class _TokenSearchResults extends StatefulWidget {
+  const _TokenSearchResults({
+    required this.searchQueryListenable,
+    required this.buildPopulated,
+  });
+
+  final ValueListenable<String> searchQueryListenable;
+  final Widget Function(BuildContext context, List<Token> tokens)
+  buildPopulated;
+
+  @override
+  State<_TokenSearchResults> createState() => _TokenSearchResultsState();
+}
+
+class _TokenSearchResultsState extends State<_TokenSearchResults> {
+  bool _showingLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.searchQueryListenable.addListener(_onQueryChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _TokenSearchResults oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.searchQueryListenable != widget.searchQueryListenable) {
+      oldWidget.searchQueryListenable.removeListener(_onQueryChanged);
+      widget.searchQueryListenable.addListener(_onQueryChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.searchQueryListenable.removeListener(_onQueryChanged);
+    super.dispose();
+  }
+
+  void _onQueryChanged() {
+    if (!mounted) {
+      return;
+    }
+    final SearchTokenState state = context.read<SearchTokenBloc>().state;
+    final String query = widget.searchQueryListenable.value;
+    final bool shouldShowLoading =
+        state.query != query ||
+        state is SearchTokenInitial ||
+        state is SearchTokenLoading;
+    if (shouldShowLoading && _showingLoading) {
+      return;
+    }
+    setState(() => _showingLoading = shouldShowLoading);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocBuilder<SearchTokenBloc, SearchTokenState>(
+      builder: (BuildContext context, SearchTokenState state) {
+        final String query = widget.searchQueryListenable.value;
+        if (state.query != query) {
+          _showingLoading = true;
+          return const SyriusLoadingWidget();
+        }
+        return switch (state) {
+          SearchTokenInitial() || SearchTokenLoading() => () {
+            _showingLoading = true;
+            return const SyriusLoadingWidget();
+          }(),
+          SearchTokenFailure(:final SyriusException exception) => () {
+            _showingLoading = false;
+            return SyriusErrorWidget(exception);
+          }(),
+          SearchTokenPopulated(:final List<Token> tokens) => () {
+            _showingLoading = false;
+            return widget.buildPopulated(context, tokens);
+          }(),
+        };
+      },
+    );
+  }
+}
+
+class _TokenFavoriteStar extends StatelessWidget {
+  const _TokenFavoriteStar({
+    required this.token,
+    required this.cachedBloc,
+    required this.isFavorited,
+    required this.onToggleFavorite,
+  });
+
+  final Token token;
+  final TokenFavoriteBloc? cachedBloc;
+  final bool isFavorited;
+  final void Function(Token token, {required bool remove}) onToggleFavorite;
+
+  @override
+  Widget build(BuildContext context) {
+    final TokenFavoriteBloc? bloc = cachedBloc;
+    if (bloc != null) {
+      return BlocBuilder<TokenFavoriteBloc, TokenFavoriteState>(
+        bloc: bloc,
+        builder: (BuildContext context, TokenFavoriteState state) {
+          return switch (state) {
+            TokenFavoriteLoading() => const SizedBox(
+              width: 28,
+              height: 28,
+              child: Center(child: SyriusLoadingWidget(size: 15)),
+            ),
+            TokenFavoriteFavorited() ||
+            TokenFavoriteFailure(
+              exception: RemovingFromFavoriteTokensException(),
+            ) => _buildStar(context, favorited: true),
+            TokenFavoriteNotFavorited() ||
+            TokenFavoriteFailure(
+              exception: AddingToFavoriteTokensException(),
+            ) => _buildStar(context, favorited: false),
+          };
+        },
+      );
+    }
+    return _buildStar(context, favorited: isFavorited);
+  }
+
+  Widget _buildStar(BuildContext context, {required bool favorited}) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return Tooltip(
+      message: favorited
+          ? context.l10n.clickToRemoveFromFavorites
+          : context.l10n.clickToAddToFavorites,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: () => onToggleFavorite(token, remove: favorited),
+        child: SizedBox(
+          width: 28,
+          height: 28,
+          child: Icon(
+            favorited ? Icons.star : Icons.star_border,
+            size: 18,
+            color: favorited ? tokens.ztsMagenta : tokens.textMuted,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -829,10 +1371,17 @@ class _TokensWorkspaceViewState extends State<_TokensWorkspaceView> {
 class _TokenExpandableRow extends StatefulWidget {
   const _TokenExpandableRow({
     required this.token,
+    required this.zts,
+    required this.held,
     required this.accountInfo,
+    required this.selectedAddress,
+    required this.walletAddresses,
     required this.hideBalances,
-    required this.explorerBaseUrl,
-    required this.expanded,
+    required this.expandedZtsListenable,
+    required this.favoritesVersionListenable,
+    required this.favoriteBlocLookup,
+    required this.isFavoriteLookup,
+    required this.onToggleFavorite,
     required this.isBurning,
     required this.isMinting,
     required this.isTransferring,
@@ -846,15 +1395,21 @@ class _TokenExpandableRow extends StatefulWidget {
     required this.onTransferOwnership,
     required this.onUpdateFlags,
     required this.onToggleExpand,
-    required this.onFavoriteChanged,
     super.key,
   });
 
   final Token token;
+  final String zts;
+  final BigInt held;
   final AccountInfo? accountInfo;
+  final String? selectedAddress;
+  final Set<String> walletAddresses;
   final bool hideBalances;
-  final String explorerBaseUrl;
-  final bool expanded;
+  final ValueListenable<String?> expandedZtsListenable;
+  final ValueListenable<int> favoritesVersionListenable;
+  final TokenFavoriteBloc? Function(String zts) favoriteBlocLookup;
+  final bool Function(String zts) isFavoriteLookup;
+  final void Function(Token token, {required bool remove}) onToggleFavorite;
   final bool isBurning;
   final bool isMinting;
   final bool isTransferring;
@@ -869,7 +1424,6 @@ class _TokenExpandableRow extends StatefulWidget {
   final void Function({required bool isMintable, required bool isBurnable})
   onUpdateFlags;
   final VoidCallback onToggleExpand;
-  final VoidCallback onFavoriteChanged;
 
   @override
   State<_TokenExpandableRow> createState() => _TokenExpandableRowState();
@@ -878,31 +1432,123 @@ class _TokenExpandableRow extends StatefulWidget {
 class _TokenExpandableRowState extends State<_TokenExpandableRow> {
   static final NumberFormat _compactFormat = NumberFormat.compact();
   late _OwnerActionTab _ownerTab;
+  late bool _expanded;
+  late bool _hasExpanded;
+  late bool _isFavorited;
+  TokenFavoriteBloc? _cachedFavoriteBloc;
   bool _showHolderBurn = false;
 
-  bool get _isOwnerOnSelectedAddress =>
-      kSelectedAddress == widget.token.owner.toString();
+  late String _shortZts;
+  late String _ownerStr;
+  late Color _tokenColor;
+  late String _totalSupplyText;
+  String? _maxSupplySuffix;
 
-  bool get _isOwnedByWallet =>
-      kDefaultAddressList.contains(widget.token.owner.toString());
+  bool get _isOwnerOnSelectedAddress =>
+      (widget.selectedAddress ?? kSelectedAddress) == _ownerStr;
+
+  bool get _isOwnedByWallet => widget.walletAddresses.contains(_ownerStr);
+
+  TokenCapabilities get _capabilities => evaluateTokenCapabilities(
+    isMintable: widget.token.isMintable,
+    isBurnable: widget.token.isBurnable,
+    totalSupply: widget.token.totalSupply,
+    maxSupply: widget.token.maxSupply,
+    isSelectedOwner: _isOwnerOnSelectedAddress,
+    isWalletOwner: _isOwnedByWallet,
+  );
 
   @override
   void initState() {
     super.initState();
+    _cacheTokenDisplayFields();
     _ownerTab = _pickDefaultOwnerTab();
+    _expanded = widget.expandedZtsListenable.value == widget.zts;
+    _hasExpanded = _expanded;
+    _isFavorited = widget.isFavoriteLookup(widget.zts);
+    _cachedFavoriteBloc = widget.favoriteBlocLookup(widget.zts);
+    widget.expandedZtsListenable.addListener(_onExpandedChanged);
+    widget.favoritesVersionListenable.addListener(_onFavoritesChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _TokenExpandableRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.expandedZtsListenable != widget.expandedZtsListenable) {
+      oldWidget.expandedZtsListenable.removeListener(_onExpandedChanged);
+      widget.expandedZtsListenable.addListener(_onExpandedChanged);
+    }
+    if (oldWidget.favoritesVersionListenable !=
+        widget.favoritesVersionListenable) {
+      oldWidget.favoritesVersionListenable.removeListener(_onFavoritesChanged);
+      widget.favoritesVersionListenable.addListener(_onFavoritesChanged);
+    }
+    if (!identical(oldWidget.token, widget.token) ||
+        oldWidget.zts != widget.zts) {
+      _cacheTokenDisplayFields();
+      _expanded = widget.expandedZtsListenable.value == widget.zts;
+      if (_expanded) {
+        _hasExpanded = true;
+      }
+      _isFavorited = widget.isFavoriteLookup(widget.zts);
+      _cachedFavoriteBloc = widget.favoriteBlocLookup(widget.zts);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.expandedZtsListenable.removeListener(_onExpandedChanged);
+    widget.favoritesVersionListenable.removeListener(_onFavoritesChanged);
+    super.dispose();
+  }
+
+  void _onExpandedChanged() {
+    final bool next = widget.expandedZtsListenable.value == widget.zts;
+    if (next != _expanded && mounted) {
+      setState(() {
+        _expanded = next;
+        if (next) {
+          _hasExpanded = true;
+        }
+      });
+    }
+  }
+
+  void _onFavoritesChanged() {
+    final bool nextFav = widget.isFavoriteLookup(widget.zts);
+    final TokenFavoriteBloc? nextBloc = widget.favoriteBlocLookup(widget.zts);
+    final bool changed =
+        nextFav != _isFavorited || !identical(nextBloc, _cachedFavoriteBloc);
+    if (changed && mounted) {
+      setState(() {
+        _isFavorited = nextFav;
+        _cachedFavoriteBloc = nextBloc;
+      });
+    }
+  }
+
+  void _cacheTokenDisplayFields() {
+    final String ztsStr = widget.zts;
+    _shortZts = ztsStr.length > 16
+        ? '${ztsStr.substring(0, 8)}…${ztsStr.substring(ztsStr.length - 5)}'
+        : ztsStr;
+    _ownerStr = widget.token.owner.toString();
+    _tokenColor = ColorUtils.getTokenColor(widget.token.tokenStandard);
+    _totalSupplyText = widget.token.totalSupply.addDecimals(
+      widget.token.decimals,
+    );
+    _maxSupplySuffix =
+        widget.token.isMintable &&
+            widget.token.maxSupply > widget.token.totalSupply
+        ? ' of ${_compactBigInt(widget.token.maxSupply, widget.token.decimals)}'
+        : null;
   }
 
   _OwnerActionTab _pickDefaultOwnerTab() {
-    final bool canMintMore =
-        widget.token.isMintable &&
-        widget.token.totalSupply < widget.token.maxSupply;
-    if (canMintMore) {
+    if (_capabilities.showMintButton) {
       return _OwnerActionTab.mint;
     }
-    final BigInt held =
-        widget.accountInfo?.getBalance(widget.token.tokenStandard) ??
-        BigInt.zero;
-    if (held > BigInt.zero) {
+    if (widget.held > BigInt.zero) {
       return _OwnerActionTab.burn;
     }
     return _OwnerActionTab.transfer;
@@ -924,204 +1570,185 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final BigInt held =
-        widget.accountInfo?.getBalance(widget.token.tokenStandard) ??
-        BigInt.zero;
-    final String ztsStr = widget.token.tokenStandard.toString();
-    final String shortZts = ztsStr.length > 16
-        ? '${ztsStr.substring(0, 8)}…${ztsStr.substring(ztsStr.length - 5)}'
-        : ztsStr;
-    final String ownerStr = widget.token.owner.toString();
-    final String ownerLabel = _isOwnedByWallet
-        ? (kAddressLabelMap[ownerStr] ?? widget.token.owner.toShortString())
+    final BigInt held = widget.held;
+    final TokenCapabilities capabilities = _capabilities;
+    final bool ownedByWallet = capabilities.showOwnBadge;
+    final String ownerLabel = ownedByWallet
+        ? (kAddressLabelMap[_ownerStr] ?? widget.token.owner.toShortString())
         : widget.token.owner.toShortString();
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
-      color: widget.expanded ? tokens.surfaceElevated : Colors.transparent,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          InkWell(
-            onTap: widget.onToggleExpand,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+    final Widget headerRow = InkWell(
+      onTap: widget.onToggleExpand,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+        child: Row(
+          children: <Widget>[
+            SizedBox(
+              width: 34,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: _TokenFavoriteStar(
+                  token: widget.token,
+                  cachedBloc: _cachedFavoriteBloc,
+                  isFavorited: _isFavorited,
+                  onToggleFavorite: widget.onToggleFavorite,
+                ),
+              ),
+            ),
+            Expanded(
+              flex: 4,
               child: Row(
                 children: <Widget>[
-                  SizedBox(
-                    width: 34,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: SizedBox(
-                        width: 28,
-                        height: 28,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: TokenFavorite(
-                            token: widget.token,
-                            callback: widget.onFavoriteChanged,
-                          ),
-                        ),
-                      ),
-                    ),
+                  SyriusTokenAvatar(
+                    symbol: widget.token.symbol,
+                    color: _tokenColor,
+                    size: 28,
                   ),
+                  const SizedBox(width: 12),
                   Expanded(
-                    flex: 4,
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        SyriusTokenAvatar(
-                          symbol: widget.token.symbol,
-                          color: ColorUtils.getTokenColor(
-                            widget.token.tokenStandard,
+                        Text(
+                          widget.token.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: tokens.textPrimary,
                           ),
-                          size: 28,
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                widget.token.name,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: tokens.textPrimary,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${widget.token.symbol} · $shortZts',
-                                overflow: TextOverflow.ellipsis,
-                                style: tokens.monoStyle(
-                                  fontSize: 11,
-                                  color: tokens.textMuted,
-                                ),
-                              ),
-                            ],
+                        const SizedBox(height: 2),
+                        Text(
+                          '${widget.token.symbol} · $_shortZts',
+                          overflow: TextOverflow.ellipsis,
+                          style: tokens.monoStyle(
+                            fontSize: 11,
+                            color: tokens.textMuted,
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                  Expanded(
-                    flex: 2,
-                    child: Text(
-                      _formatBalance(held, widget.token.decimals),
-                      textAlign: TextAlign.right,
-                      style: tokens.monoStyle(
-                        fontWeight: FontWeight.w500,
-                        color: tokens.textPrimary,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 24),
-                  Expanded(
-                    flex: 3,
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: RichText(
-                        textAlign: TextAlign.right,
-                        text: TextSpan(
-                          text: widget.token.totalSupply.addDecimals(
-                            widget.token.decimals,
-                          ),
-                          style: tokens.monoStyle(color: tokens.textPrimary),
-                          children: <InlineSpan>[
-                            if (widget.token.isMintable &&
-                                widget.token.maxSupply >
-                                    widget.token.totalSupply)
-                              TextSpan(
-                                text:
-                                    ' of ${_compactBigInt(
-                                      widget.token.maxSupply,
-                                      widget.token.decimals,
-                                    )}',
-                                style: tokens.monoStyle(
-                                  fontSize: 11.5,
-                                  color: tokens.textMuted,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 24),
-                  Expanded(
-                    flex: 3,
-                    child: Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            ownerLabel,
-                            overflow: TextOverflow.ellipsis,
-                            style: tokens.monoStyle(
-                              fontSize: 12.5,
-                              color: tokens.textSecondary,
-                            ),
-                          ),
-                        ),
-                        if (_isOwnedByWallet) ...<Widget>[
-                          const SizedBox(width: 8),
-                          SyriusStatusBadge(label: context.l10n.you),
-                        ],
-                        if (widget.isMinting) ...<Widget>[
-                          const SizedBox(width: 8),
-                          SyriusStatusBadge(
-                            label: context.l10n.mint,
-                            tone: SyriusBadgeTone.warning,
-                            leadingDot: true,
-                          ),
-                        ],
-                        if (widget.isBurning) ...<Widget>[
-                          const SizedBox(width: 8),
-                          SyriusStatusBadge(
-                            label: context.l10n.burn,
-                            tone: SyriusBadgeTone.warning,
-                            leadingDot: true,
-                          ),
-                        ],
-                        if (widget.isTransferring) ...<Widget>[
-                          const SizedBox(width: 8),
-                          SyriusStatusBadge(
-                            label: context.l10n.transfer,
-                            tone: SyriusBadgeTone.warning,
-                            leadingDot: true,
-                          ),
-                        ],
-                        if (widget.isUpdatingFlags) ...<Widget>[
-                          const SizedBox(width: 8),
-                          SyriusStatusBadge(
-                            label: context.l10n.flags,
-                            tone: SyriusBadgeTone.warning,
-                            leadingDot: true,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  SizedBox(
-                    width: 24,
-                    child: Icon(
-                      widget.expanded
-                          ? Icons.keyboard_arrow_up
-                          : Icons.keyboard_arrow_down,
-                      size: 16,
-                      color: tokens.textMuted,
                     ),
                   ),
                 ],
               ),
             ),
-          ),
+            Expanded(
+              flex: 2,
+              child: Text(
+                _formatBalance(held, widget.token.decimals),
+                textAlign: TextAlign.right,
+                style: tokens.monoStyle(
+                  fontWeight: FontWeight.w500,
+                  color: tokens.textPrimary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 24),
+            Expanded(
+              flex: 3,
+              child: RichText(
+                textAlign: TextAlign.right,
+                text: TextSpan(
+                  text: _totalSupplyText,
+                  style: tokens.monoStyle(color: tokens.textPrimary),
+                  children: <InlineSpan>[
+                    if (_maxSupplySuffix != null)
+                      TextSpan(
+                        text: _maxSupplySuffix,
+                        style: tokens.monoStyle(
+                          fontSize: 11.5,
+                          color: tokens.textMuted,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 24),
+            Expanded(
+              flex: 3,
+              child: Row(
+                children: <Widget>[
+                  Flexible(
+                    child: Text(
+                      ownerLabel,
+                      overflow: TextOverflow.ellipsis,
+                      style: tokens.monoStyle(
+                        fontSize: 12.5,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                  ),
+                  if (ownedByWallet) ...<Widget>[
+                    const SizedBox(width: 8),
+                    SyriusStatusBadge(label: context.l10n.you),
+                  ],
+                  if (widget.isMinting) ...<Widget>[
+                    const SizedBox(width: 8),
+                    SyriusStatusBadge(
+                      label: context.l10n.mint,
+                      tone: SyriusBadgeTone.warning,
+                      leadingDot: true,
+                    ),
+                  ],
+                  if (widget.isBurning) ...<Widget>[
+                    const SizedBox(width: 8),
+                    SyriusStatusBadge(
+                      label: context.l10n.burn,
+                      tone: SyriusBadgeTone.warning,
+                      leadingDot: true,
+                    ),
+                  ],
+                  if (widget.isTransferring) ...<Widget>[
+                    const SizedBox(width: 8),
+                    SyriusStatusBadge(
+                      label: context.l10n.transfer,
+                      tone: SyriusBadgeTone.warning,
+                      leadingDot: true,
+                    ),
+                  ],
+                  if (widget.isUpdatingFlags) ...<Widget>[
+                    const SizedBox(width: 8),
+                    SyriusStatusBadge(
+                      label: context.l10n.flags,
+                      tone: SyriusBadgeTone.warning,
+                      leadingDot: true,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            SizedBox(
+              width: 24,
+              child: Icon(
+                _expanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                size: 16,
+                color: tokens.textMuted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (!_hasExpanded) {
+      return headerRow;
+    }
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      color: _expanded ? tokens.surfaceElevated : Colors.transparent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          headerRow,
           AnimatedSize(
             duration: const Duration(milliseconds: 240),
             curve: Curves.easeOutCubic,
             alignment: Alignment.topCenter,
-            child: widget.expanded
-                ? _buildExpandedDetails(context, tokens, held)
+            child: _expanded
+                ? _buildExpandedDetails(context, tokens, held, capabilities)
                 : const SizedBox.shrink(),
           ),
         ],
@@ -1133,9 +1760,18 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
     BuildContext context,
     SyriusThemeTokens tokens,
     BigInt held,
+    TokenCapabilities capabilities,
   ) {
-    final String explorerUrl =
-        '${widget.explorerBaseUrl}token/${widget.token.tokenStandard}';
+    void openExplorer() {
+      final String explorerBaseUrl = context
+          .read<AppUiPreferencesNotifier>()
+          .selectedExplorer;
+      unawaited(
+        NavigationUtils.openUrl(
+          '${explorerBaseUrl}token/${widget.token.tokenStandard}',
+        ),
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(52, 4, 24, 18),
@@ -1226,7 +1862,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                         ),
                       ),
                     ),
-                    if (_isOwnerOnSelectedAddress)
+                    if (capabilities.canTransferOwnership)
                       _buildMetaItem(
                         tokens,
                         context.l10n.utility,
@@ -1244,7 +1880,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                 ),
               ),
               const SizedBox(width: 16),
-              if (_isOwnerOnSelectedAddress)
+              if (capabilities.canTransferOwnership)
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: <Widget>[
@@ -1287,8 +1923,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                         SyriusGhostButton(
                           label: context.l10n.explorer.toLowerCase(),
                           icon: Icons.open_in_new,
-                          onPressed: () =>
-                              unawaited(NavigationUtils.openUrl(explorerUrl)),
+                          onPressed: openExplorer,
                         ),
                       ],
                     ),
@@ -1298,8 +1933,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    if (widget.token.isBurnable &&
-                        held > BigInt.zero) ...<Widget>[
+                    if (capabilities.canBurn && held > BigInt.zero) ...<Widget>[
                       SyriusPillButton(
                         label: context.l10n.burn,
                         compact: true,
@@ -1318,22 +1952,22 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
                     SyriusGhostButton(
                       label: context.l10n.explorer.toLowerCase(),
                       icon: Icons.open_in_new,
-                      onPressed: () =>
-                          unawaited(NavigationUtils.openUrl(explorerUrl)),
+                      onPressed: openExplorer,
                     ),
                   ],
                 ),
             ],
           ),
-          if (_isOwnerOnSelectedAddress) ...<Widget>[
+          if (capabilities.canTransferOwnership) ...<Widget>[
             const SizedBox(height: 14),
-            _buildOwnerActionPanel(context, tokens),
+            _buildOwnerActionPanel(context, tokens, capabilities),
           ] else if ((_showHolderBurn || widget.isBurning) &&
               widget.accountInfo != null) ...<Widget>[
             const SizedBox(height: 14),
             _InlineBurnForm(
               token: widget.token,
               accountInfo: widget.accountInfo!,
+              isSelectedOwner: false,
               isLoading: widget.isBurning,
               successNonce: widget.burnSuccessNonce,
               onSubmit: widget.onBurn,
@@ -1368,10 +2002,12 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
   Widget _buildOwnerActionPanel(
     BuildContext context,
     SyriusThemeTokens tokens,
+    TokenCapabilities capabilities,
   ) {
     return switch (_ownerTab) {
       _OwnerActionTab.mint => _InlineMintForm(
         token: widget.token,
+        capabilities: capabilities,
         isLoading: widget.isMinting,
         successNonce: widget.mintSuccessNonce,
         onSubmit: widget.onMint,
@@ -1382,6 +2018,7 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
             : _InlineBurnForm(
                 token: widget.token,
                 accountInfo: widget.accountInfo!,
+                isSelectedOwner: capabilities.canTransferOwnership,
                 isLoading: widget.isBurning,
                 successNonce: widget.burnSuccessNonce,
                 onSubmit: widget.onBurn,
@@ -1405,12 +2042,14 @@ class _TokenExpandableRowState extends State<_TokenExpandableRow> {
 class _InlineMintForm extends StatefulWidget {
   const _InlineMintForm({
     required this.token,
+    required this.capabilities,
     required this.isLoading,
     required this.successNonce,
     required this.onSubmit,
   });
 
   final Token token;
+  final TokenCapabilities capabilities;
   final bool isLoading;
   final int successNonce;
   final void Function(BigInt amount, Address beneficiary) onSubmit;
@@ -1453,7 +2092,7 @@ class _InlineMintFormState extends State<_InlineMintForm> {
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final BigInt remaining = widget.token.maxSupply - widget.token.totalSupply;
-    final bool mintEnabled = widget.token.isMintable && remaining > BigInt.zero;
+    final bool mintEnabled = widget.capabilities.canMint;
     final String? amountErr = InputValidators.correctValue(
       _amountController.text,
       remaining,
@@ -1470,7 +2109,14 @@ class _InlineMintFormState extends State<_InlineMintForm> {
         mintEnabled &&
         _amountController.text.isNotEmpty &&
         amountErr == null &&
-        addrErr == null;
+        addrErr == null &&
+        canMintTokenAmount(
+          amount: _amountController.text.extractDecimals(widget.token.decimals),
+          totalSupply: widget.token.totalSupply,
+          maxSupply: widget.token.maxSupply,
+          isMintable: widget.token.isMintable,
+          isSelectedOwner: widget.capabilities.canTransferOwnership,
+        );
 
     return Align(
       alignment: Alignment.centerLeft,
@@ -1673,6 +2319,7 @@ class _InlineBurnForm extends StatefulWidget {
   const _InlineBurnForm({
     required this.token,
     required this.accountInfo,
+    required this.isSelectedOwner,
     required this.isLoading,
     required this.successNonce,
     required this.onSubmit,
@@ -1680,6 +2327,7 @@ class _InlineBurnForm extends StatefulWidget {
 
   final Token token;
   final AccountInfo accountInfo;
+  final bool isSelectedOwner;
   final bool isLoading;
   final int successNonce;
   final ValueChanged<BigInt> onSubmit;
@@ -1720,7 +2368,16 @@ class _InlineBurnFormState extends State<_InlineBurnForm> {
     );
     final bool isBurning = widget.isLoading;
     final bool canSubmit =
-        !isBurning && _amountController.text.isNotEmpty && err == null;
+        !isBurning &&
+        _amountController.text.isNotEmpty &&
+        err == null &&
+        canBurnTokenAmount(
+          amount: _amountController.text.extractDecimals(widget.token.decimals),
+          balance: maxBurn,
+          totalSupply: widget.token.totalSupply,
+          isBurnable: widget.token.isBurnable,
+          isSelectedOwner: widget.isSelectedOwner,
+        );
 
     return Align(
       alignment: Alignment.centerLeft,
@@ -1763,10 +2420,17 @@ class _InlineBurnFormState extends State<_InlineBurnForm> {
                             onTap: isBurning || maxBurn <= BigInt.zero
                                 ? null
                                 : () {
-                                    setState(() {
-                                      _amountController.text = maxBurn
-                                          .addDecimals(widget.token.decimals);
-                                    });
+                                    final String? nextText =
+                                        resolveMaxAmountTextFromInput(
+                                          maxBalance: maxBurn,
+                                          decimals: widget.token.decimals,
+                                          currentText: _amountController.text,
+                                        );
+                                    if (nextText != null) {
+                                      setState(() {
+                                        _amountController.text = nextText;
+                                      });
+                                    }
                                   },
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -1978,10 +2642,7 @@ class _InlineFlagsFormState extends State<_InlineFlagsForm> {
         return;
       }
     }
-    widget.onSubmit(
-      isMintable: _isMintable,
-      isBurnable: _isBurnable,
-    );
+    widget.onSubmit(isMintable: _isMintable, isBurnable: _isBurnable);
   }
 
   @override
@@ -1992,6 +2653,10 @@ class _InlineFlagsFormState extends State<_InlineFlagsForm> {
     final bool hasChanges =
         effectiveMintable != widget.token.isMintable ||
         _isBurnable != widget.token.isBurnable;
+
+    final String utilityValue = widget.token.isUtility
+        ? context.l10n.yes.capitalize()
+        : context.l10n.no.capitalize();
 
     return Align(
       alignment: Alignment.centerLeft,
@@ -2031,11 +2696,7 @@ class _InlineFlagsFormState extends State<_InlineFlagsForm> {
                   ),
                   const SizedBox(width: 20),
                   SyriusStatusBadge(
-                    label:
-                        '${context.l10n.utility}: '
-                        '${widget.token.isUtility
-                            ? context.l10n.yes.capitalize()
-                            : context.l10n.no.capitalize()}',
+                    label: '${context.l10n.utility}: $utilityValue',
                     tone: widget.token.isUtility
                         ? SyriusBadgeTone.warning
                         : SyriusBadgeTone.neutral,
@@ -2066,10 +2727,7 @@ class _InlineFlagsFormState extends State<_InlineFlagsForm> {
                     Expanded(
                       child: Text(
                         context.l10n.mintingDisabledCannotBeReEnabled,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: tokens.textMuted,
-                        ),
+                        style: TextStyle(fontSize: 12, color: tokens.textMuted),
                       ),
                     ),
                   ],
@@ -2087,10 +2745,7 @@ class _InlineFlagsFormState extends State<_InlineFlagsForm> {
                     Expanded(
                       child: Text(
                         context.l10n.disablingMintingCannotBeUndone,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: tokens.warning,
-                        ),
+                        style: TextStyle(fontSize: 12, color: tokens.warning),
                       ),
                     ),
                   ],

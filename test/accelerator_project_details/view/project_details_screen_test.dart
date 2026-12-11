@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -13,8 +12,6 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-import '../../helpers/hydrated_bloc.dart';
 
 class _MockRefreshProjectBloc
     extends MockBloc<RefreshProjectEvent, RefreshProjectState>
@@ -58,8 +55,6 @@ Project _project(Hash id, Address owner) => Project(
 );
 
 void main() {
-  initHydratedStorage();
-
   final Address owner = _address(1);
   final Address visitor = _address(2);
   final Hash projectId = _hash(7);
@@ -119,17 +114,15 @@ void main() {
       addTearDown(tester.view.reset);
 
       await tester.pumpWidget(
-        Layout(
-          child: MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: ProjectDetailsScreen(
-              project: project,
-              pillarInfo: null,
-              activePillarCount: 30,
-              onStepperNotificationSeeMorePressed: () {},
-              refreshProjectBloc: refreshProjectBloc,
-            ),
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ProjectDetailsScreen(
+            project: project,
+            pillarInfo: null,
+            activePillarCount: 30,
+            onStepperNotificationSeeMorePressed: () {},
+            refreshProjectBloc: refreshProjectBloc,
           ),
         ),
       );
@@ -172,74 +165,71 @@ void main() {
       expect(find.text('Phases'), findsOneWidget);
     });
 
-    testWidgets(
-      'keeps phases mounted and shows header refresh spinner during '
-      'subsequent RefreshProjectLoading',
-      (WidgetTester tester) async {
-        final Project project = _project(projectId, owner);
-        final StreamController<RefreshProjectState> states =
-            StreamController<RefreshProjectState>.broadcast();
-        addTearDown(states.close);
+    testWidgets('keeps phases mounted and shows header refresh spinner during '
+        'subsequent RefreshProjectLoading', (WidgetTester tester) async {
+      final Project project = _project(projectId, owner);
+      final StreamController<RefreshProjectState> states =
+          StreamController<RefreshProjectState>.broadcast();
+      addTearDown(states.close);
 
-        kSelectedAddress = visitor.toString();
-        whenListen<RefreshProjectState>(
-          refreshProjectBloc,
-          states.stream,
-          initialState: RefreshProjectPopulated(project: project),
-        );
+      kSelectedAddress = visitor.toString();
+      whenListen<RefreshProjectState>(
+        refreshProjectBloc,
+        states.stream,
+        initialState: RefreshProjectPopulated(project: project),
+      );
 
-        await pumpScreen(tester, project);
+      await pumpScreen(tester, project);
 
-        const Key refreshButtonKey = Key('project_details_refresh_button');
-        expect(find.text('Phases'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byKey(refreshButtonKey),
-            matching: find.byIcon(Icons.refresh_rounded),
-          ),
-          findsOneWidget,
-        );
+      const Key refreshButtonKey = Key('project_details_refresh_button');
+      expect(find.text('Phases'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(refreshButtonKey),
+          matching: find.byIcon(Icons.refresh_rounded),
+        ),
+        findsOneWidget,
+      );
 
-        states.add(const RefreshProjectLoading());
-        await tester.pump();
-        await tester.pump();
+      states.add(const RefreshProjectLoading());
+      await tester.pump();
+      await tester.pump();
 
-        expect(find.text('Phases'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byKey(refreshButtonKey),
-            matching: find.byType(CircularProgressIndicator),
-          ),
-          findsOneWidget,
-        );
+      expect(find.text('Phases'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(refreshButtonKey),
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
 
-        states.add(RefreshProjectPopulated(project: project));
-        await tester.pump();
-        await tester.pump();
+      states.add(RefreshProjectPopulated(project: project));
+      await tester.pump();
+      await tester.pump();
 
-        expect(
-          find.descendant(
-            of: find.byKey(refreshButtonKey),
-            matching: find.byIcon(Icons.refresh_rounded),
-          ),
-          findsOneWidget,
-        );
+      expect(
+        find.descendant(
+          of: find.byKey(refreshButtonKey),
+          matching: find.byIcon(Icons.refresh_rounded),
+        ),
+        findsOneWidget,
+      );
 
-        // A failure clears the retained project so a later loading state shows
-        // the full-screen loader instead of stale content.
-        states.add(RefreshProjectFailure(exception: FailureException()));
-        await tester.pump();
-        await tester.pump();
-        expect(find.text('Phases'), findsNothing);
-        expect(find.byType(SyriusErrorWidget), findsOneWidget);
+      // A failure clears the retained project so a later loading state shows
+      // the full-screen loader instead of stale content.
+      states.add(RefreshProjectFailure(exception: FailureException()));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Phases'), findsNothing);
+      expect(find.byType(SyriusErrorWidget), findsOneWidget);
 
-        states.add(const RefreshProjectLoading());
-        await tester.pump();
-        await tester.pump();
-        expect(find.text('Phases'), findsNothing);
-        expect(find.byType(SyriusLoadingWidget), findsOneWidget);
-      },
-    );
+      states.add(const RefreshProjectLoading());
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Phases'), findsNothing);
+      expect(find.byType(SyriusLoadingWidget), findsOneWidget);
+    });
 
     testWidgets(
       're-requests retained phase vote breakdowns when header refresh '
@@ -417,9 +407,9 @@ void main() {
         });
 
         kSelectedAddress = visitor.toString();
-        when(() => refreshProjectBloc.state).thenReturn(
-          RefreshProjectPopulated(project: projectWithActivePhase),
-        );
+        when(
+          () => refreshProjectBloc.state,
+        ).thenReturn(RefreshProjectPopulated(project: projectWithActivePhase));
         whenListen<RefreshProjectState>(
           refreshProjectBloc,
           const Stream<RefreshProjectState>.empty(),
@@ -433,17 +423,15 @@ void main() {
         addTearDown(tester.view.reset);
 
         await tester.pumpWidget(
-          Layout(
-            child: MaterialApp(
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: ProjectDetailsScreen(
-                project: projectWithActivePhase,
-                pillarInfo: pillar,
-                activePillarCount: 30,
-                onStepperNotificationSeeMorePressed: () {},
-                refreshProjectBloc: refreshProjectBloc,
-              ),
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ProjectDetailsScreen(
+              project: projectWithActivePhase,
+              pillarInfo: pillar,
+              activePillarCount: 30,
+              onStepperNotificationSeeMorePressed: () {},
+              refreshProjectBloc: refreshProjectBloc,
             ),
           ),
         );

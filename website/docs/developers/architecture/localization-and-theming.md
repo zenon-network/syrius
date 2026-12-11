@@ -55,9 +55,9 @@ For parameterized or pluralized strings, include `@<key>` metadata with `descrip
 
 ```json
 {
-  "addAddressesCount": "{count, plural, =1{Add 1 address} other{Add {count} addresses}}",
-  "@addAddressesCount": {
-    "description": "Action label for adding one or more wallet addresses.",
+  "cancelFusesCount": "{count, plural, =1{Cancel 1 fuse} other{Cancel {count} fuses}}",
+  "@cancelFusesCount": {
+    "description": "Action label for cancelling one or more Plasma fusions.",
     "placeholders": {
       "count": {
         "type": "int",
@@ -78,7 +78,7 @@ Syrius defaults to **dark mode** (`kDefaultThemeMode = ThemeMode.dark` in `lib/u
 
 ### Semantic Design Tokens (`SyriusThemeTokens`)
 
-`SyriusThemeTokens` (`lib/rearchitecture/utils/theming/syrius_theme_tokens.dart`) is a Flutter `ThemeExtension<SyriusThemeTokens>` providing matched `SyriusThemeTokens.dark` and `SyriusThemeTokens.light` palettes, registered on both `AppTheme` (`lib/utils/app_theme.dart`) and the Material 3 redesign themes (`newLightTheme` / `newDarkTheme` in `lib/rearchitecture/utils/theming/new_app_themes.dart`).
+`SyriusThemeTokens` (`lib/rearchitecture/utils/theming/syrius_theme_tokens.dart`) is a Flutter `ThemeExtension<SyriusThemeTokens>` providing matched `SyriusThemeTokens.dark` and `SyriusThemeTokens.light` palettes, registered on both `AppTheme` and the Material 3 redesign themes (`newLightTheme` / `newDarkTheme`), all defined in `lib/rearchitecture/utils/theming/new_app_themes.dart`.
 
 Access tokens in any widget via `BuildContextExtension`:
 

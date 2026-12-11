@@ -19,7 +19,6 @@ import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../helpers/hydrated_bloc.dart';
 import 'bend_conformance_helper.dart';
 
 const String _kDomain = 'wallet_lifecycle';
@@ -269,8 +268,6 @@ List<String> _requireStringList(Map<String, dynamic> map, String key) {
 }
 
 void main() {
-  initHydratedStorage();
-
   late Directory tempDir;
   late Map<String, dynamic> templateKeyStoreJson;
   late Map<String, dynamic> templateLedgerJson;

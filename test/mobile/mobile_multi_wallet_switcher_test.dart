@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -13,17 +12,15 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/new_app_themes.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/app_theme.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/notifiers.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
-
-class _MockStorage extends Mock implements Storage {}
 
 class _MockZenon extends Mock implements Zenon {}
 
@@ -123,7 +120,6 @@ void main() {
     isHardwareWallet: false,
   );
 
-  late _MockStorage mockStorage;
   late _MockZenon mockZenon;
   late _MockWsClient mockWsClient;
   late _MockLedgerApi mockLedgerApi;
@@ -158,15 +154,6 @@ void main() {
     previousAddressList = List<String?>.of(kDefaultAddressList);
     previousLabelMap = Map<String, String>.of(kAddressLabelMap);
     previousSharedPrefs = sharedPrefsService;
-
-    mockStorage = _MockStorage();
-    when(() => mockStorage.read(any())).thenReturn(null);
-    when(
-      () => mockStorage.write(any(), any<dynamic>()),
-    ).thenAnswer((_) async {});
-    when(() => mockStorage.delete(any())).thenAnswer((_) async {});
-    when(mockStorage.clear).thenAnswer((_) async {});
-    HydratedBloc.storage = mockStorage;
 
     wsRestartController = StreamController<bool>.broadcast();
     mockZenon = _MockZenon();

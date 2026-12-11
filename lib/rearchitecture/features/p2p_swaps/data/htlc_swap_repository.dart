@@ -1,9 +1,11 @@
 import 'dart:convert';
 
+import 'package:zenon_syrius_wallet_flutter/main.dart' show sl;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swap/model/p2p_swap.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swaps_database.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/p2p_swap_repository.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 
 /// Persists and queries HTLC swaps for the active chain.
@@ -104,20 +106,46 @@ class HtlcSwapRepository extends P2pSwapRepository<HtlcSwap> {
   );
 
   @override
-  Future<void> storeSwap(HtlcSwap swap) => _dataProvider.writeSwapEntry(
-    _encodeSwap(swap),
-    maximumStoredSwaps: kMaxP2pSwapsToStore,
-    pruneChainId: _chainIdProvider(),
-    prunableStates: <String>[
-      P2pSwapState.completed.name,
-      P2pSwapState.unsuccessful.name,
-    ],
-  );
+  Future<void> storeSwap(HtlcSwap swap) async {
+    await _dataProvider.writeSwapEntry(
+      _encodeSwap(swap),
+      maximumStoredSwaps: kMaxP2pSwapsToStore,
+      pruneChainId: _chainIdProvider(),
+      prunableStates: <String>[
+        P2pSwapState.completed.name,
+        P2pSwapState.unsuccessful.name,
+      ],
+    );
+    _notifySyncServiceIfUnresolved(swap.state);
+  }
 
   /// Atomically inserts [swaps] whose ids do not already exist, without
   /// overwriting existing swaps or pruning history.
-  Future<void> storeMissingSwaps(List<HtlcSwap> swaps) =>
-      _dataProvider.insertMissingSwapEntries(swaps.map(_encodeSwap).toList());
+  Future<void> storeMissingSwaps(List<HtlcSwap> swaps) async {
+    await _dataProvider.insertMissingSwapEntries(
+      swaps.map(_encodeSwap).toList(),
+    );
+    if (swaps.any((HtlcSwap s) => _isUnresolvedState(s.state))) {
+      _notifySyncService();
+    }
+  }
+
+  static bool _isUnresolvedState(P2pSwapState state) =>
+      state == P2pSwapState.pending ||
+      state == P2pSwapState.active ||
+      state == P2pSwapState.reclaimable;
+
+  static void _notifySyncServiceIfUnresolved(P2pSwapState state) {
+    if (_isUnresolvedState(state)) {
+      _notifySyncService();
+    }
+  }
+
+  static void _notifySyncService() {
+    if (sl.isRegistered<HtlcSwapSyncService>()) {
+      sl<HtlcSwapSyncService>().notifySwapsChanged();
+    }
+  }
 
   /// Stores the last processed HTLC block [height] for [chainId], or the
   /// active chain when [chainId] is omitted.

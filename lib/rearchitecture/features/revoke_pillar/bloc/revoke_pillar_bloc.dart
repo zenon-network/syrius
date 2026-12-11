@@ -8,12 +8,24 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'revoke_pillar_event.dart';
 
-part 'revoke_pillar_state.dart';
+/// Base state for [RevokePillarBloc].
+typedef RevokePillarState = ActionState<RevokePillarBloc>;
 
-/// A bloc that helps with revoking a pillar
+/// Initial state before pillar revocation starts.
+typedef RevokePillarInitial = ActionInitial<RevokePillarBloc>;
+
+/// Loading state while pillar revocation is in progress.
+typedef RevokePillarLoading = ActionLoading<RevokePillarBloc>;
+
+/// Success state emitted when pillar revocation completes.
+typedef RevokePillarDone = ActionDone<RevokePillarBloc>;
+
+/// Failure state emitted when pillar revocation fails.
+typedef RevokePillarFailure = ActionFailure<RevokePillarBloc>;
+
+/// A bloc that helps with revoking a pillar.
 ///
-/// To be remembered that this operation can be done only in a certain window
-/// of time
+/// This operation can be performed only during the Pillar's revoke window.
 class RevokePillarBloc extends Bloc<RevokePillarEvent, RevokePillarState> {
   /// Creates a new [RevokePillarBloc].
   RevokePillarBloc({
@@ -28,35 +40,21 @@ class RevokePillarBloc extends Bloc<RevokePillarEvent, RevokePillarState> {
   final AccountBlockUtils _accountBlockUtils;
   final ZenonAddressUtils _zenonAddressUtils;
 
-  FutureOr<void> _onRevokePillarRequested(
+  Future<void> _onRevokePillarRequested(
     RevokePillarRequested event,
     Emitter<RevokePillarState> emit,
-  ) async {
-    try {
-      emit(const RevokePillarLoading());
+  ) => runAction<RevokePillarBloc>(
+    emit: emit,
+    onError: addError,
+    action: () async {
       final AccountBlockTemplate transactionParams = _zenon.embedded.pillar
-          .revoke(
-            event.pillarName,
-          );
-      await _accountBlockUtils
-          .createAccountBlock(
-            transactionParams,
-            'disassemble Pillar',
-            waitForRequiredPlasma: true,
-          )
-          .then(
-            (AccountBlockTemplate response) {},
-          );
-
+          .revoke(event.pillarName);
+      await _accountBlockUtils.createAccountBlock(
+        transactionParams,
+        'disassemble Pillar',
+        waitForRequiredPlasma: true,
+      );
       _zenonAddressUtils.refreshBalance();
-
-      emit(const RevokePillarDone());
-    } on SyriusException catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(RevokePillarFailure(exception: e));
-    } on Exception catch (e, stackTrace) {
-      addError(e, stackTrace);
-      emit(RevokePillarFailure(exception: FailureException()));
-    }
-  }
+    },
+  );
 }

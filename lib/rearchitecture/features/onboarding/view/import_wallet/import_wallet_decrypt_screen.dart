@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
@@ -347,19 +349,32 @@ class _ViewState extends State<_View> {
 
     WalletFileMetadata? existingWallet;
     try {
-      final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic.trim());
-      final Address baseAddress = await (await keyStore.getAccount())
-          .getAddress();
-      final Future<WalletFileMetadata?> Function(String)? injected =
-          widget._findExistingWalletByAddress;
-      if (injected != null) {
-        existingWallet = await injected(baseAddress.toString());
-      } else if (WidgetsBinding.instance is WidgetsFlutterBinding) {
-        existingWallet = await WalletFile.findExistingWalletWithBaseAddress(
-          baseAddress.toString(),
+      final String trimmedMnemonic = mnemonic.trim();
+      final List<String> words = trimmedMnemonic
+          .split(RegExp(r'\s+'))
+          .where((String w) => w.isNotEmpty)
+          .toList();
+      if (Mnemonic.validateMnemonic(words)) {
+        final String baseAddress = await deriveDecryptBaseAddressInIsolate(
+          trimmedMnemonic,
         );
+        final Future<WalletFileMetadata?> Function(String)? injected =
+            widget._findExistingWalletByAddress;
+        if (injected != null) {
+          existingWallet = await injected(baseAddress);
+        } else if (WidgetsBinding.instance is WidgetsFlutterBinding) {
+          existingWallet = await WalletFile.findExistingWalletWithBaseAddress(
+            baseAddress,
+          );
+        }
       }
-    } on Object catch (_) {
+    } on Exception catch (error, stackTrace) {
+      Logger('ImportWalletDecryptScreen').log(
+        Level.WARNING,
+        'Duplicate wallet lookup failed during keystore import',
+        error,
+        stackTrace,
+      );
       existingWallet = null;
     }
     if (!context.mounted) {
@@ -388,4 +403,18 @@ class _ViewState extends State<_View> {
     _passwordController.dispose();
     super.dispose();
   }
+}
+
+/// Derives the base Bech32 address for [mnemonic] on a worker isolate.
+///
+/// Kept as a top-level function so the `Isolate.run` closure cannot capture a
+/// widget `State` (`this`).
+@visibleForTesting
+Future<String> deriveDecryptBaseAddressInIsolate(String mnemonic) {
+  return Isolate.run<String>(() => _deriveDecryptBaseAddress(mnemonic));
+}
+
+Future<String> _deriveDecryptBaseAddress(String mnemonic) async {
+  final KeyStore keyStore = KeyStore.fromMnemonic(mnemonic);
+  return (await (await keyStore.getAccount()).getAddress()).toString();
 }

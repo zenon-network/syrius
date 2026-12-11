@@ -13,7 +13,7 @@ part 'node_management_event.dart';
 part 'node_management_state.dart';
 
 /// Manages node selection, custom node CRUD, chain identifier updates, and
-/// auto-receive toggle for both Settings NodeManagementCard and
+/// auto-receive toggle for both Settings node management and
 /// NodeManagementScreen.
 class NodeManagementBloc
     extends Bloc<NodeManagementEvent, NodeManagementState> {

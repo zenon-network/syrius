@@ -10,10 +10,7 @@ class CreatePillarQsrInfoBloc extends FetchBloc<CreatePillarQsrInfoData> {
   CreatePillarQsrInfoBloc({
     required super.zenon,
     this._requestTimeout = const Duration(seconds: 15),
-  }) : super(
-         fromJsonT: CreatePillarQsrInfoData.fromJson,
-         toJsonT: (CreatePillarQsrInfoData data) => data.toJson(),
-       );
+  });
 
   final Duration _requestTimeout;
 
@@ -36,15 +33,17 @@ class CreatePillarQsrInfoBloc extends FetchBloc<CreatePillarQsrInfoData> {
     required Address address,
     required bool Function() isTimedOut,
   }) async {
-    final BigInt deposit = await zenon.embedded.pillar.getDepositedQsr(address);
+    final List<BigInt> results = await Future.wait<BigInt>(<Future<BigInt>>[
+      zenon.embedded.pillar.getDepositedQsr(address),
+      zenon.embedded.pillar.getQsrRegistrationCost(),
+    ]);
     if (isTimedOut()) {
       throw TimeoutException(
         'Timed out fetching pillar QSR info',
         _requestTimeout,
       );
     }
-    final BigInt cost = await zenon.embedded.pillar.getQsrRegistrationCost();
 
-    return CreatePillarQsrInfoData(deposit: deposit, cost: cost);
+    return CreatePillarQsrInfoData(deposit: results[0], cost: results[1]);
   }
 }

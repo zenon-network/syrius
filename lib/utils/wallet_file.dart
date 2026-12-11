@@ -1,3 +1,8 @@
+// Async dart:io checks are used intentionally so wallet reads and discovery
+// never block the UI isolate.
+// ignore_for_file: avoid_slow_async_io
+
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -9,6 +14,7 @@ import 'package:hex/hex.dart';
 import 'package:mutex/mutex.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/perf_trace.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -210,7 +216,7 @@ abstract class WalletFile {
       return null;
     }
     final Directory dir = walletDirectory ?? znnDefaultWalletDirectory;
-    if (!dir.existsSync()) {
+    if (!await dir.exists()) {
       return null;
     }
     try {
@@ -247,7 +253,7 @@ abstract class WalletFile {
       return false;
     }
     final Directory dir = walletDirectory ?? znnDefaultWalletDirectory;
-    if (!dir.existsSync()) {
+    if (!await dir.exists()) {
       return false;
     }
     try {
@@ -306,7 +312,7 @@ abstract class WalletFile {
   /// [maxMetadataPeekBytes], or is not a valid Syrius wallet file.
   static Future<WalletFileMetadata?> peekMetadata(String walletPath) async {
     try {
-      final FileSystemEntityType entityType = FileSystemEntity.typeSync(
+      final FileSystemEntityType entityType = await FileSystemEntity.type(
         walletPath,
       );
       if (entityType != FileSystemEntityType.file) {
@@ -429,7 +435,12 @@ abstract class WalletFile {
         ? encrypted.metadata![walletTypeKey]
         : null;
     if (walletType == null || walletType == keyStoreWalletType) {
-      return await KeyStoreWalletFile.decrypt(walletPath, password);
+      return await KeyStoreWalletFile._decryptFromEncryptedFile(
+        walletPath,
+        encrypted,
+        password,
+        capabilities: capabilities,
+      );
     } else if (walletType == ledgerWalletType) {
       final PlatformCapabilities caps = capabilities ?? platformCapabilities;
       if (!caps.supportsUsbHardwareWallet) {
@@ -440,8 +451,9 @@ abstract class WalletFile {
           walletType: ledgerWalletType,
         );
       }
-      return await LedgerWalletFile.decrypt(
+      return await LedgerWalletFile._decryptFromEncryptedFile(
         walletPath,
+        encrypted,
         password,
         capabilities: caps,
       );
@@ -457,7 +469,7 @@ abstract class WalletFile {
 
   /// Reads and validates the encrypted wallet file JSON from [walletPath].
   static Future<EncryptedFile> read(String walletPath) async {
-    final FileSystemEntityType entityType = FileSystemEntity.typeSync(
+    final FileSystemEntityType entityType = await FileSystemEntity.type(
       walletPath,
     );
     if (entityType == FileSystemEntityType.notFound) {
@@ -479,16 +491,16 @@ abstract class WalletFile {
     // larger one between a length check and the read must still be
     // caught before decoding, and the allocation is capped at
     // maxWalletFileSizeBytes + 1.
-    final RandomAccessFile reader = file.openSync();
+    final RandomAccessFile reader = await file.open();
     final Uint8List bytes;
     try {
-      // readSync may return fewer bytes than requested without being at
+      // read may return fewer bytes than requested without being at
       // EOF, so accumulate from the same handle until EOF or until the
       // bound is exceeded.
       final BytesBuilder builder = BytesBuilder();
       int total = 0;
       while (total <= maxWalletFileSizeBytes) {
-        final Uint8List chunk = reader.readSync(
+        final Uint8List chunk = await reader.read(
           maxWalletFileSizeBytes + 1 - total,
         );
         if (chunk.isEmpty) {
@@ -499,7 +511,7 @@ abstract class WalletFile {
       }
       bytes = builder.toBytes();
     } finally {
-      reader.closeSync();
+      await reader.close();
     }
     if (bytes.length > maxWalletFileSizeBytes) {
       throw WalletFileReadException(
@@ -589,7 +601,7 @@ abstract class WalletFile {
       await tmpFile.rename(walletPath);
     } on Object catch (_) {
       try {
-        if (tmpFile.existsSync()) {
+        if (await tmpFile.exists()) {
           await tmpFile.delete();
         }
       } on FileSystemException catch (_) {
@@ -607,8 +619,7 @@ abstract class WalletFile {
   }
 
   static void _validateHtlcDbKey(List<int> dbKey) {
-    if (dbKey.length != 32 ||
-        dbKey.any((int byte) => byte < 0 || byte > 255)) {
+    if (dbKey.length != 32 || dbKey.any((int byte) => byte < 0 || byte > 255)) {
       throw ArgumentError.value(
         dbKey,
         'dbKey',
@@ -632,6 +643,29 @@ abstract class WalletFile {
     return wrapped.toJson();
   }
 
+  /// Decrypts [encrypted] with [password] on a background isolate via
+  /// [Isolate.run], preserving exact [IncorrectPasswordException] typing
+  /// across the isolate boundary.
+  static Future<List<int>> _decryptInIsolate(
+    EncryptedFile encrypted,
+    String password,
+  ) async {
+    final Map<String, dynamic> serialized = encrypted.toJson();
+    final _IsolateDecryptResult result =
+        await Isolate.run<_IsolateDecryptResult>(() async {
+          final EncryptedFile file = EncryptedFile.fromJson(serialized);
+          try {
+            return _IsolateDecryptSuccess(await file.decrypt(password));
+          } on IncorrectPasswordException {
+            return const _IsolateDecryptWrongPassword();
+          }
+        });
+    return switch (result) {
+      _IsolateDecryptSuccess(:final List<int> bytes) => bytes,
+      _IsolateDecryptWrongPassword() => throw IncorrectPasswordException(),
+    };
+  }
+
   /// Unwraps the 32-byte HTLC database key from [metadata] using [password],
   /// returning `null` for legacy keystores that do not carry a wrapped key yet.
   static Future<List<int>?> unwrapHtlcDbKeyFromMetadata(
@@ -648,11 +682,47 @@ abstract class WalletFile {
     final Map<String, dynamic> wrappedJson = Map<String, dynamic>.from(raw);
     _validateEncryptedFileJson(wrappedJson);
     final EncryptedFile wrappedFile = EncryptedFile.fromJson(wrappedJson);
-    final List<int> unwrapped = await Isolate.run<List<int>>(
-      () => wrappedFile.decrypt(password),
-    );
+    final List<int> unwrapped = await _decryptInIsolate(wrappedFile, password);
     _validateHtlcDbKey(unwrapped);
     return List<int>.unmodifiable(unwrapped);
+  }
+
+  /// Decrypts [encrypted] and unwraps its optional HTLC database key, running
+  /// both Argon2id KDFs concurrently across background isolates on desktop
+  /// (~128 MiB transient peak RAM for 2 × 64 MiB Argon2id memory lanes) while
+  /// keeping sequential 64 MiB peak memory on mobile.
+  static Future<({List<int> payload, List<int>? htlcDbKey})>
+  _decryptPayloadAndHtlcKey(
+    EncryptedFile encrypted,
+    String password, {
+    PlatformCapabilities? capabilities,
+  }) async {
+    final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+    final bool canParallelize =
+        !caps.isMobile && encrypted.metadata?[htlcDbKeyMetadataKey] != null;
+    if (canParallelize) {
+      final Future<List<int>> decryptFuture = _decryptInIsolate(
+        encrypted,
+        password,
+      );
+      final Future<List<int>?> htlcFuture = unwrapHtlcDbKeyFromMetadata(
+        encrypted.metadata,
+        password,
+      );
+      // Prevent unhandled async errors if decryptFuture throws before
+      // htlcFuture is awaited; awaiting htlcFuture below still rethrows its
+      // original error when decryptFuture succeeds.
+      unawaited(htlcFuture.catchError((Object _) => null));
+      final List<int> decrypted = await decryptFuture;
+      final List<int>? htlcDbKey = await htlcFuture;
+      return (payload: decrypted, htlcDbKey: htlcDbKey);
+    }
+    final List<int> decrypted = await _decryptInIsolate(encrypted, password);
+    final List<int>? htlcDbKey = await unwrapHtlcDbKeyFromMetadata(
+      encrypted.metadata,
+      password,
+    );
+    return (payload: decrypted, htlcDbKey: htlcDbKey);
   }
 
   /// Filesystem path of this wallet file.
@@ -692,7 +762,10 @@ abstract class WalletFile {
   Future<void> persistHtlcDbKey(String password, List<int> dbKey) async {
     _validateHtlcDbKey(dbKey);
     final EncryptedFile file = await WalletFile.read(walletPath);
-    final List<int> decrypted = await file.decrypt(password);
+    final List<int> decrypted = await WalletFile._decryptInIsolate(
+      file,
+      password,
+    );
     final Map<String, dynamic> updatedMetadata = <String, dynamic>{
       ...?file.metadata,
       htlcDbKeyMetadataKey: await WalletFile.wrapHtlcDbKey(dbKey, password),
@@ -715,7 +788,10 @@ abstract class WalletFile {
     List<int>? newHtlcDbKey,
   }) async {
     final EncryptedFile file = await WalletFile.read(walletPath);
-    final List<int> decrypted = await file.decrypt(currentPassword);
+    final List<int> decrypted = await WalletFile._decryptInIsolate(
+      file,
+      currentPassword,
+    );
     final Map<String, dynamic>? updatedMetadata = file.metadata != null
         ? Map<String, dynamic>.of(file.metadata!)
         : (newHtlcDbKey != null ? <String, dynamic>{} : null);
@@ -856,7 +932,7 @@ class KeyStoreWalletFile extends WalletFile {
       );
     }
 
-    if (walletDirectory == null && !targetDir.existsSync()) {
+    if (walletDirectory == null && !await targetDir.exists()) {
       await targetDir.create(recursive: true);
     }
     final String resolvedName = effectiveName ?? baseAddr.toString();
@@ -886,29 +962,51 @@ class KeyStoreWalletFile extends WalletFile {
   /// Decrypts an existing keystore wallet at [walletPath] using [password].
   static Future<KeyStoreWalletFile> decrypt(
     String walletPath,
-    String password,
-  ) async {
+    String password, {
+    PlatformCapabilities? capabilities,
+  }) async {
     final EncryptedFile encrypted = await WalletFile.read(walletPath);
-    if (encrypted.metadata != null &&
-        encrypted.metadata![walletTypeKey] != null &&
-        encrypted.metadata![walletTypeKey] != keyStoreWalletType) {
-      throw WalletFileReadException(
-        WalletFileReadFailureReason.unsupportedWalletType,
-        'Wallet type (${encrypted.metadata![walletTypeKey]}) is not supported',
-        walletPath: walletPath,
-        walletType: encrypted.metadata![walletTypeKey],
-      );
-    }
-    final List<int> decrypted = await encrypted.decrypt(password);
-    final List<int>? htlcDbKey = await WalletFile.unwrapHtlcDbKeyFromMetadata(
-      encrypted.metadata,
-      password,
-    );
-    return KeyStoreWalletFile._internal(
+    return await _decryptFromEncryptedFile(
       walletPath,
-      HEX.encode(decrypted),
-      htlcDbKey: htlcDbKey,
+      encrypted,
+      password,
+      capabilities: capabilities,
     );
+  }
+
+  static Future<KeyStoreWalletFile> _decryptFromEncryptedFile(
+    String walletPath,
+    EncryptedFile encrypted,
+    String password, {
+    PlatformCapabilities? capabilities,
+  }) async {
+    final PerfSpan? decryptSpan = PerfTrace.startAsyncSpan('unlock_decrypt');
+    try {
+      if (encrypted.metadata != null &&
+          encrypted.metadata![walletTypeKey] != null &&
+          encrypted.metadata![walletTypeKey] != keyStoreWalletType) {
+        throw WalletFileReadException(
+          WalletFileReadFailureReason.unsupportedWalletType,
+          'Wallet type (${encrypted.metadata![walletTypeKey]}) is not '
+          'supported',
+          walletPath: walletPath,
+          walletType: encrypted.metadata![walletTypeKey],
+        );
+      }
+      final ({List<int> payload, List<int>? htlcDbKey}) result =
+          await WalletFile._decryptPayloadAndHtlcKey(
+            encrypted,
+            password,
+            capabilities: capabilities,
+          );
+      return KeyStoreWalletFile._internal(
+        walletPath,
+        HEX.encode(result.payload),
+        htlcDbKey: result.htlcDbKey,
+      );
+    } finally {
+      decryptSpan?.finish();
+    }
   }
 
   @override
@@ -1115,25 +1213,55 @@ class LedgerWalletFile extends WalletFile {
       );
     }
     final EncryptedFile encrypted = await WalletFile.read(walletPath);
-    if (encrypted.metadata == null ||
-        encrypted.metadata![walletTypeKey] != ledgerWalletType) {
-      throw WalletFileReadException(
-        WalletFileReadFailureReason.unsupportedWalletType,
-        'Wallet type (${encrypted.metadata?[walletTypeKey]}) is not supported',
-        walletPath: walletPath,
-        walletType: encrypted.metadata?[walletTypeKey],
-      );
-    }
-    final List<int> decrypted = await encrypted.decrypt(password);
-    final List<int>? htlcDbKey = await WalletFile.unwrapHtlcDbKeyFromMetadata(
-      encrypted.metadata,
-      password,
-    );
-    return LedgerWalletFile._internal(
+    return await _decryptFromEncryptedFile(
       walletPath,
-      utf8.decode(decrypted),
-      htlcDbKey: htlcDbKey,
+      encrypted,
+      password,
+      capabilities: caps,
     );
+  }
+
+  static Future<LedgerWalletFile> _decryptFromEncryptedFile(
+    String walletPath,
+    EncryptedFile encrypted,
+    String password, {
+    PlatformCapabilities? capabilities,
+  }) async {
+    final PerfSpan? decryptSpan = PerfTrace.startAsyncSpan('unlock_decrypt');
+    try {
+      final PlatformCapabilities caps = capabilities ?? platformCapabilities;
+      if (!caps.supportsUsbHardwareWallet) {
+        throw WalletFileReadException(
+          WalletFileReadFailureReason.hardwareWalletNotSupportedOnMobile,
+          'Hardware wallets are not yet supported on mobile.',
+          walletPath: walletPath,
+          walletType: ledgerWalletType,
+        );
+      }
+      if (encrypted.metadata == null ||
+          encrypted.metadata![walletTypeKey] != ledgerWalletType) {
+        throw WalletFileReadException(
+          WalletFileReadFailureReason.unsupportedWalletType,
+          'Wallet type (${encrypted.metadata?[walletTypeKey]}) is not '
+          'supported',
+          walletPath: walletPath,
+          walletType: encrypted.metadata?[walletTypeKey],
+        );
+      }
+      final ({List<int> payload, List<int>? htlcDbKey}) result =
+          await WalletFile._decryptPayloadAndHtlcKey(
+            encrypted,
+            password,
+            capabilities: caps,
+          );
+      return LedgerWalletFile._internal(
+        walletPath,
+        utf8.decode(result.payload),
+        htlcDbKey: result.htlcDbKey,
+      );
+    } finally {
+      decryptSpan?.finish();
+    }
   }
 
   @override
@@ -1189,4 +1317,18 @@ class LedgerWalletFile extends WalletFile {
       },
     );
   }
+}
+
+sealed class _IsolateDecryptResult {
+  const _IsolateDecryptResult();
+}
+
+final class _IsolateDecryptSuccess extends _IsolateDecryptResult {
+  const _IsolateDecryptSuccess(this.bytes);
+
+  final List<int> bytes;
+}
+
+final class _IsolateDecryptWrongPassword extends _IsolateDecryptResult {
+  const _IsolateDecryptWrongPassword();
 }

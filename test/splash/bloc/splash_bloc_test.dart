@@ -52,7 +52,7 @@ void main() {
           callLog.add('closeAndDeleteWalletFile');
           walletPath = null;
         },
-        clearHydratedStorage: () async => callLog.add('clearHydratedStorage'),
+        readWalletFileEntry: (_) async => null,
         getWalletPath: () => walletPath,
         getSelectedNode: () => selectedNode,
         exitApp: () => callLog.add('exitApp'),
@@ -164,7 +164,6 @@ void main() {
       ],
       verify: (_) {
         expect(callLog, <String>[
-          'clearHydratedStorage',
           'stopHtlcSwapSync',
           'closeHtlcSwapStorage',
           'closeHive',
@@ -204,7 +203,6 @@ void main() {
           'clearAutoReceivePool',
           'closeAndDeleteWalletFile',
           'deleteKeyStoreBox',
-          'clearHydratedStorage',
           'stopHtlcSwapSync',
           'closeHtlcSwapStorage',
           'closeHive',
@@ -235,7 +233,6 @@ void main() {
         deleteLegacyHtlcBoxes: () async => callLog.add('deleteLegacyHtlcBoxes'),
         clearBiometricCredential: () async =>
             callLog.add('clearBiometricCredential'),
-        clearHydratedStorage: () async => callLog.add('clearHydratedStorage'),
         deleteWeb3Cache: () => Future<void>.error(StateError('wc reset hung')),
         deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
         closeAndDeleteWalletFile: () async =>
@@ -265,7 +262,6 @@ void main() {
       verify: (_) {
         expect(callLog, contains('closeAndDeleteWalletFile'));
         expect(callLog, contains('deleteKeyStoreBox'));
-        expect(callLog, contains('clearHydratedStorage'));
       },
     );
 
@@ -347,73 +343,75 @@ void main() {
       'resetWallet keeps an unbacked Wallet A marked unbacked and preserves '
       'its failed-attempt counter when deleting the wallet file fails',
       () async {
-      final Directory tempDir = Directory.systemTemp.createTempSync(
-        'splash_wallet_delete_fail_preserve_unbacked_',
-      );
-      final SharedPrefsService? previousPrefs = sharedPrefsService;
-      final String? previousWalletPath = kWalletPath;
-      Hive.init(tempDir.path);
-      addTearDown(() async {
-        await Hive.close();
-        sharedPrefsService = previousPrefs;
-        kWalletPath = previousWalletPath;
-        if (tempDir.existsSync()) {
-          tempDir.deleteSync(recursive: true);
-        }
-      });
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'splash_wallet_delete_fail_preserve_unbacked_',
+        );
+        final SharedPrefsService? previousPrefs = sharedPrefsService;
+        final String? previousWalletPath = kWalletPath;
+        Hive.init(tempDir.path);
+        addTearDown(() async {
+          await Hive.close();
+          sharedPrefsService = previousPrefs;
+          kWalletPath = previousWalletPath;
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
 
-      sharedPrefsService = await SharedPrefsService.getInstance();
-      final String walletAPath = path.join(tempDir.path, 'wallet_a');
-      File(walletAPath).writeAsStringSync('{}');
-      final WalletBackupStore backupStore = WalletBackupStore();
-      await backupStore.markCreatedUnbacked(walletPath: walletAPath);
-      await WalletUnlockBloc.saveFailedAttemptsForWallet(walletAPath, 3);
-      kWalletPath = walletAPath;
+        sharedPrefsService = await SharedPrefsService.getInstance();
+        final String walletAPath = path.join(tempDir.path, 'wallet_a');
+        File(walletAPath).writeAsStringSync('{}');
+        final WalletBackupStore backupStore = WalletBackupStore();
+        await backupStore.markCreatedUnbacked(walletPath: walletAPath);
+        await WalletUnlockBloc.saveFailedAttemptsForWallet(walletAPath, 3);
+        kWalletPath = walletAPath;
 
-      final SplashBloc bloc = SplashBloc(
-        setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
-        clearLastNotification: () async => callLog.add('clearLastNotification'),
-        stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
-        clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
-        deleteWeb3Cache: () async => callLog.add('deleteWeb3Cache'),
-        deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
-        closeAndDeleteWalletFile: () =>
-            Future<void>.error(const FileSystemException('file locked')),
-        discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
-        getWalletPath: () => kWalletPath,
-      );
-      addTearDown(bloc.close);
+        final SplashBloc bloc = SplashBloc(
+          setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
+          clearLastNotification: () async =>
+              callLog.add('clearLastNotification'),
+          stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
+          clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+          deleteWeb3Cache: () async => callLog.add('deleteWeb3Cache'),
+          deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
+          closeAndDeleteWalletFile: () =>
+              Future<void>.error(const FileSystemException('file locked')),
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+          getWalletPath: () => kWalletPath,
+        );
+        addTearDown(bloc.close);
 
-      bloc.add(
-        SplashStarted(
-          flow: SplashFlow.resetWallet,
-          initApp: () async => callLog.add('initApp'),
-        ),
-      );
+        bloc.add(
+          SplashStarted(
+            flow: SplashFlow.resetWallet,
+            initApp: () async => callLog.add('initApp'),
+          ),
+        );
 
-      await expectLater(
-        bloc.stream,
-        emitsInOrder(<Matcher>[
-          isA<SplashInProgress>(),
-          isA<SplashFailure>()
-              .having(
-                (SplashFailure s) => s.failedWhileClearing,
-                'failedWhileClearing',
-                isTrue,
-              )
-              .having(
-                (SplashFailure s) => s.error.toString(),
-                'error',
-                contains('file locked'),
-              ),
-        ]),
-      );
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(<Matcher>[
+            isA<SplashInProgress>(),
+            isA<SplashFailure>()
+                .having(
+                  (SplashFailure s) => s.failedWhileClearing,
+                  'failedWhileClearing',
+                  isTrue,
+                )
+                .having(
+                  (SplashFailure s) => s.error.toString(),
+                  'error',
+                  contains('file locked'),
+                ),
+          ]),
+        );
 
-      expect(callLog, isNot(contains('deleteKeyStoreBox')));
-      expect(File(walletAPath).existsSync(), isTrue);
-      expect(backupStore.read(walletPath: walletAPath)?.isBackedUp, isFalse);
-      expect(WalletUnlockBloc.readFailedAttemptsForWallet(walletAPath), 3);
-    });
+        expect(callLog, isNot(contains('deleteKeyStoreBox')));
+        expect(File(walletAPath).existsSync(), isTrue);
+        expect(backupStore.read(walletPath: walletAPath)?.isBackedUp, isFalse);
+        expect(WalletUnlockBloc.readFailedAttemptsForWallet(walletAPath), 3);
+      },
+    );
 
     test('resetWallet waits for in-flight walletFile.access before deleting '
         'keystore file and never releases mutex prematurely', () async {
@@ -1136,140 +1134,135 @@ void main() {
       },
     );
 
-    test(
-      'full reset retry preserves targetBaseAddress and deletingPath after '
-      'cache deletion fails so other wallets swap DBs are never purged and '
-      'target biometric credential is cleared',
-      () async {
-        final Directory tempDir = Directory.systemTemp.createTempSync(
-          'splash_full_reset_retry_',
-        );
-        final HtlcSwapLocalStorageApi? previousSwapApi =
-            sl.isRegistered<HtlcSwapLocalStorageApi>()
-            ? sl<HtlcSwapLocalStorageApi>()
-            : null;
-        addTearDown(() async {
-          if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
-            await sl.unregister<HtlcSwapLocalStorageApi>();
-          }
-          if (previousSwapApi != null) {
-            sl.registerSingleton<HtlcSwapLocalStorageApi>(previousSwapApi);
-          }
-          if (tempDir.existsSync()) {
-            tempDir.deleteSync(recursive: true);
-          }
-        });
-
-        final HtlcSwapLocalStorageApi swapApi = HtlcSwapLocalStorageApi(
-          cacheDirectory: tempDir,
-        );
+    test('full reset retry preserves targetBaseAddress and deletingPath after '
+        'cache deletion fails so other wallets swap DBs are never purged and '
+        'target biometric credential is cleared', () async {
+      final Directory tempDir = Directory.systemTemp.createTempSync(
+        'splash_full_reset_retry_',
+      );
+      final HtlcSwapLocalStorageApi? previousSwapApi =
+          sl.isRegistered<HtlcSwapLocalStorageApi>()
+          ? sl<HtlcSwapLocalStorageApi>()
+          : null;
+      addTearDown(() async {
         if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
           await sl.unregister<HtlcSwapLocalStorageApi>();
         }
-        sl.registerSingleton<HtlcSwapLocalStorageApi>(swapApi);
+        if (previousSwapApi != null) {
+          sl.registerSingleton<HtlcSwapLocalStorageApi>(previousSwapApi);
+        }
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
 
-        const String baseA = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
-        const String baseB = 'z1qzmzssx28dc0fmvlca05hyxk2kgkgu7n0cj8pl';
-        final File dbA = HtlcSwapLocalStorageApi.databaseFileForWallet(
-          baseA,
-          cacheDirectory: tempDir,
-        )..writeAsStringSync('wallet-a-swaps');
-        final File dbB = HtlcSwapLocalStorageApi.databaseFileForWallet(
-          baseB,
-          cacheDirectory: tempDir,
-        )..writeAsStringSync('wallet-b-swaps');
+      final HtlcSwapLocalStorageApi swapApi = HtlcSwapLocalStorageApi(
+        cacheDirectory: tempDir,
+      );
+      if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+        await sl.unregister<HtlcSwapLocalStorageApi>();
+      }
+      sl.registerSingleton<HtlcSwapLocalStorageApi>(swapApi);
 
-        walletPath = '/tmp/wallets/wallet_a';
-        bool failCacheDeleteOnce = true;
-        final List<String?> clearedBiometricPaths = <String?>[];
+      const String baseA = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+      const String baseB = 'z1qzmzssx28dc0fmvlca05hyxk2kgkgu7n0cj8pl';
+      final File dbA = HtlcSwapLocalStorageApi.databaseFileForWallet(
+        baseA,
+        cacheDirectory: tempDir,
+      )..writeAsStringSync('wallet-a-swaps');
+      final File dbB = HtlcSwapLocalStorageApi.databaseFileForWallet(
+        baseB,
+        cacheDirectory: tempDir,
+      )..writeAsStringSync('wallet-b-swaps');
 
-        final SplashBloc bloc = SplashBloc(
-          setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
-          clearLastNotification: () async =>
-              callLog.add('clearLastNotification'),
-          stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
-          clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
-          stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
-          closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
-          closeHive: () async => callLog.add('closeHive'),
-          deleteCacheBox: (String box) async {
-            if (failCacheDeleteOnce) {
-              failCacheDeleteOnce = false;
-              throw StateError('transient cache box failure');
-            }
-            callLog.add('deleteCacheBox:$box');
-          },
-          deleteWeb3Cache: () async => callLog.add('deleteWeb3Cache'),
-          deleteLegacyHtlcBoxes: () async =>
-              callLog.add('deleteLegacyHtlcBoxes'),
-          deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
-          closeAndDeleteWalletFile: () async {
-            callLog.add('closeAndDeleteWalletFile');
-            walletPath = null;
-          },
-          clearBiometricCredentialForWallet: (String? deletedPath) async {
-            clearedBiometricPaths.add(deletedPath);
-          },
-          readWalletFileEntry: (String p) async {
-            expect(p, '/tmp/wallets/wallet_a');
-            return WalletFileEntry(
-              path: p,
-              fileName: 'wallet_a',
-              displayName: 'wallet_a',
-              isHardwareWallet: false,
-              baseAddress: baseA,
-            );
-          },
-          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
-          getWalletPath: () => walletPath,
-          getSelectedNode: () => null,
-        );
-        addTearDown(bloc.close);
+      walletPath = '/tmp/wallets/wallet_a';
+      bool failCacheDeleteOnce = true;
+      final List<String?> clearedBiometricPaths = <String?>[];
 
-        // First attempt deletes keystore (setting walletPath = null) then fails
-        // during cache cleanup.
-        bloc.add(
-          SplashStarted(
-            flow: SplashFlow.resetWallet,
-            initApp: () async => callLog.add('initApp'),
+      final SplashBloc bloc = SplashBloc(
+        setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
+        clearLastNotification: () async => callLog.add('clearLastNotification'),
+        stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
+        clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
+        closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
+        closeHive: () async => callLog.add('closeHive'),
+        deleteCacheBox: (String box) async {
+          if (failCacheDeleteOnce) {
+            failCacheDeleteOnce = false;
+            throw StateError('transient cache box failure');
+          }
+          callLog.add('deleteCacheBox:$box');
+        },
+        deleteWeb3Cache: () async => callLog.add('deleteWeb3Cache'),
+        deleteLegacyHtlcBoxes: () async => callLog.add('deleteLegacyHtlcBoxes'),
+        deleteKeyStoreBox: () async => callLog.add('deleteKeyStoreBox'),
+        closeAndDeleteWalletFile: () async {
+          callLog.add('closeAndDeleteWalletFile');
+          walletPath = null;
+        },
+        clearBiometricCredentialForWallet: (String? deletedPath) async {
+          clearedBiometricPaths.add(deletedPath);
+        },
+        readWalletFileEntry: (String p) async {
+          expect(p, '/tmp/wallets/wallet_a');
+          return WalletFileEntry(
+            path: p,
+            fileName: 'wallet_a',
+            displayName: 'wallet_a',
+            isHardwareWallet: false,
+            baseAddress: baseA,
+          );
+        },
+        discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+        getWalletPath: () => walletPath,
+        getSelectedNode: () => null,
+      );
+      addTearDown(bloc.close);
+
+      // First attempt deletes keystore (setting walletPath = null) then fails
+      // during cache cleanup.
+      bloc.add(
+        SplashStarted(
+          flow: SplashFlow.resetWallet,
+          initApp: () async => callLog.add('initApp'),
+        ),
+      );
+      await expectLater(
+        bloc.stream,
+        emitsThrough(
+          isA<SplashFailure>().having(
+            (SplashFailure s) => s.failedWhileClearing,
+            'failedWhileClearing',
+            isTrue,
           ),
-        );
-        await expectLater(
-          bloc.stream,
-          emitsThrough(
-            isA<SplashFailure>().having(
-              (SplashFailure s) => s.failedWhileClearing,
-              'failedWhileClearing',
-              isTrue,
-            ),
-          ),
-        );
-        expect(walletPath, isNull);
-        expect(dbA.existsSync(), isTrue);
-        expect(dbB.existsSync(), isTrue);
+        ),
+      );
+      expect(walletPath, isNull);
+      expect(dbA.existsSync(), isTrue);
+      expect(dbB.existsSync(), isTrue);
 
-        // Retry completes cleanup using the original baseA and wallet_a path:
-        // deletes dbA only, preserves dbB, and clears wallet_a's credential!
-        bloc.add(
-          SplashStarted(
-            flow: SplashFlow.resetWallet,
-            initApp: () async => callLog.add('initApp'),
-          ),
-        );
-        await expectLater(
-          bloc.stream,
-          emitsThrough(const SplashNavigateTo(SplashDestination.accessWallet)),
-        );
+      // Retry completes cleanup using the original baseA and wallet_a path:
+      // deletes dbA only, preserves dbB, and clears wallet_a's credential!
+      bloc.add(
+        SplashStarted(
+          flow: SplashFlow.resetWallet,
+          initApp: () async => callLog.add('initApp'),
+        ),
+      );
+      await expectLater(
+        bloc.stream,
+        emitsThrough(const SplashNavigateTo(SplashDestination.accessWallet)),
+      );
 
-        expect(dbA.existsSync(), isFalse);
-        expect(dbB.existsSync(), isTrue);
-        expect(clearedBiometricPaths, <String?>['/tmp/wallets/wallet_a']);
-        expect(
-          callLog.where((String s) => s == 'closeAndDeleteWalletFile'),
-          hasLength(1),
-        );
-      },
-    );
+      expect(dbA.existsSync(), isFalse);
+      expect(dbB.existsSync(), isTrue);
+      expect(clearedBiometricPaths, <String?>['/tmp/wallets/wallet_a']);
+      expect(
+        callLog.where((String s) => s == 'closeAndDeleteWalletFile'),
+        hasLength(1),
+      );
+    });
 
     test(
       'full reset with null walletPath does not purge orphaned per-wallet swap '

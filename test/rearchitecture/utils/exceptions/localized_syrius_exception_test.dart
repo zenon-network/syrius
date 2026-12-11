@@ -230,13 +230,7 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
   String get pillarNameAlreadyExists => '[L10N] pillarNameAlreadyExists';
 
   @override
-  String get noAccountBlocksAvailable => '[L10N] noAccountBlocksAvailable';
-
-  @override
   String get noActiveStakingEntries => '[L10N] noActiveStakingEntries';
-
-  @override
-  String get notEnoughMomentums => '[L10N] notEnoughMomentums';
 
   @override
   String get notConnectedToNetwork => '[L10N] notConnectedToNetwork';
@@ -394,36 +388,22 @@ void main() {
       );
     });
 
-    test('supports value equality and JSON round-trip via '
-        'SyriusException.fromJson', () {
+    test('supports value equality and hashCode', () {
       final LocalizedSyriusException original =
           LocalizedSyriusException.depositDurationTooLong(maxHours: 8);
-      final Map<String, dynamic> json = original.toJson();
-      final SyriusException restored = SyriusException.fromJson(json);
+      final LocalizedSyriusException duplicate =
+          LocalizedSyriusException.depositDurationTooLong(maxHours: 8);
+      final LocalizedSyriusException different =
+          LocalizedSyriusException.depositDurationTooLong(maxHours: 4);
 
-      expect(restored, isA<LocalizedSyriusException>());
-      expect(restored, equals(original));
-      expect(restored.hashCode, original.hashCode);
+      expect(duplicate, equals(original));
+      expect(duplicate.hashCode, original.hashCode);
+      expect(different, isNot(equals(original)));
       expect(
-        restored.localizedMessage(custom),
+        duplicate.localizedMessage(custom),
         '[L10N] depositDurationTooLong:8',
       );
     });
-
-    test(
-      'falls back to plain SyriusException when deserializing an unknown code',
-      () {
-        final SyriusException restored =
-            SyriusException.fromJson(<String, dynamic>{
-              'runtimeType': 'LocalizedSyriusException',
-              'code': 'futureUnknownCode',
-              'message': 'Persisted fallback message',
-            });
-
-        expect(restored, isNot(isA<LocalizedSyriusException>()));
-        expect(restored.message, 'Persisted fallback message');
-      },
-    );
 
     test('existing domain SyriusException subclasses localize default messages '
         'and preserve custom messages', () {
@@ -472,16 +452,8 @@ void main() {
         '[L10N] pillarNameAlreadyExists',
       );
       expect(
-        NoBlocksAvailableException().localizedMessage(custom),
-        '[L10N] noAccountBlocksAvailable',
-      );
-      expect(
         NoActiveStakingEntriesException().localizedMessage(custom),
         '[L10N] noActiveStakingEntries',
-      );
-      expect(
-        NotEnoughMomentumsException().localizedMessage(custom),
-        '[L10N] notEnoughMomentums',
       );
     });
 

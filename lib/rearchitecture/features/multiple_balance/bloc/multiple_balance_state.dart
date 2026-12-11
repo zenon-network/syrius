@@ -17,7 +17,6 @@ enum MultipleBalanceStatus {
 
 /// Holds the state of [MultipleBalanceBloc], including status, data,
 /// and error information.
-@JsonSerializable(explicitToJson: true)
 class MultipleBalanceState extends Equatable {
   /// Creates a new instance of [MultipleBalanceState].
   ///
@@ -27,10 +26,6 @@ class MultipleBalanceState extends Equatable {
     this.data,
     this.error,
   });
-
-  /// Creates a new instance from a JSON map.
-  factory MultipleBalanceState.fromJson(Map<String, dynamic> json) =>
-      _$MultipleBalanceStateFromJson(json);
 
   /// The current status of the balance fetching operation.
   final MultipleBalanceStatus status;
@@ -55,9 +50,6 @@ class MultipleBalanceState extends Equatable {
       error: error ?? this.error,
     );
   }
-
-  /// {@macro state_to_json}
-  Map<String, dynamic> toJson() => _$MultipleBalanceStateToJson(this);
 
   @override
   List<Object?> get props => <Object?>[status, data, error];

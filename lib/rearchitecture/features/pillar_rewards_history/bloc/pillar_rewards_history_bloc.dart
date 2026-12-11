@@ -11,10 +11,7 @@ class PillarRewardsHistoryBloc extends FetchBloc<RewardHistoryList> {
   /// {@endtemplate}
   PillarRewardsHistoryBloc({
     required super.zenon,
-  }) : super(
-         fromJsonT: RewardHistoryList.fromJson,
-         toJsonT: (RewardHistoryList list) => list.toJson(),
-       );
+  });
 
   @override
   Future<RewardHistoryList> getData({required Address address}) async {

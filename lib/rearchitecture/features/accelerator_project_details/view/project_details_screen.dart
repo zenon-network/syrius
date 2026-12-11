@@ -27,6 +27,8 @@ class ProjectDetailsScreen extends StatelessWidget {
     required this._onStepperNotificationSeeMorePressed,
     this._activePillarCount,
     this._refreshProjectBloc,
+    this._voteProjectBloc,
+    this._voteBreakdownBloc,
     super.key,
   });
 
@@ -35,18 +37,24 @@ class ProjectDetailsScreen extends StatelessWidget {
   final PillarInfo? _pillarInfo;
   final int? _activePillarCount;
   final RefreshProjectBloc? _refreshProjectBloc;
+  final VoteProjectBloc? _voteProjectBloc;
+  final ProjectVoteBreakdownBloc? _voteBreakdownBloc;
 
   @override
   Widget build(BuildContext context) {
     final RefreshProjectBloc? providedBloc = _refreshProjectBloc;
+    final VoteProjectBloc? providedVoteBloc = _voteProjectBloc;
+    final Zenon? znn = zenon;
+    final bool hasVoteBloc = providedVoteBloc != null || znn != null;
     final Widget view = _View(
       projectId: _project.id,
       pillarInfo: _pillarInfo,
       activePillarCount: _activePillarCount,
       onStepperNotificationSeeMorePressed: _onStepperNotificationSeeMorePressed,
+      voteBreakdownBloc: _voteBreakdownBloc,
+      hasVoteBloc: hasVoteBloc,
     );
 
-    final Zenon? znn = zenon;
     final List<SingleChildWidget> providers = <SingleChildWidget>[
       if (providedBloc != null)
         BlocProvider<RefreshProjectBloc>.value(value: providedBloc)
@@ -56,7 +64,9 @@ class ProjectDetailsScreen extends StatelessWidget {
               RefreshProjectBloc(zenon: znn!)
                 ..add(RefreshProjectRequested(projectId: _project.id)),
         ),
-      if (znn != null)
+      if (providedVoteBloc != null)
+        BlocProvider<VoteProjectBloc>.value(value: providedVoteBloc)
+      else if (znn != null)
         BlocProvider<VoteProjectBloc>(
           create: (_) => VoteProjectBloc(
             accountBlockUtils: AccountBlockUtils(),
@@ -74,13 +84,17 @@ class _View extends StatefulWidget {
     required this._projectId,
     required this._pillarInfo,
     required this._onStepperNotificationSeeMorePressed,
+    required this._hasVoteBloc,
     this._activePillarCount,
+    this._voteBreakdownBloc,
   });
 
   final Hash _projectId;
   final VoidCallback _onStepperNotificationSeeMorePressed;
+  final bool _hasVoteBloc;
   final PillarInfo? _pillarInfo;
   final int? _activePillarCount;
+  final ProjectVoteBreakdownBloc? _voteBreakdownBloc;
 
   @override
   State<_View> createState() => _ViewState();
@@ -182,7 +196,7 @@ class _ViewState extends State<_View> {
       ),
     );
 
-    if (zenon == null) {
+    if (!widget._hasVoteBloc) {
       return scaffold;
     }
 
@@ -256,15 +270,11 @@ class _ViewState extends State<_View> {
             FeatureDisplayMode.off;
 
     final bool isProjectOwner = project.owner.toString() == kSelectedAddress;
-    final bool canCreatePhase =
-        isProjectOwner &&
-        project.status == AcceleratorProjectStatus.active &&
-        (project.phases.isEmpty ||
-            project.phases.last.status == AcceleratorProjectStatus.paid);
+    final bool canCreatePhase = canCreateAcceleratorPhase(
+      project,
+      kSelectedAddress,
+    );
     final int totalPillars = widget._activePillarCount ?? kNumOfPillars ?? 0;
-    final int quorumNeeded = totalPillars > 0
-        ? (totalPillars * 33) ~/ 100 + 1
-        : 33;
 
     Phase? activePhase;
     if (project.phases.isNotEmpty) {
@@ -349,7 +359,6 @@ class _ViewState extends State<_View> {
                           project: project,
                           isProjectOwner: isProjectOwner,
                           canCreatePhase: canCreatePhase,
-                          quorumNeeded: quorumNeeded,
                           selectedPhase: activePhase,
                           refreshProject: refreshProject,
                         ),
@@ -371,8 +380,9 @@ class _ViewState extends State<_View> {
                           ? project.phases.indexOf(activePhase) + 1
                           : null,
                       pillarInfo: showPillarMode ? widget._pillarInfo : null,
-                      quorumNeeded: quorumNeeded,
+                      totalPillars: totalPillars,
                       onVoted: refreshProject,
+                      voteBreakdownBloc: widget._voteBreakdownBloc,
                     ),
                   ),
                 ),
@@ -568,7 +578,6 @@ class _ViewState extends State<_View> {
     required Project project,
     required bool isProjectOwner,
     required bool canCreatePhase,
-    required int quorumNeeded,
     required Phase? selectedPhase,
     required VoidCallback refreshProject,
   }) {
@@ -737,8 +746,11 @@ class _ViewState extends State<_View> {
                         ),
                         const SizedBox(width: 12),
                         _buildStatusBadge(context, phase.status),
-                        if (isProjectOwner &&
-                            phase.status == AcceleratorProjectStatus.voting)
+                        if (canUpdateAcceleratorPhase(
+                          project: project,
+                          phase: phase,
+                          selectedAddress: kSelectedAddress,
+                        ))
                           IconButton(
                             tooltip: context.l10n.updatePhase,
                             iconSize: 15,
@@ -846,8 +858,9 @@ class _ProjectVotingSidebar extends StatelessWidget {
     required this.target,
     required this.phaseNumber,
     required this.pillarInfo,
-    required this.quorumNeeded,
+    required this.totalPillars,
     required this.onVoted,
+    this.voteBreakdownBloc,
     super.key,
   });
 
@@ -856,8 +869,9 @@ class _ProjectVotingSidebar extends StatelessWidget {
   final AcceleratorProject target;
   final int? phaseNumber;
   final PillarInfo? pillarInfo;
-  final int quorumNeeded;
+  final int totalPillars;
   final VoidCallback onVoted;
+  final ProjectVoteBreakdownBloc? voteBreakdownBloc;
 
   static String? _votingCountdownText(
     BuildContext context,
@@ -883,6 +897,21 @@ class _ProjectVotingSidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ProjectVoteBreakdownBloc? providedBreakdownBloc = voteBreakdownBloc;
+    final Widget sidebarView = _ProjectVotingSidebarView(
+      target: target,
+      phaseNumber: phaseNumber,
+      pillarInfo: pillarInfo,
+      totalPillars: totalPillars,
+      onVoted: onVoted,
+    );
+    if (providedBreakdownBloc != null) {
+      return BlocProvider<ProjectVoteBreakdownBloc>.value(
+        value: providedBreakdownBloc,
+        child: sidebarView,
+      );
+    }
+
     final Zenon? znn = zenon;
     if (znn == null) {
       return _buildTallyCard(
@@ -900,13 +929,7 @@ class _ProjectVotingSidebar extends StatelessWidget {
             projectId: target.id,
           ),
         ),
-      child: _ProjectVotingSidebarView(
-        target: target,
-        phaseNumber: phaseNumber,
-        pillarInfo: pillarInfo,
-        quorumNeeded: quorumNeeded,
-        onVoted: onVoted,
-      ),
+      child: sidebarView,
     );
   }
 
@@ -915,9 +938,18 @@ class _ProjectVotingSidebar extends StatelessWidget {
     SyriusThemeTokens tokens,
     VoteBreakdown votes,
   ) {
-    final int abstain = (votes.total - votes.yes - votes.no).clamp(0, 1 << 20);
-    final double progress = quorumNeeded > 0
-        ? (votes.total / quorumNeeded).clamp(0.0, 1.0)
+    final AcceleratorVoteSummary summary = computeAcceleratorVoteSummary(
+      yes: votes.yes,
+      no: votes.no,
+      total: votes.total,
+      totalPillars: totalPillars,
+    );
+    final int abstain = (summary.totalVotes - summary.decisiveVotes).clamp(
+      0,
+      1 << 20,
+    );
+    final double progress = summary.quorumNeeded > 0
+        ? (summary.totalVotes / summary.quorumNeeded).clamp(0.0, 1.0)
         : 0.0;
     final String? countdown = _votingCountdownText(context, target);
 
@@ -934,9 +966,17 @@ class _ProjectVotingSidebar extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              _tallyRow(tokens, context.l10n.yes.capitalize(), '${votes.yes}'),
+              _tallyRow(
+                tokens,
+                context.l10n.yes.capitalize(),
+                '${summary.yesVotes}',
+              ),
               const SizedBox(height: 8),
-              _tallyRow(tokens, context.l10n.no.capitalize(), '${votes.no}'),
+              _tallyRow(
+                tokens,
+                context.l10n.no.capitalize(),
+                '${summary.noVotes}',
+              ),
               const SizedBox(height: 8),
               _tallyRow(tokens, context.l10n.abstain, '$abstain'),
               const SizedBox(height: 12),
@@ -945,7 +985,9 @@ class _ProjectVotingSidebar extends StatelessWidget {
               _tallyRow(
                 tokens,
                 context.l10n.quorum,
-                '${votes.total} of $quorumNeeded',
+                summary.quorumNeeded > 0
+                    ? '${summary.totalVotes} of ${summary.quorumNeeded}'
+                    : '${summary.totalVotes}',
               ),
               const SizedBox(height: 8),
               ClipRRect(
@@ -957,11 +999,13 @@ class _ProjectVotingSidebar extends StatelessWidget {
                   valueColor: AlwaysStoppedAnimation<Color>(tokens.znnBrand),
                 ),
               ),
-              const SizedBox(height: 10),
-              Text(
-                context.l10n.needsQuorumAndMoreYes(quorumNeeded),
-                style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
-              ),
+              if (summary.quorumNeeded > 0) ...<Widget>[
+                const SizedBox(height: 10),
+                Text(
+                  context.l10n.needsQuorumAndMoreYes(summary.quorumNeeded),
+                  style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
+                ),
+              ],
             ],
           ),
         ),
@@ -1001,14 +1045,14 @@ class _ProjectVotingSidebarView extends StatelessWidget {
     required this.target,
     required this.phaseNumber,
     required this.pillarInfo,
-    required this.quorumNeeded,
+    required this.totalPillars,
     required this.onVoted,
   });
 
   final AcceleratorProject target;
   final int? phaseNumber;
   final PillarInfo? pillarInfo;
-  final int quorumNeeded;
+  final int totalPillars;
   final VoidCallback onVoted;
 
   void _castVote(BuildContext context, AcceleratorProjectVote vote) {
@@ -1073,12 +1117,17 @@ class _ProjectVotingSidebarView extends StatelessWidget {
             final AcceleratorProjectVote? existingVote = _extractExistingVote(
               state,
             );
-            final int abstain = (votes.total - votes.yes - votes.no).clamp(
-              0,
-              1 << 20,
-            );
-            final double progress = quorumNeeded > 0
-                ? (votes.total / quorumNeeded).clamp(0.0, 1.0)
+            final AcceleratorVoteSummary summary =
+                computeAcceleratorVoteSummary(
+                  yes: votes.yes,
+                  no: votes.no,
+                  total: votes.total,
+                  totalPillars: totalPillars,
+                );
+            final int abstain = (summary.totalVotes - summary.decisiveVotes)
+                .clamp(0, 1 << 20);
+            final double progress = summary.quorumNeeded > 0
+                ? (summary.totalVotes / summary.quorumNeeded).clamp(0.0, 1.0)
                 : 0.0;
             final bool votingBusy = voteState is VoteProjectLoading;
 
@@ -1263,10 +1312,14 @@ class _ProjectVotingSidebarView extends StatelessWidget {
                       _row(
                         tokens,
                         context.l10n.yes.capitalize(),
-                        '${votes.yes}',
+                        '${summary.yesVotes}',
                       ),
                       const SizedBox(height: 8),
-                      _row(tokens, context.l10n.no.capitalize(), '${votes.no}'),
+                      _row(
+                        tokens,
+                        context.l10n.no.capitalize(),
+                        '${summary.noVotes}',
+                      ),
                       const SizedBox(height: 8),
                       _row(tokens, context.l10n.abstain, '$abstain'),
                       const SizedBox(height: 12),
@@ -1275,7 +1328,9 @@ class _ProjectVotingSidebarView extends StatelessWidget {
                       _row(
                         tokens,
                         context.l10n.quorum,
-                        '${votes.total} of $quorumNeeded',
+                        summary.quorumNeeded > 0
+                            ? '${summary.totalVotes} of ${summary.quorumNeeded}'
+                            : '${summary.totalVotes}',
                       ),
                       const SizedBox(height: 8),
                       ClipRRect(
@@ -1289,14 +1344,18 @@ class _ProjectVotingSidebarView extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 10),
-                      Text(
-                        context.l10n.needsQuorumAndMoreYes(quorumNeeded),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: tokens.textMuted,
+                      if (summary.quorumNeeded > 0) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Text(
+                          context.l10n.needsQuorumAndMoreYes(
+                            summary.quorumNeeded,
+                          ),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: tokens.textMuted,
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),

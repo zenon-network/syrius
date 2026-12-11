@@ -31,11 +31,10 @@ void main() {
       final Map<String, String> hashes =
           EmbeddedNode.parseManifestExpectedSha256(manifestJson);
 
-      expect(hashes.keys, containsAll(<String>[
-        'libznn.so',
-        'libznn.dylib',
-        'libznn.dll',
-      ]));
+      expect(
+        hashes.keys,
+        containsAll(<String>['libznn.so', 'libznn.dylib', 'libznn.dll']),
+      );
       for (final String digest in hashes.values) {
         expect(digest, matches(RegExp(r'^[0-9a-f]{64}$')));
       }
@@ -44,7 +43,8 @@ void main() {
     test('release search paths never include Directory.current (prevents '
         'CWD library planting)', () {
       final List<String> macDirs = EmbeddedNode.resolveTrustedSearchDirectories(
-        resolvedExecutablePath: '/Applications/Syrius.app/Contents/MacOS/syrius',
+        resolvedExecutablePath:
+            '/Applications/Syrius.app/Contents/MacOS/syrius',
         isMacOS: true,
         allowDebugRepoFallback: false,
         debugWorkingDirectory: '/tmp/untrusted-cwd',
@@ -111,52 +111,54 @@ void main() {
       expect(fakeBlob.existsSync(), isTrue);
     });
 
-    test('rejects symlinked libznn binary before calling DynamicLibrary.open',
-        () async {
-      final Directory bundleDir = Directory(
-        path.join(tempRoot.path, 'linux_bundle'),
-      )..createSync(recursive: true);
-      final File externalTarget = File(path.join(tempRoot.path, 'evil.so'))
-        ..writeAsBytesSync(utf8.encode('evil'));
-      final String validHash = HEX.encode(
-        await Crypto.sha256Bytes(externalTarget.readAsBytesSync()),
-      );
-      Link(
-        path.join(bundleDir.path, 'libznn.so'),
-      ).createSync(externalTarget.path);
+    test(
+      'rejects symlinked libznn binary before calling DynamicLibrary.open',
+      () async {
+        final Directory bundleDir = Directory(
+          path.join(tempRoot.path, 'linux_bundle'),
+        )..createSync(recursive: true);
+        final File externalTarget = File(path.join(tempRoot.path, 'evil.so'))
+          ..writeAsBytesSync(utf8.encode('evil'));
+        final String validHash = HEX.encode(
+          await Crypto.sha256Bytes(externalTarget.readAsBytesSync()),
+        );
+        Link(
+          path.join(bundleDir.path, 'libznn.so'),
+        ).createSync(externalTarget.path);
 
-      final String manifestJson = json.encode(<String, Object>{
-        'blobs': <String, Object>{
-          'lib/embedded_node/blobs/libznn.so': <String, Object>{
-            'extracted_sha256': validHash,
+        final String manifestJson = json.encode(<String, Object>{
+          'blobs': <String, Object>{
+            'lib/embedded_node/blobs/libznn.so': <String, Object>{
+              'extracted_sha256': validHash,
+            },
           },
-        },
-      });
+        });
 
-      bool openCalled = false;
-      await expectLater(
-        EmbeddedNode.initializeNodeLib(
-          capabilities: const RuntimePlatformCapabilities.linux(),
-          manifestJson: manifestJson,
-          resolvedExecutablePath: path.join(bundleDir.path, 'syrius'),
-          isMacOS: false,
-          isWindows: false,
-          allowDebugRepoFallback: false,
-          openLibrary: (String _) {
-            openCalled = true;
-            throw StateError('must not open symlink');
-          },
-        ),
-        throwsA(
-          isA<ZnnSdkException>().having(
-            (ZnnSdkException e) => e.message,
-            'message',
-            contains('symbolic link'),
+        bool openCalled = false;
+        await expectLater(
+          EmbeddedNode.initializeNodeLib(
+            capabilities: const RuntimePlatformCapabilities.linux(),
+            manifestJson: manifestJson,
+            resolvedExecutablePath: path.join(bundleDir.path, 'syrius'),
+            isMacOS: false,
+            isWindows: false,
+            allowDebugRepoFallback: false,
+            openLibrary: (String _) {
+              openCalled = true;
+              throw StateError('must not open symlink');
+            },
           ),
-        ),
-      );
-      expect(openCalled, isFalse);
-    });
+          throwsA(
+            isA<ZnnSdkException>().having(
+              (ZnnSdkException e) => e.message,
+              'message',
+              contains('symbolic link'),
+            ),
+          ),
+        );
+        expect(openCalled, isFalse);
+      },
+    );
 
     test('invokes DynamicLibrary.open only after SHA-256 matches manifest '
         'and ignores planted binary in CWD', () async {
@@ -208,19 +210,71 @@ void main() {
       expect(openedPath, bundledFile.path);
     });
 
-    test(
-      'runNode unregisters embeddedIsolate stop port when library '
-      'initialization fails',
-      () async {
-        IsolateNameServer.removePortNameMapping('embeddedIsolate');
-        await expectLater(
-          EmbeddedNode.runNode(<String>['not-valid-manifest-json']),
-          throwsFormatException,
+    test('runNode unregisters embeddedIsolate stop port when library '
+        'initialization fails', () async {
+      IsolateNameServer.removePortNameMapping('embeddedIsolate');
+      await expectLater(
+        EmbeddedNode.runNode(<String>['not-valid-manifest-json']),
+        throwsFormatException,
+      );
+      expect(IsolateNameServer.lookupPortByName('embeddedIsolate'), isNull);
+      expect(EmbeddedNode.stopNode(), isFalse);
+    });
+
+    test('computeFileSha256Hex matches NIST vectors, block-padding boundaries, '
+        'multi-chunk streams, and committed libznn manifest', () async {
+      // NIST empty input vector.
+      final File emptyFile = File(path.join(tempRoot.path, 'empty.bin'))
+        ..writeAsBytesSync(const <int>[]);
+      expect(
+        await EmbeddedNode.computeFileSha256Hex(emptyFile),
+        'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      );
+
+      // NIST "abc" vector.
+      final File abcFile = File(path.join(tempRoot.path, 'abc.bin'))
+        ..writeAsBytesSync(utf8.encode('abc'));
+      expect(
+        await EmbeddedNode.computeFileSha256Hex(abcFile),
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      );
+
+      // Padding boundary lengths (55, 56, 63, 64, 65, 128) + multi-chunk
+      // 300 KB payload compared directly against SDK Crypto.sha256Bytes.
+      for (final int length in const <int>[
+        55,
+        56,
+        63,
+        64,
+        65,
+        128,
+        300 * 1024 + 17,
+      ]) {
+        final List<int> payload = List<int>.generate(
+          length,
+          (int i) => (i * 31 + 7) & 0xff,
         );
-        expect(IsolateNameServer.lookupPortByName('embeddedIsolate'), isNull);
-        expect(EmbeddedNode.stopNode(), isFalse);
-      },
-    );
+        final File f = File(path.join(tempRoot.path, 'len_$length.bin'))
+          ..writeAsBytesSync(payload);
+        final String expected = HEX
+            .encode(await Crypto.sha256Bytes(payload))
+            .toLowerCase();
+        expect(await EmbeddedNode.computeFileSha256Hex(f), expected);
+      }
+
+      // Verify real committed desktop blob against libznn.manifest.json.
+      final File dylib = File('lib/embedded_node/blobs/libznn.dylib');
+      if (dylib.existsSync()) {
+        final Map<String, String> manifestHashes =
+            EmbeddedNode.parseManifestExpectedSha256(
+              File(kLibznnManifestAssetPath).readAsStringSync(),
+            );
+        expect(
+          await EmbeddedNode.computeFileSha256Hex(dylib),
+          manifestHashes['libznn.dylib'],
+        );
+      }
+    });
   });
 }
 

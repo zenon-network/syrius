@@ -5,11 +5,7 @@ import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 /// Fetches delegation statistics for an address.
 class DelegationStatsBloc extends FetchBloc<DelegationInfo> {
   /// Creates a delegation stats bloc.
-  DelegationStatsBloc({required super.zenon})
-    : super(
-        fromJsonT: DelegationInfo.fromJson,
-        toJsonT: (DelegationInfo data) => data.toJson(),
-      );
+  DelegationStatsBloc({required super.zenon});
 
   @override
   Future<DelegationInfo> getData({required Address address}) async {

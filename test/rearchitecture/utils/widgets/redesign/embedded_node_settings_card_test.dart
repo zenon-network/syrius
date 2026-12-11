@@ -5,7 +5,6 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:layout/layout.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as path;
@@ -23,7 +22,6 @@ import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 import '../../../../helpers/embedded_node_genesis_helper.dart';
-import '../../../../helpers/hydrated_bloc.dart';
 
 class _MockNodeSyncStatusCubit extends MockCubit<NodeSyncStatusState>
     implements NodeSyncStatusCubit {}
@@ -63,8 +61,6 @@ class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
 class _FakeWalletNotification extends Fake implements WalletNotification {}
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(_FakeWalletNotification());
     registerFallbackValue(const EmbeddedNodeChainConfig());
@@ -386,20 +382,18 @@ void main() {
             BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
             BlocProvider<NodeSyncStatusCubit>.value(value: syncCubit),
           ],
-          child: Layout(
-            child: MaterialApp(
-              theme: AppTheme.darkTheme,
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: Scaffold(
-                body: SettingsTabChild(
-                  () {},
-                  onStepperNotificationSeeMorePressed: () {},
-                  onNodeChangedCallback: () {},
-                  nodeManagementBloc: nodeBloc,
-                  peersBloc: peersBloc,
-                  aboutBloc: aboutBloc,
-                ),
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SettingsTabChild(
+                () {},
+                onStepperNotificationSeeMorePressed: () {},
+                onNodeChangedCallback: () {},
+                nodeManagementBloc: nodeBloc,
+                peersBloc: peersBloc,
+                aboutBloc: aboutBloc,
               ),
             ),
           ),
@@ -1621,13 +1615,8 @@ void main() {
             disconnectActiveWebSocket: any(named: 'disconnectActiveWebSocket'),
           ),
         );
-        verify(
-          () => harness.repo.reportError(missingGenesis, any()),
-        ).called(1);
-        expect(
-          harness.nodeBloc.state.embeddedNodeConfigError,
-          missingGenesis,
-        );
+        verify(() => harness.repo.reportError(missingGenesis, any())).called(1);
+        expect(harness.nodeBloc.state.embeddedNodeConfigError, missingGenesis);
         expect(harness.nodeBloc.state.isDisconnected, isFalse);
       },
     );

@@ -22,7 +22,6 @@ import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../helpers/hydrated_bloc.dart';
 import 'bend_conformance_helper.dart';
 
 const String _kDomain = 'tx_pipeline';
@@ -126,10 +125,7 @@ class _TestInfiniteListBloc extends InfiniteListBloc<int> {
     required super.zenon,
     required super.pageSize,
     required this.onFetch,
-  }) : super(
-         fromJsonT: (Object? value) => value! as int,
-         toJsonT: (int value) => value,
-       );
+  });
 
   final Future<List<int>> Function(Address? address, int pageIndex, int size)
   onFetch;
@@ -143,11 +139,7 @@ class _TestInfiniteListBloc extends InfiniteListBloc<int> {
 }
 
 class _TestFetchBloc extends FetchBloc<String> {
-  _TestFetchBloc({required super.zenon, required this.onFetch})
-    : super(
-        fromJsonT: (Map<String, dynamic> json) => json['v'] as String,
-        toJsonT: (String data) => <String, dynamic>{'v': data},
-      );
+  _TestFetchBloc({required super.zenon, required this.onFetch});
 
   final Future<String> Function(Address address) onFetch;
 
@@ -183,12 +175,6 @@ class _TestTimerCubit extends TimerCubit<int, _TestTimerState> {
 
   @override
   Future<int> fetch() => onFetch();
-
-  @override
-  _TestTimerState? fromJson(Map<String, dynamic> json) => null;
-
-  @override
-  Map<String, dynamic>? toJson(_TestTimerState state) => null;
 }
 
 SyncState _parseSyncState(String name) {
@@ -679,8 +665,6 @@ Future<int> _runAccountChainStatsPageCount({
 }
 
 void main() {
-  initHydratedStorage();
-
   setUpAll(() {
     registerFallbackValue(_FakeHash());
     registerFallbackValue(_FakeAddress());

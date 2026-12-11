@@ -5,8 +5,6 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
-import '../../helpers/hydrated_bloc.dart';
-
 class MockZenon extends Mock implements Zenon {}
 
 class MockEmbedded extends Mock implements EmbeddedApi {}
@@ -18,8 +16,6 @@ class MockTokenList extends Mock implements TokenList {}
 class MockToken extends Mock implements Token {}
 
 void main() {
-  initHydratedStorage();
-
   group('AllTokensBloc', () {
     late MockZenon mockZenon;
     late MockEmbedded mockEmbedded;
@@ -64,23 +60,6 @@ void main() {
 
     test('initial state is initial', () {
       expect(bloc.state, const AllTokensInitial());
-    });
-
-    test('state variants round trip through JSON', () {
-      final AllTokensState initial = AllTokensState.fromJson(
-        const AllTokensInitial().toJson(),
-      );
-      final AllTokensState failure = AllTokensState.fromJson(
-        AllTokensFailure(exception: FailureException()).toJson(),
-      );
-      final AllTokensState populated = AllTokensState.fromJson(
-        AllTokensPopulated(data: <Token>[token]).toJson(),
-      );
-
-      expect(initial, const AllTokensInitial());
-      expect(failure, isA<AllTokensFailure>());
-      expect(populated, isA<AllTokensPopulated>());
-      expect((populated as AllTokensPopulated).data, hasLength(1));
     });
 
     blocTest<AllTokensBloc, AllTokensState>(
