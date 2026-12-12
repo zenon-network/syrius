@@ -1356,8 +1356,9 @@ void main() {
     );
 
     test(
-      'deleteStoreForWallet(throwOnDeleteFailure: true) propagates unlink '
-      'failures while treating already-absent files as success',
+      'deleteStoreForWallet and deleteAllWalletStores with '
+      'throwOnDeleteFailure propagate unlink errors (even when exists() '
+      'would fail) while treating absent files as success',
       () async {
         // Already-absent file succeeds cleanly even with throwOnDeleteFailure.
         await EncryptedWalletConnectStore.deleteStoreForWallet(
@@ -1365,56 +1366,188 @@ void main() {
           cacheDirectory: tempDir,
           throwOnDeleteFailure: true,
         );
-
-        final Directory lockedDir = Directory(
-          '${tempDir.path}${Platform.pathSeparator}locked_store_dir',
-        )..createSync(recursive: true);
-        addTearDown(() {
-          if (!Platform.isWindows && lockedDir.existsSync()) {
-            Process.runSync('chmod', <String>['700', lockedDir.path]);
-          }
-        });
+        expect(
+          await EncryptedWalletConnectStore.deleteAllWalletStores(
+            cacheDirectory: Directory(
+              '${tempDir.path}${Platform.pathSeparator}nonexistent_dir',
+            ),
+            throwOnDeleteFailure: true,
+            legacyScrubberOverride: ({required bool reloadPrefs}) async => true,
+          ),
+          isTrue,
+        );
 
         final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
           walletId: walletA,
           encryptionKey: keyA,
-          cacheDirectory: lockedDir,
+          cacheDirectory: tempDir,
         );
         await store.init();
         await store.set('0.3//session', <String, dynamic>{'s': 'v'});
         await store.close();
         final File encFile = EncryptedWalletConnectStore.storeFileForWallet(
           walletA,
-          cacheDirectory: lockedDir,
+          cacheDirectory: tempDir,
         );
         expect(encFile.existsSync(), isTrue);
 
-        if (!Platform.isWindows) {
-          final ProcessResult chmodRes = Process.runSync('chmod', <String>[
-            '500',
-            lockedDir.path,
-          ]);
-          if (chmodRes.exitCode == 0) {
-            await expectLater(
-              EncryptedWalletConnectStore.deleteStoreForWallet(
-                walletA,
-                cacheDirectory: lockedDir,
-                throwOnDeleteFailure: true,
-              ),
-              throwsA(isA<FileSystemException>()),
-            );
-            expect(encFile.existsSync(), isTrue);
+        // Privilege-independent injected EACCES unlink failure must propagate
+        // from both deleteStoreForWallet and deleteAllWalletStores, while
+        // ENOENT (code 2) is suppressed as already-absent.
+        int targetedDeleteCalls = 0;
+        await expectLater(
+          EncryptedWalletConnectStore.deleteStoreForWallet(
+            walletA,
+            cacheDirectory: tempDir,
+            throwOnDeleteFailure: true,
+            deleteFileOverride: (File file) async {
+              targetedDeleteCalls++;
+              if (file.path == encFile.path) {
+                throw FileSystemException(
+                  'injected unlink failure',
+                  file.path,
+                  const OSError('Permission denied', 13),
+                );
+              }
+              throw FileSystemException(
+                'not found',
+                file.path,
+                const OSError('No such file or directory', 2),
+              );
+            },
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(targetedDeleteCalls, 1);
+        expect(encFile.existsSync(), isTrue);
 
-            Process.runSync('chmod', <String>['700', lockedDir.path]);
-          }
-        }
+        await expectLater(
+          EncryptedWalletConnectStore.deleteAllWalletStores(
+            cacheDirectory: tempDir,
+            throwOnDeleteFailure: true,
+            legacyScrubberOverride: ({required bool reloadPrefs}) async => true,
+            deleteFileOverride: (File file) async {
+              throw FileSystemException(
+                'injected full-purge unlink failure',
+                file.path,
+                const OSError('Permission denied', 13),
+              );
+            },
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(encFile.existsSync(), isTrue);
+
+        // Strict delete invokes deletion directly without relying on exists()
+        // and treats ENOENT as an idempotent no-op.
+        await EncryptedWalletConnectStore.deleteStoreForWallet(
+          'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7',
+          cacheDirectory: tempDir,
+          throwOnDeleteFailure: true,
+          deleteFileOverride: (File file) async {
+            throw FileSystemException(
+              'already absent',
+              file.path,
+              const OSError('No such file or directory', 2),
+            );
+          },
+        );
 
         await EncryptedWalletConnectStore.deleteStoreForWallet(
           walletA,
-          cacheDirectory: lockedDir,
+          cacheDirectory: tempDir,
           throwOnDeleteFailure: true,
         );
         expect(encFile.existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'discardKeylessLegacySessionsAndPairings drops only keyless sessions '
+      'and pairings, preserves keyed entries, and clears pending '
+      'login-Keychain migration',
+      () async {
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//session', <String, dynamic>{
+          'legacy-session-keyless': <String, dynamic>{
+            'topic': 'legacy-session-keyless',
+          },
+        });
+        await legacyPrefs.set('0.3//pairing', <String, dynamic>{
+          'legacy-pairing-keyless': <String, dynamic>{
+            'topic': 'legacy-pairing-keyless',
+          },
+        });
+
+        final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          legacyPrefsStoreOverride: legacyPrefs,
+        );
+        await store.init();
+        expect(store.hasPendingLegacyLoginKeychainMigration, isTrue);
+
+        // Add a fresh session/pairing whose transport keys are present locally
+        // alongside CLIENT_SEED.
+        await store.set('0.3//keychain', <String, dynamic>{
+          'CLIENT_SEED': 'fresh-seed',
+          'new-session-keyed': 'symkey-session',
+          'new-pairing-keyed': 'symkey-pairing',
+        });
+        await store.set('0.3//session', <String, dynamic>{
+          'legacy-session-keyless': <String, dynamic>{
+            'topic': 'legacy-session-keyless',
+          },
+          'new-session-keyed': <String, dynamic>{'topic': 'new-session-keyed'},
+        });
+        await store.set('0.3//pairing', <String, dynamic>{
+          'legacy-pairing-keyless': <String, dynamic>{
+            'topic': 'legacy-pairing-keyless',
+          },
+          'new-pairing-keyed': <String, dynamic>{'topic': 'new-pairing-keyed'},
+        });
+
+        final ({
+          bool persisted,
+          Set<String> droppedSessionTopics,
+          Set<String> droppedPairingTopics,
+        })
+        result = await store.discardKeylessLegacySessionsAndPairings();
+        expect(result.persisted, isTrue);
+        expect(result.droppedSessionTopics, <String>{'legacy-session-keyless'});
+        expect(result.droppedPairingTopics, <String>{'legacy-pairing-keyless'});
+        expect(store.hasPendingLegacyLoginKeychainMigration, isFalse);
+        expect(store.get('0.3//session'), <String, dynamic>{
+          'new-session-keyed': <String, dynamic>{'topic': 'new-session-keyed'},
+        });
+        expect(store.get('0.3//pairing'), <String, dynamic>{
+          'new-pairing-keyed': <String, dynamic>{'topic': 'new-pairing-keyed'},
+        });
+        await store.close();
+
+        // Persisted state survives reopen and does not re-arm migration.
+        final EncryptedWalletConnectStore reopened =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await reopened.init();
+        expect(reopened.hasPendingLegacyLoginKeychainMigration, isFalse);
+        expect(reopened.get('0.3//session'), <String, dynamic>{
+          'new-session-keyed': <String, dynamic>{'topic': 'new-session-keyed'},
+        });
+        expect(reopened.get('0.3//pairing'), <String, dynamic>{
+          'new-pairing-keyed': <String, dynamic>{'topic': 'new-pairing-keyed'},
+        });
+        await reopened.close();
       },
     );
   });

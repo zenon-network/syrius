@@ -15,6 +15,7 @@ import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
+import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 part 'splash_event.dart';
 part 'splash_state.dart';
@@ -918,8 +919,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         return await service.deleteWalletStore(trimmedBase);
       }
       if (purgeOrphanedPerWalletStores) {
-        await service.purgeAllWalletStores();
-        return LegacyWalletConnectCleanupStatus.completed;
+        return await service.purgeAllWalletStores();
       }
       // Target wallet address could not be resolved and global purge is NOT
       // authorized (another wallet may still survive on disk): preserve
@@ -987,15 +987,36 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   static Future<List<WalletFileMetadata>> _defaultDiscoverRemainingWallets(
     String deletingWalletPath,
   ) async {
-    final String normalizedDeleting = p.normalize(deletingWalletPath);
-    final List<WalletFileMetadata> discovered =
-        await WalletUtils.discoverWallets(includeActiveWalletPath: false);
-    return discovered
-        .where(
-          (WalletFileMetadata meta) =>
-              p.normalize(meta.walletPath) != normalizedDeleting,
-        )
-        .toList();
+    final String normalizedDeleting = deletingWalletPath.trim().isEmpty
+        ? ''
+        : p.normalize(deletingWalletPath);
+    final List<WalletFileMetadata> discovered = <WalletFileMetadata>[
+      ...await WalletUtils.discoverWallets(
+        includeActiveWalletPath: false,
+        throwOnDirectoryListError: true,
+      ),
+    ];
+    if (normalizedDeleting.isNotEmpty) {
+      final String parentPath = p.normalize(p.dirname(normalizedDeleting));
+      final String defaultPath = p.normalize(znnDefaultWalletDirectory.path);
+      if (parentPath != defaultPath) {
+        discovered.addAll(
+          await WalletUtils.discoverWallets(
+            walletDirectory: Directory(parentPath),
+            includeActiveWalletPath: false,
+            throwOnDirectoryListError: true,
+          ),
+        );
+      }
+    }
+    final Set<String> seen = <String>{};
+    return discovered.where((WalletFileMetadata meta) {
+      final String normalized = p.normalize(meta.walletPath);
+      if (normalizedDeleting.isNotEmpty && normalized == normalizedDeleting) {
+        return false;
+      }
+      return seen.add(normalized);
+    }).toList();
   }
 
   static Future<String?> _defaultPeekWalletBaseAddress(

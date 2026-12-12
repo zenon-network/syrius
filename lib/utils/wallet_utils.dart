@@ -340,6 +340,7 @@ class WalletUtils {
     Directory? walletDirectory,
     String? activeWalletPath,
     bool includeActiveWalletPath = true,
+    bool throwOnDirectoryListError = false,
   }) async {
     final Directory dir = walletDirectory ?? znnDefaultWalletDirectory;
     final Set<String> seenPaths = <String>{};
@@ -352,7 +353,7 @@ class WalletUtils {
       }
     }
 
-    if (await dir.exists()) {
+    if (throwOnDirectoryListError || await dir.exists()) {
       try {
         await for (final FileSystemEntity entity in dir.list()) {
           if (entity is! File) {
@@ -364,7 +365,16 @@ class WalletUtils {
           }
           enqueuePath(entity.path);
         }
+      } on FileSystemException catch (error) {
+        final int? code = error.osError?.errorCode;
+        final bool dirAbsent = code == 2 || (Platform.isWindows && code == 3);
+        if (throwOnDirectoryListError && !dirAbsent) {
+          rethrow;
+        }
       } on Object catch (_) {
+        if (throwOnDirectoryListError) {
+          rethrow;
+        }
         // Ignore directory listing errors and fall back to active wallet.
       }
     }
@@ -1047,6 +1057,7 @@ class WalletUtils {
           ...await discoverWallets(
             walletDirectory: walletDirectory,
             includeActiveWalletPath: false,
+            throwOnDirectoryListError: true,
           ),
         ];
         if (walletDirectory == null) {
@@ -1059,6 +1070,7 @@ class WalletUtils {
               await discoverWallets(
                 walletDirectory: Directory(parentPath),
                 includeActiveWalletPath: false,
+                throwOnDirectoryListError: true,
               ),
             );
           }

@@ -287,6 +287,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     String walletId, {
     Directory? cacheDirectory,
     bool throwOnDeleteFailure = false,
+    Future<void> Function(File file)? deleteFileOverride,
   }) async {
     final Directory? resolvedDir = _tryResolveCacheDirectory(cacheDirectory);
     if (resolvedDir == null) {
@@ -296,14 +297,19 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       walletId,
       cacheDirectory: resolvedDir,
     );
-    await _deleteFileIfExists(primary, throwOnError: throwOnDeleteFailure);
+    await _deleteFileIfExists(
+      primary,
+      throwOnError: throwOnDeleteFailure,
+      deleteFileOverride: deleteFileOverride,
+    );
     await _deleteFileIfExists(
       File('${primary.path}.rekey-backup'),
       throwOnError: throwOnDeleteFailure,
+      deleteFileOverride: deleteFileOverride,
     );
 
     final Directory parent = primary.parent;
-    if (!await parent.exists()) {
+    if (!throwOnDeleteFailure && !await parent.exists()) {
       return;
     }
     final String baseName = p.basename(primary.path);
@@ -319,11 +325,12 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           await _deleteFileIfExists(
             entity,
             throwOnError: throwOnDeleteFailure,
+            deleteFileOverride: deleteFileOverride,
           );
         }
       }
-    } on FileSystemException {
-      if (throwOnDeleteFailure) {
+    } on FileSystemException catch (error) {
+      if (throwOnDeleteFailure && !_isPathAbsentError(error)) {
         rethrow;
       }
     }
@@ -334,15 +341,21 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   /// remain) and scrubs any leftover legacy `wc@2:core:*` keys from
   /// `SharedPreferences`.
   ///
+  /// When [throwOnDeleteFailure] is `true`, propagates unexpected
+  /// [FileSystemException]s from directory enumeration or file deletion while
+  /// treating already-absent directories and files as successful cleanup.
+  ///
   /// Returns `true` only when legacy plaintext `SharedPreferences` cleanup also
   /// succeeded (retrying once with refreshed preferences if needed).
   static Future<bool> deleteAllWalletStores({
     Directory? cacheDirectory,
+    bool throwOnDeleteFailure = false,
     SharedPrefsStores? legacyPrefsStoreOverride,
     Future<bool> Function({required bool reloadPrefs})? legacyScrubberOverride,
+    Future<void> Function(File file)? deleteFileOverride,
   }) async {
     final Directory? dir = _tryResolveCacheDirectory(cacheDirectory);
-    if (dir != null && await dir.exists()) {
+    if (dir != null && (throwOnDeleteFailure || await dir.exists())) {
       try {
         await for (final FileSystemEntity entity in dir.list()) {
           if (entity is! File) {
@@ -354,12 +367,18 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
                   name.contains('.enc.rekey-backup') ||
                   name.contains('.enc.corrupt.') ||
                   name.contains('.enc.tmp.'))) {
-            await _deleteFileIfExists(entity);
+            await _deleteFileIfExists(
+              entity,
+              throwOnError: throwOnDeleteFailure,
+              deleteFileOverride: deleteFileOverride,
+            );
           }
         }
         _syncContainingDirectory(dir);
-      } on FileSystemException {
-        // Best-effort directory sweep.
+      } on FileSystemException catch (error) {
+        if (throwOnDeleteFailure && !_isPathAbsentError(error)) {
+          rethrow;
+        }
       }
     }
     Future<bool> runScrub({required bool reloadPrefs}) =>
@@ -457,16 +476,35 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     }
   }
 
+  static bool _isPathAbsentError(FileSystemException error) {
+    final int? code = error.osError?.errorCode;
+    // POSIX ENOENT (2) and Windows ERROR_FILE_NOT_FOUND (2) /
+    // ERROR_PATH_NOT_FOUND (3).
+    return code == 2 || (Platform.isWindows && code == 3);
+  }
+
   static Future<void> _deleteFileIfExists(
     File file, {
     bool throwOnError = false,
+    Future<void> Function(File file)? deleteFileOverride,
   }) async {
     try {
+      if (deleteFileOverride != null) {
+        await deleteFileOverride(file);
+        return;
+      }
+      if (throwOnError) {
+        // Attempt deletion directly instead of pre-checking `file.exists()`,
+        // which maps permission/lookup errors (e.g. EACCES on mode 0400 dirs)
+        // to `false` on POSIX platforms.
+        await file.delete();
+        return;
+      }
       if (await file.exists()) {
         await file.delete();
       }
-    } on FileSystemException {
-      if (!await file.exists()) {
+    } on FileSystemException catch (error) {
+      if (_isPathAbsentError(error)) {
         return;
       }
       if (throwOnError) {
@@ -535,6 +573,122 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     final Map<String, dynamic>? keyChain = _map[_addPrefix('0.3//keychain')];
     return keyChain == null || keyChain.isEmpty;
   }
+
+  /// Drops any migrated WalletConnect sessions and pairings that have no
+  /// corresponding transport key in this store's `0.3//keychain` bucket and
+  /// marks legacy macOS login-Keychain migration complete.
+  ///
+  /// Used when a user explicitly denies the one-time legacy macOS login
+  /// Keychain import prompt so unusable keyless sessions/pairings are cleared
+  /// cleanly and the prompt does not repeat on every subsequent unlock, while
+  /// preserving any sessions/pairings that already have local transport keys.
+  Future<
+    ({
+      bool persisted,
+      Set<String> droppedSessionTopics,
+      Set<String> droppedPairingTopics,
+    })
+  >
+  discardKeylessLegacySessionsAndPairings() =>
+      _protectWhenNoRekeyActive(() async {
+        if (_closed || !_initialized) {
+          return (
+            persisted: false,
+            droppedSessionTopics: const <String>{},
+            droppedPairingTopics: const <String>{},
+          );
+        }
+        final _DerivedStoreKeys activeKeys = _requireKeys();
+        final Map<String, Map<String, dynamic>> next =
+            <String, Map<String, dynamic>>{
+              for (final MapEntry<String, Map<String, dynamic>> e
+                  in _map.entries)
+                e.key: _deepCloneJsonMap(e.value),
+            };
+        final Map<String, dynamic>? keyChain =
+            next[_addPrefix('0.3//keychain')];
+        final Set<String> availableKeys = keyChain != null
+            ? (keyChain.keys.toSet()..remove('CLIENT_SEED'))
+            : const <String>{};
+        final bool trackLegacyDeletions =
+            allowLegacyPlaintextMigration && !_legacyPrefsMigrated;
+        final Map<String, Set<String>> nextDeletedSubKeys =
+            _cloneDeletedSubKeys();
+
+        final Set<String> droppedSessions = <String>{};
+        final String sessionBucketKey = _addPrefix('0.3//session');
+        final Map<String, dynamic>? sessions = next[sessionBucketKey];
+        if (sessions != null) {
+          for (final String topic in sessions.keys.toList()) {
+            if (!availableKeys.contains(topic)) {
+              sessions.remove(topic);
+              droppedSessions.add(topic);
+            }
+          }
+          if (sessions.isEmpty) {
+            next.remove(sessionBucketKey);
+          }
+          if (trackLegacyDeletions && droppedSessions.isNotEmpty) {
+            nextDeletedSubKeys
+                .putIfAbsent(sessionBucketKey, () => <String>{})
+                .addAll(droppedSessions);
+          }
+        }
+
+        final Set<String> droppedPairings = <String>{};
+        final String pairingBucketKey = _addPrefix('0.3//pairing');
+        final Map<String, dynamic>? pairings = next[pairingBucketKey];
+        if (pairings != null) {
+          for (final String topic in pairings.keys.toList()) {
+            if (!availableKeys.contains(topic)) {
+              pairings.remove(topic);
+              droppedPairings.add(topic);
+            }
+          }
+          if (pairings.isEmpty) {
+            next.remove(pairingBucketKey);
+          }
+          if (trackLegacyDeletions && droppedPairings.isNotEmpty) {
+            nextDeletedSubKeys
+                .putIfAbsent(pairingBucketKey, () => <String>{})
+                .addAll(droppedPairings);
+          }
+        }
+
+        try {
+          await _writeEncryptedSnapshotAtomically(
+            storeFile,
+            next,
+            activeKeys,
+            legacyPrefsMigrated: _legacyPrefsMigrated,
+            pendingLegacyLoginKeychainMigration: false,
+            clearedBeforeLegacyMigration: _clearedBeforeLegacyMigration,
+            deletedLegacyBuckets: _deletedLegacyBuckets,
+            deletedLegacySubKeys: nextDeletedSubKeys,
+            requireDirectorySync: true,
+          );
+          final _DecodedEnvelope verified = await _readAndDecryptFile(
+            storeFile,
+            activeKeys,
+          );
+          _applyDecodedEnvelopeLocked(verified);
+          return (
+            persisted: true,
+            droppedSessionTopics: droppedSessions,
+            droppedPairingTopics: droppedPairings,
+          );
+        } on Object catch (error) {
+          _logger.warning(
+            'Failed persisting keyless legacy session/pairing cleanup after '
+            'user denied legacy login Keychain import (${error.runtimeType})',
+          );
+          return (
+            persisted: false,
+            droppedSessionTopics: const <String>{},
+            droppedPairingTopics: const <String>{},
+          );
+        }
+      });
 
   /// Marks the one-time legacy macOS login-Keychain migration complete once
   /// confirmed unneeded (for example when the legacy login Keychain holds no

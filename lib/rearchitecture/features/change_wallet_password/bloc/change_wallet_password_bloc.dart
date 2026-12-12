@@ -10,6 +10,7 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/legacy_htlc_swaps_migrator.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -212,12 +213,28 @@ class ChangeWalletPasswordBloc
       bool wcRekeyBegun = false;
       try {
         if (wcService != null) {
-          await wcService.beginRekeyActiveWalletStore(
-            oldEncryptionKey: oldEncryptionKey,
-            newEncryptionKey: newEncryptionKey,
-            expectedWalletId: baseAddress,
-          );
-          wcRekeyBegun = true;
+          final String? normalizedBase =
+              baseAddress != null && baseAddress.trim().isNotEmpty
+              ? EncryptedWalletConnectStore.normalizeWalletId(baseAddress)
+              : null;
+          final bool wcStoreUnavailableAtUnlock =
+              wcService.activeWalletId == null &&
+              normalizedBase != null &&
+              wcService.unavailableStoreWalletId == normalizedBase;
+          if (wcStoreUnavailableAtUnlock) {
+            Logger('ChangeWalletPasswordBloc').warning(
+              'Skipping WalletConnect store rekey because encrypted '
+              'WalletConnect storage was unavailable at unlock for '
+              '$normalizedBase; next unlock will start fresh',
+            );
+          } else {
+            await wcService.beginRekeyActiveWalletStore(
+              oldEncryptionKey: oldEncryptionKey,
+              newEncryptionKey: newEncryptionKey,
+              expectedWalletId: baseAddress,
+            );
+            wcRekeyBegun = true;
+          }
         }
         await walletFile.changePassword(
           currentPassword,

@@ -198,6 +198,9 @@ class NoOpWeb3WalletService implements IWeb3WalletService {
   String? get activeWalletId => null;
 
   @override
+  String? get unavailableStoreWalletId => null;
+
+  @override
   Future<void> unlockForWallet({
     required String walletId,
     required List<int> encryptionKey,
@@ -218,7 +221,9 @@ class NoOpWeb3WalletService implements IWeb3WalletService {
   }) async => LegacyWalletConnectCleanupStatus.completed;
 
   @override
-  Future<void> purgeAllWalletStores({Directory? cacheDirectory}) async {}
+  Future<LegacyWalletConnectCleanupStatus> purgeAllWalletStores({
+    Directory? cacheDirectory,
+  }) async => LegacyWalletConnectCleanupStatus.completed;
 
   @override
   Future<void> beginRekeyActiveWalletStore({

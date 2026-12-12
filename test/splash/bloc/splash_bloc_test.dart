@@ -1454,7 +1454,7 @@ void main() {
             () => mockWc.purgeAllWalletStores(
               cacheDirectory: any(named: 'cacheDirectory'),
             ),
-          ).thenAnswer((_) async {});
+          ).thenAnswer((_) async => LegacyWalletConnectCleanupStatus.completed);
           when(mockWc.lockWalletSession).thenAnswer((_) async {});
           when(mockWc.disconnectEverything).thenAnswer((_) async {});
           if (sl.isRegistered<IWeb3WalletService>()) {
@@ -1622,7 +1622,7 @@ void main() {
             () => mockWc.purgeAllWalletStores(
               cacheDirectory: any(named: 'cacheDirectory'),
             ),
-          ).thenAnswer((_) async {});
+          ).thenAnswer((_) async => LegacyWalletConnectCleanupStatus.completed);
           when(
             () => mockWc.deleteWalletStore(
               any(),
@@ -2139,6 +2139,89 @@ void main() {
           prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
           isNull,
         );
+      },
+    );
+
+    test(
+      'full reset keeps reset pending when purgeAllWalletStores returns '
+      'inMemoryRetryOnly and completes once retry records durable retry',
+      () async {
+        final IWeb3WalletService? previousWc =
+            sl.isRegistered<IWeb3WalletService>()
+            ? sl<IWeb3WalletService>()
+            : null;
+        addTearDown(() async {
+          if (sl.isRegistered<IWeb3WalletService>()) {
+            await sl.unregister<IWeb3WalletService>();
+          }
+          if (previousWc != null) {
+            sl.registerSingleton<IWeb3WalletService>(previousWc);
+          }
+        });
+
+        final _MockWeb3WalletService wcFull = _MockWeb3WalletService();
+        int purgeAllCalls = 0;
+        when(
+          () => wcFull.purgeAllWalletStores(
+            cacheDirectory: any(named: 'cacheDirectory'),
+          ),
+        ).thenAnswer((_) async {
+          purgeAllCalls++;
+          return purgeAllCalls == 1
+              ? LegacyWalletConnectCleanupStatus.inMemoryRetryOnly
+              : LegacyWalletConnectCleanupStatus.durableRetryRecorded;
+        });
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        sl.registerSingleton<IWeb3WalletService>(wcFull);
+
+        walletPath = null;
+        final SplashBloc fullBloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (_) async {},
+          deleteHtlcDatabase: () async {},
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {},
+          clearBiometricCredentialForWallet: (_) async {},
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+          getWalletPath: () => walletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(fullBloc.close);
+
+        fullBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          fullBloc.stream,
+          emitsThrough(
+            isA<SplashFailure>().having(
+              (SplashFailure f) => f.failedWhileClearing,
+              'failedWhileClearing',
+              isTrue,
+            ),
+          ),
+        );
+        expect(purgeAllCalls, 1);
+
+        // Retry completes once purgeAllWalletStores reports
+        // durableRetryRecorded.
+        fullBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          fullBloc.stream,
+          emitsThrough(const SplashNavigateTo(SplashDestination.accessWallet)),
+        );
+        expect(purgeAllCalls, 2);
       },
     );
   });

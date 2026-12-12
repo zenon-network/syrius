@@ -2631,5 +2631,43 @@ void main() {
         sharedAddr,
       );
     });
+
+    test(
+      'discoverWallets(throwOnDirectoryListError: true) propagates directory '
+      'listing failures while treating an absent directory as empty',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'wallet_utils_discover_err_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        // Absent directory -> empty list (genuinely no wallets).
+        expect(
+          await WalletUtils.discoverWallets(
+            walletDirectory: Directory(p.join(tempDir.path, 'missing_dir')),
+            includeActiveWalletPath: false,
+            throwOnDirectoryListError: true,
+          ),
+          isEmpty,
+        );
+
+        // Regular file at directory path -> directory listing fails
+        // cross-platform (ENOTDIR) and MUST propagate instead of returning [].
+        final File notADir = File(p.join(tempDir.path, 'not_a_dir'))
+          ..writeAsStringSync('blocker');
+        await expectLater(
+          WalletUtils.discoverWallets(
+            walletDirectory: Directory(notADir.path),
+            includeActiveWalletPath: false,
+            throwOnDirectoryListError: true,
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+      },
+    );
   });
 }

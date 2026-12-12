@@ -1866,6 +1866,25 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
   });
 }
 
+/// Result status of reading pre-upgrade unscoped WalletConnect transport key
+/// buckets from macOS's legacy file-based login Keychain.
+enum LegacyLoginKeychainReadStatus {
+  /// Legacy buckets were read cleanly (the map may be empty when none exist).
+  ok,
+
+  /// Platform is not macOS or Data Protection Keychain is entitled, so legacy
+  /// login-Keychain import does not apply.
+  notApplicable,
+
+  /// The user explicitly denied or canceled the macOS Keychain access prompt
+  /// (`errSecUserCanceled` / `-128` or `errSecAuthFailed` / `-25293`).
+  userDenied,
+
+  /// Reading failed due to a non-user/transient Keychain error (for example
+  /// `errSecInteractionNotAllowed` / `-25308` while Keychain was locked).
+  transientFailure,
+}
+
 /// [FlutterSecureStorage] adapter that probes macOS Data Protection Keychain
 /// (`kSecUseDataProtectionKeychain = true`) once per process and transparently
 /// falls back to the scoped macOS file-based login Keychain
@@ -2045,19 +2064,32 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   /// [EncryptedWalletConnectStore] without stranding active sessions or
   /// triggering routine login-Keychain prompts on subsequent unlocks.
   ///
-  /// Returns `null` on non-macOS platforms, when Data Protection Keychain is
-  /// entitled, or when reading the legacy login Keychain fails (for example if
-  /// the user cancels the prompt).
-  Future<Map<String, Map<String, dynamic>>?>
-  readLegacyLoginKeychainWalletConnectBuckets() async {
+  /// Distinguishes explicit user denial/cancellation
+  /// ([LegacyLoginKeychainReadStatus.userDenied]) from transient Keychain
+  /// errors ([LegacyLoginKeychainReadStatus.transientFailure]) and
+  /// non-applicable environments
+  /// ([LegacyLoginKeychainReadStatus.notApplicable]).
+  Future<
+    ({
+      LegacyLoginKeychainReadStatus status,
+      Map<String, Map<String, dynamic>> buckets,
+    })
+  >
+  readLegacyLoginKeychainWalletConnectBucketsWithStatus() async {
     if (!_isMacOs) {
-      return null;
+      return (
+        status: LegacyLoginKeychainReadStatus.notApplicable,
+        buckets: const <String, Map<String, dynamic>>{},
+      );
     }
     bool dpkUnavailable = false;
     try {
       final _MacOsKeychainMode mode = await _resolveMacOsMode();
       if (mode == _MacOsKeychainMode.dataProtection) {
-        return null;
+        return (
+          status: LegacyLoginKeychainReadStatus.notApplicable,
+          buckets: const <String, Map<String, dynamic>>{},
+        );
       }
       dpkUnavailable =
           mode == _MacOsKeychainMode.unavailable ||
@@ -2066,7 +2098,10 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
       dpkUnavailable = isMissingEntitlementError(error);
     }
     if (!dpkUnavailable) {
-      return null;
+      return (
+        status: LegacyLoginKeychainReadStatus.notApplicable,
+        buckets: const <String, Map<String, dynamic>>{},
+      );
     }
     const List<String> legacyKeys = <String>[
       '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain',
@@ -2092,10 +2127,30 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
           'One-time legacy macOS login Keychain read failed for $key '
           '(${error.runtimeType})',
         );
-        return null;
+        return (
+          status: isUserDeniedOrCanceledError(error)
+              ? LegacyLoginKeychainReadStatus.userDenied
+              : LegacyLoginKeychainReadStatus.transientFailure,
+          buckets: const <String, Map<String, dynamic>>{},
+        );
       }
     }
-    return found;
+    return (status: LegacyLoginKeychainReadStatus.ok, buckets: found);
+  }
+
+  /// Convenience wrapper around
+  /// [readLegacyLoginKeychainWalletConnectBucketsWithStatus] returning `null`
+  /// whenever the status is not [LegacyLoginKeychainReadStatus.ok].
+  Future<Map<String, Map<String, dynamic>>?>
+  readLegacyLoginKeychainWalletConnectBuckets() async {
+    final ({
+      LegacyLoginKeychainReadStatus status,
+      Map<String, Map<String, dynamic>> buckets,
+    })
+    result = await readLegacyLoginKeychainWalletConnectBucketsWithStatus();
+    return result.status == LegacyLoginKeychainReadStatus.ok
+        ? result.buckets
+        : null;
   }
 
   /// Removes migrated pre-upgrade WalletConnect transport key buckets from the
@@ -2308,6 +2363,35 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
       _cachedLegacyIndexes[_legacyIndexScopeKey(legacyLoginMacOsOptions)] =
           <String>{};
     });
+  }
+
+  static final RegExp _errSecAuthFailedStatusPattern = RegExp(
+    r'(?:^|[^0-9-])(?:-25293)(?:$|[^0-9])',
+  );
+
+  /// Returns `true` when [error] represents an explicit user cancellation or
+  /// denial of a macOS Keychain access prompt (`errSecUserCanceled` / `-128`
+  /// or `errSecAuthFailed` / `-25293`).
+  static bool isUserDeniedOrCanceledError(Object error) {
+    if (isUserCanceledError(error)) {
+      return true;
+    }
+    if (error is! PlatformException) {
+      return false;
+    }
+    final Object? details = error.details;
+    if (details is num && details.toInt() == -25293) {
+      return true;
+    }
+    final String normalizedCode = error.code.trim().toLowerCase();
+    if (normalizedCode == '-25293' || normalizedCode == 'errsecauthfailed') {
+      return true;
+    }
+    final String combined =
+        '${error.code} ${error.message ?? ''} ${details ?? ''}'.toLowerCase();
+    return _errSecAuthFailedStatusPattern.hasMatch(combined) ||
+        combined.contains('errsecauthfailed') ||
+        combined.contains('user denied');
   }
 
   /// Returns `true` when [error] represents user cancellation of an OS

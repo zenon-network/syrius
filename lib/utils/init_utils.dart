@@ -352,42 +352,39 @@ class InitUtils {
   /// Durably records that legacy plaintext WalletConnect `SharedPreferences`
   /// scrub failed for a deleted legacy owner so no other wallet can migrate
   /// those entries until a retry scrub succeeds.
-  static Future<void> markLegacyWalletConnectPlaintextScrubPending() async {
-    if (sharedPrefsService == null) {
-      return;
+  ///
+  /// Reopens [kSharedPrefsBox] if needed (for example after a full reset's
+  /// `_deleteCache()` closed and deleted the box) and returns `true` only when
+  /// the pending flag is durably readable back.
+  static Future<bool> markLegacyWalletConnectPlaintextScrubPending() async {
+    final SharedPrefsService? prefs = sharedPrefsService;
+    if (prefs == null) {
+      return false;
     }
     try {
-      await sharedPrefsService!.put(
-        legacyWalletConnectPlaintextScrubPendingKey,
-        true,
-      );
-      // Hive throws HiveError (an Error subclass) if the prefs box is closed.
-      // ignore: avoid_catching_errors
-    } on HiveError {
-      // Cache/box already closed or deleted during full reset.
+      await prefs.checkIfBoxIsOpen();
+      await prefs.put(legacyWalletConnectPlaintextScrubPendingKey, true);
+      return prefs.get(legacyWalletConnectPlaintextScrubPendingKey) == true;
+    } on Object {
+      return false;
     }
   }
 
   /// Clears [legacyWalletConnectPlaintextScrubPendingKey] once legacy
   /// plaintext `SharedPreferences` entries have been scrubbed cleanly.
-  static Future<void> clearPendingLegacyWalletConnectPlaintextScrub() async {
-    if (sharedPrefsService == null) {
-      return;
+  static Future<bool> clearPendingLegacyWalletConnectPlaintextScrub() async {
+    final SharedPrefsService? prefs = sharedPrefsService;
+    if (prefs == null) {
+      return true;
     }
     try {
-      if (sharedPrefsService!.get(
-            legacyWalletConnectPlaintextScrubPendingKey,
-          ) !=
-          null) {
-        await sharedPrefsService!.put(
-          legacyWalletConnectPlaintextScrubPendingKey,
-          null,
-        );
+      await prefs.checkIfBoxIsOpen();
+      if (prefs.get(legacyWalletConnectPlaintextScrubPendingKey) != null) {
+        await prefs.put(legacyWalletConnectPlaintextScrubPendingKey, null);
       }
-      // Hive throws HiveError (an Error subclass) if the prefs box is closed.
-      // ignore: avoid_catching_errors
-    } on HiveError {
-      // Cache/box already closed or deleted during full reset.
+      return prefs.get(legacyWalletConnectPlaintextScrubPendingKey) != true;
+    } on Object {
+      return false;
     }
   }
 

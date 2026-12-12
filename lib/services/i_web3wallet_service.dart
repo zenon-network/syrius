@@ -46,6 +46,15 @@ abstract class IWeb3WalletService extends Disposable {
   /// store, or `null` while locked.
   String? get activeWalletId => null;
 
+  /// Normalized identifier of the wallet whose encrypted WalletConnect store
+  /// failed to open non-fatally during [unlockForWallet] for the current
+  /// session, or `null` when the store opened cleanly or the wallet is locked.
+  ///
+  /// Allows password rotation to distinguish a non-fatal store-init outage
+  /// (where skipping WalletConnect rekey is safe) from a lock race (which must
+  /// still fail closed).
+  String? get unavailableStoreWalletId => null;
+
   /// Explicitly retries OS keychain access and migrates WalletConnect session
   /// keys back out of fallback storage.
   Future<bool> retrySecureStorage() async => true;
@@ -89,7 +98,13 @@ abstract class IWeb3WalletService extends Disposable {
   ///
   /// Must ONLY be called when wallet reset has verified that no wallets
   /// survive on disk.
-  Future<void> purgeAllWalletStores({Directory? cacheDirectory}) async {}
+  ///
+  /// Returns [LegacyWalletConnectCleanupStatus.inMemoryRetryOnly] when any
+  /// unfinished OS keychain or legacy plaintext cleanup could not be persisted
+  /// durably for restart-safe retry.
+  Future<LegacyWalletConnectCleanupStatus> purgeAllWalletStores({
+    Directory? cacheDirectory,
+  }) async => LegacyWalletConnectCleanupStatus.completed;
 
   /// Phase 1 of 2-phase atomic password rotation for the active wallet's
   /// encrypted WalletConnect store.

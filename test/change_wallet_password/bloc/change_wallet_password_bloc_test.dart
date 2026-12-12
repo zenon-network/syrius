@@ -648,5 +648,139 @@ void main() {
         ),
       );
     });
+
+    test(
+      'skips WalletConnect rekey and succeeds when encrypted WalletConnect '
+      'store was unavailable at unlock for the active wallet',
+      () async {
+        final MockWeb3WalletService mockWc = MockWeb3WalletService();
+        when(() => mockWc.activeWalletId).thenReturn(null);
+        when(() => mockWc.unavailableStoreWalletId).thenReturn(baseAddress);
+
+        final ChangeWalletPasswordBloc bloc = ChangeWalletPasswordBloc(
+          decryptWalletFile: (_, _) async => mockWalletFile,
+          walletPathProvider: () => walletPath,
+          walletFileProvider: () => mockWalletFile,
+          walletBaseAddressProvider: () => baseAddress,
+          syncService: mockSyncService,
+          storageApi: mockStorageApi,
+          legacyMigrator: mockMigrator,
+          web3WalletService: mockWc,
+          generateHtlcDbKey: () => newKey,
+          reportError: (Object error, String title) async {
+            reportedErrorTitles.add(title);
+          },
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(
+          const ChangeWalletPasswordSubmitted(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            decryptErrorTitle: 'Decrypt error',
+            changePasswordErrorTitle: 'Change error',
+          ),
+        );
+
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(const <ChangeWalletPasswordState>[
+            ChangeWalletPasswordLoading(),
+            ChangeWalletPasswordSuccess(),
+          ]),
+        );
+
+        verifyInOrder(<Object? Function()>[
+          () => mockStorageApi.beginRekey(
+            oldEncryptionKey: oldKey,
+            newEncryptionKey: newKey,
+          ),
+          () => mockWalletFile.changePassword(
+            currentPassword,
+            newPassword,
+            newHtlcDbKey: newKey,
+          ),
+          () => mockStorageApi.commitRekey(),
+        ]);
+        verifyNever(
+          () => mockWc.beginRekeyActiveWalletStore(
+            oldEncryptionKey: any(named: 'oldEncryptionKey'),
+            newEncryptionKey: any(named: 'newEncryptionKey'),
+            expectedWalletId: any(named: 'expectedWalletId'),
+          ),
+        );
+        verifyNever(mockWc.commitRekeyActiveWalletStore);
+        verifyNever(() => mockWc.rollbackRekeyActiveWalletStore(any()));
+      },
+    );
+
+    test(
+      'still fails closed when WalletConnect service has no active store '
+      'because of a lock race (unavailableStoreWalletId is null)',
+      () async {
+        final MockWeb3WalletService mockWc = MockWeb3WalletService();
+        when(() => mockWc.activeWalletId).thenReturn(null);
+        when(() => mockWc.unavailableStoreWalletId).thenReturn(null);
+        when(
+          () => mockWc.beginRekeyActiveWalletStore(
+            oldEncryptionKey: any(named: 'oldEncryptionKey'),
+            newEncryptionKey: any(named: 'newEncryptionKey'),
+            expectedWalletId: any(named: 'expectedWalletId'),
+          ),
+        ).thenThrow(
+          StateError(
+            'Cannot rekey WalletConnect store: no active unlocked store',
+          ),
+        );
+
+        final ChangeWalletPasswordBloc bloc = ChangeWalletPasswordBloc(
+          decryptWalletFile: (_, _) async => mockWalletFile,
+          walletPathProvider: () => walletPath,
+          walletFileProvider: () => mockWalletFile,
+          walletBaseAddressProvider: () => baseAddress,
+          syncService: mockSyncService,
+          storageApi: mockStorageApi,
+          legacyMigrator: mockMigrator,
+          web3WalletService: mockWc,
+          generateHtlcDbKey: () => newKey,
+          reportError: (Object error, String title) async {
+            reportedErrorTitles.add(title);
+          },
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(
+          const ChangeWalletPasswordSubmitted(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            decryptErrorTitle: 'Decrypt error',
+            changePasswordErrorTitle: 'Change error',
+          ),
+        );
+
+        await expectLater(
+          bloc.stream,
+          emitsThrough(isA<ChangeWalletPasswordFailure>()),
+        );
+
+        verify(
+          () => mockWc.beginRekeyActiveWalletStore(
+            oldEncryptionKey: oldKey,
+            newEncryptionKey: newKey,
+            expectedWalletId: baseAddress,
+          ),
+        ).called(1);
+        verify(() => mockStorageApi.rollbackRekey(oldKey)).called(1);
+        verifyNever(
+          () => mockWalletFile.changePassword(
+            any(),
+            any(),
+            newHtlcDbKey: any(named: 'newHtlcDbKey'),
+          ),
+        );
+        verifyNever(() => mockStorageApi.commitRekey());
+        verifyNever(mockWc.commitRekeyActiveWalletStore);
+      },
+    );
   });
 }
