@@ -1270,6 +1270,20 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
       mOptions: mOptions,
       wOptions: wOptions,
     );
+    final String? remainingScoped = await _delegate.read(
+      key: scopedKey,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+    if (remainingScoped != null) {
+      throw StateError(
+        'OS secure storage delete verification failed for $scopedKey',
+      );
+    }
   }
 
   @override
@@ -2102,6 +2116,22 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
           key: key,
           effectiveMOptions: legacyLoginMacOsOptions,
         );
+        final String? remainingPrimary = await _delegate.read(
+          key: key,
+          mOptions: legacyLoginMacOsOptions,
+        );
+        final String? remainingBackup = !key.startsWith(legacyBackupKeyPrefix)
+            ? await _delegate.read(
+                key: _backupKeyFor(key),
+                mOptions: legacyLoginMacOsOptions,
+              )
+            : null;
+        if (remainingPrimary != null || remainingBackup != null) {
+          allDeleted = false;
+          _logger.warning(
+            'Legacy macOS login Keychain delete verification failed for $key',
+          );
+        }
       } on Object catch (error) {
         allDeleted = false;
         _logger.warning(

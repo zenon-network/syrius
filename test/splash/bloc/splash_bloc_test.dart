@@ -15,6 +15,7 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -30,6 +31,26 @@ class _FailingRestoreSharedPrefsService extends SharedPrefsService {
 }
 
 class _MockWeb3WalletService extends Mock implements IWeb3WalletService {}
+
+class _InMemorySharedPrefsService extends SharedPrefsService {
+  final Map<String, dynamic> store = <String, dynamic>{};
+
+  @override
+  Future<void> checkIfBoxIsOpen() async {}
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) =>
+      store.containsKey(key) ? store[key] : defaultValue;
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    if (value == null) {
+      store.remove(key);
+    } else {
+      store[key] = value;
+    }
+  }
+}
 
 void main() {
   group('SplashBloc', () {
@@ -1564,6 +1585,304 @@ void main() {
           () => wcTargeted.purgeAllWalletStores(
             cacheDirectory: any(named: 'cacheDirectory'),
           ),
+        );
+      },
+    );
+
+    test(
+      'full reset and single-wallet reset capture legacy WalletConnect owner '
+      'before clearing kWalletPath/prefs and retain ownership across deferred '
+      'same-address deletions',
+      () async {
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final String? originalWalletPath = kWalletPath;
+        final IWeb3WalletService? previousWc =
+            sl.isRegistered<IWeb3WalletService>()
+            ? sl<IWeb3WalletService>()
+            : null;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+        addTearDown(() async {
+          sharedPrefsService = originalPrefs;
+          kWalletPath = originalWalletPath;
+          if (sl.isRegistered<IWeb3WalletService>()) {
+            await sl.unregister<IWeb3WalletService>();
+          }
+          if (previousWc != null) {
+            sl.registerSingleton<IWeb3WalletService>(previousWc);
+          }
+        });
+
+        Future<_MockWeb3WalletService> installMockWc() async {
+          final _MockWeb3WalletService mockWc = _MockWeb3WalletService();
+          when(mockWc.lockWalletSession).thenAnswer((_) async {});
+          when(
+            () => mockWc.purgeAllWalletStores(
+              cacheDirectory: any(named: 'cacheDirectory'),
+            ),
+          ).thenAnswer((_) async {});
+          when(
+            () => mockWc.deleteWalletStore(
+              any(),
+              cacheDirectory: any(named: 'cacheDirectory'),
+              purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+            ),
+          ).thenAnswer((_) async {});
+          if (sl.isRegistered<IWeb3WalletService>()) {
+            await sl.unregister<IWeb3WalletService>();
+          }
+          sl.registerSingleton<IWeb3WalletService>(mockWc);
+          return mockWc;
+        }
+
+        const String baseA = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+        const String walletAPath = '/tmp/wallets/legacy_owner_a';
+        const String walletBPath = '/tmp/wallets/same_base_b';
+        const String walletOtherPath = '/tmp/wallets/other_wallet';
+        const String baseOther = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+
+        // 1. Full reset: closeAndDeleteWalletFile clears kWalletPath and
+        // deleteCacheBox wipes sharedPrefsService BEFORE _deleteWeb3Data runs,
+        // yet deleteWalletStore MUST still get purgeLegacyLoginKeychain: true.
+        final _MockWeb3WalletService wcFull = await installMockWc();
+        await prefs.put(
+          InitUtils.legacyWalletConnectOwnerWalletPathKey,
+          walletAPath,
+        );
+        kWalletPath = walletAPath;
+        walletPath = walletAPath;
+        final SplashBloc fullBloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (_) async {
+            prefs.store.clear();
+          },
+          deleteHtlcDatabase: () async {},
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {
+            kWalletPath = null;
+            walletPath = null;
+          },
+          clearBiometricCredentialForWallet: (_) async {},
+          readWalletFileEntry: (String p) async => WalletFileEntry(
+            path: p,
+            fileName: 'legacy_owner_a',
+            displayName: 'legacy_owner_a',
+            isHardwareWallet: false,
+            baseAddress: baseA,
+          ),
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+          getWalletPath: () => walletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(fullBloc.close);
+        fullBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          fullBloc.stream,
+          emitsThrough(const SplashNavigateTo(SplashDestination.accessWallet)),
+        );
+        verify(
+          () => wcFull.deleteWalletStore(baseA, purgeLegacyLoginKeychain: true),
+        ).called(1);
+
+        // 2. Single-wallet reset (non-deferred): closeAndDeleteWalletFile
+        // clears kWalletPath before _defaultDeleteSingleWalletWeb3Store runs,
+        // yet deleteWalletStore MUST still get purgeLegacyLoginKeychain: true.
+        final _MockWeb3WalletService wcSingle = await installMockWc();
+        await prefs.put(
+          InitUtils.legacyWalletConnectOwnerWalletPathKey,
+          walletAPath,
+        );
+        kWalletPath = walletAPath;
+        walletPath = walletAPath;
+        final SplashBloc singleBloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (_) async {},
+          deleteHtlcDatabase: () async {},
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {
+            kWalletPath = null;
+            walletPath = null;
+          },
+          clearBiometricCredentialForWallet: (_) async {},
+          peekWalletBaseAddress: (_) async => baseA,
+          deleteSingleWalletHtlcDatabase: (_) async {},
+          deleteSingleWalletAddresses: (_) async {},
+          clearSingleWalletFailedAttempts: (_) async {},
+          selectRemainingWallet: (String next) async {
+            kWalletPath = next;
+            walletPath = next;
+          },
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[
+            WalletFileMetadata(
+              walletPath: walletOtherPath,
+              displayName: 'other_wallet',
+              walletType: keyStoreWalletType,
+              baseAddress: baseOther,
+            ),
+          ],
+          getWalletPath: () => walletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(singleBloc.close);
+        singleBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          singleBloc.stream,
+          emitsThrough(
+            const SplashNavigateTo(SplashDestination.nodeManagement),
+          ),
+        );
+        verify(
+          () =>
+              wcSingle.deleteWalletStore(baseA, purgeLegacyLoginKeychain: true),
+        ).called(1);
+        expect(
+          prefs.get(InitUtils.legacyWalletConnectOwnerWalletPathKey),
+          isNull,
+        );
+
+        // 3. Single-wallet reset deferred by a sibling wallet sharing baseA:
+        // removing walletAPath retains baseA ownership so removing walletBPath
+        // next still passes purgeLegacyLoginKeychain: true.
+        final _MockWeb3WalletService wcDeferred = await installMockWc();
+        await prefs.put(
+          InitUtils.legacyWalletConnectOwnerWalletPathKey,
+          walletAPath,
+        );
+        kWalletPath = walletAPath;
+        walletPath = walletAPath;
+        final SplashBloc deferredFirstBloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (_) async {},
+          deleteHtlcDatabase: () async {},
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {
+            kWalletPath = null;
+            walletPath = null;
+          },
+          clearBiometricCredentialForWallet: (_) async {},
+          peekWalletBaseAddress: (_) async => baseA,
+          deleteSingleWalletHtlcDatabase: (_) async {},
+          deleteSingleWalletAddresses: (_) async {},
+          clearSingleWalletFailedAttempts: (_) async {},
+          selectRemainingWallet: (String next) async {
+            kWalletPath = next;
+            walletPath = next;
+          },
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[
+            WalletFileMetadata(
+              walletPath: walletBPath,
+              displayName: 'same_base_b',
+              walletType: keyStoreWalletType,
+              baseAddress: baseA,
+            ),
+          ],
+          getWalletPath: () => walletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(deferredFirstBloc.close);
+        deferredFirstBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          deferredFirstBloc.stream,
+          emitsThrough(
+            const SplashNavigateTo(SplashDestination.nodeManagement),
+          ),
+        );
+        verifyNever(
+          () => wcDeferred.deleteWalletStore(
+            any(),
+            cacheDirectory: any(named: 'cacheDirectory'),
+            purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+          ),
+        );
+        expect(
+          prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
+          baseA,
+        );
+
+        // Now delete walletBPath (no same-base sibling remains): MUST pass
+        // purgeLegacyLoginKeychain: true and clear both owner markers.
+        final SplashBloc deferredSecondBloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (_) async {},
+          deleteHtlcDatabase: () async {},
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {
+            kWalletPath = null;
+            walletPath = null;
+          },
+          clearBiometricCredentialForWallet: (_) async {},
+          peekWalletBaseAddress: (_) async => baseA,
+          deleteSingleWalletHtlcDatabase: (_) async {},
+          deleteSingleWalletAddresses: (_) async {},
+          clearSingleWalletFailedAttempts: (_) async {},
+          selectRemainingWallet: (String next) async {
+            kWalletPath = next;
+            walletPath = next;
+          },
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[
+            WalletFileMetadata(
+              walletPath: walletOtherPath,
+              displayName: 'other_wallet',
+              walletType: keyStoreWalletType,
+              baseAddress: baseOther,
+            ),
+          ],
+          getWalletPath: () => walletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(deferredSecondBloc.close);
+        deferredSecondBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          deferredSecondBloc.stream,
+          emitsThrough(
+            const SplashNavigateTo(SplashDestination.nodeManagement),
+          ),
+        );
+        verify(
+          () => wcDeferred.deleteWalletStore(
+            baseA,
+            purgeLegacyLoginKeychain: true,
+          ),
+        ).called(1);
+        expect(
+          prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
+          isNull,
         );
       },
     );

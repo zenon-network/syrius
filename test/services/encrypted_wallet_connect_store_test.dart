@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive_ce.dart';
 import 'package:reown_core/reown_core.dart';
 import 'package:reown_core/store/shared_prefs_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
@@ -1233,6 +1236,121 @@ void main() {
         expect(reopened.get('0.3//session'), <String, dynamic>{
           'legacy-topic': <String, dynamic>{'v': 'preserved'},
         });
+        await reopened.close();
+      },
+    );
+
+    test(
+      'older encrypted snapshot with session, no 0.3//keychain, and absent '
+      'migration markers preserves pending legacy login-Keychain migration '
+      'when legacy SharedPreferences are empty',
+      () async {
+        // Craft an authentic v1 encrypted store written by an older release
+        // that predates `legacyPrefsMigrated` and
+        // `pendingLegacyLoginKeychainMigration` envelope fields, holding a
+        // migrated session without `0.3//keychain`.
+        final String normalizedId =
+            EncryptedWalletConnectStore.normalizeWalletId(walletA);
+        final Uint8List encKey = Uint8List.fromList(
+          Hmac(
+            sha256,
+            keyA,
+          ).convert(utf8.encode('syrius-wc-store-enc-v1|$normalizedId')).bytes,
+        );
+        final Uint8List macKey = Uint8List.fromList(
+          Hmac(
+            sha256,
+            keyA,
+          ).convert(utf8.encode('syrius-wc-store-mac-v1|$normalizedId')).bytes,
+        );
+        final List<int> magic = ascii.encode('SYRWC01\x00');
+        final Uint8List plain = Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'version': 1,
+              'entries': <String, dynamic>{
+                '${ReownConstants.CORE_STORAGE_PREFIX}0.3//session':
+                    <String, dynamic>{
+                      'legacy-session': <String, dynamic>{
+                        'topic': 'legacy-session',
+                      },
+                    },
+              },
+            }),
+          ),
+        );
+        final HiveAesCipher cipher = HiveAesCipher(encKey);
+        final Uint8List cipherBuf = Uint8List(cipher.maxEncryptedSize(plain));
+        final int cipherLen = cipher.encrypt(
+          plain,
+          0,
+          plain.length,
+          cipherBuf,
+          0,
+        );
+        final Uint8List ciphertextWithIv = Uint8List.sublistView(
+          cipherBuf,
+          0,
+          cipherLen,
+        );
+        final List<int> aad = utf8.encode(normalizedId);
+        final ByteData aadLen = ByteData(4)..setUint32(0, aad.length);
+        final BytesBuilder macInput = BytesBuilder(copy: false)
+          ..add(magic)
+          ..add(aadLen.buffer.asUint8List())
+          ..add(aad)
+          ..add(ciphertextWithIv);
+        final List<int> tag = Hmac(
+          sha256,
+          macKey,
+        ).convert(macInput.toBytes()).bytes;
+        final BytesBuilder envelope = BytesBuilder(copy: false)
+          ..add(magic)
+          ..add(ciphertextWithIv)
+          ..add(tag);
+
+        final File storeFile = EncryptedWalletConnectStore.storeFileForWallet(
+          walletA,
+          cacheDirectory: tempDir,
+        );
+        await storeFile.writeAsBytes(envelope.toBytes(), flush: true);
+
+        // Empty legacy SharedPreferences: init() merges into the existing
+        // snapshot and upgrades `legacyPrefsMigrated`, but MUST NOT clear
+        // `hasPendingLegacyLoginKeychainMigration`.
+        final SharedPrefsStores emptyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await emptyPrefs.init();
+
+        final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          legacyPrefsStoreOverride: emptyPrefs,
+        );
+        await store.init();
+        expect(store.hasPendingLegacyLoginKeychainMigration, isTrue);
+
+        // Even if Reown subsequently writes a fresh CLIENT_SEED before the
+        // user approves the legacy Keychain prompt, reopening MUST still
+        // report `hasPendingLegacyLoginKeychainMigration == true`.
+        await store.set('0.3//keychain', <String, dynamic>{
+          'CLIENT_SEED': 'fresh-seed',
+        });
+        await store.close();
+
+        final EncryptedWalletConnectStore reopened =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: emptyPrefs,
+            );
+        await reopened.init();
+        expect(reopened.hasPendingLegacyLoginKeychainMigration, isTrue);
         await reopened.close();
       },
     );

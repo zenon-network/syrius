@@ -8207,6 +8207,61 @@ void main() {
         expect(store.get('0.3//keychain')!['topic-live'], 'newer-during-await');
       },
     );
+
+    test(
+      'WalletScopedSecureStorage delete and write(value: null) throw '
+      'StateError when delegate silently ignores scoped delete, retain '
+      'legacyMigrationDeletedKey, and allow later explicit writes',
+      () async {
+        const String walletId = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String keyChainKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        final _CorruptingCopyFakeSecureStorage delegate =
+            _CorruptingCopyFakeSecureStorage();
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletId,
+          allowLegacyUnscopedMigration: true,
+          delegate: delegate,
+        );
+        final String scopedKey = '${scoped.keyPrefix}$keyChainKey';
+        delegate.data[keyChainKey] = '{"legacy-topic":"legacy-secret"}';
+        delegate.data[scopedKey] = '{"scoped-topic":"scoped-secret"}';
+        delegate.silentlyIgnoreDeleteKeys.add(scopedKey);
+
+        // Both delete() and write(value: null) MUST verify read-back == null
+        // and throw StateError when the scoped entry remains on disk.
+        await expectLater(scoped.delete(key: keyChainKey), throwsStateError);
+        expect(delegate.data[scopedKey], '{"scoped-topic":"scoped-secret"}');
+        expect(
+          delegate.data[scoped.legacyMigrationDeletedKey],
+          contains(keyChainKey),
+        );
+
+        await expectLater(
+          scoped.write(key: keyChainKey, value: null),
+          throwsStateError,
+        );
+        expect(delegate.data[scopedKey], '{"scoped-topic":"scoped-secret"}');
+        expect(
+          delegate.data[scoped.legacyMigrationDeletedKey],
+          contains(keyChainKey),
+        );
+
+        // Once the delegate honors deletion, retry succeeds cleanly.
+        delegate.silentlyIgnoreDeleteKeys.remove(scopedKey);
+        await scoped.delete(key: keyChainKey);
+        expect(delegate.data.containsKey(scopedKey), isFalse);
+
+        // Subsequent explicit writes can still recreate the bucket and read
+        // back their new value without resurrecting the deleted legacy copy.
+        await scoped.write(
+          key: keyChainKey,
+          value: '{"fresh-topic":"fresh-secret"}',
+        );
+        final Map<String, String> all = await scoped.readAll();
+        expect(all[keyChainKey], '{"fresh-topic":"fresh-secret"}');
+      },
+    );
   });
 }
 

@@ -45,6 +45,13 @@ class InitUtils {
   static const String legacyWalletConnectOwnerWalletPathKey =
       'legacy_wc_owner_wallet_path';
 
+  /// Shared preferences key retaining the normalized base address of a deleted
+  /// pre-upgrade legacy WalletConnect owner wallet when another wallet file
+  /// sharing the same base address survived deletion, so removing the final
+  /// wallet file still purges unscoped legacy macOS login Keychain entries.
+  static const String legacyWalletConnectOwnerBaseAddressKey =
+      'legacy_wc_owner_base_address';
+
   /// Shared preferences marker recording that
   /// [recordLegacyWalletConnectOwnerIfNeeded] has inspected pre-upgrade state
   /// at least once on this installation.
@@ -314,19 +321,82 @@ class InitUtils {
   }
 
   /// Returns `true` when [walletPath] (defaulting to [kWalletPath]) matches
-  /// the recorded pre-upgrade legacy WalletConnect owner wallet path.
-  static bool isRecordedLegacyWalletConnectOwner({String? walletPath}) {
+  /// the recorded pre-upgrade legacy WalletConnect owner wallet path, or when
+  /// [baseAddress] matches a retained legacy WalletConnect owner base address
+  /// (saved when the original wallet file was deleted while another wallet file
+  /// sharing the same base address survived).
+  static bool isRecordedLegacyWalletConnectOwner({
+    String? walletPath,
+    String? baseAddress,
+  }) {
     final Object? recordedOwner = sharedPrefsService?.get(
       legacyWalletConnectOwnerWalletPathKey,
     );
-    if (recordedOwner is! String || recordedOwner.isEmpty) {
-      return false;
-    }
     final String? activePath = walletPath ?? kWalletPath;
-    if (activePath == null || activePath.isEmpty) {
-      return false;
+    if (recordedOwner is String &&
+        recordedOwner.isNotEmpty &&
+        activePath != null &&
+        activePath.isNotEmpty &&
+        WalletUtils.isSameWalletPath(activePath, recordedOwner)) {
+      return true;
     }
-    return WalletUtils.isSameWalletPath(activePath, recordedOwner);
+    final String? trimmedBase = baseAddress?.trim();
+    if (trimmedBase != null && trimmedBase.isNotEmpty) {
+      final Object? recordedBase = sharedPrefsService?.get(
+        legacyWalletConnectOwnerBaseAddressKey,
+      );
+      if (recordedBase is String &&
+          recordedBase.isNotEmpty &&
+          EncryptedWalletConnectStore.normalizeWalletId(trimmedBase) ==
+              EncryptedWalletConnectStore.normalizeWalletId(recordedBase)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Retains legacy WalletConnect cleanup ownership on [baseAddress] when the
+  /// recorded legacy owner wallet file is deleted while another wallet file
+  /// sharing [baseAddress] survives on disk.
+  static Future<void> retainLegacyWalletConnectOwnerForBaseAddress(
+    String baseAddress,
+  ) async {
+    final String trimmed = baseAddress.trim();
+    if (trimmed.isEmpty || sharedPrefsService == null) {
+      return;
+    }
+    await sharedPrefsService!.put(
+      legacyWalletConnectOwnerBaseAddressKey,
+      EncryptedWalletConnectStore.normalizeWalletId(trimmed),
+    );
+  }
+
+  /// Clears recorded legacy WalletConnect owner markers after the final wallet
+  /// file for that owner has initiated legacy login-Keychain cleanup.
+  static Future<void> clearRecordedLegacyWalletConnectOwner() async {
+    if (sharedPrefsService == null) {
+      return;
+    }
+    try {
+      if (sharedPrefsService!.get(legacyWalletConnectOwnerWalletPathKey) !=
+          null) {
+        await sharedPrefsService!.put(
+          legacyWalletConnectOwnerWalletPathKey,
+          null,
+        );
+      }
+      if (sharedPrefsService!.get(legacyWalletConnectOwnerBaseAddressKey) !=
+          null) {
+        await sharedPrefsService!.put(
+          legacyWalletConnectOwnerBaseAddressKey,
+          null,
+        );
+      }
+      // Hive throws HiveError (an Error subclass) if the prefs box is closed.
+      // ignore: avoid_catching_errors
+    } on HiveError {
+      // Cache/box already closed or deleted during full reset.
+    }
   }
 
   /// Returns whether [walletPath] (defaulting to [kWalletPath]) is permitted to

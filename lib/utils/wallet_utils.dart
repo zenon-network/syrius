@@ -1071,22 +1071,29 @@ class WalletUtils {
                 meta.baseAddress!.trim().isEmpty ||
                 meta.baseAddress!.trim().toLowerCase() == normalizedBase),
       );
-      if (!shouldDeferBaseCleanup) {
+      final bool isLegacyWcOwner = InitUtils.isRecordedLegacyWalletConnectOwner(
+        walletPath: walletPath,
+        baseAddress: resolvedBaseAddress,
+      );
+      if (shouldDeferBaseCleanup) {
+        if (isLegacyWcOwner) {
+          await InitUtils.retainLegacyWalletConnectOwnerForBaseAddress(
+            resolvedBaseAddress,
+          );
+        }
+      } else {
         if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
           await sl<HtlcSwapLocalStorageApi>().deleteDatabaseForWallet(
             resolvedBaseAddress,
           );
         }
         if (sl.isRegistered<IWeb3WalletService>()) {
-          final bool isLegacyWcOwner =
-              InitUtils.isRecordedLegacyWalletConnectOwner(
-                walletPath: walletPath,
-              );
           if (isLegacyWcOwner) {
             await sl<IWeb3WalletService>().deleteWalletStore(
               resolvedBaseAddress,
               purgeLegacyLoginKeychain: true,
             );
+            await InitUtils.clearRecordedLegacyWalletConnectOwner();
           } else {
             await sl<IWeb3WalletService>().deleteWalletStore(
               resolvedBaseAddress,

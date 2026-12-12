@@ -1173,7 +1173,14 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         );
       }
       _legacyPrefsMigrated = true;
-      _pendingLegacyLoginKeychainMigration ??= false;
+      if (mergeIntoExisting && _hasSessionsOrPairingsIn(_map)) {
+        final Map<String, dynamic>? existingKeyChain =
+            _map[_addPrefix('0.3//keychain')];
+        _pendingLegacyLoginKeychainMigration ??=
+            existingKeyChain == null || existingKeyChain.isEmpty;
+      } else {
+        _pendingLegacyLoginKeychainMigration ??= false;
+      }
       _clearedBeforeLegacyMigration = false;
       _deletedLegacyBuckets.clear();
       _deletedLegacySubKeys.clear();

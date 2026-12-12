@@ -12,6 +12,7 @@ import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
@@ -28,6 +29,8 @@ class _MockWalletFile extends Mock implements WalletFile {}
 class _MockKeyStoreWalletFile extends Mock implements KeyStoreWalletFile {}
 
 class _MockLedgerWalletFile extends Mock implements LedgerWalletFile {}
+
+class _MockWeb3WalletService extends Mock implements IWeb3WalletService {}
 
 class _FakeSharedPrefsService extends SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
@@ -2322,6 +2325,115 @@ void main() {
       expect(
         prefs.get(InitUtils.legacyWalletConnectOwnerWalletPathKey),
         '/var/mobile/Containers/Data/Application/NEW-UUID/Documents/wallets/Treasury',
+      );
+    });
+
+    test('cleanupRemovedWalletData retains legacy WalletConnect owner across '
+        'deferred same-address sibling deletion and purges legacy login '
+        'Keychain when the final wallet file is deleted', () async {
+      final Directory walletDir = Directory.systemTemp.createTempSync(
+        'wallet_utils_legacy_owner_retain_',
+      );
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final IWeb3WalletService? previousWc =
+          sl.isRegistered<IWeb3WalletService>()
+          ? sl<IWeb3WalletService>()
+          : null;
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      sharedPrefsService = prefs;
+      final _MockWeb3WalletService mockWc = _MockWeb3WalletService();
+      when(
+        () => mockWc.deleteWalletStore(
+          any(),
+          cacheDirectory: any(named: 'cacheDirectory'),
+          purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+        ),
+      ).thenAnswer((_) async {});
+      if (sl.isRegistered<IWeb3WalletService>()) {
+        await sl.unregister<IWeb3WalletService>();
+      }
+      sl.registerSingleton<IWeb3WalletService>(mockWc);
+      addTearDown(() async {
+        sharedPrefsService = originalPrefs;
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        if (previousWc != null) {
+          sl.registerSingleton<IWeb3WalletService>(previousWc);
+        }
+        if (walletDir.existsSync()) {
+          walletDir.deleteSync(recursive: true);
+        }
+      });
+
+      const String sharedAddr = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+      final String copy1Path = p.join(walletDir.path, 'CopyOne');
+      final String copy2Path = p.join(walletDir.path, 'CopyTwo');
+      await WalletFile.write(
+        copy1Path,
+        'PassA123!',
+        utf8.encode('seed-1'),
+        metadata: const <String, dynamic>{
+          baseAddressKey: sharedAddr,
+          walletTypeKey: keyStoreWalletType,
+        },
+      );
+      await WalletFile.write(
+        copy2Path,
+        'PassB123!',
+        utf8.encode('seed-2'),
+        metadata: const <String, dynamic>{
+          baseAddressKey: sharedAddr,
+          walletTypeKey: keyStoreWalletType,
+        },
+      );
+      await prefs.put(
+        InitUtils.legacyWalletConnectOwnerWalletPathKey,
+        p.normalize(copy1Path),
+      );
+
+      // Removing CopyOne while CopyTwo (same base address) survives defers
+      // cleanup AND retains legacy ownership on sharedAddr.
+      File(copy1Path).deleteSync();
+      await WalletUtils.cleanupRemovedWalletData(
+        copy1Path,
+        baseAddress: sharedAddr,
+        walletDirectory: walletDir,
+      );
+      verifyNever(
+        () => mockWc.deleteWalletStore(
+          any(),
+          cacheDirectory: any(named: 'cacheDirectory'),
+          purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+        ),
+      );
+      expect(
+        prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
+        sharedAddr,
+      );
+
+      // Removing CopyTwo (the last file with sharedAddr) MUST invoke
+      // deleteWalletStore with purgeLegacyLoginKeychain: true and clear both
+      // owner markers.
+      File(copy2Path).deleteSync();
+      await WalletUtils.cleanupRemovedWalletData(
+        copy2Path,
+        baseAddress: sharedAddr,
+        walletDirectory: walletDir,
+      );
+      verify(
+        () => mockWc.deleteWalletStore(
+          sharedAddr,
+          purgeLegacyLoginKeychain: true,
+        ),
+      ).called(1);
+      expect(
+        prefs.get(InitUtils.legacyWalletConnectOwnerWalletPathKey),
+        isNull,
+      );
+      expect(
+        prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
+        isNull,
       );
     });
   });
