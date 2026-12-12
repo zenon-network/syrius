@@ -4,6 +4,26 @@ import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 
+/// Outcome of legacy unscoped WalletConnect cleanup (legacy plaintext
+/// `SharedPreferences` and macOS `login.keychain-db` entries) during a
+/// targeted [IWeb3WalletService.deleteWalletStore] call.
+enum LegacyWalletConnectCleanupStatus {
+  /// No legacy cleanup was required, or every required legacy cleanup step
+  /// completed cleanly.
+  completed,
+
+  /// Legacy login-Keychain cleanup did not finish immediately, but all legacy
+  /// plaintext entries were scrubbed and the retry target was durably
+  /// persisted on disk so future launches will finish cleanup.
+  durableRetryRecorded,
+
+  /// Legacy cleanup failed and durable retry persistence also failed (or
+  /// legacy plaintext preferences could not be scrubbed), leaving cleanup
+  /// tracked only in memory or pending plaintext scrub. Callers must keep
+  /// ownership/retry state intact and keep wallet reset retryable.
+  inMemoryRetryOnly,
+}
+
 /// Contract for the desktop WalletConnect v2 service.
 abstract class IWeb3WalletService extends Disposable {
   /// Currently known WalletConnect pairings.
@@ -48,14 +68,20 @@ abstract class IWeb3WalletService extends Disposable {
   /// Permanently deletes all persisted WalletConnect data (encrypted local
   /// store and wallet-scoped OS keychain entries, if entitled) for [walletId].
   ///
-  /// When [purgeLegacyLoginKeychain] is `true`, also purges any pre-upgrade
-  /// unscoped WalletConnect entries from macOS `login.keychain-db` (for
-  /// example when cold-deleting the recorded legacy owner wallet).
-  Future<void> deleteWalletStore(
+  /// When [purgeLegacyLoginKeychain] is `true`, also scrubs legacy unscoped
+  /// plaintext `SharedPreferences` entries and purges any pre-upgrade unscoped
+  /// WalletConnect entries from macOS `login.keychain-db`.
+  ///
+  /// When [skipLocalStoreDeletion] is `true`, skips repeating local `.enc`
+  /// file deletion (used when retrying after a prior attempt already deleted
+  /// the local file but returned
+  /// [LegacyWalletConnectCleanupStatus.inMemoryRetryOnly]).
+  Future<LegacyWalletConnectCleanupStatus> deleteWalletStore(
     String walletId, {
     Directory? cacheDirectory,
     bool purgeLegacyLoginKeychain = false,
-  }) async {}
+    bool skipLocalStoreDeletion = false,
+  }) async => LegacyWalletConnectCleanupStatus.completed;
 
   /// Permanently deletes ALL per-wallet encrypted WalletConnect stores, legacy
   /// plaintext `SharedPreferences` entries, and WalletConnect-scoped OS

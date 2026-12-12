@@ -210,11 +210,12 @@ class NoOpWeb3WalletService implements IWeb3WalletService {
   Future<void> lockWalletSession() async {}
 
   @override
-  Future<void> deleteWalletStore(
+  Future<LegacyWalletConnectCleanupStatus> deleteWalletStore(
     String walletId, {
     Directory? cacheDirectory,
     bool purgeLegacyLoginKeychain = false,
-  }) async {}
+    bool skipLocalStoreDeletion = false,
+  }) async => LegacyWalletConnectCleanupStatus.completed;
 
   @override
   Future<void> purgeAllWalletStores({Directory? cacheDirectory}) async {}

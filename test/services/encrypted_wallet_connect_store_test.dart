@@ -1354,6 +1354,69 @@ void main() {
         await reopened.close();
       },
     );
+
+    test(
+      'deleteStoreForWallet(throwOnDeleteFailure: true) propagates unlink '
+      'failures while treating already-absent files as success',
+      () async {
+        // Already-absent file succeeds cleanly even with throwOnDeleteFailure.
+        await EncryptedWalletConnectStore.deleteStoreForWallet(
+          walletA,
+          cacheDirectory: tempDir,
+          throwOnDeleteFailure: true,
+        );
+
+        final Directory lockedDir = Directory(
+          '${tempDir.path}${Platform.pathSeparator}locked_store_dir',
+        )..createSync(recursive: true);
+        addTearDown(() {
+          if (!Platform.isWindows && lockedDir.existsSync()) {
+            Process.runSync('chmod', <String>['700', lockedDir.path]);
+          }
+        });
+
+        final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: lockedDir,
+        );
+        await store.init();
+        await store.set('0.3//session', <String, dynamic>{'s': 'v'});
+        await store.close();
+        final File encFile = EncryptedWalletConnectStore.storeFileForWallet(
+          walletA,
+          cacheDirectory: lockedDir,
+        );
+        expect(encFile.existsSync(), isTrue);
+
+        if (!Platform.isWindows) {
+          final ProcessResult chmodRes = Process.runSync('chmod', <String>[
+            '500',
+            lockedDir.path,
+          ]);
+          if (chmodRes.exitCode == 0) {
+            await expectLater(
+              EncryptedWalletConnectStore.deleteStoreForWallet(
+                walletA,
+                cacheDirectory: lockedDir,
+                throwOnDeleteFailure: true,
+              ),
+              throwsA(isA<FileSystemException>()),
+            );
+            expect(encFile.existsSync(), isTrue);
+
+            Process.runSync('chmod', <String>['700', lockedDir.path]);
+          }
+        }
+
+        await EncryptedWalletConnectStore.deleteStoreForWallet(
+          walletA,
+          cacheDirectory: lockedDir,
+          throwOnDeleteFailure: true,
+        );
+        expect(encFile.existsSync(), isFalse);
+      },
+    );
   });
 }
 

@@ -279,9 +279,14 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
 
   /// Deletes the encrypted WalletConnect store file (plus any `.rekey-backup`
   /// and `.corrupt.*` siblings) for [walletId].
+  ///
+  /// When [throwOnDeleteFailure] is `true`, propagates any
+  /// [FileSystemException] that leaves an existing file behind instead of
+  /// suppressing it (already-absent files still succeed).
   static Future<void> deleteStoreForWallet(
     String walletId, {
     Directory? cacheDirectory,
+    bool throwOnDeleteFailure = false,
   }) async {
     final Directory? resolvedDir = _tryResolveCacheDirectory(cacheDirectory);
     if (resolvedDir == null) {
@@ -291,8 +296,11 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       walletId,
       cacheDirectory: resolvedDir,
     );
-    await _deleteFileIfExists(primary);
-    await _deleteFileIfExists(File('${primary.path}.rekey-backup'));
+    await _deleteFileIfExists(primary, throwOnError: throwOnDeleteFailure);
+    await _deleteFileIfExists(
+      File('${primary.path}.rekey-backup'),
+      throwOnError: throwOnDeleteFailure,
+    );
 
     final Directory parent = primary.parent;
     if (!await parent.exists()) {
@@ -308,11 +316,16 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         }
         final String name = p.basename(entity.path);
         if (name.startsWith(corruptPrefix) || name.startsWith(tmpPrefix)) {
-          await _deleteFileIfExists(entity);
+          await _deleteFileIfExists(
+            entity,
+            throwOnError: throwOnDeleteFailure,
+          );
         }
       }
     } on FileSystemException {
-      // Best-effort sibling cleanup.
+      if (throwOnDeleteFailure) {
+        rethrow;
+      }
     }
   }
 
@@ -444,13 +457,21 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     }
   }
 
-  static Future<void> _deleteFileIfExists(File file) async {
+  static Future<void> _deleteFileIfExists(
+    File file, {
+    bool throwOnError = false,
+  }) async {
     try {
       if (await file.exists()) {
         await file.delete();
       }
     } on FileSystemException {
-      // Best-effort deletion.
+      if (!await file.exists()) {
+        return;
+      }
+      if (throwOnError) {
+        rethrow;
+      }
     }
   }
 
@@ -556,6 +577,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   Future<bool> importLegacyOsKeychainBuckets(
     Map<String, Map<String, dynamic>> buckets, {
     Set<String> excludedKeyChainSubKeys = const <String>{},
+    bool markMigrationComplete = true,
   }) => _protectWhenNoRekeyActive(() async {
     if (_closed || !_initialized || buckets.isEmpty) {
       return false;
@@ -680,7 +702,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         next,
         activeKeys,
         legacyPrefsMigrated: _legacyPrefsMigrated,
-        pendingLegacyLoginKeychainMigration: false,
+        pendingLegacyLoginKeychainMigration: !markMigrationComplete,
         clearedBeforeLegacyMigration: _clearedBeforeLegacyMigration,
         deletedLegacyBuckets: _deletedLegacyBuckets,
         deletedLegacySubKeys: _deletedLegacySubKeys,

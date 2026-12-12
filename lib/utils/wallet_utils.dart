@@ -1089,11 +1089,21 @@ class WalletUtils {
         }
         if (sl.isRegistered<IWeb3WalletService>()) {
           if (isLegacyWcOwner) {
-            await sl<IWeb3WalletService>().deleteWalletStore(
-              resolvedBaseAddress,
-              purgeLegacyLoginKeychain: true,
-            );
-            await InitUtils.clearRecordedLegacyWalletConnectOwner();
+            final LegacyWalletConnectCleanupStatus status =
+                await sl<IWeb3WalletService>().deleteWalletStore(
+                  resolvedBaseAddress,
+                  purgeLegacyLoginKeychain: true,
+                );
+            if (status != LegacyWalletConnectCleanupStatus.inMemoryRetryOnly) {
+              await InitUtils.clearRecordedLegacyWalletConnectOwner();
+            } else {
+              // Keep base-address ownership recorded for retry while clearing
+              // the deleted wallet's path so a new wallet with the same
+              // filename cannot inherit legacy authority.
+              await InitUtils.retainLegacyWalletConnectOwnerForBaseAddress(
+                resolvedBaseAddress,
+              );
+            }
           } else {
             await sl<IWeb3WalletService>().deleteWalletStore(
               resolvedBaseAddress,
@@ -1102,7 +1112,24 @@ class WalletUtils {
         } else {
           await EncryptedWalletConnectStore.deleteStoreForWallet(
             resolvedBaseAddress,
+            throwOnDeleteFailure: true,
           );
+          if (isLegacyWcOwner) {
+            bool scrubbed =
+                await EncryptedWalletConnectStore
+                    .scrubLegacyPlaintextSharedPreferences();
+            if (!scrubbed) {
+              scrubbed =
+                  await EncryptedWalletConnectStore
+                      .scrubLegacyPlaintextSharedPreferences(reloadPrefs: true);
+            }
+            if (!scrubbed) {
+              await InitUtils.markLegacyWalletConnectPlaintextScrubPending();
+            }
+            await InitUtils.retainLegacyWalletConnectOwnerForBaseAddress(
+              resolvedBaseAddress,
+            );
+          }
         }
         await ZenonAddressUtils.deletePerWalletAddressData(resolvedBaseAddress);
       }

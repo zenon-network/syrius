@@ -313,11 +313,19 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     if (!pending.web3CacheDeleted) {
       final bool allowPurgeOrphaned =
           await _shouldAllowPurgeOrphanedHtlcDatabases(pending);
-      await _deleteWeb3Data(
+      final LegacyWalletConnectCleanupStatus status = await _deleteWeb3Data(
         walletBaseAddress: pending.targetBaseAddress,
         allowPurgeOrphanedPerWalletStores: allowPurgeOrphaned,
         purgeLegacyLoginKeychain: pending.purgeLegacyLoginKeychain,
+        skipLocalStoreDeletion: pending.localWeb3StoreDeleted,
       );
+      pending.localWeb3StoreDeleted = true;
+      if (status == LegacyWalletConnectCleanupStatus.inMemoryRetryOnly) {
+        throw StateError(
+          'Legacy WalletConnect cleanup retry target could not be persisted '
+          'durably; retry wallet reset to finish cleanup',
+        );
+      }
       pending.web3CacheDeleted = true;
     }
   }
@@ -417,16 +425,37 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
               _deleteSingleWalletWeb3StoreOverride;
           if (override != null) {
             await override(baseAddress);
+            pending.localWeb3StoreDeleted = true;
+            if (pending.purgeLegacyLoginKeychain) {
+              await InitUtils.clearRecordedLegacyWalletConnectOwner();
+            }
+            pending.web3StoreDeleted = true;
           } else {
-            await _defaultDeleteSingleWalletWeb3Store(
-              baseAddress,
-              purgeLegacyLoginKeychain: pending.purgeLegacyLoginKeychain,
-            );
+            final LegacyWalletConnectCleanupStatus status =
+                await _defaultDeleteSingleWalletWeb3Store(
+                  baseAddress,
+                  purgeLegacyLoginKeychain: pending.purgeLegacyLoginKeychain,
+                  skipLocalStoreDeletion: pending.localWeb3StoreDeleted,
+                );
+            pending.localWeb3StoreDeleted = true;
+            if (status == LegacyWalletConnectCleanupStatus.inMemoryRetryOnly) {
+              if (pending.purgeLegacyLoginKeychain &&
+                  !pending.legacyOwnerRetained) {
+                await InitUtils.retainLegacyWalletConnectOwnerForBaseAddress(
+                  baseAddress,
+                );
+                pending.legacyOwnerRetained = true;
+              }
+              throw StateError(
+                'Legacy WalletConnect cleanup retry target could not be '
+                'persisted durably; retry wallet reset to finish cleanup',
+              );
+            }
+            if (pending.purgeLegacyLoginKeychain) {
+              await InitUtils.clearRecordedLegacyWalletConnectOwner();
+            }
+            pending.web3StoreDeleted = true;
           }
-          if (pending.purgeLegacyLoginKeychain) {
-            await InitUtils.clearRecordedLegacyWalletConnectOwner();
-          }
-          pending.web3StoreDeleted = true;
         }
         if (!pending.addressesDeleted) {
           await _deleteSingleWalletAddresses(baseAddress);
@@ -765,19 +794,21 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
-  Future<void> _deleteWeb3Data({
+  Future<LegacyWalletConnectCleanupStatus> _deleteWeb3Data({
     required bool allowPurgeOrphanedPerWalletStores,
     String? walletBaseAddress,
     bool purgeLegacyLoginKeychain = false,
+    bool skipLocalStoreDeletion = false,
   }) async {
     if (_deleteWeb3CacheOverride != null) {
       await _deleteWeb3CacheOverride();
-      return;
+      return LegacyWalletConnectCleanupStatus.completed;
     }
-    await _defaultDeleteWeb3Cache(
+    return await _defaultDeleteWeb3Cache(
       walletBaseAddress: walletBaseAddress,
       purgeOrphanedPerWalletStores: allowPurgeOrphanedPerWalletStores,
       purgeLegacyLoginKeychain: purgeLegacyLoginKeychain,
+      skipLocalStoreDeletion: skipLocalStoreDeletion,
     );
   }
 
@@ -850,13 +881,14 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
-  static Future<void> _defaultDeleteWeb3Cache({
+  static Future<LegacyWalletConnectCleanupStatus> _defaultDeleteWeb3Cache({
     String? walletBaseAddress,
     bool purgeOrphanedPerWalletStores = false,
     bool purgeLegacyLoginKeychain = false,
+    bool skipLocalStoreDeletion = false,
   }) async {
     if (!sl.isRegistered<IWeb3WalletService>()) {
-      return;
+      return LegacyWalletConnectCleanupStatus.completed;
     }
     try {
       final IWeb3WalletService service = sl<IWeb3WalletService>();
@@ -864,24 +896,36 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       if (!purgeOrphanedPerWalletStores &&
           trimmedBase != null &&
           trimmedBase.isNotEmpty) {
+        if (purgeLegacyLoginKeychain && skipLocalStoreDeletion) {
+          return await service.deleteWalletStore(
+            trimmedBase,
+            purgeLegacyLoginKeychain: true,
+            skipLocalStoreDeletion: true,
+          );
+        }
         if (purgeLegacyLoginKeychain) {
-          await service.deleteWalletStore(
+          return await service.deleteWalletStore(
             trimmedBase,
             purgeLegacyLoginKeychain: true,
           );
-        } else {
-          await service.deleteWalletStore(trimmedBase);
         }
-        return;
+        if (skipLocalStoreDeletion) {
+          return await service.deleteWalletStore(
+            trimmedBase,
+            skipLocalStoreDeletion: true,
+          );
+        }
+        return await service.deleteWalletStore(trimmedBase);
       }
       if (purgeOrphanedPerWalletStores) {
         await service.purgeAllWalletStores();
-        return;
+        return LegacyWalletConnectCleanupStatus.completed;
       }
       // Target wallet address could not be resolved and global purge is NOT
       // authorized (another wallet may still survive on disk): preserve
       // per-wallet encrypted stores and only lock any currently open session.
       await service.lockWalletSession();
+      return LegacyWalletConnectCleanupStatus.completed;
     } on Object catch (e, stackTrace) {
       Logger(
         'SplashScreen',
@@ -969,20 +1013,35 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
-  static Future<void> _defaultDeleteSingleWalletWeb3Store(
+  static Future<LegacyWalletConnectCleanupStatus>
+  _defaultDeleteSingleWalletWeb3Store(
     String baseAddress, {
     bool purgeLegacyLoginKeychain = false,
+    bool skipLocalStoreDeletion = false,
   }) async {
     if (sl.isRegistered<IWeb3WalletService>()) {
+      if (purgeLegacyLoginKeychain && skipLocalStoreDeletion) {
+        return await sl<IWeb3WalletService>().deleteWalletStore(
+          baseAddress,
+          purgeLegacyLoginKeychain: true,
+          skipLocalStoreDeletion: true,
+        );
+      }
       if (purgeLegacyLoginKeychain) {
-        await sl<IWeb3WalletService>().deleteWalletStore(
+        return await sl<IWeb3WalletService>().deleteWalletStore(
           baseAddress,
           purgeLegacyLoginKeychain: true,
         );
-      } else {
-        await sl<IWeb3WalletService>().deleteWalletStore(baseAddress);
       }
+      if (skipLocalStoreDeletion) {
+        return await sl<IWeb3WalletService>().deleteWalletStore(
+          baseAddress,
+          skipLocalStoreDeletion: true,
+        );
+      }
+      return await sl<IWeb3WalletService>().deleteWalletStore(baseAddress);
     }
+    return LegacyWalletConnectCleanupStatus.completed;
   }
 
   static Future<void> _defaultDeleteSingleWalletAddresses(String baseAddress) =>
@@ -1036,6 +1095,7 @@ class _PendingFullWalletReset {
   bool cacheDeleted = false;
   bool htlcDataDeleted = false;
   bool biometricCleared = false;
+  bool localWeb3StoreDeleted = false;
   bool web3CacheDeleted = false;
 }
 
@@ -1055,6 +1115,7 @@ class _PendingSingleWalletReset {
   bool biometricCleared = false;
   bool fileDeleted = false;
   bool htlcDatabaseDeleted = false;
+  bool localWeb3StoreDeleted = false;
   bool web3StoreDeleted = false;
   bool addressesDeleted = false;
   bool failedAttemptsCleared = false;

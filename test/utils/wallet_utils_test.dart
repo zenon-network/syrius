@@ -2347,8 +2347,9 @@ void main() {
           any(),
           cacheDirectory: any(named: 'cacheDirectory'),
           purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+          skipLocalStoreDeletion: any(named: 'skipLocalStoreDeletion'),
         ),
-      ).thenAnswer((_) async {});
+      ).thenAnswer((_) async => LegacyWalletConnectCleanupStatus.completed);
       if (sl.isRegistered<IWeb3WalletService>()) {
         await sl.unregister<IWeb3WalletService>();
       }
@@ -2434,6 +2435,200 @@ void main() {
       expect(
         prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
         isNull,
+      );
+    });
+
+    test('InitUtils rejects blank retained base addresses, preserves trimmed '
+        'matches, and revokes deleted path authority after deferred deletion '
+        'even if a new wallet reuses the deleted filename', () async {
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      sharedPrefsService = prefs;
+      addTearDown(() {
+        sharedPrefsService = originalPrefs;
+      });
+
+      const String baseOwner = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+      const String baseDifferent = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+      const String mainPath = '/tmp/wallets/Main';
+      const String copyPath = '/tmp/wallets/Copy';
+
+      // 1. Whitespace-only retained base must NOT throw and falls back cleanly.
+      await prefs.put(InitUtils.legacyWalletConnectOwnerBaseAddressKey, '   ');
+      expect(
+        InitUtils.isRecordedLegacyWalletConnectOwner(
+          walletPath: copyPath,
+          baseAddress: baseDifferent,
+        ),
+        isFalse,
+      );
+
+      // 2. Surrounding whitespace on a valid retained base still matches.
+      await prefs.put(
+        InitUtils.legacyWalletConnectOwnerBaseAddressKey,
+        '  $baseOwner  ',
+      );
+      expect(
+        InitUtils.isRecordedLegacyWalletConnectOwner(
+          walletPath: copyPath,
+          baseAddress: ' $baseOwner ',
+        ),
+        isTrue,
+      );
+
+      // 3. Deferred deletion records baseOwner and clears Main's path. Even if
+      // a newly created wallet reuses Main's path (or even if a stale path key
+      // remained), baseOwner is the sole authority for both migration & purge.
+      await prefs.put(
+        InitUtils.legacyWalletConnectOwnerWalletPathKey,
+        mainPath,
+      );
+      await InitUtils.retainLegacyWalletConnectOwnerForBaseAddress(baseOwner);
+      expect(
+        prefs.get(InitUtils.legacyWalletConnectOwnerWalletPathKey),
+        isNull,
+      );
+      expect(
+        prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
+        baseOwner,
+      );
+
+      // Even if a stale path value were present alongside the retained base,
+      // the deleted path MUST NOT authorize a different-address wallet!
+      await prefs.put(
+        InitUtils.legacyWalletConnectOwnerWalletPathKey,
+        mainPath,
+      );
+      expect(
+        InitUtils.isRecordedLegacyWalletConnectOwner(
+          walletPath: mainPath,
+          baseAddress: baseDifferent,
+        ),
+        isFalse,
+      );
+      expect(
+        await InitUtils.shouldAllowLegacyWalletConnectMigration(
+          walletPath: mainPath,
+          baseAddress: baseDifferent,
+        ),
+        isFalse,
+      );
+      // Surviving Copy sharing baseOwner remains authorized for both!
+      expect(
+        InitUtils.isRecordedLegacyWalletConnectOwner(
+          walletPath: copyPath,
+          baseAddress: baseOwner,
+        ),
+        isTrue,
+      );
+      expect(
+        await InitUtils.shouldAllowLegacyWalletConnectMigration(
+          walletPath: copyPath,
+          baseAddress: baseOwner,
+        ),
+        isTrue,
+      );
+    });
+
+    test('InitUtils.unlockWeb3WalletForActiveSession contains WalletConnect '
+        'unlock errors so wallet initialization is never blocked', () async {
+      final IWeb3WalletService? previousWc =
+          sl.isRegistered<IWeb3WalletService>()
+          ? sl<IWeb3WalletService>()
+          : null;
+      final _MockWeb3WalletService failingWc = _MockWeb3WalletService();
+      when(
+        () => failingWc.unlockForWallet(
+          walletId: any(named: 'walletId'),
+          encryptionKey: any(named: 'encryptionKey'),
+          allowLegacyPlaintextMigration: any(
+            named: 'allowLegacyPlaintextMigration',
+          ),
+          cacheDirectory: any(named: 'cacheDirectory'),
+          startBackgroundInit: any(named: 'startBackgroundInit'),
+        ),
+      ).thenThrow(StateError('simulated wc unlock failure'));
+      if (sl.isRegistered<IWeb3WalletService>()) {
+        await sl.unregister<IWeb3WalletService>();
+      }
+      sl.registerSingleton<IWeb3WalletService>(failingWc);
+      addTearDown(() async {
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        if (previousWc != null) {
+          sl.registerSingleton<IWeb3WalletService>(previousWc);
+        }
+      });
+
+      await expectLater(
+        InitUtils.unlockWeb3WalletForActiveSession(
+          List<int>.filled(32, 7),
+          walletBaseAddress: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+        ),
+        completes,
+      );
+    });
+
+    test('cleanupRemovedWalletData keeps base-address legacy ownership when '
+        'deleteWalletStore returns inMemoryRetryOnly', () async {
+      final Directory walletDir = Directory.systemTemp.createTempSync(
+        'wallet_utils_in_mem_retry_',
+      );
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final IWeb3WalletService? previousWc =
+          sl.isRegistered<IWeb3WalletService>()
+          ? sl<IWeb3WalletService>()
+          : null;
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      sharedPrefsService = prefs;
+      final _MockWeb3WalletService mockWc = _MockWeb3WalletService();
+      when(
+        () => mockWc.deleteWalletStore(
+          any(),
+          cacheDirectory: any(named: 'cacheDirectory'),
+          purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+          skipLocalStoreDeletion: any(named: 'skipLocalStoreDeletion'),
+        ),
+      ).thenAnswer(
+        (_) async => LegacyWalletConnectCleanupStatus.inMemoryRetryOnly,
+      );
+      if (sl.isRegistered<IWeb3WalletService>()) {
+        await sl.unregister<IWeb3WalletService>();
+      }
+      sl.registerSingleton<IWeb3WalletService>(mockWc);
+      addTearDown(() async {
+        sharedPrefsService = originalPrefs;
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        if (previousWc != null) {
+          sl.registerSingleton<IWeb3WalletService>(previousWc);
+        }
+        if (walletDir.existsSync()) {
+          walletDir.deleteSync(recursive: true);
+        }
+      });
+
+      const String sharedAddr = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+      final String ownerPath = p.join(walletDir.path, 'MainOwner');
+      await prefs.put(
+        InitUtils.legacyWalletConnectOwnerWalletPathKey,
+        p.normalize(ownerPath),
+      );
+
+      await WalletUtils.cleanupRemovedWalletData(
+        ownerPath,
+        baseAddress: sharedAddr,
+        walletDirectory: walletDir,
+      );
+      expect(
+        prefs.get(InitUtils.legacyWalletConnectOwnerWalletPathKey),
+        isNull,
+      );
+      expect(
+        prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
+        sharedAddr,
       );
     });
   });

@@ -1446,8 +1446,10 @@ void main() {
             () => mockWc.deleteWalletStore(
               any(),
               cacheDirectory: any(named: 'cacheDirectory'),
+              purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+              skipLocalStoreDeletion: any(named: 'skipLocalStoreDeletion'),
             ),
-          ).thenAnswer((_) async {});
+          ).thenAnswer((_) async => LegacyWalletConnectCleanupStatus.completed);
           when(
             () => mockWc.purgeAllWalletStores(
               cacheDirectory: any(named: 'cacheDirectory'),
@@ -1626,8 +1628,9 @@ void main() {
               any(),
               cacheDirectory: any(named: 'cacheDirectory'),
               purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+              skipLocalStoreDeletion: any(named: 'skipLocalStoreDeletion'),
             ),
-          ).thenAnswer((_) async {});
+          ).thenAnswer((_) async => LegacyWalletConnectCleanupStatus.completed);
           if (sl.isRegistered<IWeb3WalletService>()) {
             await sl.unregister<IWeb3WalletService>();
           }
@@ -1878,6 +1881,258 @@ void main() {
           () => wcDeferred.deleteWalletStore(
             baseA,
             purgeLegacyLoginKeychain: true,
+          ),
+        ).called(1);
+        expect(
+          prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'single-wallet reset retries without repeating local store deletion '
+      'after inMemoryRetryOnly, keeps legacy owner until durable, and retries '
+      'local unlink failures',
+      () async {
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final String? originalWalletPath = kWalletPath;
+        final IWeb3WalletService? previousWc =
+            sl.isRegistered<IWeb3WalletService>()
+            ? sl<IWeb3WalletService>()
+            : null;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+        addTearDown(() async {
+          sharedPrefsService = originalPrefs;
+          kWalletPath = originalWalletPath;
+          if (sl.isRegistered<IWeb3WalletService>()) {
+            await sl.unregister<IWeb3WalletService>();
+          }
+          if (previousWc != null) {
+            sl.registerSingleton<IWeb3WalletService>(previousWc);
+          }
+        });
+
+        const String baseA = 'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq';
+        const String baseOther = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+        const String walletAPath = '/tmp/wallets/retry_legacy_a';
+        const String walletOtherPath = '/tmp/wallets/retry_other';
+
+        // 1. Local `.enc` unlink failure propagates FileSystemException so
+        // Splash keeps reset retryable and retries full deleteWalletStore
+        // (skipLocalStoreDeletion: false).
+        final _MockWeb3WalletService wcUnlink = _MockWeb3WalletService();
+        int unlinkAttempts = 0;
+        when(
+          () => wcUnlink.deleteWalletStore(
+            any(),
+            cacheDirectory: any(named: 'cacheDirectory'),
+            purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+            skipLocalStoreDeletion: any(named: 'skipLocalStoreDeletion'),
+          ),
+        ).thenAnswer((_) async {
+          unlinkAttempts++;
+          if (unlinkAttempts == 1) {
+            throw const FileSystemException('unlink denied');
+          }
+          return LegacyWalletConnectCleanupStatus.completed;
+        });
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        sl.registerSingleton<IWeb3WalletService>(wcUnlink);
+        await prefs.put(
+          InitUtils.legacyWalletConnectOwnerWalletPathKey,
+          walletAPath,
+        );
+        kWalletPath = walletAPath;
+        walletPath = walletAPath;
+
+        final SplashBloc unlinkBloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (_) async {},
+          deleteHtlcDatabase: () async {},
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {
+            kWalletPath = null;
+            walletPath = null;
+          },
+          clearBiometricCredentialForWallet: (_) async {},
+          peekWalletBaseAddress: (_) async => baseA,
+          deleteSingleWalletHtlcDatabase: (_) async {},
+          deleteSingleWalletAddresses: (_) async {},
+          clearSingleWalletFailedAttempts: (_) async {},
+          selectRemainingWallet: (String next) async {
+            kWalletPath = next;
+            walletPath = next;
+          },
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[
+            WalletFileMetadata(
+              walletPath: walletOtherPath,
+              displayName: 'retry_other',
+              walletType: keyStoreWalletType,
+              baseAddress: baseOther,
+            ),
+          ],
+          getWalletPath: () => walletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(unlinkBloc.close);
+
+        unlinkBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          unlinkBloc.stream,
+          emitsThrough(
+            isA<SplashFailure>().having(
+              (SplashFailure f) => f.failedWhileClearing,
+              'failedWhileClearing',
+              isTrue,
+            ),
+          ),
+        );
+        expect(
+          prefs.get(InitUtils.legacyWalletConnectOwnerWalletPathKey),
+          walletAPath,
+        );
+
+        unlinkBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          unlinkBloc.stream,
+          emitsThrough(
+            const SplashNavigateTo(SplashDestination.nodeManagement),
+          ),
+        );
+        verify(
+          () => wcUnlink.deleteWalletStore(
+            baseA,
+            purgeLegacyLoginKeychain: true,
+          ),
+        ).called(2);
+        expect(
+          prefs.get(InitUtils.legacyWalletConnectOwnerWalletPathKey),
+          isNull,
+        );
+
+        // 2. inMemoryRetryOnly retains base-address ownership (clearing the
+        // deleted path) and keeps reset retryable; retry passes
+        // skipLocalStoreDeletion: true and clears ownership once
+        // durableRetryRecorded is returned.
+        final _MockWeb3WalletService wcInMem = _MockWeb3WalletService();
+        int inMemAttempts = 0;
+        when(
+          () => wcInMem.deleteWalletStore(
+            any(),
+            cacheDirectory: any(named: 'cacheDirectory'),
+            purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+            skipLocalStoreDeletion: any(named: 'skipLocalStoreDeletion'),
+          ),
+        ).thenAnswer((_) async {
+          inMemAttempts++;
+          if (inMemAttempts == 1) {
+            return LegacyWalletConnectCleanupStatus.inMemoryRetryOnly;
+          }
+          return LegacyWalletConnectCleanupStatus.durableRetryRecorded;
+        });
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        sl.registerSingleton<IWeb3WalletService>(wcInMem);
+        await prefs.put(
+          InitUtils.legacyWalletConnectOwnerWalletPathKey,
+          walletAPath,
+        );
+        kWalletPath = walletAPath;
+        walletPath = walletAPath;
+
+        final SplashBloc inMemBloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (_) async {},
+          deleteHtlcDatabase: () async {},
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {
+            kWalletPath = null;
+            walletPath = null;
+          },
+          clearBiometricCredentialForWallet: (_) async {},
+          peekWalletBaseAddress: (_) async => baseA,
+          deleteSingleWalletHtlcDatabase: (_) async {},
+          deleteSingleWalletAddresses: (_) async {},
+          clearSingleWalletFailedAttempts: (_) async {},
+          selectRemainingWallet: (String next) async {
+            kWalletPath = next;
+            walletPath = next;
+          },
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[
+            WalletFileMetadata(
+              walletPath: walletOtherPath,
+              displayName: 'retry_other',
+              walletType: keyStoreWalletType,
+              baseAddress: baseOther,
+            ),
+          ],
+          getWalletPath: () => walletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(inMemBloc.close);
+
+        inMemBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          inMemBloc.stream,
+          emitsThrough(
+            isA<SplashFailure>().having(
+              (SplashFailure f) => f.failedWhileClearing,
+              'failedWhileClearing',
+              isTrue,
+            ),
+          ),
+        );
+        // Deleted path cleared, base address retained until retry is durable.
+        expect(
+          prefs.get(InitUtils.legacyWalletConnectOwnerWalletPathKey),
+          isNull,
+        );
+        expect(
+          prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
+          baseA,
+        );
+
+        // Retry MUST pass skipLocalStoreDeletion: true and clear owner markers
+        // once durableRetryRecorded is returned.
+        inMemBloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          inMemBloc.stream,
+          emitsThrough(
+            const SplashNavigateTo(SplashDestination.nodeManagement),
+          ),
+        );
+        verify(
+          () => wcInMem.deleteWalletStore(
+            baseA,
+            purgeLegacyLoginKeychain: true,
+            skipLocalStoreDeletion: true,
           ),
         ).called(1);
         expect(
