@@ -46,6 +46,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     discoverRemainingWallets,
     Future<String?> Function(String walletPath)? peekWalletBaseAddress,
     Future<void> Function(String baseAddress)? deleteSingleWalletHtlcDatabase,
+    Future<void> Function(String baseAddress)? deleteSingleWalletWeb3Store,
     Future<void> Function(String baseAddress)? deleteSingleWalletAddresses,
     Future<void> Function(String walletPath)? clearSingleWalletFailedAttempts,
     Future<void> Function(String walletPath)? selectRemainingWallet,
@@ -67,7 +68,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
            closeHtlcSwapStorage ?? _defaultCloseHtlcSwapStorage,
        _closeHive = closeHive ?? Hive.close,
        _deleteCacheBox = deleteCacheBox ?? Hive.deleteBoxFromDisk,
-       _deleteWeb3Cache = deleteWeb3Cache ?? _defaultDeleteWeb3Cache,
+       _deleteWeb3CacheOverride = deleteWeb3Cache,
        _deleteHtlcDatabaseOverride = deleteHtlcDatabase,
        _deleteLegacyHtlcBoxes =
            deleteLegacyHtlcBoxes ?? _defaultDeleteLegacyHtlcBoxes,
@@ -85,6 +86,8 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _deleteSingleWalletHtlcDatabase =
            deleteSingleWalletHtlcDatabase ??
            _defaultDeleteSingleWalletHtlcDatabase,
+       _deleteSingleWalletWeb3Store =
+           deleteSingleWalletWeb3Store ?? _defaultDeleteSingleWalletWeb3Store,
        _deleteSingleWalletAddresses =
            deleteSingleWalletAddresses ?? _defaultDeleteSingleWalletAddresses,
        _clearSingleWalletFailedAttempts =
@@ -107,7 +110,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _closeHtlcSwapStorage;
   final Future<void> Function() _closeHive;
   final Future<void> Function(String boxName) _deleteCacheBox;
-  final Future<void> Function() _deleteWeb3Cache;
+  final Future<void> Function()? _deleteWeb3CacheOverride;
   final Future<void> Function()? _deleteHtlcDatabaseOverride;
   final Future<void> Function(String? walletBaseAddress)?
   _deleteHtlcDatabaseForWallet;
@@ -125,6 +128,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<String?> Function(String walletPath) _peekWalletBaseAddress;
   final Future<void> Function(String baseAddress)
   _deleteSingleWalletHtlcDatabase;
+  final Future<void> Function(String baseAddress) _deleteSingleWalletWeb3Store;
   final Future<void> Function(String baseAddress) _deleteSingleWalletAddresses;
   final Future<void> Function(String walletPath)
   _clearSingleWalletFailedAttempts;
@@ -301,7 +305,12 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       pending.biometricCleared = true;
     }
     if (!pending.web3CacheDeleted) {
-      await _deleteWeb3Cache();
+      final bool allowPurgeOrphaned =
+          await _shouldAllowPurgeOrphanedHtlcDatabases(pending);
+      await _deleteWeb3Data(
+        walletBaseAddress: pending.targetBaseAddress,
+        allowPurgeOrphanedPerWalletStores: allowPurgeOrphaned,
+      );
       pending.web3CacheDeleted = true;
     }
   }
@@ -383,6 +392,10 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         if (!pending.htlcDatabaseDeleted) {
           await _deleteSingleWalletHtlcDatabase(baseAddress);
           pending.htlcDatabaseDeleted = true;
+        }
+        if (!pending.web3StoreDeleted) {
+          await _deleteSingleWalletWeb3Store(baseAddress);
+          pending.web3StoreDeleted = true;
         }
         if (!pending.addressesDeleted) {
           await _deleteSingleWalletAddresses(baseAddress);
@@ -721,6 +734,20 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
+  Future<void> _deleteWeb3Data({
+    required bool allowPurgeOrphanedPerWalletStores,
+    String? walletBaseAddress,
+  }) async {
+    if (_deleteWeb3CacheOverride != null) {
+      await _deleteWeb3CacheOverride();
+      return;
+    }
+    await _defaultDeleteWeb3Cache(
+      walletBaseAddress: walletBaseAddress,
+      purgeOrphanedPerWalletStores: allowPurgeOrphanedPerWalletStores,
+    );
+  }
+
   Future<void> _deleteHtlcSwapsData({
     required bool allowPurgeOrphanedPerWalletDatabases,
     String? walletBaseAddress,
@@ -790,12 +817,22 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
-  static Future<void> _defaultDeleteWeb3Cache() async {
+  static Future<void> _defaultDeleteWeb3Cache({
+    String? walletBaseAddress,
+    bool purgeOrphanedPerWalletStores = true,
+  }) async {
     if (!sl.isRegistered<IWeb3WalletService>()) {
       return;
     }
     try {
       final IWeb3WalletService service = sl<IWeb3WalletService>();
+      final String? trimmedBase = walletBaseAddress?.trim();
+      if (!purgeOrphanedPerWalletStores &&
+          trimmedBase != null &&
+          trimmedBase.isNotEmpty) {
+        await service.deleteWalletStore(trimmedBase);
+        return;
+      }
       await service.disconnectEverything();
     } on Object catch (e, stackTrace) {
       Logger(
@@ -884,6 +921,14 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
   }
 
+  static Future<void> _defaultDeleteSingleWalletWeb3Store(
+    String baseAddress,
+  ) async {
+    if (sl.isRegistered<IWeb3WalletService>()) {
+      await sl<IWeb3WalletService>().deleteWalletStore(baseAddress);
+    }
+  }
+
   static Future<void> _defaultDeleteSingleWalletAddresses(String baseAddress) =>
       ZenonAddressUtils.deletePerWalletAddressData(baseAddress);
 
@@ -950,6 +995,7 @@ class _PendingSingleWalletReset {
   bool biometricCleared = false;
   bool fileDeleted = false;
   bool htlcDatabaseDeleted = false;
+  bool web3StoreDeleted = false;
   bool addressesDeleted = false;
   bool failedAttemptsCleared = false;
 }

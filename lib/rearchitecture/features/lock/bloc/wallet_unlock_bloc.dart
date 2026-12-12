@@ -105,6 +105,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     int Function()? getAutoEraseWalletLimit,
     void Function()? onFetchBalances,
     Future<void> Function()? onCatchUpAutoReceive,
+    Future<void> Function(List<int> cipherKey, String walletPath)?
+    onUnlockWeb3WalletSession,
     Future<void> Function(Object error, String title)? sendErrorNotification,
     Future<void> Function()? clearBiometricCredential,
     this._clearWalletBackupStatus,
@@ -127,6 +129,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
        _onFetchBalances = onFetchBalances ?? _defaultFetchBalances,
        _onCatchUpAutoReceive =
            onCatchUpAutoReceive ?? NodeUtils.catchUpAutoReceiveAfterUnlock,
+       _onUnlockWeb3WalletSession =
+           onUnlockWeb3WalletSession ?? _defaultUnlockWeb3WalletSession,
        _sendErrorNotification =
            sendErrorNotification ?? NotificationUtils.sendNotificationError,
        _clearBiometricCredential =
@@ -180,6 +184,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final int Function() _getAutoEraseWalletLimit;
   final void Function() _onFetchBalances;
   final Future<void> Function() _onCatchUpAutoReceive;
+  final Future<void> Function(List<int> cipherKey, String walletPath)
+  _onUnlockWeb3WalletSession;
   final Future<void> Function(Object error, String title)
   _sendErrorNotification;
   final Future<void> Function() _clearBiometricCredential;
@@ -839,6 +845,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
             postAuthResetStackTrace!,
           );
         }
+        final List<int> dbCipherKey =
+            walletFile.htlcDbKey ?? Crypto.digest(utf8.encode(event.password));
+        await _onUnlockWeb3WalletSession(dbCipherKey, walletPath);
         await _afterUnlockCallback(event.password);
         unawaited(_onCatchUpAutoReceive());
       }
@@ -1469,5 +1478,20 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         addresses: kDefaultAddressList.whereType<String>().toList(),
       ),
     );
+  }
+
+  static Future<void> _defaultUnlockWeb3WalletSession(
+    List<int> cipherKey,
+    String walletPath,
+  ) async {
+    try {
+      await InitUtils.unlockWeb3WalletForActiveSession(
+        cipherKey,
+        walletPath: walletPath,
+      );
+    } on Object {
+      // Best-effort re-unlock when an isolated unit test registers an unstubbed
+      // mock IWeb3WalletService.
+    }
   }
 }

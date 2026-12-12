@@ -171,6 +171,8 @@ class DesktopSigningWalletKit extends ReownWalletKit {
 
   Future<void>? _initialization;
   bool _initialized = false;
+  bool _observerRegistered = false;
+  bool _closed = false;
 
   late final IReownSign _safeReOwnSign = SafeDisconnectReownSign(
     core: core,
@@ -193,22 +195,68 @@ class DesktopSigningWalletKit extends ReownWalletKit {
 
   @override
   Future<void> init() {
-    if (_initialized) return Future<void>.value();
+    if (_initialized || _closed) return Future<void>.value();
     return _initialization ??= _initializeSigning().whenComplete(() {
       _initialization = null;
     });
   }
 
+  /// Tears down local observers, heartbeat timers, connectivity listeners, and
+  /// the live relay WebSocket transport without deleting persisted sessions or
+  /// pairings (used on wallet lock and wallet switch).
+  Future<void> close() async {
+    if (_closed) {
+      return;
+    }
+    _closed = true;
+    if (_observerRegistered) {
+      _observerRegistered = false;
+      try {
+        WidgetsBinding.instance.removeObserver(this);
+      } on Object {
+        // Ignore if binding is unavailable during test teardown.
+      }
+    }
+    try {
+      core.heartbeat.stop();
+    } on Object {
+      // Best-effort timer stop.
+    }
+    try {
+      await core.connectivity.dispose();
+    } on Object {
+      // ConnectivityState._connectivitySubscription is late when closed before
+      // core.start() finishes.
+    }
+    try {
+      if (core.relayClient.isConnected) {
+        await core.relayClient.disconnect();
+      }
+    } on Object {
+      // Best-effort relay socket close on lock/switch.
+    }
+  }
+
   Future<void> _initializeSigning() async {
     await core.start();
+    if (_closed) {
+      return;
+    }
     core.events.setQueryParams(<String, String>{
       'projectId': core.projectId,
       'st': 'events_sdk',
       'sv': ReownCoreUtils.coreSdkVersion(packageVersion),
     });
     await core.events.sendStoredEvents();
+    if (_closed) {
+      return;
+    }
     await reOwnSign.init();
+    if (_closed) {
+      return;
+    }
     WidgetsBinding.instance.addObserver(this);
+    _observerRegistered = true;
     _initialized = true;
   }
 }

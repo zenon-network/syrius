@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -23,6 +24,7 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/wallet_notification.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/wallet_connect_metadata_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/sticky_fallback_secure_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/web3wallet_service.dart';
@@ -18713,6 +18715,265 @@ void main() {
         ).called(1);
         expect(activeSessions.containsKey('s-raced'), isFalse);
         expect(service.pendingAbortedApprovalCleanupTopics, isEmpty);
+      },
+    );
+
+    test(
+      'unsigned macOS unlock defaults silently to per-wallet encrypted store '
+      '(no legacy login Keychain prompts, no warning notification) and '
+      'isolates lock/switch/rekey/delete and signed DPK upgrade',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_service_lifecycle_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String walletB = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+        final List<int> keyA = List<int>.generate(32, (int i) => i + 5);
+        final List<int> keyARotated = List<int>.generate(
+          32,
+          (int i) => 240 - i,
+        );
+        final List<int> keyB = List<int>.generate(32, (int i) => 90 + i);
+
+        final List<WalletNotification> emittedNotifications =
+            <WalletNotification>[];
+        final _MockNotificationsBloc notificationsBloc =
+            _MockNotificationsBloc();
+        when(() => notificationsBloc.addNotification(any())).thenAnswer((
+          Invocation inv,
+        ) async {
+          final WalletNotification? n =
+              inv.positionalArguments.first as WalletNotification?;
+          if (n != null) {
+            emittedNotifications.add(n);
+          }
+        });
+        if (sl.isRegistered<NotificationsBloc>()) {
+          await sl.unregister<NotificationsBloc>();
+        }
+        sl.registerSingleton<NotificationsBloc>(notificationsBloc);
+        addTearDown(() async {
+          if (sl.isRegistered<NotificationsBloc>()) {
+            await sl.unregister<NotificationsBloc>();
+          }
+        });
+
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(
+              dpkEntitled: false,
+              failLegacyLogin: true,
+            );
+
+        ReownWalletKit buildOfflineWalletKit(IReownCore builtCore) {
+          (builtCore as ReownCore).relayClient = relayClient;
+          final _MockWalletKit kit = _MockWalletKit();
+          final _MockSessionStore localSessionStore = _MockSessionStore();
+          when(() => kit.core).thenReturn(builtCore);
+          when(() => kit.pairings).thenReturn(builtCore.pairing.getStore());
+          when(() => kit.sessions).thenReturn(localSessionStore);
+          when(
+            () => localSessionStore.onSync,
+          ).thenReturn(Event<StoreSyncEvent>());
+          when(localSessionStore.getAll).thenReturn(<SessionData>[]);
+          when(localSessionStore.persist).thenAnswer((_) async {});
+          when(() => localSessionStore.delete(any())).thenAnswer((_) async {});
+          when(kit.getActiveSessions).thenReturn(<String, SessionData>{});
+          when(
+            () => kit.registerEventEmitter(
+              chainId: any(named: 'chainId'),
+              event: any(named: 'event'),
+            ),
+          ).thenReturn(null);
+          when(
+            () => kit.registerRequestHandler(
+              chainId: any(named: 'chainId'),
+              method: any(named: 'method'),
+              handler: any(named: 'handler'),
+            ),
+          ).thenReturn(null);
+          when(
+            () => kit.registerAccount(
+              chainId: any(named: 'chainId'),
+              accountAddress: any(named: 'accountAddress'),
+            ),
+          ).thenReturn(null);
+          when(
+            () => kit.onSessionProposal,
+          ).thenReturn(Event<SessionProposalEvent>());
+          when(() => kit.onSessionConnect).thenReturn(Event<SessionConnect>());
+          when(
+            () => kit.onSessionRequest,
+          ).thenReturn(Event<SessionRequestEvent>());
+          when(
+            () => kit.onSessionProposalError,
+          ).thenReturn(Event<SessionProposalErrorEvent>());
+          when(() => kit.onSessionDelete).thenReturn(Event<SessionDelete>());
+          when(() => kit.onSessionExpire).thenReturn(Event<SessionExpire>());
+          when(kit.init).thenAnswer((_) async {
+            await builtCore.storage.init();
+            await builtCore.secureStorage.init();
+            await builtCore.crypto.init();
+            await builtCore.expirer.init();
+            await builtCore.pairing.getStore().init();
+          });
+          return kit;
+        }
+
+        final Web3WalletService service = Web3WalletService(
+          chainResolver: (String _) => nomService,
+          startupRecoveryNotificationGrace: Duration.zero,
+        );
+        addTearDown(service.onDispose);
+
+        // Before unlock: locked state, no insecure fallback warning.
+        expect(service.activeWalletId, isNull);
+        expect(service.isUsingInsecureFallbackStorage.value, isFalse);
+
+        // 1. Unlock Wallet A on unsigned macOS (-34018) and run init().
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          startBackgroundInit: false,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: buildOfflineWalletKit,
+        );
+        await service.init();
+        await service.startupSecureStorageRecoveryInFlight;
+        await service.getWeb3Wallet().core.secureStorage.set(
+          '0.3//keychain',
+          <String, dynamic>{'topic-a': 'secret-symkey-a'},
+        );
+
+        expect(service.activeWalletId, walletA);
+        expect(darwinFake.recordedLegacyWrites, isEmpty);
+        expect(darwinFake.legacyLoginEntries, isEmpty);
+        expect(service.isUsingInsecureFallbackStorage.value, isFalse);
+        expect(emittedNotifications, isEmpty);
+
+        // 2. Soft-lock Wallet A -> activeWalletId cleared in memory, persisted
+        // encrypted file remains on disk.
+        await service.lockWalletSession();
+        expect(service.activeWalletId, isNull);
+        expect(
+          EncryptedWalletConnectStore.storeFileForWallet(
+            walletA,
+            cacheDirectory: tempDir,
+          ).existsSync(),
+          isTrue,
+        );
+
+        // 3. Switch to Wallet B -> isolated from Wallet A.
+        await service.unlockForWallet(
+          walletId: walletB,
+          encryptionKey: keyB,
+          cacheDirectory: tempDir,
+          startBackgroundInit: false,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: buildOfflineWalletKit,
+        );
+        await service.init();
+        await service.startupSecureStorageRecoveryInFlight;
+        final Map<String, dynamic>? walletBKeychain = service
+            .getWeb3Wallet()
+            .core
+            .secureStorage
+            .get('0.3//keychain');
+        expect(walletBKeychain?.containsKey('topic-a') ?? false, isFalse);
+        await service.getWeb3Wallet().core.secureStorage.set(
+          '0.3//keychain',
+          <String, dynamic>{'topic-b': 'secret-symkey-b'},
+        );
+
+        // 4. Switch back to Wallet A -> restores Wallet A's encrypted keys,
+        // then rotate Wallet A's password key via 2-phase rekey.
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          startBackgroundInit: false,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: buildOfflineWalletKit,
+        );
+        await service.init();
+        await service.startupSecureStorageRecoveryInFlight;
+        expect(
+          service.getWeb3Wallet().core.secureStorage.get('0.3//keychain'),
+          equals(<String, dynamic>{'topic-a': 'secret-symkey-a'}),
+        );
+
+        await service.beginRekeyActiveWalletStore(
+          oldEncryptionKey: keyA,
+          newEncryptionKey: keyARotated,
+        );
+        await service.commitRekeyActiveWalletStore();
+        await service.lockWalletSession();
+
+        // Re-unlock Wallet A with rotated key.
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyARotated,
+          cacheDirectory: tempDir,
+          startBackgroundInit: false,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: buildOfflineWalletKit,
+        );
+        await service.init();
+        await service.startupSecureStorageRecoveryInFlight;
+        expect(
+          service.getWeb3Wallet().core.secureStorage.get('0.3//keychain'),
+          equals(<String, dynamic>{'topic-a': 'secret-symkey-a'}),
+        );
+
+        // 5. Reset/delete Wallet A -> deletes Wallet A's encrypted store and
+        // locks Wallet A while preserving Wallet B's encrypted store intact.
+        await service.deleteWalletStore(
+          walletA,
+          cacheDirectory: tempDir,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+        );
+
+        expect(service.activeWalletId, isNull);
+        expect(
+          EncryptedWalletConnectStore.storeFileForWallet(
+            walletA,
+            cacheDirectory: tempDir,
+          ).existsSync(),
+          isFalse,
+        );
+        expect(
+          EncryptedWalletConnectStore.storeFileForWallet(
+            walletB,
+            cacheDirectory: tempDir,
+          ).existsSync(),
+          isTrue,
+        );
       },
     );
   });

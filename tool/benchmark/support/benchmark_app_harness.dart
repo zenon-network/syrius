@@ -195,6 +195,41 @@ class NoOpWeb3WalletService implements IWeb3WalletService {
   Future<bool> retrySecureStorage() async => true;
 
   @override
+  String? get activeWalletId => null;
+
+  @override
+  Future<void> unlockForWallet({
+    required String walletId,
+    required List<int> encryptionKey,
+    Directory? cacheDirectory,
+    bool allowLegacyPlaintextMigration = false,
+    bool startBackgroundInit = true,
+  }) async {}
+
+  @override
+  Future<void> lockWalletSession() async {}
+
+  @override
+  Future<void> deleteWalletStore(
+    String walletId, {
+    Directory? cacheDirectory,
+  }) async {}
+
+  @override
+  Future<void> beginRekeyActiveWalletStore({
+    required List<int> oldEncryptionKey,
+    required List<int> newEncryptionKey,
+  }) async {}
+
+  @override
+  Future<void> rollbackRekeyActiveWalletStore(
+    List<int> oldEncryptionKey,
+  ) async {}
+
+  @override
+  Future<void> commitRekeyActiveWalletStore() async {}
+
+  @override
   void create() {}
 
   @override

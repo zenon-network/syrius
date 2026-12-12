@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -10,6 +11,7 @@ import 'package:reown_core/reown_core.dart';
 import 'package:reown_core/store/generic_store.dart';
 import 'package:reown_core/store/i_store.dart';
 import 'package:reown_core/store/shared_prefs_store.dart';
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/sticky_fallback_secure_store.dart';
 
 /// In-memory stand-in for SharedPrefsStores: keys are stored with the core
@@ -7386,6 +7388,188 @@ void main() {
               .macOsServiceName],
           isEmpty,
         );
+      },
+    );
+
+    test(
+      'unsigned macOS (-34018) with EncryptedWalletConnectStore never touches '
+      'legacy login Keychain and seamlessly migrates to wallet-scoped Data '
+      'Protection Keychain once signed',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_unsigned_macos_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String walletB = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+        final List<int> keyA = List<int>.generate(32, (int i) => i + 1);
+        final List<int> keyB = List<int>.generate(32, (int i) => 100 + i);
+
+        int legacyKeychainReads = 0;
+        int legacyKeychainWrites = 0;
+        final _MacOsTierFakeStorage darwinFake =
+            _MacOsTierFakeStorage(dpkEntitled: false)
+              ..onLegacyReadAsync = (_) async {
+                legacyKeychainReads += 1;
+              }
+              ..onLegacyWrite = (_, _, _) {
+                legacyKeychainWrites += 1;
+              };
+
+        // 1. Unsigned ad-hoc macOS build (dpkEntitled: false -> -34018).
+        final EncryptedWalletConnectStore encryptedStoreA =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+            );
+        await encryptedStoreA.init();
+
+        final MacOsKeychainFallbackSecureStorage unsignedMacStorageA =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+              allowLegacyLoginKeychain: false,
+            );
+        final WalletScopedSecureStorage scopedUnsignedA =
+            WalletScopedSecureStorage(
+              walletId: walletA,
+              delegate: unsignedMacStorageA,
+            );
+        final StickyFallbackSecureStore stickyUnsignedA =
+            StickyFallbackSecureStore(
+              fallbackStorage: encryptedStoreA,
+              fallbackIsEncrypted: true,
+              secureStorage: scopedUnsignedA,
+            );
+
+        await stickyUnsignedA.init();
+        expect(legacyKeychainReads, 0);
+        expect(legacyKeychainWrites, 0);
+        expect(darwinFake.legacyLoginEntries, isEmpty);
+        expect(stickyUnsignedA.isUsingFallback, isTrue);
+        expect(stickyUnsignedA.isUsingUnencryptedFallback, isFalse);
+        expect(stickyUnsignedA.shouldSkipImmediateStartupRecovery, isTrue);
+
+        await stickyUnsignedA.set('0.3//keychain', <String, dynamic>{
+          'CLIENT_SEED': 'wallet-a-secret-seed',
+          'topic-wallet-a': 'symkey-wallet-a',
+        });
+        expect(legacyKeychainWrites, 0);
+
+        final Uint8List onDiskCiphertext = encryptedStoreA.storeFile
+            .readAsBytesSync();
+        expect(
+          utf8.decode(onDiskCiphertext, allowMalformed: true),
+          isNot(contains('wallet-a-secret-seed')),
+        );
+        await encryptedStoreA.close();
+
+        // 2. Upgrade to a signed & entitled macOS build (dpkEntitled: true):
+        // init() seamlessly migrates Wallet A's encrypted fallback entries into
+        // Data Protection Keychain under Wallet A's namespace without touching
+        // legacy login Keychain or leaking into Wallet B.
+        darwinFake.dpkEntitled = true;
+
+        final EncryptedWalletConnectStore reopenedStoreA =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+            );
+        await reopenedStoreA.init();
+        final StickyFallbackSecureStore stickySignedA =
+            StickyFallbackSecureStore(
+              fallbackStorage: reopenedStoreA,
+              fallbackIsEncrypted: true,
+              secureStorage: WalletScopedSecureStorage(
+                walletId: walletA,
+                delegate: MacOsKeychainFallbackSecureStorage(
+                  delegate: darwinFake,
+                  isMacOsOverride: true,
+                  allowLegacyLoginKeychain: false,
+                ),
+              ),
+            );
+        await stickySignedA.init();
+        // Mirrors Web3WalletService's automatic post-init background recovery
+        // once a macOS build becomes signed & entitled for Data Protection
+        // Keychain.
+        expect(
+          await stickySignedA.retrySecureStorage(preflightOutsideQueue: true),
+          isTrue,
+        );
+
+        expect(stickySignedA.isUsingFallback, isFalse);
+        expect(stickySignedA.isUsingUnencryptedFallback, isFalse);
+        expect(legacyKeychainReads, 0);
+        expect(legacyKeychainWrites, 0);
+        expect(
+          stickySignedA.get('0.3//keychain'),
+          equals(<String, dynamic>{
+            'CLIENT_SEED': 'wallet-a-secret-seed',
+            'topic-wallet-a': 'symkey-wallet-a',
+          }),
+        );
+
+        // Wallet B on the same signed macOS machine is isolated in DPK.
+        final EncryptedWalletConnectStore storeB = EncryptedWalletConnectStore(
+          walletId: walletB,
+          encryptionKey: keyB,
+          cacheDirectory: tempDir,
+        );
+        await storeB.init();
+        final StickyFallbackSecureStore stickySignedB =
+            StickyFallbackSecureStore(
+              fallbackStorage: storeB,
+              fallbackIsEncrypted: true,
+              secureStorage: WalletScopedSecureStorage(
+                walletId: walletB,
+                delegate: MacOsKeychainFallbackSecureStorage(
+                  delegate: darwinFake,
+                  isMacOsOverride: true,
+                  allowLegacyLoginKeychain: false,
+                ),
+              ),
+            );
+        await stickySignedB.init();
+        expect(stickySignedB.has('0.3//keychain'), isFalse);
+
+        await reopenedStoreA.close();
+        await storeB.close();
+      },
+    );
+
+    test(
+      'user-canceled OS keychain prompt (-128) marks '
+      'shouldSkipImmediateStartupRecovery to prevent duplicate startup prompt',
+      () async {
+        final _MemoryStore fallback = _MemoryStore();
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+          dpkErrorOverride: PlatformException(
+            code: 'Unexpected security result code',
+            message: 'Code: -128, Message: User canceled the operation.',
+            details: -128,
+          ),
+        );
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+        );
+
+        await store.init();
+        expect(store.isUsingFallback, isTrue);
+        expect(store.shouldSkipImmediateStartupRecovery, isTrue);
       },
     );
   });

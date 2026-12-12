@@ -17,6 +17,8 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_bal
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/wallet_backup_store.dart';
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
+import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -35,6 +37,7 @@ final class WalletRenameMetadataSnapshot {
     this.oldFailedAttempts,
     this.oldUnfinishedAttempt,
     this.legacyHtlcOwnerMatched = false,
+    this.legacyWcOwnerMatched = false,
   });
 
   /// Original keystore path prior to rename.
@@ -49,6 +52,10 @@ final class WalletRenameMetadataSnapshot {
 
   /// Whether `InitUtils.legacyHtlcSwapOwnerWalletPathKey` pointed to [oldPath].
   final bool legacyHtlcOwnerMatched;
+
+  /// Whether `InitUtils.legacyWalletConnectOwnerWalletPathKey` pointed to
+  /// [oldPath].
+  final bool legacyWcOwnerMatched;
 }
 
 /// Metadata describing an encrypted wallet file discovered on disk without
@@ -1070,6 +1077,13 @@ class WalletUtils {
             resolvedBaseAddress,
           );
         }
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl<IWeb3WalletService>().deleteWalletStore(resolvedBaseAddress);
+        } else {
+          await EncryptedWalletConnectStore.deleteStoreForWallet(
+            resolvedBaseAddress,
+          );
+        }
         await ZenonAddressUtils.deletePerWalletAddressData(resolvedBaseAddress);
       }
     }
@@ -1097,11 +1111,18 @@ class WalletUtils {
     final bool legacyOwnerMatched =
         rawLegacyOwner is String &&
         path.normalize(rawLegacyOwner) == path.normalize(oldPath);
+    final Object? rawLegacyWcOwner = sharedPrefsService!.get(
+      InitUtils.legacyWalletConnectOwnerWalletPathKey,
+    );
+    final bool legacyWcOwnerMatched =
+        rawLegacyWcOwner is String &&
+        path.normalize(rawLegacyWcOwner) == path.normalize(oldPath);
     return WalletRenameMetadataSnapshot(
       oldPath: oldPath,
       oldFailedAttempts: rawFailed is int ? rawFailed : null,
       oldUnfinishedAttempt: rawUnfinished is bool ? rawUnfinished : null,
       legacyHtlcOwnerMatched: legacyOwnerMatched,
+      legacyWcOwnerMatched: legacyWcOwnerMatched,
     );
   }
 
@@ -1159,6 +1180,7 @@ class WalletUtils {
     bool copiedFailed = false;
     bool copiedUnfinished = false;
     bool updatedLegacyOwner = false;
+    bool updatedLegacyWcOwner = false;
     bool deletedOldFailed = false;
     bool deletedOldUnfinished = false;
 
@@ -1183,6 +1205,13 @@ class WalletUtils {
         );
         updatedLegacyOwner = true;
       }
+      if (source.legacyWcOwnerMatched) {
+        await sharedPrefsService!.put(
+          InitUtils.legacyWalletConnectOwnerWalletPathKey,
+          path.normalize(newPath),
+        );
+        updatedLegacyWcOwner = true;
+      }
 
       // Phase 2: remove source keys only after all destination copies
       // succeeded.
@@ -1203,6 +1232,15 @@ class WalletUtils {
           return true;
         } on Object {
           return false;
+        }
+      }
+
+      if (updatedLegacyWcOwner) {
+        if (!await safePut(
+          InitUtils.legacyWalletConnectOwnerWalletPathKey,
+          path.normalize(oldPath),
+        )) {
+          rollbackComplete = false;
         }
       }
 

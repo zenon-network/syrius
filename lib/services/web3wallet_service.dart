@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logging/logging.dart';
+import 'package:mutex/mutex.dart';
 import 'package:reown_core/relay_client/i_relay_client.dart';
 import 'package:reown_core/store/i_store.dart';
 import 'package:reown_core/store/shared_prefs_store.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
+import 'package:retry/retry.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/database/notification_type.dart';
@@ -17,6 +21,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notification
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/wallet_connect_metadata_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/wallet_connect_dapp_badge.dart';
 import 'package:zenon_syrius_wallet_flutter/services/desktop_signing_wallet_kit.dart';
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_chain.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
@@ -218,17 +223,39 @@ class Web3WalletService extends IWeb3WalletService {
       ValueNotifier<bool>(false);
   final ValueNotifier<bool> _hasPendingKeychainKeyDeletion =
       ValueNotifier<bool>(false);
+  final Mutex _walletSessionMutex = Mutex();
   StickyFallbackSecureStore? _attachedSecureStore;
+  EncryptedWalletConnectStore? _activeEncryptedStore;
+  String? _activeWalletId;
+  int _walletSessionEpoch = 0;
   Future<void>? _startupSecureStorageRecoveryInFlight;
   Timer? _startupRecoveryGraceTimer;
   bool _hasNotifiedFallbackWarning = false;
   bool _suppressFallbackWarningNotification = false;
   bool _hasAttemptedStartupSecureStorageRecovery = false;
 
+  static const PairingMetadata _defaultPairingMetadata = PairingMetadata(
+    name: 's y r i u s',
+    description: 'A wallet for interacting with Zenon Network',
+    url: 'https://zenon.network',
+    icons: <String>[
+      'https://raw.githubusercontent.com/zenon-network/syrius/master/macos/Runner/Assets.xcassets/AppIcon.appiconset/Icon-MacOS-512x512%402x.png',
+    ],
+  );
+
   /// In-flight background startup OS keychain recovery task, if any.
   @visibleForTesting
   Future<void>? get startupSecureStorageRecoveryInFlight =>
       _startupSecureStorageRecoveryInFlight;
+
+  /// Currently active per-wallet [EncryptedWalletConnectStore], or `null` when
+  /// locked or initialized via unencrypted legacy test wiring.
+  @visibleForTesting
+  EncryptedWalletConnectStore? get activeEncryptedStore =>
+      _activeEncryptedStore;
+
+  @override
+  String? get activeWalletId => _activeWalletId;
 
   @override
   ValueListenable<bool> get isUsingInsecureFallbackStorage =>
@@ -1690,7 +1717,10 @@ class Web3WalletService extends IWeb3WalletService {
     }
     _attachSecureStoreFallbackListener();
     final StickyFallbackSecureStore? store = _attachedSecureStore;
-    if (store == null || !store.isInitialized || !store.isUsingFallback) {
+    if (store == null ||
+        !store.isInitialized ||
+        !store.isUsingFallback ||
+        store.shouldSkipImmediateStartupRecovery) {
       return false;
     }
     _hasAttemptedStartupSecureStorageRecovery = true;
@@ -1856,25 +1886,27 @@ class Web3WalletService extends IWeb3WalletService {
     if (_isDisposed) {
       return;
     }
-    final bool storeUsingFallback =
+    final bool storeUsingAnyFallback =
         _attachedSecureStore?.isUsingFallback ?? false;
+    final bool storeUsingInsecureFallback =
+        _attachedSecureStore?.isUsingUnencryptedFallback ?? false;
     final bool hasUnsettledPostCutoverDeletions =
-        !storeUsingFallback &&
+        !storeUsingAnyFallback &&
         ((_attachedSecureStore != null && _hasPendingTransientKeyDeletions) ||
             _abortedApprovalSessionCleanupTopics.isNotEmpty);
-    if (_isUsingInsecureFallbackStorage.value != storeUsingFallback) {
-      _isUsingInsecureFallbackStorage.value = storeUsingFallback;
+    if (_isUsingInsecureFallbackStorage.value != storeUsingInsecureFallback) {
+      _isUsingInsecureFallbackStorage.value = storeUsingInsecureFallback;
     }
     if (_hasPendingKeychainKeyDeletion.value !=
         hasUnsettledPostCutoverDeletions) {
       _hasPendingKeychainKeyDeletion.value = hasUnsettledPostCutoverDeletions;
     }
-    if (storeUsingFallback &&
+    if (storeUsingInsecureFallback &&
         !_suppressFallbackWarningNotification &&
         !_hasNotifiedFallbackWarning) {
       _hasNotifiedFallbackWarning = true;
       _notifyInsecureFallbackActive();
-    } else if (!storeUsingFallback) {
+    } else if (!storeUsingInsecureFallback) {
       _hasNotifiedFallbackWarning = false;
     }
   }
@@ -1915,14 +1947,7 @@ class Web3WalletService extends IWeb3WalletService {
 
       _wcClient = DesktopSigningWalletKit(
         core: createDesktopReownCore(projectId: kWcProjectId),
-        metadata: const PairingMetadata(
-          name: 's y r i u s',
-          description: 'A wallet for interacting with Zenon Network',
-          url: 'https://zenon.network',
-          icons: <String>[
-            'https://raw.githubusercontent.com/zenon-network/syrius/master/macos/Runner/Assets.xcassets/AppIcon.appiconset/Icon-MacOS-512x512%402x.png',
-          ],
-        ),
+        metadata: _defaultPairingMetadata,
       );
     }
 
@@ -1930,6 +1955,199 @@ class Web3WalletService extends IWeb3WalletService {
       _subscribeListeners();
     }
     _attachSecureStoreFallbackListener();
+  }
+
+  @override
+  Future<void> unlockForWallet({
+    required String walletId,
+    required List<int> encryptionKey,
+    bool allowLegacyPlaintextMigration = false,
+    Directory? cacheDirectory,
+    bool startBackgroundInit = true,
+    @visibleForTesting FlutterSecureStorage? secureStorageOverride,
+    @visibleForTesting SharedPrefsStores? legacyPrefsStoreOverride,
+    @visibleForTesting
+    ReownWalletKit Function(IReownCore core)? walletKitBuilder,
+  }) => _walletSessionMutex.protect(() async {
+    if (_isDisposed) {
+      return;
+    }
+    final String normalizedId = EncryptedWalletConnectStore.normalizeWalletId(
+      walletId,
+    );
+    await _teardownActiveSessionLocked();
+
+    final EncryptedWalletConnectStore encryptedStore =
+        EncryptedWalletConnectStore(
+          walletId: normalizedId,
+          encryptionKey: encryptionKey,
+          cacheDirectory: cacheDirectory,
+          allowLegacyPlaintextMigration: allowLegacyPlaintextMigration,
+          legacyPrefsStoreOverride: legacyPrefsStoreOverride,
+        );
+    await encryptedStore.init();
+
+    if (kWcProjectId.isEmpty && walletKitBuilder == null) {
+      _activeEncryptedStore = encryptedStore;
+      _activeWalletId = normalizedId;
+      _logger.warning('WalletConnect project id missing');
+      return;
+    }
+
+    final WalletScopedSecureStorage scopedSecureStorage =
+        WalletScopedSecureStorage(
+          walletId: normalizedId,
+          allowLegacyUnscopedMigration: allowLegacyPlaintextMigration,
+          delegate:
+              secureStorageOverride ??
+              MacOsKeychainFallbackSecureStorage(
+                allowLegacyLoginKeychain: false,
+              ),
+        );
+    final ReownCore core = createDesktopReownCore(
+      projectId: kWcProjectId.isEmpty ? 'syrius-test' : kWcProjectId,
+      coreStorage: encryptedStore,
+      fallbackIsEncrypted: true,
+      secureStorage: scopedSecureStorage,
+    );
+
+    _activeEncryptedStore = encryptedStore;
+    _activeWalletId = normalizedId;
+    _wcClient = walletKitBuilder != null
+        ? walletKitBuilder(core)
+        : DesktopSigningWalletKit(
+            core: core,
+            metadata: _defaultPairingMetadata,
+          );
+    _subscribeListeners();
+    _attachSecureStoreFallbackListener();
+
+    if (startBackgroundInit) {
+      final int capturedEpoch = _walletSessionEpoch;
+      unawaited(
+        retry<void>(
+          () async {
+            if (_isDisposed || _walletSessionEpoch != capturedEpoch) {
+              return;
+            }
+            await init();
+          },
+          retryIf: (Exception e) =>
+              !_isDisposed &&
+              _walletSessionEpoch == capturedEpoch &&
+              (e is SocketException || e is TimeoutException),
+          maxAttempts: 0x7FFFFFFFFFFFFFFF,
+        ).catchError((Object e, StackTrace s) {
+          if (!_isDisposed && _walletSessionEpoch == capturedEpoch) {
+            _logger.warning('Background WalletConnect init failed', e, s);
+          }
+        }),
+      );
+    }
+  });
+
+  @override
+  Future<void> lockWalletSession() => _walletSessionMutex.protect(() async {
+    if (_isDisposed) {
+      return;
+    }
+    await _teardownActiveSessionLocked();
+  });
+
+  @override
+  Future<void> deleteWalletStore(
+    String walletId, {
+    Directory? cacheDirectory,
+    @visibleForTesting FlutterSecureStorage? secureStorageOverride,
+  }) async {
+    final String normalizedId = EncryptedWalletConnectStore.normalizeWalletId(
+      walletId,
+    );
+    if (!_isDisposed && _activeWalletId == normalizedId) {
+      if (_wcClient != null && _isInitialized) {
+        try {
+          await disconnectEverything();
+        } on Object {
+          // Proceed with local store destruction even if relay cleanup fails.
+        }
+      }
+      await lockWalletSession();
+    }
+    await EncryptedWalletConnectStore.deleteStoreForWallet(
+      normalizedId,
+      cacheDirectory: cacheDirectory,
+    );
+    try {
+      final WalletScopedSecureStorage scopedOs = WalletScopedSecureStorage(
+        walletId: normalizedId,
+        delegate:
+            secureStorageOverride ??
+            MacOsKeychainFallbackSecureStorage(allowLegacyLoginKeychain: false),
+      );
+      await scopedOs.deleteAll();
+    } on Object {
+      // Unentitled macOS (-34018) or unavailable OS keyring has no OS entries.
+    }
+  }
+
+  @override
+  Future<void> beginRekeyActiveWalletStore({
+    required List<int> oldEncryptionKey,
+    required List<int> newEncryptionKey,
+  }) async {
+    final EncryptedWalletConnectStore? store = _activeEncryptedStore;
+    if (store == null || store.isClosed) {
+      return;
+    }
+    await store.beginRekey(
+      oldEncryptionKey: oldEncryptionKey,
+      newEncryptionKey: newEncryptionKey,
+    );
+  }
+
+  @override
+  Future<void> rollbackRekeyActiveWalletStore(
+    List<int> oldEncryptionKey,
+  ) async {
+    final EncryptedWalletConnectStore? store = _activeEncryptedStore;
+    if (store == null || store.isClosed) {
+      return;
+    }
+    await store.rollbackRekey(oldEncryptionKey);
+  }
+
+  @override
+  Future<void> commitRekeyActiveWalletStore() async {
+    final EncryptedWalletConnectStore? store = _activeEncryptedStore;
+    if (store == null || store.isClosed) {
+      return;
+    }
+    await store.commitRekey();
+  }
+
+  Future<void> _teardownActiveSessionLocked() async {
+    _walletSessionEpoch++;
+    _resetGeneration++;
+    _notifyResetStarted();
+
+    final ReownWalletKit? previousClient = _wcClient;
+    final EncryptedWalletConnectStore? previousStore = _activeEncryptedStore;
+
+    _resetTransientSessionFields();
+
+    if (previousClient is DesktopSigningWalletKit) {
+      await previousClient.close();
+    }
+    if (previousStore != null && !previousStore.isClosed) {
+      await previousStore.close();
+    }
+
+    if (!_isDisposed) {
+      pairings.value = <PairingInfo>[];
+      sessions.value = <SessionData>[];
+      _isUsingInsecureFallbackStorage.value = false;
+      _hasPendingKeychainKeyDeletion.value = false;
+    }
   }
 
   @override
@@ -1949,17 +2167,32 @@ class Web3WalletService extends IWeb3WalletService {
       return;
     }
 
-    _initFuture = _initialize();
+    final int capturedSessionEpoch = _walletSessionEpoch;
+    final Future<void> createdInit = _initialize(
+      capturedSessionEpoch: capturedSessionEpoch,
+    );
+    _initFuture = createdInit;
     try {
-      await _initFuture;
+      await createdInit;
     } finally {
-      if (!_isInitialized) {
+      if (!_isInitialized &&
+          _walletSessionEpoch == capturedSessionEpoch &&
+          identical(_initFuture, createdInit)) {
         _initFuture = null;
       }
     }
   }
 
-  Future<void> _initialize() async {
+  Future<void> _initialize({required int capturedSessionEpoch}) async {
+    final ReownWalletKit? capturedClient = _wcClient;
+    if (capturedClient == null) {
+      return;
+    }
+    bool isSessionStale() =>
+        _isDisposed ||
+        _walletSessionEpoch != capturedSessionEpoch ||
+        !identical(_wcClient, capturedClient);
+
     _suppressFallbackWarningNotification = true;
     bool launchedStartupRecovery = false;
     try {
@@ -1970,8 +2203,8 @@ class Web3WalletService extends IWeb3WalletService {
       _registerRequestHandlers();
       registerAccountsIfNeeded();
 
-      await _wcClient!.init();
-      if (_isDisposed || _wcClient == null) {
+      await capturedClient.init();
+      if (isSessionStale()) {
         return;
       }
       _attachSecureStoreFallbackListener();
@@ -1983,7 +2216,7 @@ class Web3WalletService extends IWeb3WalletService {
       await _loadPersistedPendingRelayUnsubscriptions(
         deferLiveTopicPruning: hasPendingReset,
       );
-      if (_isDisposed || _wcClient == null) {
+      if (isSessionStale()) {
         return;
       }
 
@@ -1998,9 +2231,7 @@ class Web3WalletService extends IWeb3WalletService {
           rethrowMarkerWriteError: false,
           storesReady: true,
         );
-        while (_pendingDisconnectEverything &&
-            !_isDisposed &&
-            _wcClient != null) {
+        while (_pendingDisconnectEverything && !isSessionStale()) {
           _pendingDisconnectEverything = false;
           forceFullReset = true;
           await _runInitializedReset(
@@ -2009,7 +2240,7 @@ class Web3WalletService extends IWeb3WalletService {
             storesReady: true,
           );
         }
-        if (_isDisposed || _wcClient == null) {
+        if (isSessionStale()) {
           return;
         }
         _isInitialized = true;
@@ -2017,8 +2248,7 @@ class Web3WalletService extends IWeb3WalletService {
           _reloadStores();
           await _pruneLivePendingRelayUnsubscriptions();
           await _disconnectUnsupportedSessions();
-          if (!_isDisposed &&
-              _wcClient != null &&
+          if (!isSessionStale() &&
               !_hasActiveOrPendingReset &&
               !_needsRelayReconnectAfterRecovery &&
               _pendingRecoveryRelayReconnect == null &&
@@ -2026,12 +2256,10 @@ class Web3WalletService extends IWeb3WalletService {
               _isRelayConnected()) {
             unawaited(_reconcilePendingRelayUnsubscriptions());
           }
-          if (!_isDisposed && !_hasActiveOrPendingReset) {
+          if (!isSessionStale() && !_hasActiveOrPendingReset) {
             unawaited(_drainPendingSessionRequests());
           }
-          if (!_isDisposed &&
-              _wcClient != null &&
-              !_hasBlockingResetForSecureStorageRecovery) {
+          if (!isSessionStale() && !_hasBlockingResetForSecureStorageRecovery) {
             launchedStartupRecovery = _scheduleStartupSecureStorageRecovery();
           }
         }
@@ -2042,8 +2270,7 @@ class Web3WalletService extends IWeb3WalletService {
       _reloadStores();
       await _pruneLivePendingRelayUnsubscriptions();
       await _disconnectUnsupportedSessions();
-      if (!_isDisposed &&
-          _wcClient != null &&
+      if (!isSessionStale() &&
           !_hasActiveOrPendingReset &&
           !_needsRelayReconnectAfterRecovery &&
           _pendingRecoveryRelayReconnect == null &&
@@ -2051,30 +2278,21 @@ class Web3WalletService extends IWeb3WalletService {
           _isRelayConnected()) {
         unawaited(_reconcilePendingRelayUnsubscriptions());
       }
-      if (!_isDisposed && !_hasActiveOrPendingReset) {
+      if (!isSessionStale() && !_hasActiveOrPendingReset) {
         unawaited(_drainPendingSessionRequests());
       }
-      if (!_isDisposed &&
-          _wcClient != null &&
-          !_hasBlockingResetForSecureStorageRecovery) {
+      if (!isSessionStale() && !_hasBlockingResetForSecureStorageRecovery) {
         launchedStartupRecovery = _scheduleStartupSecureStorageRecovery();
       }
     } finally {
-      if (!launchedStartupRecovery) {
+      if (!isSessionStale() && !launchedStartupRecovery) {
         _suppressFallbackWarningNotification = false;
         _syncFallbackWarningState();
       }
     }
   }
 
-  @override
-  FutureOr<void> onDispose() {
-    if (_isDisposed) {
-      return null;
-    }
-    _isDisposed = true;
-    _notifyResetStarted();
-
+  void _resetTransientSessionFields() {
     if (_wcClient != null && _listenersSubscribed) {
       _unsubscribeListeners();
     }
@@ -2155,7 +2373,30 @@ class Web3WalletService extends IWeb3WalletService {
     _pendingResetMarkerPersist = null;
     _initFuture = null;
     _isInitialized = false;
+    _activeEncryptedStore = null;
+    _activeWalletId = null;
     _wcClient = null;
+  }
+
+  @override
+  FutureOr<void> onDispose() {
+    if (_isDisposed) {
+      return null;
+    }
+    _isDisposed = true;
+    _walletSessionEpoch++;
+    _notifyResetStarted();
+
+    final ReownWalletKit? previousClient = _wcClient;
+    final EncryptedWalletConnectStore? previousStore = _activeEncryptedStore;
+    _resetTransientSessionFields();
+
+    if (previousClient is DesktopSigningWalletKit) {
+      unawaited(previousClient.close());
+    }
+    if (previousStore != null && !previousStore.isClosed) {
+      unawaited(previousStore.close());
+    }
 
     pairings.dispose();
     sessions.dispose();
@@ -5217,6 +5458,7 @@ class Web3WalletService extends IWeb3WalletService {
   @override
   Future<void> disconnectEverything() async {
     if (_wcClient == null) {
+      await EncryptedWalletConnectStore.deleteAllWalletStores();
       return;
     }
 
@@ -6017,30 +6259,29 @@ class Web3WalletService extends IWeb3WalletService {
     final List<String> serializedPairings = pendingPairings.toList()..sort();
     final List<Map<String, dynamic>> serializedUnconfirmed =
         unconfirmedDeactivations.entries.map((
-            MapEntry<String, Map<String, String>> entry,
-          ) {
-            final List<Map<String, String>> sessionsList =
-                entry.value.entries
-                    .map(
-                      (MapEntry<String, String> s) => <String, String>{
-                        'topic': s.key,
-                        'publicKey': s.value,
-                      },
-                    )
-                    .toList()
-                  ..sort(
-                    (Map<String, String> a, Map<String, String> b) =>
-                        a['topic']!.compareTo(b['topic']!),
-                  );
-            return <String, dynamic>{
-              'pairing': entry.key,
-              if (sessionsList.isNotEmpty) 'sessions': sessionsList,
-            };
-          }).toList()
-          ..sort(
-            (Map<String, dynamic> a, Map<String, dynamic> b) =>
-                (a['pairing']! as String).compareTo(b['pairing']! as String),
-          );
+          MapEntry<String, Map<String, String>> entry,
+        ) {
+          final List<Map<String, String>> sessionsList =
+              entry.value.entries
+                  .map(
+                    (MapEntry<String, String> s) => <String, String>{
+                      'topic': s.key,
+                      'publicKey': s.value,
+                    },
+                  )
+                  .toList()
+                ..sort(
+                  (Map<String, String> a, Map<String, String> b) =>
+                      a['topic']!.compareTo(b['topic']!),
+                );
+          return <String, dynamic>{
+            'pairing': entry.key,
+            if (sessionsList.isNotEmpty) 'sessions': sessionsList,
+          };
+        }).toList()..sort(
+          (Map<String, dynamic> a, Map<String, dynamic> b) =>
+              (a['pairing']! as String).compareTo(b['pairing']! as String),
+        );
 
     final Map<String, dynamic> payload = <String, dynamic>{
       'pending': true,
@@ -7660,12 +7901,18 @@ class Web3WalletService extends IWeb3WalletService {
                     kVerticalSpacing,
                     Align(
                       alignment: Alignment.centerLeft,
-                      child: Text(
-                        '${AppLocalizations.of(
-                              dialogContext,
-                            )?.accountsToShare ??
-                            'Accounts to share'}:',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      child: Builder(
+                        builder: (BuildContext innerContext) {
+                          final String accountsHeader =
+                              AppLocalizations.of(
+                                innerContext,
+                              )?.accountsToShare ??
+                              'Accounts to share';
+                          return Text(
+                            '$accountsHeader:',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          );
+                        },
                       ),
                     ),
                     ...availableAddresses.map((String address) {
@@ -7762,8 +8009,8 @@ class Web3WalletService extends IWeb3WalletService {
           }
           await NotificationUtils.sendNotificationError(
             'The active network changed while confirming this connection '
-            '($previewChainId -> $_namespaceChainId). Please reconnect and '
-            'confirm again.',
+                '($previewChainId -> $_namespaceChainId). Please reconnect and '
+                'confirm again.',
             'WalletConnect session approval cancelled',
           );
           return;
@@ -8165,9 +8412,7 @@ class Web3WalletService extends IWeb3WalletService {
           isPairingDeactivatedAfterAdmission(
             resolvedTopic: responsePairingTopic,
           ) ||
-          _isProposalBlockedByReset(
-            pairingTopic: effectivePostPairingTopic,
-          )) {
+          _isProposalBlockedByReset(pairingTopic: effectivePostPairingTopic)) {
         if (!_isDisposed &&
             _wcClient != null &&
             _resetGeneration == capturedResetGeneration &&

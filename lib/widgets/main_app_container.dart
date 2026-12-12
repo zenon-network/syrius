@@ -1757,6 +1757,13 @@ class _MainAppContainerState extends State<MainAppContainer>
     final WalletFile? walletFile = kWalletFile;
     kWalletFile = null;
     _cancelAutoLockTimer();
+    if (sl.isRegistered<IWeb3WalletService>()) {
+      try {
+        await sl<IWeb3WalletService>().lockWalletSession();
+      } on Object {
+        // Best-effort WalletConnect lock teardown.
+      }
+    }
     if (walletFile != null) {
       await walletFile.close();
     }

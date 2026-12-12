@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
@@ -20,9 +22,50 @@ abstract class IWeb3WalletService extends Disposable {
   /// when an implementation does not expose this status.
   ValueListenable<bool>? get hasPendingKeychainKeyDeletion => null;
 
+  /// Normalized identifier of the currently unlocked wallet's WalletConnect
+  /// store, or `null` while locked.
+  String? get activeWalletId => null;
+
   /// Explicitly retries OS keychain access and migrates WalletConnect session
-  /// keys back out of plaintext fallback storage.
+  /// keys back out of fallback storage.
   Future<bool> retrySecureStorage() async => true;
+
+  /// Opens the per-wallet encrypted WalletConnect store for [walletId] using
+  /// [encryptionKey] and starts the WalletConnect client for that wallet.
+  Future<void> unlockForWallet({
+    required String walletId,
+    required List<int> encryptionKey,
+    bool allowLegacyPlaintextMigration = false,
+    Directory? cacheDirectory,
+    bool startBackgroundInit = true,
+  }) async {}
+
+  /// Locks the active wallet's WalletConnect session, disconnecting the relay
+  /// socket and zeroizing decrypted store keys in memory without deleting
+  /// persisted pairings or sessions on disk.
+  Future<void> lockWalletSession() async {}
+
+  /// Permanently deletes all persisted WalletConnect data (encrypted local
+  /// store and wallet-scoped OS keychain entries, if entitled) for [walletId].
+  Future<void> deleteWalletStore(
+    String walletId, {
+    Directory? cacheDirectory,
+  }) async {}
+
+  /// Phase 1 of 2-phase atomic password rotation for the active wallet's
+  /// encrypted WalletConnect store.
+  Future<void> beginRekeyActiveWalletStore({
+    required List<int> oldEncryptionKey,
+    required List<int> newEncryptionKey,
+  }) async {}
+
+  /// Rolls back an uncommitted [beginRekeyActiveWalletStore] call.
+  Future<void> rollbackRekeyActiveWalletStore(
+    List<int> oldEncryptionKey,
+  ) async {}
+
+  /// Commits a [beginRekeyActiveWalletStore] call after keystore persistence.
+  Future<void> commitRekeyActiveWalletStore() async {}
 
   /// Creates the underlying WalletConnect client and subscribes to events.
   void create();

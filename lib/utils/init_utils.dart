@@ -18,6 +18,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notification
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/legacy_htlc_swaps_migrator.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
@@ -37,6 +38,18 @@ class InitUtils {
   /// owns a legacy un-scoped `htlc_swaps.sqlite` database until migrated.
   static const String legacyHtlcSwapOwnerWalletPathKey =
       'legacy_htlc_swap_owner_wallet_path';
+
+  /// Shared preferences key recording the single pre-upgrade wallet path that
+  /// owns legacy un-scoped WalletConnect storage (`wc@2:core:*`) until
+  /// migrated.
+  static const String legacyWalletConnectOwnerWalletPathKey =
+      'legacy_wc_owner_wallet_path';
+
+  /// Shared preferences marker recording that
+  /// [recordLegacyWalletConnectOwnerIfNeeded] has inspected pre-upgrade state
+  /// at least once on this installation.
+  static const String legacyWalletConnectOwnerInitializedKey =
+      'legacy_wc_owner_initialized';
 
   static Future<void>? _pendingSetNodeFuture;
 
@@ -136,6 +149,7 @@ class InitUtils {
     await Future.wait<void>(<Future<void>>[
       _setNumUnlockFailedAttempts(),
       recordLegacyHtlcSwapOwnerIfNeeded(),
+      recordLegacyWalletConnectOwnerIfNeeded(),
     ]);
 
     final PerfSpan? setNodeSpan = PerfTrace.startAsyncSpan('init_set_node');
@@ -274,6 +288,91 @@ class InitUtils {
     return true;
   }
 
+  /// Records the active pre-upgrade wallet path as the sole owner of any
+  /// legacy unscoped WalletConnect state (`wc@2:core:*` in `SharedPreferences`
+  /// or OS keychain) so newly added wallets cannot hijack pre-upgrade sessions
+  /// before the original wallet unlocks.
+  static Future<void> recordLegacyWalletConnectOwnerIfNeeded({
+    String? walletPath,
+  }) async {
+    if (sharedPrefsService == null) {
+      return;
+    }
+    final bool alreadyInitialized =
+        sharedPrefsService!.get(legacyWalletConnectOwnerInitializedKey) == true;
+    if (alreadyInitialized) {
+      return;
+    }
+    final String? candidatePath = walletPath ?? kWalletPath;
+    if (candidatePath != null && candidatePath.isNotEmpty) {
+      await sharedPrefsService!.put(
+        legacyWalletConnectOwnerWalletPathKey,
+        p.normalize(candidatePath),
+      );
+    }
+    await sharedPrefsService!.put(legacyWalletConnectOwnerInitializedKey, true);
+  }
+
+  /// Returns whether [walletPath] (defaulting to [kWalletPath]) is permitted to
+  /// adopt pre-upgrade unscoped WalletConnect entries during unlock.
+  static Future<bool> shouldAllowLegacyWalletConnectMigration({
+    String? walletPath,
+  }) async {
+    final Object? recordedOwner = sharedPrefsService?.get(
+      legacyWalletConnectOwnerWalletPathKey,
+    );
+    if (recordedOwner is String && recordedOwner.isNotEmpty) {
+      final String? activePath = walletPath ?? kWalletPath;
+      if (activePath == null || activePath.isEmpty) {
+        return false;
+      }
+      return WalletUtils.isSameWalletPath(activePath, recordedOwner);
+    }
+    final bool initialized =
+        sharedPrefsService?.get(legacyWalletConnectOwnerInitializedKey) == true;
+    if (initialized) {
+      // Fresh install (no wallet existed when initialized): only allow if
+      // legacy plaintext SharedPreferences were explicitly seeded.
+      return await _hasLegacyPlaintextWcPrefs();
+    }
+    return true;
+  }
+
+  static Future<bool> _hasLegacyPlaintextWcPrefs() =>
+      EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences();
+
+  /// Opens the active wallet's encrypted WalletConnect store using
+  /// [encryptionKey], registers the unlocked wallet's Zenon accounts, and
+  /// starts WalletConnect relay initialization in the background.
+  static Future<void> unlockWeb3WalletForActiveSession(
+    List<int> encryptionKey, {
+    String? walletBaseAddress,
+    String? walletPath,
+  }) async {
+    if (!sl.isRegistered<IWeb3WalletService>()) {
+      return;
+    }
+    final String? resolvedBaseAddress =
+        walletBaseAddress ??
+        (kDefaultAddressList.isNotEmpty &&
+                kDefaultAddressList.first != null &&
+                kDefaultAddressList.first!.isNotEmpty
+            ? WalletUtils.baseAddress.toString()
+            : null);
+    if (resolvedBaseAddress == null || resolvedBaseAddress.isEmpty) {
+      return;
+    }
+    final bool allowLegacyMigration =
+        await shouldAllowLegacyWalletConnectMigration(walletPath: walletPath);
+    final IWeb3WalletService wcService = sl<IWeb3WalletService>();
+    await wcService.unlockForWallet(
+      walletId: resolvedBaseAddress,
+      encryptionKey: encryptionKey,
+      allowLegacyPlaintextMigration: allowLegacyMigration,
+    );
+    wcService.registerAccountsIfNeeded();
+  }
+
   static void _setChainId() {
     setChainIdentifier(
       chainIdentifier: sharedPrefsService!.get(
@@ -356,6 +455,7 @@ class InitUtils {
     @visibleForTesting Future<void> Function()? snapshotAddresses,
     Future<void> Function()? stopHtlcSwapSync,
     Future<void> Function()? closeHtlcSwapStorage,
+    @visibleForTesting Future<void> Function()? lockWeb3WalletSession,
     @visibleForTesting void Function()? clearAutoReceivePool,
     @visibleForTesting Future<void> Function()? resetWebSocketSession,
     @visibleForTesting Future<void> Function()? closeActiveWalletFile,
@@ -368,6 +468,14 @@ class InitUtils {
             ZenonAddressUtils.snapshotActiveWalletAddresses)();
       } on Object catch (_) {}
     }
+
+    try {
+      if (lockWeb3WalletSession != null) {
+        await lockWeb3WalletSession();
+      } else if (sl.isRegistered<IWeb3WalletService>()) {
+        await sl<IWeb3WalletService>().lockWalletSession();
+      }
+    } on Object catch (_) {}
 
     try {
       if (stopHtlcSwapSync != null) {
@@ -457,13 +565,13 @@ class InitUtils {
       await ZenonAddressUtils.setDefaultAddress();
       await ZenonAddressUtils.snapshotActiveWalletAddresses();
 
-      if (sl.isRegistered<IWeb3WalletService>()) {
-        sl<IWeb3WalletService>().registerAccountsIfNeeded();
-      }
-
-      // Preserve strict security ordering: record legacy HTLC swap owner
-      // BEFORE swapStorage.open() so another wallet cannot hijack legacy swaps.
-      await recordLegacyHtlcSwapOwnerIfNeeded();
+      // Preserve strict security ordering: record legacy HTLC swap and
+      // WalletConnect owners BEFORE opening per-wallet stores so another wallet
+      // cannot hijack legacy state.
+      await Future.wait<void>(<Future<void>>[
+        recordLegacyHtlcSwapOwnerIfNeeded(),
+        recordLegacyWalletConnectOwnerIfNeeded(),
+      ]);
       final String walletBaseAddress = WalletUtils.baseAddress.toString();
       final bool allowLegacyMigration =
           await _shouldAllowLegacyHtlcMigrationAsync();
@@ -523,6 +631,12 @@ class InitUtils {
         swapStorageFuture,
         postUnlockBoxesFuture,
       ]);
+
+      final List<int> effectiveMasterKey = kWalletFile?.htlcDbKey ?? cipherKey;
+      await unlockWeb3WalletForActiveSession(
+        effectiveMasterKey,
+        walletBaseAddress: walletBaseAddress,
+      );
 
       sl<HtlcSwapSyncService>().start();
       kWalletInitCompleted = true;

@@ -1,0 +1,466 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:reown_core/reown_core.dart';
+import 'package:reown_core/store/shared_prefs_store.dart';
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
+
+bool _containsSubsequence(Uint8List haystack, List<int> needle) {
+  if (needle.isEmpty || haystack.length < needle.length) {
+    return false;
+  }
+  for (int i = 0; i <= haystack.length - needle.length; i++) {
+    bool match = true;
+    for (int j = 0; j < needle.length; j++) {
+      if (haystack[i + j] != needle[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+  const String walletB = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+
+  late Directory tempDir;
+  late List<int> keyA;
+  late List<int> keyB;
+
+  setUp(() {
+    tempDir = Directory.systemTemp.createTempSync('syrius_wc_enc_store_');
+    keyA = List<int>.generate(32, (int i) => (i * 7 + 11) & 0xff);
+    keyB = List<int>.generate(32, (int i) => (251 - i * 5) & 0xff);
+  });
+
+  tearDown(() {
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
+    }
+  });
+
+  group('EncryptedWalletConnectStore', () {
+    test(
+      'encrypts all session and keychain material at rest with zero plaintext '
+      'leakage and randomized IVs',
+      () async {
+        const String secretClientSeed =
+            'deadbeefcafebabe0123456789abcdef0123456789abcdef0123456789abcdef';
+        const String secretSessionSymKey =
+            'feedface8899aabbccddeeff00112233445566778899aabbccddeeff00112233';
+        const String secretSessionTopic =
+            'session-topic-99887766554433221100aabbccddeeff';
+
+        final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+        );
+        await store.init();
+
+        await store.set('0.3//keychain', <String, dynamic>{
+          'CLIENT_SEED': secretClientSeed,
+          secretSessionTopic: secretSessionSymKey,
+        });
+        await store.set('session', <String, dynamic>{
+          secretSessionTopic: <String, dynamic>{
+            'topic': secretSessionTopic,
+            'pairingTopic': 'pairing-topic-1234',
+          },
+        });
+
+        final File encFile = store.storeFile;
+        expect(encFile.existsSync(), isTrue);
+
+        final Uint8List rawBytes1 = encFile.readAsBytesSync();
+        // Verify SYRWC01\x00 magic header.
+        expect(rawBytes1.sublist(0, 8), equals(ascii.encode('SYRWC01\x00')));
+        // Verify zero plaintext leakage of secrets, topics, or JSON keys.
+        for (final String forbiddenPlaintext in <String>[
+          secretClientSeed,
+          secretSessionSymKey,
+          secretSessionTopic,
+          'CLIENT_SEED',
+          '0.3//keychain',
+          'pairing-topic-1234',
+          '"entries"',
+        ]) {
+          expect(
+            _containsSubsequence(rawBytes1, utf8.encode(forbiddenPlaintext)),
+            isFalse,
+            reason:
+                'Ciphertext file must not contain plaintext '
+                '"$forbiddenPlaintext"',
+          );
+        }
+
+        // Re-writing identical logical content must produce distinct ciphertext
+        // because each write generates a fresh cryptographic 128-bit IV.
+        await store.update('0.3//keychain', <String, dynamic>{
+          'CLIENT_SEED': secretClientSeed,
+          secretSessionTopic: secretSessionSymKey,
+        });
+        final Uint8List rawBytes2 = encFile.readAsBytesSync();
+        expect(rawBytes2, isNot(equals(rawBytes1)));
+
+        await store.close();
+
+        // Re-open from disk with the same walletId and key.
+        final EncryptedWalletConnectStore reopened =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+            );
+        await reopened.init();
+        expect(reopened.get('0.3//keychain'), <String, dynamic>{
+          'CLIENT_SEED': secretClientSeed,
+          secretSessionTopic: secretSessionSymKey,
+        });
+        expect(
+          (reopened.get('session')![secretSessionTopic]
+              as Map<String, dynamic>)['pairingTopic'],
+          'pairing-topic-1234',
+        );
+        await reopened.close();
+      },
+    );
+
+    test(
+      'authenticates ciphertext and walletId AAD against wrong key, bit flips, '
+      'and cross-wallet file substitution',
+      () async {
+        final EncryptedWalletConnectStore writer = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+        );
+        await writer.init();
+        await writer.set('0.3//keychain', <String, dynamic>{
+          'topic-a': 'sym-key-a',
+        });
+        final Uint8List validBytes = writer.storeFile.readAsBytesSync();
+        await writer.close();
+
+        // 1. Wrong key fails MAC verification before decryption.
+        final EncryptedWalletConnectStore wrongKeyReader =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyB,
+              cacheDirectory: tempDir,
+              quarantineOnCorruptOrWrongKey: false,
+            );
+        await expectLater(
+          wrongKeyReader.init(),
+          throwsA(isA<EncryptedWalletConnectStoreCorruptException>()),
+        );
+
+        // 2. Copying Wallet A's encrypted file onto Wallet B's path under the
+        // SAME master key must fail MAC verification due to walletId AAD &
+        // domain-separated key derivation.
+        final File walletBFile = EncryptedWalletConnectStore.storeFileForWallet(
+          walletB,
+          cacheDirectory: tempDir,
+        )..writeAsBytesSync(validBytes, flush: true);
+        final EncryptedWalletConnectStore swappedReader =
+            EncryptedWalletConnectStore(
+              walletId: walletB,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              quarantineOnCorruptOrWrongKey: false,
+            );
+        await expectLater(
+          swappedReader.init(),
+          throwsA(isA<EncryptedWalletConnectStoreCorruptException>()),
+        );
+        walletBFile.deleteSync();
+
+        // 3. Single bit-flip in ciphertext body is rejected.
+        final Uint8List tampered = Uint8List.fromList(validBytes);
+        tampered[16] ^= 0x01;
+        writer.storeFile.writeAsBytesSync(tampered, flush: true);
+        final EncryptedWalletConnectStore tamperedReader =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              quarantineOnCorruptOrWrongKey: false,
+            );
+        await expectLater(
+          tamperedReader.init(),
+          throwsA(isA<EncryptedWalletConnectStoreCorruptException>()),
+        );
+      },
+    );
+
+    test(
+      'quarantines unreadable primary file and probes .corrupt.* siblings when '
+      'two keystores share a base address with distinct passwords',
+      () async {
+        final EncryptedWalletConnectStore first = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+        );
+        await first.init();
+        await first.set('0.3//keychain', <String, dynamic>{'owner': 'keyA'});
+        await first.close();
+
+        // Duplicate keystore sharing walletA base address unlocked with keyB:
+        // quarantines keyA's file and starts fresh for keyB.
+        final EncryptedWalletConnectStore second = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyB,
+          cacheDirectory: tempDir,
+        );
+        await second.init();
+        expect(second.has('0.3//keychain'), isFalse);
+        expect(() => second.get('0.3//keychain'), throwsA(anything));
+        await second.set('0.3//keychain', <String, dynamic>{'owner': 'keyB'});
+        await second.close();
+
+        // Switching back to keyA quarantines keyB's file and recovers keyA's
+        // preserved .corrupt.* sibling intact.
+        final EncryptedWalletConnectStore recoveredFirst =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+            );
+        await recoveredFirst.init();
+        expect(recoveredFirst.get('0.3//keychain'), <String, dynamic>{
+          'owner': 'keyA',
+        });
+        await recoveredFirst.close();
+      },
+    );
+
+    test('supports 2-phase password rotation (commit, rollback, and crash '
+        'recovery from .rekey-backup under both old and new keys)', () async {
+      final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+        walletId: walletA,
+        encryptionKey: keyA,
+        cacheDirectory: tempDir,
+      );
+      await store.init();
+      await store.set('0.3//keychain', <String, dynamic>{
+        'session-1': 'secret-key-1',
+      });
+
+      // Rollback path: keystore write failed after beginRekey.
+      await store.beginRekey(oldEncryptionKey: keyA, newEncryptionKey: keyB);
+      expect(store.rekeyBackupFile.existsSync(), isTrue);
+      await store.rollbackRekey(keyA);
+      expect(store.rekeyBackupFile.existsSync(), isFalse);
+      expect(store.get('0.3//keychain'), <String, dynamic>{
+        'session-1': 'secret-key-1',
+      });
+
+      // Commit path: keystore write succeeded.
+      await store.beginRekey(oldEncryptionKey: keyA, newEncryptionKey: keyB);
+      await store.commitRekey();
+      expect(store.rekeyBackupFile.existsSync(), isFalse);
+      await store.close();
+
+      // Verify reopened store unlocks under keyB and rejects keyA.
+      final EncryptedWalletConnectStore oldKeyAttempt =
+          EncryptedWalletConnectStore(
+            walletId: walletA,
+            encryptionKey: keyA,
+            cacheDirectory: tempDir,
+            quarantineOnCorruptOrWrongKey: false,
+          );
+      await expectLater(
+        oldKeyAttempt.init(),
+        throwsA(isA<EncryptedWalletConnectStoreCorruptException>()),
+      );
+
+      final EncryptedWalletConnectStore reopenedWithNew =
+          EncryptedWalletConnectStore(
+            walletId: walletA,
+            encryptionKey: keyB,
+            cacheDirectory: tempDir,
+          );
+      await reopenedWithNew.init();
+      expect(reopenedWithNew.get('0.3//keychain'), <String, dynamic>{
+        'session-1': 'secret-key-1',
+      });
+
+      // Simulated crash Scenario A: beginRekey completed (primary encrypted
+      // with keyA, .rekey-backup encrypted with keyB), process died BEFORE
+      // keystore persisted keyA -> next unlock supplies keyB (old key).
+      await reopenedWithNew.beginRekey(
+        oldEncryptionKey: keyB,
+        newEncryptionKey: keyA,
+      );
+      expect(reopenedWithNew.rekeyBackupFile.existsSync(), isTrue);
+      await reopenedWithNew.close();
+
+      final EncryptedWalletConnectStore crashRecoveredOldKey =
+          EncryptedWalletConnectStore(
+            walletId: walletA,
+            encryptionKey: keyB,
+            cacheDirectory: tempDir,
+          );
+      await crashRecoveredOldKey.init();
+      expect(crashRecoveredOldKey.rekeyBackupFile.existsSync(), isFalse);
+      expect(crashRecoveredOldKey.get('0.3//keychain'), <String, dynamic>{
+        'session-1': 'secret-key-1',
+      });
+
+      // Simulated crash Scenario B: beginRekey completed AND keystore
+      // persisted keyA, process died BEFORE commitRekey -> next unlock
+      // supplies keyA (new key) and cleans up .rekey-backup.
+      await crashRecoveredOldKey.beginRekey(
+        oldEncryptionKey: keyB,
+        newEncryptionKey: keyA,
+      );
+      await crashRecoveredOldKey.close();
+
+      final EncryptedWalletConnectStore crashRecoveredNewKey =
+          EncryptedWalletConnectStore(
+            walletId: walletA,
+            encryptionKey: keyA,
+            cacheDirectory: tempDir,
+          );
+      await crashRecoveredNewKey.init();
+      expect(crashRecoveredNewKey.rekeyBackupFile.existsSync(), isFalse);
+      expect(crashRecoveredNewKey.get('0.3//keychain'), <String, dynamic>{
+        'session-1': 'secret-key-1',
+      });
+      await crashRecoveredNewKey.close();
+    });
+
+    test(
+      'migrates legacy plaintext SharedPreferences wc@2:core:* entries into '
+      'encrypted storage for owner wallet only and scrubs SharedPreferences',
+      () async {
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+          defaultValue: <String, Map<String, dynamic>>{
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain':
+                <String, dynamic>{
+                  'CLIENT_SEED': 'legacy-plaintext-seed',
+                  'legacy-session-topic': 'legacy-sym-key',
+                },
+            '${ReownConstants.CORE_STORAGE_PREFIX}pairing': <String, dynamic>{
+              'legacy-pairing-topic': <String, dynamic>{
+                'topic': 'legacy-pairing-topic',
+                'active': true,
+              },
+            },
+            '${ReownConstants.CORE_STORAGE_PREFIX}secure_store_fallback_mode':
+                <String, dynamic>{'active': true, 'authoritative': true},
+            'non_wc_app_preference': <String, dynamic>{'theme': 'dark'},
+          },
+        );
+
+        // Non-owner wallet (allowLegacyPlaintextMigration: false) must NOT
+        // hijack or scrub the pre-upgrade owner wallet's legacy entries.
+        final EncryptedWalletConnectStore nonOwner =
+            EncryptedWalletConnectStore(
+              walletId: walletB,
+              encryptionKey: keyB,
+              cacheDirectory: tempDir,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await nonOwner.init();
+        expect(nonOwner.has('0.3//keychain'), isFalse);
+        expect(() => nonOwner.get('0.3//keychain'), throwsA(anything));
+        expect(
+          await EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefs,
+          ),
+          isTrue,
+        );
+        await nonOwner.close();
+
+        // Owner wallet (allowLegacyPlaintextMigration: true) imports, encrypts,
+        // downgrades authoritative fallback flag for future signed-build DPK
+        // migration, and scrubs all wc@2:core:* keys from SharedPreferences.
+        final EncryptedWalletConnectStore owner = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          legacyPrefsStoreOverride: legacyPrefs,
+        );
+        await owner.init();
+        expect(owner.get('0.3//keychain'), <String, dynamic>{
+          'CLIENT_SEED': 'legacy-plaintext-seed',
+          'legacy-session-topic': 'legacy-sym-key',
+        });
+        expect(owner.get('secure_store_fallback_mode'), <String, dynamic>{
+          'active': true,
+          'authoritative': false,
+          'enabled': true,
+          'keys': <String>['0.3//keychain'],
+        });
+        expect(
+          await EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefs,
+          ),
+          isFalse,
+        );
+
+        expect(
+          legacyPrefs.map.keys.where(
+            (String k) => k.startsWith(ReownConstants.CORE_STORAGE_PREFIX),
+          ),
+          isEmpty,
+        );
+        expect(legacyPrefs.map['non_wc_app_preference'], <String, dynamic>{
+          'theme': 'dark',
+        });
+        await owner.close();
+      },
+    );
+
+    test('isolates and deletes individual or all wallet stores cleanly and '
+        'blocks operations after close()', () async {
+      final EncryptedWalletConnectStore storeA = EncryptedWalletConnectStore(
+        walletId: walletA,
+        encryptionKey: keyA,
+        cacheDirectory: tempDir,
+      );
+      final EncryptedWalletConnectStore storeB = EncryptedWalletConnectStore(
+        walletId: walletB,
+        encryptionKey: keyB,
+        cacheDirectory: tempDir,
+      );
+      await storeA.init();
+      await storeB.init();
+      await storeA.set('0.3//keychain', <String, dynamic>{'w': 'A'});
+      await storeB.set('0.3//keychain', <String, dynamic>{'w': 'B'});
+
+      await storeA.close();
+      expect(storeA.isClosed, isTrue);
+      expect(() => storeA.get('0.3//keychain'), throwsA(anything));
+
+      // Deleting wallet A leaves wallet B intact.
+      await EncryptedWalletConnectStore.deleteStoreForWallet(
+        walletA,
+        cacheDirectory: tempDir,
+      );
+      expect(storeA.storeFile.existsSync(), isFalse);
+      expect(storeB.storeFile.existsSync(), isTrue);
+
+      await storeB.close();
+
+      // Deleting all wallet stores sweeps wallet B as well.
+      await EncryptedWalletConnectStore.deleteAllWalletStores(
+        cacheDirectory: tempDir,
+      );
+      expect(storeB.storeFile.existsSync(), isFalse);
+    });
+  });
+}

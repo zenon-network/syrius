@@ -13,39 +13,102 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logging/logging.dart';
 import 'package:reown_core/crypto/crypto.dart';
+import 'package:reown_core/events/events.dart';
+import 'package:reown_core/events/events_tracker.dart';
+import 'package:reown_core/pairing/expirer.dart';
+import 'package:reown_core/pairing/json_rpc_history.dart';
 import 'package:reown_core/pairing/pairing.dart';
+import 'package:reown_core/pairing/pairing_store.dart';
 import 'package:reown_core/pairing/utils/json_rpc_utils.dart';
+import 'package:reown_core/relay_client/message_tracker.dart';
 import 'package:reown_core/relay_client/relay_client.dart';
+import 'package:reown_core/relay_client/websocket/http_client.dart';
+import 'package:reown_core/relay_client/websocket/i_http_client.dart';
 import 'package:reown_core/reown_core.dart';
 import 'package:reown_core/store/generic_store.dart';
 import 'package:reown_core/store/i_store.dart';
+import 'package:reown_core/store/link_mode_store.dart';
 import 'package:reown_core/store/shared_prefs_store.dart';
+import 'package:reown_core/verify/verify.dart';
+import 'package:reown_core/verify/verify_store.dart';
 import 'package:reown_walletkit/reown_walletkit.dart' show Event, EventArgs;
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
 
 /// Creates a [ReownCore] instance configured with [StickyFallbackSecureStore],
 /// [SafeDisconnectPairing], and [ConfirmingRelayClient] before
 /// [ReownCore.start] initializes storage, crypto, relay, and pairing.
 ///
-/// Rebinding [ReownCore.secureStorage], [ReownCore.crypto],
-/// [ReownCore.relayClient], and [ReownCore.pairing] avoids vendoring
-/// `reown_core` while preserving desktop keychain fallback persistence across
-/// launches, preventing unawaited `wc_pairingDelete` errors from escaping
-/// `Pairing.disconnect()`, and confirming relay unsubscriptions without losing
-/// subscription IDs across retries.
+/// When [coreStorage] is supplied (such as a per-wallet
+/// [EncryptedWalletConnectStore]), all [ReownCore] metadata stores and
+/// [StickyFallbackSecureStore]'s fallback store are rebound to [coreStorage] so
+/// no WalletConnect session metadata or key material touches unencrypted
+/// `SharedPreferences`.
 ReownCore createDesktopReownCore({
   required String projectId,
   bool memoryStore = false,
   LogLevel logLevel = LogLevel.nothing,
   FlutterSecureStorage? secureStorage,
+  IStore<Map<String, dynamic>>? coreStorage,
+  bool? fallbackIsEncrypted,
+  IHttpClient httpClient = const HttpWrapper(),
 }) {
   final ReownCore core = ReownCore(
     projectId: projectId,
-    memoryStore: memoryStore,
+    memoryStore: coreStorage != null || memoryStore,
     logLevel: logLevel,
+    httpClient: httpClient,
   );
+  final RelayClient defaultRelayClient = core.relayClient as RelayClient;
+  final Pairing defaultPairing = core.pairing as Pairing;
+
+  if (coreStorage != null) {
+    core
+      ..storage = coreStorage
+      ..expirer = Expirer(
+        storage: coreStorage,
+        context: StoreVersions.CONTEXT_EXPIRER,
+        version: StoreVersions.VERSION_EXPIRER,
+        fromJson: (dynamic value) => value as int,
+      )
+      ..events = Events(
+        core: core,
+        httpClient: httpClient,
+        eventsTracker: EventsTracker(
+          storage: coreStorage,
+          context: StoreVersions.CONTEXT_EVENTS_TRACKER,
+          version: StoreVersions.VERSION_EVENTS_TRACKER,
+          fromJson: (dynamic value) => value as List<String>,
+        ),
+      )
+      ..verify = Verify(
+        core: core,
+        httpClient: httpClient,
+        verifyStore: VerifyStore(
+          storage: coreStorage,
+          context: StoreVersions.CONTEXT_VERIFY,
+          version: StoreVersions.VERSION_VERIFY,
+          fromJson: (dynamic value) => value as Map<String, dynamic>,
+        ),
+      )
+      ..linkModeStore = LinkModeStore(
+        storage: coreStorage,
+        context: StoreVersions.CONTEXT_LINKMODE,
+        version: StoreVersions.VERSION_LINKMODE,
+        fromJson: (dynamic value) => value as List<String>,
+      );
+  }
+
+  final IStore<Map<String, dynamic>> resolvedStorage = core.storage;
+  final bool encryptedFallback =
+      fallbackIsEncrypted ?? resolvedStorage is EncryptedWalletConnectStore;
   final StickyFallbackSecureStore stickyStore = StickyFallbackSecureStore(
-    fallbackStorage: core.storage,
-    secureStorage: secureStorage,
+    fallbackStorage: resolvedStorage,
+    fallbackIsEncrypted: encryptedFallback,
+    secureStorage:
+        secureStorage ??
+        MacOsKeychainFallbackSecureStorage(
+          allowLegacyLoginKeychain: !encryptedFallback,
+        ),
   );
   core.secureStorage = stickyStore;
   final GenericStore<String> keyChain = GenericStore<String>(
@@ -55,21 +118,59 @@ ReownCore createDesktopReownCore({
     fromJson: (dynamic value) => value as String,
   );
   stickyStore.attachedKeyChain = keyChain;
-  core.crypto = Crypto(core: core, keyChain: keyChain);
-  final RelayClient defaultRelayClient = core.relayClient as RelayClient;
-  core.relayClient = ConfirmingRelayClient(
-    core: core,
-    messageTracker: defaultRelayClient.messageTracker,
-    topicMap: defaultRelayClient.topicMap,
-    socketHandler: defaultRelayClient.socketHandler,
-  );
-  final Pairing defaultPairing = core.pairing as Pairing;
-  core.pairing = SafeDisconnectPairing(
-    core: core,
-    pairings: defaultPairing.pairings,
-    history: defaultPairing.history,
-    topicToReceiverPublicKey: defaultPairing.topicToReceiverPublicKey,
-  );
+  core
+    ..crypto = Crypto(core: core, keyChain: keyChain)
+    ..relayClient = ConfirmingRelayClient(
+      core: core,
+      messageTracker: coreStorage == null
+          ? defaultRelayClient.messageTracker
+          : MessageTracker(
+              storage: resolvedStorage,
+              context: StoreVersions.CONTEXT_MESSAGE_TRACKER,
+              version: StoreVersions.VERSION_MESSAGE_TRACKER,
+              fromJson: (dynamic value) =>
+                  ReownCoreUtils.convertMapTo<String>(value),
+            ),
+      topicMap: coreStorage == null
+          ? defaultRelayClient.topicMap
+          : GenericStore<String>(
+              storage: resolvedStorage,
+              context: StoreVersions.CONTEXT_TOPIC_MAP,
+              version: StoreVersions.VERSION_TOPIC_MAP,
+              fromJson: (dynamic value) => value as String,
+            ),
+      socketHandler: defaultRelayClient.socketHandler,
+    )
+    ..pairing = SafeDisconnectPairing(
+      core: core,
+      pairings: coreStorage == null
+          ? defaultPairing.pairings
+          : PairingStore(
+              storage: resolvedStorage,
+              context: StoreVersions.CONTEXT_PAIRINGS,
+              version: StoreVersions.VERSION_PAIRINGS,
+              fromJson: (dynamic value) =>
+                  PairingInfo.fromJson(value as Map<String, dynamic>),
+            ),
+      history: coreStorage == null
+          ? defaultPairing.history
+          : JsonRpcHistory(
+              storage: resolvedStorage,
+              context: StoreVersions.CONTEXT_JSON_RPC_HISTORY,
+              version: StoreVersions.VERSION_JSON_RPC_HISTORY,
+              fromJson: (dynamic value) =>
+                  JsonRpcRecord.fromJson(value as Map<String, dynamic>),
+            ),
+      topicToReceiverPublicKey: coreStorage == null
+          ? defaultPairing.topicToReceiverPublicKey
+          : GenericStore<ReceiverPublicKey>(
+              storage: resolvedStorage,
+              context: StoreVersions.CONTEXT_TOPIC_TO_RECEIVER_PUBLIC_KEY,
+              version: StoreVersions.VERSION_TOPIC_TO_RECEIVER_PUBLIC_KEY,
+              fromJson: (dynamic value) =>
+                  ReceiverPublicKey.fromJson(value as Map<String, dynamic>),
+            ),
+    );
   return core;
 }
 
@@ -492,7 +593,236 @@ class SafeDisconnectPairing extends Pairing {
   }
 }
 
-enum _MacOsKeychainMode { unresolved, dataProtection, legacyLogin }
+enum _MacOsKeychainMode { unresolved, dataProtection, legacyLogin, unavailable }
+
+/// [FlutterSecureStorage] decorator that namespaces all keys under a specific
+/// wallet identifier (`wc_wallet_<walletId>:`) so multiple wallets sharing OS
+/// secure storage (e.g. signed macOS Data Protection Keychain, Linux
+/// `libsecret`, or Windows Credential Manager) remain isolated on switch/wipe.
+class WalletScopedSecureStorage extends FlutterSecureStorage {
+  /// Creates a [WalletScopedSecureStorage] delegating to [_delegate].
+  WalletScopedSecureStorage({
+    required String walletId,
+    required FlutterSecureStorage delegate,
+    this.allowLegacyUnscopedMigration = false,
+  }) : normalizedWalletId = EncryptedWalletConnectStore.normalizeWalletId(
+         walletId,
+       ),
+       // ignore: prefer_initializing_formals, kept as public `delegate` param.
+       _delegate = delegate;
+
+  /// Normalized wallet identifier owning this namespace.
+  final String normalizedWalletId;
+
+  /// Whether [readAll] may adopt and remove pre-upgrade unscoped `wc@2:core:*`
+  /// entries from [_delegate] on first load when no wallet-scoped entries exist
+  /// yet.
+  final bool allowLegacyUnscopedMigration;
+
+  final FlutterSecureStorage _delegate;
+
+  /// Underlying [FlutterSecureStorage] delegate.
+  @visibleForTesting
+  FlutterSecureStorage get delegate => _delegate;
+
+  /// Key prefix isolating this wallet's entries inside [_delegate].
+  String get keyPrefix => 'wc_wallet_$normalizedWalletId:';
+
+  String _scopeKey(String key) =>
+      key.startsWith(keyPrefix) ? key : '$keyPrefix$key';
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) => _delegate.write(
+    key: _scopeKey(key),
+    value: value,
+    iOptions: iOptions,
+    aOptions: aOptions,
+    lOptions: lOptions,
+    webOptions: webOptions,
+    mOptions: mOptions,
+    wOptions: wOptions,
+  );
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) => _delegate.read(
+    key: _scopeKey(key),
+    iOptions: iOptions,
+    aOptions: aOptions,
+    lOptions: lOptions,
+    webOptions: webOptions,
+    mOptions: mOptions,
+    wOptions: wOptions,
+  );
+
+  @override
+  Future<bool> containsKey({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) => _delegate.containsKey(
+    key: _scopeKey(key),
+    iOptions: iOptions,
+    aOptions: aOptions,
+    lOptions: lOptions,
+    webOptions: webOptions,
+    mOptions: mOptions,
+    wOptions: wOptions,
+  );
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) => _delegate.delete(
+    key: _scopeKey(key),
+    iOptions: iOptions,
+    aOptions: aOptions,
+    lOptions: lOptions,
+    webOptions: webOptions,
+    mOptions: mOptions,
+    wOptions: wOptions,
+  );
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final Map<String, String> all = await _delegate.readAll(
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+    final Map<String, String> scoped = <String, String>{};
+    final Map<String, String> legacyUnscoped = <String, String>{};
+    for (final MapEntry<String, String> entry in all.entries) {
+      if (entry.key.startsWith(keyPrefix)) {
+        scoped[entry.key.substring(keyPrefix.length)] = entry.value;
+      } else if (allowLegacyUnscopedMigration &&
+          entry.key.startsWith(ReownConstants.CORE_STORAGE_PREFIX) &&
+          entry.key != MacOsKeychainFallbackSecureStorage.secureStoreProbeKey) {
+        legacyUnscoped[entry.key] = entry.value;
+      }
+    }
+
+    if (scoped.isEmpty &&
+        allowLegacyUnscopedMigration &&
+        legacyUnscoped.isNotEmpty) {
+      bool allMigrated = true;
+      for (final MapEntry<String, String> entry in legacyUnscoped.entries) {
+        final String targetKey = _scopeKey(entry.key);
+        await _delegate.write(
+          key: targetKey,
+          value: entry.value,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: mOptions,
+          wOptions: wOptions,
+        );
+        final String? verified = await _delegate.read(
+          key: targetKey,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: mOptions,
+          wOptions: wOptions,
+        );
+        if (verified != entry.value) {
+          allMigrated = false;
+          break;
+        }
+        scoped[entry.key] = entry.value;
+      }
+      if (allMigrated) {
+        for (final String legacyKey in legacyUnscoped.keys) {
+          try {
+            await _delegate.delete(
+              key: legacyKey,
+              iOptions: iOptions,
+              aOptions: aOptions,
+              lOptions: lOptions,
+              webOptions: webOptions,
+              mOptions: mOptions,
+              wOptions: wOptions,
+            );
+          } on Object {
+            // Best-effort cleanup of migrated unscoped entry.
+          }
+        }
+      }
+    }
+
+    return scoped;
+  }
+
+  @override
+  Future<void> deleteAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final Map<String, String> all = await _delegate.readAll(
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+    for (final String rawKey in all.keys) {
+      if (rawKey.startsWith(keyPrefix)) {
+        await _delegate.delete(
+          key: rawKey,
+          iOptions: iOptions,
+          aOptions: aOptions,
+          lOptions: lOptions,
+          webOptions: webOptions,
+          mOptions: mOptions,
+          wOptions: wOptions,
+        );
+      }
+    }
+  }
+}
 
 /// [FlutterSecureStorage] adapter that probes macOS Data Protection Keychain
 /// (`kSecUseDataProtectionKeychain = true`) once per process and transparently
@@ -524,6 +854,7 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   /// Optional [delegate] and [isMacOsOverride] parameters exist solely for
   /// deterministic unit testing across platforms.
   MacOsKeychainFallbackSecureStorage({
+    this.allowLegacyLoginKeychain = true,
     @visibleForTesting FlutterSecureStorage? delegate,
     @visibleForTesting this.isMacOsOverride,
   }) : _delegate = delegate ?? _defaultDelegate,
@@ -532,6 +863,16 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
          iOptions: defaultIosOptions,
          mOptions: dataProtectionMacOsOptions,
        );
+
+  /// Whether `-34018` (`errSecMissingEntitlement`) on macOS Data Protection
+  /// Keychain should fall back to the legacy file-based `login.keychain-db`.
+  ///
+  /// Defaults to `false` when WalletConnect is backed by
+  /// [EncryptedWalletConnectStore] so unsigned/ad-hoc macOS builds store keys
+  /// directly in wallet-password-encrypted local storage without triggering
+  /// macOS login Keychain CDHash ACL prompts, while signed+entitled macOS
+  /// builds automatically use Apple's silent Data Protection Keychain.
+  final bool allowLegacyLoginKeychain;
 
   /// Dedicated `kSecAttrService` name isolating Syrius WalletConnect entries
   /// from other Flutter apps in the shared macOS file-based login Keychain.
@@ -615,6 +956,10 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
     r'(?:^|[^0-9])-50(?:[^0-9]|$)',
   );
 
+  static final RegExp _errSecUserCanceledStatusPattern = RegExp(
+    r'(?:^|[^0-9])-128(?:[^0-9]|$)',
+  );
+
   final Logger _logger = Logger('MacOsKeychainFallbackSecureStorage');
   final FlutterSecureStorage _delegate;
 
@@ -623,10 +968,10 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   @visibleForTesting
   final bool? isMacOsOverride;
   _MacOsKeychainMode _mode = _MacOsKeychainMode.unresolved;
+  PlatformException? _cachedMissingEntitlementError;
   Future<_MacOsKeychainMode>? _modeResolution;
   Future<void> _legacyIndexQueue = Future<void>.value();
-  final Map<String, Set<String>> _cachedLegacyIndexes =
-      <String, Set<String>>{};
+  final Map<String, Set<String>> _cachedLegacyIndexes = <String, Set<String>>{};
 
   bool get _isMacOs =>
       isMacOsOverride ??
@@ -641,6 +986,34 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   @visibleForTesting
   bool get isUsingDataProtectionKeychain =>
       _mode == _MacOsKeychainMode.dataProtection;
+
+  /// Whether macOS Data Protection Keychain was unentitled (`-34018`) and
+  /// legacy login Keychain fallback was disabled in favor of encrypted local
+  /// storage.
+  @visibleForTesting
+  bool get isMacOsDataProtectionUnavailable =>
+      _mode == _MacOsKeychainMode.unavailable;
+
+  /// Returns `true` when [error] represents user cancellation of an OS
+  /// authentication / Keychain prompt (`errSecUserCanceled` / `OSStatus -128`).
+  static bool isUserCanceledError(Object error) {
+    if (error is! PlatformException) {
+      return false;
+    }
+    final Object? details = error.details;
+    if (details is num && details.toInt() == -128) {
+      return true;
+    }
+    final String normalizedCode = error.code.trim().toLowerCase();
+    if (normalizedCode == '-128' || normalizedCode == 'errsecusercanceled') {
+      return true;
+    }
+    final String combined =
+        '${error.code} ${error.message ?? ''} ${details ?? ''}'.toLowerCase();
+    return _errSecUserCanceledStatusPattern.hasMatch(combined) ||
+        combined.contains('errsecusercanceled') ||
+        combined.contains('user canceled');
+  }
 
   /// Returns `true` when [error] represents Apple's `errSecMissingEntitlement`
   /// (`OSStatus -34018`).
@@ -1312,6 +1685,18 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   }
 
   Future<_MacOsKeychainMode> _resolveMacOsMode() {
+    if (_mode == _MacOsKeychainMode.unavailable) {
+      return Future<_MacOsKeychainMode>.error(
+        _cachedMissingEntitlementError ??
+            PlatformException(
+              code: 'Unexpected security result code',
+              message:
+                  "Code: -34018, Message: A required entitlement isn't "
+                  'present.',
+              details: -34018,
+            ),
+      );
+    }
     if (_mode != _MacOsKeychainMode.unresolved) {
       return Future<_MacOsKeychainMode>.value(_mode);
     }
@@ -1355,6 +1740,18 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
       return _mode = _MacOsKeychainMode.dataProtection;
     } on Object catch (error) {
       if (isMissingEntitlementError(error)) {
+        if (!allowLegacyLoginKeychain) {
+          _cachedMissingEntitlementError = error is PlatformException
+              ? error
+              : null;
+          _mode = _MacOsKeychainMode.unavailable;
+          _logger.info(
+            'macOS Data Protection Keychain unavailable '
+            '(errSecMissingEntitlement -34018); '
+            'defaulting to encrypted local WalletConnect storage',
+          );
+          rethrow;
+        }
         _logger.info(
           'macOS Data Protection Keychain unavailable '
           '(errSecMissingEntitlement -34018); '
@@ -1801,11 +2198,21 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     required this._fallbackStorage,
     Map<String, Map<String, dynamic>>? defaultValue,
     FlutterSecureStorage? secureStorage,
+    bool? fallbackIsEncrypted,
     Duration? secureStorageIoTimeout,
     Duration? startupReadTimeout,
     Duration? retryPreflightTimeout,
   }) : _map = defaultValue ?? <String, Map<String, dynamic>>{},
-       _secureStorage = secureStorage ?? MacOsKeychainFallbackSecureStorage(),
+       fallbackIsEncrypted =
+           fallbackIsEncrypted ??
+           _fallbackStorage is EncryptedWalletConnectStore,
+       _secureStorage =
+           secureStorage ??
+           MacOsKeychainFallbackSecureStorage(
+             allowLegacyLoginKeychain:
+                 !(fallbackIsEncrypted ??
+                     _fallbackStorage is EncryptedWalletConnectStore),
+           ),
        _secureStorageIoTimeout =
            secureStorageIoTimeout ?? defaultSecureStorageIoTimeout,
        _startupReadTimeout = startupReadTimeout ?? defaultStartupReadTimeout,
@@ -1813,6 +2220,11 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
            retryPreflightTimeout ??
            startupReadTimeout ??
            defaultStartupReadTimeout;
+
+  /// Whether [_fallbackStorage] itself encrypts all persisted entries at rest
+  /// (for example via [EncryptedWalletConnectStore]), meaning fallback mode
+  /// never writes plaintext transport keys to disk.
+  final bool fallbackIsEncrypted;
 
   /// Upper bound for OS keychain I/O awaited while holding [_mutationQueue]
   /// during init-time transient reconciliation, in-queue retry
@@ -1946,6 +2358,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   bool _isLegacyFallbackMarker = false;
   bool _transientClearedAll = false;
   bool _hasPendingCleanupMarker = false;
+  bool _skipAutomaticPostInitRecovery = false;
 
   void _refreshAttachedKeyChain({
     required GenericStore<String>? trackedKeyChain,
@@ -1968,9 +2381,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     if (latest == null) {
       keyChain.data.removeWhere(
         (String k, String v) =>
-            !mutated.contains(k) &&
-            baseline.containsKey(k) &&
-            baseline[k] == v,
+            !mutated.contains(k) && baseline.containsKey(k) && baseline[k] == v,
       );
       return;
     }
@@ -2126,6 +2537,20 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
   /// Whether this store is using [_fallbackStorage] or still has undeleted
   /// plaintext fallback copies pending cleanup.
   bool get isUsingFallback => _useFallbackStorage || _hasPendingFallbackCleanup;
+
+  /// Whether this store is currently falling back to an **unencrypted**
+  /// [_fallbackStorage] (such as raw `SharedPreferences`). Returns `false` when
+  /// [_fallbackStorage] is encrypted at rest ([fallbackIsEncrypted]).
+  bool get isUsingUnencryptedFallback =>
+      isUsingFallback && !fallbackIsEncrypted;
+
+  /// Whether automatic background post-init OS keychain recovery should be
+  /// skipped for this session because [init] already determined that either:
+  /// - the user explicitly canceled (`-128`) or timed out an OS keychain prompt
+  ///   during [init] (preventing a duplicate back-to-back prompt), or
+  /// - macOS Data Protection Keychain is unentitled (`-34018`) and keys are
+  ///   already encrypted at rest in [_fallbackStorage].
+  bool get shouldSkipImmediateStartupRecovery => _skipAutomaticPostInitRecovery;
 
   /// Whether this store is currently operating in non-authoritative transient
   /// fallback mode (meaning OS keychain entries may still exist unseen and
@@ -3868,6 +4293,7 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
     }
 
     bool secureReadSucceeded = false;
+    _skipAutomaticPostInitRecovery = false;
     ({Map<String, String> rawOsEntries, Set<String> undecodableOsKeys})
     initOsSnapshot = (
       rawOsEntries: const <String, String>{},
@@ -3880,12 +4306,28 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       // Do not mark fallback authoritative on a startup read failure: even if
       // Reown's GenericStore initializes empty metadata during this session,
       // the next launch must still retry the OS keychain so existing keys are
-      // recovered once the keychain is unlocked/available again.
-      _logger.warning(
-        'Secure storage init/restore failed, using non-authoritative fallback '
-        '(${_fallbackStorage.runtimeType})',
-        e,
-      );
+      // recovered once the keychain is unlocked/available again (or once a
+      // future macOS build is code-signed with Data Protection entitlements).
+      final bool unentitledWithEncryptedLocal =
+          fallbackIsEncrypted &&
+          MacOsKeychainFallbackSecureStorage.isMissingEntitlementError(e);
+      if (unentitledWithEncryptedLocal ||
+          MacOsKeychainFallbackSecureStorage.isUserCanceledError(e) ||
+          e is TimeoutException) {
+        _skipAutomaticPostInitRecovery = true;
+      }
+      if (unentitledWithEncryptedLocal) {
+        _logger.info(
+          'OS Data Protection Keychain unentitled; using encrypted local '
+          'WalletConnect storage (${_fallbackStorage.runtimeType})',
+        );
+      } else {
+        _logger.warning(
+          'Secure storage init/restore failed, using non-authoritative '
+          'fallback (${_fallbackStorage.runtimeType})',
+          e,
+        );
+      }
       _useFallbackStorage = true;
       _fallbackAuthoritative = false;
       if (existingFlag != null) {
@@ -4064,8 +4506,9 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
 
     if (_useFallbackStorage) {
       await _ensureFallbackAuthorityBeforeMutation();
-      final Map<String, String>? existingOsOnlySubKeys =
-          !_fallbackAuthoritative ? _osOnlyReadOnlySubKeys[key] : null;
+      final Map<String, String>? existingOsOnlySubKeys = !_fallbackAuthoritative
+          ? _osOnlyReadOnlySubKeys[key]
+          : null;
       final Map<String, dynamic> fallbackValueToPersist;
       final Map<String, String> remainingOsOnlySubKeys = <String, String>{};
       final Set<String> modifiedOsSubKeys = <String>{};
@@ -5867,13 +6310,11 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
             if (entry.value.isNotEmpty)
               entry.key: (entry.value.toList()..sort()),
         };
-    final Map<String, List<String>> encodedDeletedSubKeys =
-        <String, List<String>>{
-          for (final MapEntry<String, Set<String>> entry
-              in deletedSubKeys.entries)
-            if (entry.value.isNotEmpty)
-              entry.key: (entry.value.toList()..sort()),
-        };
+    final Map<String, List<String>>
+    encodedDeletedSubKeys = <String, List<String>>{
+      for (final MapEntry<String, Set<String>> entry in deletedSubKeys.entries)
+        if (entry.value.isNotEmpty) entry.key: (entry.value.toList()..sort()),
+    };
     final Map<String, dynamic> payload = <String, dynamic>{
       'enabled': true,
       _fallbackAuthoritativeField: authoritative,
