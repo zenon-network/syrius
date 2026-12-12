@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logging/logging.dart';
+import 'package:mutex/mutex.dart';
 import 'package:reown_core/crypto/crypto.dart';
 import 'package:reown_core/events/events.dart';
 import 'package:reown_core/events/events_tracker.dart';
@@ -788,7 +789,11 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
   final bool allowLegacyUnscopedMigration;
 
   final FlutterSecureStorage _delegate;
+  final Mutex _migrationMutex = Mutex();
   bool _noUnverifiedMarker = false;
+
+  Future<T> _protectMigration<T>(Future<T> Function() action) =>
+      allowLegacyUnscopedMigration ? _migrationMutex.protect(action) : action();
 
   /// Underlying [FlutterSecureStorage] delegate.
   @visibleForTesting
@@ -886,7 +891,7 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) async {
+  }) => _protectMigration(() async {
     final String scopedKey = _scopeKey(key);
     await _delegate.write(
       key: scopedKey,
@@ -964,12 +969,8 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
         mOptions: mOptions,
         wOptions: wOptions,
       );
-      _noUnverifiedMarker = true;
-    } else {
-      final List<String> sorted = unverified.toList()..sort();
-      await _delegate.write(
+      final String? remainingMarker = await _delegate.read(
         key: legacyMigrationUnverifiedKey,
-        value: jsonEncode(sorted),
         iOptions: iOptions,
         aOptions: aOptions,
         lOptions: lOptions,
@@ -977,8 +978,45 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
         mOptions: mOptions,
         wOptions: wOptions,
       );
+      if (remainingMarker != null) {
+        _noUnverifiedMarker = false;
+        throw StateError(
+          'OS secure storage delete verification failed for '
+          '$legacyMigrationUnverifiedKey',
+        );
+      }
+      _noUnverifiedMarker = true;
+    } else {
+      final List<String> sorted = unverified.toList()..sort();
+      final String encoded = jsonEncode(sorted);
+      await _delegate.write(
+        key: legacyMigrationUnverifiedKey,
+        value: encoded,
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: mOptions,
+        wOptions: wOptions,
+      );
+      final String? updatedMarker = await _delegate.read(
+        key: legacyMigrationUnverifiedKey,
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: mOptions,
+        wOptions: wOptions,
+      );
+      if (updatedMarker != encoded) {
+        _noUnverifiedMarker = false;
+        throw StateError(
+          'OS secure storage write verification failed for '
+          '$legacyMigrationUnverifiedKey',
+        );
+      }
     }
-  }
+  });
 
   @override
   Future<String?> read({
@@ -1027,14 +1065,16 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) => _delegate.delete(
-    key: _scopeKey(key),
-    iOptions: iOptions,
-    aOptions: aOptions,
-    lOptions: lOptions,
-    webOptions: webOptions,
-    mOptions: mOptions,
-    wOptions: wOptions,
+  }) => _protectMigration(
+    () => _delegate.delete(
+      key: _scopeKey(key),
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    ),
   );
 
   @override
@@ -1045,7 +1085,7 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) async {
+  }) => _protectMigration(() async {
     final Map<String, String> all = await _delegate.readAll(
       iOptions: iOptions,
       aOptions: aOptions,
@@ -1112,6 +1152,19 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
                 mOptions: mOptions,
                 wOptions: wOptions,
               );
+              final String? remaining = await _delegate.read(
+                key: legacyMigrationUnverifiedKey,
+                iOptions: iOptions,
+                aOptions: aOptions,
+                lOptions: lOptions,
+                webOptions: webOptions,
+                mOptions: mOptions,
+                wOptions: wOptions,
+              );
+              if (remaining != null) {
+                _noUnverifiedMarker = false;
+                return false;
+              }
               rawUnverifiedMarker = null;
             }
             _noUnverifiedMarker = true;
@@ -1200,7 +1253,10 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
         }
         scoped[entry.key] = entry.value;
         unverifiedKeys.remove(entry.key);
-        await persistUnverifiedMarker();
+        if (!await persistUnverifiedMarker()) {
+          allCopied = false;
+          break;
+        }
       }
       if (allCopied && unverifiedKeys.isEmpty) {
         bool allLegacyDeleted = true;
@@ -1251,7 +1307,7 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
     }
 
     return scoped;
-  }
+  });
 
   @override
   Future<void> deleteAll({
@@ -1261,7 +1317,7 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) async {
+  }) => _protectMigration(() async {
     final Map<String, String> all = await _delegate.readAll(
       iOptions: iOptions,
       aOptions: aOptions,
@@ -1297,7 +1353,8 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
         }
       }
     }
-  }
+    _noUnverifiedMarker = false;
+  });
 }
 
 /// [FlutterSecureStorage] adapter that probes macOS Data Protection Keychain
@@ -1551,6 +1608,142 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
         );
       }
     }
+  }
+
+  /// Purges all WalletConnect entries stored in the scoped macOS file-based
+  /// `login.keychain-db` tier (`network.zenon.syrius.walletconnect`) —
+  /// including pre-upgrade unscoped keys (`0.3//keychain`, `keychain`), any
+  /// keys tracked in [legacyKeyIndexKey], their durable overwrite backups,
+  /// and internal probe/index keys — and verifies that every deleted key reads
+  /// back as `null`.
+  ///
+  /// No-op on non-macOS platforms. Throws on any OS Keychain access error
+  /// (such as `-25308` or `-128`) or read-back verification failure so callers
+  /// retain pending purge state for retry instead of reporting false erasure.
+  Future<void> purgeLegacyLoginKeychainWalletConnectEntries() async {
+    if (!_isMacOs) {
+      return;
+    }
+    await _synchronizedLegacyIndex(() async {
+      const List<String> knownKeys = <String>[
+        '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain',
+        '${ReownConstants.CORE_STORAGE_PREFIX}keychain',
+        secureStoreProbeKey,
+      ];
+      final Set<String> candidateKeys = <String>{...knownKeys};
+      final Set<String> extraRawKeysToDelete = <String>{};
+      bool discoveredViaReadAll = false;
+      try {
+        final Map<String, String> all = await _delegate.readAll(
+          mOptions: legacyLoginMacOsOptions,
+        );
+        discoveredViaReadAll = true;
+        for (final String rawKey in all.keys) {
+          if (rawKey.startsWith(legacyBackupKeyPrefix)) {
+            final String target = rawKey.substring(
+              legacyBackupKeyPrefix.length,
+            );
+            if (target.isEmpty) {
+              extraRawKeysToDelete.add(rawKey);
+            } else {
+              candidateKeys.add(target);
+            }
+          } else if (rawKey == legacyKeyIndexKey ||
+              rawKey == secureStoreProbeKey ||
+              rawKey.startsWith('wc_wallet_') ||
+              rawKey.startsWith(ReownConstants.CORE_STORAGE_PREFIX)) {
+            candidateKeys.add(rawKey);
+          }
+        }
+      } on Object catch (error) {
+        if (!isInvalidParameterError(error)) {
+          rethrow;
+        }
+      }
+      if (!discoveredViaReadAll) {
+        final String? rawIndex = await _delegate.read(
+          key: legacyKeyIndexKey,
+          mOptions: legacyLoginMacOsOptions,
+        );
+        final String? rawIndexBackup = rawIndex == null
+            ? await _delegate.read(
+                key: _backupKeyFor(legacyKeyIndexKey),
+                mOptions: legacyLoginMacOsOptions,
+              )
+            : null;
+        final String? effectiveIndex = rawIndex ?? rawIndexBackup;
+        if (effectiveIndex != null && effectiveIndex.isNotEmpty) {
+          try {
+            final Object? decoded = jsonDecode(effectiveIndex);
+            if (decoded is List<dynamic>) {
+              for (final Object? item in decoded) {
+                if (item is String &&
+                    item.isNotEmpty &&
+                    (item.startsWith('wc_wallet_') ||
+                        item.startsWith(ReownConstants.CORE_STORAGE_PREFIX) ||
+                        item == secureStoreProbeKey)) {
+                  candidateKeys.add(item);
+                }
+              }
+            }
+          } on Object {
+            // Corrupt index JSON: still purge known keys and the index entry.
+          }
+        }
+      }
+      candidateKeys.add(legacyKeyIndexKey);
+
+      for (final String rawKey in extraRawKeysToDelete) {
+        await _deleteRawLegacyGuarded(
+          key: rawKey,
+          effectiveMOptions: legacyLoginMacOsOptions,
+        );
+        final String? remaining = await _delegate.read(
+          key: rawKey,
+          mOptions: legacyLoginMacOsOptions,
+        );
+        if (remaining != null) {
+          throw StateError(
+            'macOS legacy login Keychain delete verification failed for '
+            '$rawKey',
+          );
+        }
+      }
+
+      for (final String key in candidateKeys) {
+        final String backupKey = _backupKeyFor(key);
+        final String? existingPrimary = await _delegate.read(
+          key: key,
+          mOptions: legacyLoginMacOsOptions,
+        );
+        final String? existingBackup = await _delegate.read(
+          key: backupKey,
+          mOptions: legacyLoginMacOsOptions,
+        );
+        if (existingPrimary == null && existingBackup == null) {
+          continue;
+        }
+        await _deleteLegacyEntryWithBackup(
+          key: key,
+          effectiveMOptions: legacyLoginMacOsOptions,
+        );
+        final String? remainingPrimary = await _delegate.read(
+          key: key,
+          mOptions: legacyLoginMacOsOptions,
+        );
+        final String? remainingBackup = await _delegate.read(
+          key: backupKey,
+          mOptions: legacyLoginMacOsOptions,
+        );
+        if (remainingPrimary != null || remainingBackup != null) {
+          throw StateError(
+            'macOS legacy login Keychain delete verification failed for $key',
+          );
+        }
+      }
+      _cachedLegacyIndexes[_legacyIndexScopeKey(legacyLoginMacOsOptions)] =
+          <String>{};
+    });
   }
 
   /// Returns `true` when [error] represents user cancellation of an OS
@@ -3128,6 +3321,128 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       _isUsingFallbackNotifier.value = effective;
     }
   }
+
+  /// Synchronizes pre-upgrade fallback buckets durably imported into
+  /// [_fallbackStorage] (such as macOS legacy `login.keychain-db` transport
+  /// keys) into this store's in-memory cache and Reown's live
+  /// [attachedKeyChain] (`GenericStore.data`) so active sessions can decrypt
+  /// immediately and subsequent `keyChain.set()` writes do not overwrite
+  /// imported keys with a stale pre-import snapshot.
+  ///
+  /// Returns `true` when synchronization succeeded (or was unnecessary because
+  /// [init] has not run yet and will read directly from [_fallbackStorage]),
+  /// and `false` if live synchronization could not be completed.
+  Future<bool> syncImportedFallbackBuckets(
+    Map<String, Map<String, dynamic>> mergedBuckets, {
+    String? overrideClientSeed,
+    GenericStore<String>? extraKeyChain,
+  }) => _synchronized(() async {
+    if (mergedBuckets.isEmpty) {
+      return true;
+    }
+    if (!_initialized) {
+      // init() has not run yet and will load the persisted buckets directly
+      // from _fallbackStorage when it runs.
+      return true;
+    }
+    if (!_useFallbackStorage) {
+      // OS secure storage is authoritative for this session; fallback import
+      // alone has not populated the live OS store.
+      return false;
+    }
+    final List<GenericStore<String>> liveKeyChains = <GenericStore<String>>[
+      ?attachedKeyChain,
+      if (extraKeyChain != null && !identical(extraKeyChain, attachedKeyChain))
+        extraKeyChain,
+    ];
+    bool fallbackNeedsPersist = false;
+    final Map<String, Map<String, dynamic>> updatedBuckets =
+        <String, Map<String, dynamic>>{};
+
+    for (final MapEntry<String, Map<String, dynamic>> entry
+        in mergedBuckets.entries) {
+      final String unprefixed = entry.key.startsWith(storagePrefix)
+          ? entry.key.substring(storagePrefix.length)
+          : entry.key;
+      final String prefixed = _addPrefix(unprefixed);
+      final Map<String, dynamic> incoming = Map<String, dynamic>.from(
+        entry.value,
+      );
+      final Map<String, dynamic>? current = _map[prefixed];
+      final Map<String, dynamic> merged = <String, dynamic>{
+        ...incoming,
+        ...?current,
+      };
+      for (final GenericStore<String> keyChain in liveKeyChains) {
+        if (keyChain.storageKey == unprefixed) {
+          merged.addAll(keyChain.data);
+        }
+      }
+      if (unprefixed ==
+              '${StoreVersions.VERSION_KEYCHAIN}//'
+                  '${StoreVersions.CONTEXT_KEYCHAIN}' &&
+          overrideClientSeed != null) {
+        merged['CLIENT_SEED'] = overrideClientSeed;
+      }
+      if (merged.length != incoming.length ||
+          merged.entries.any(
+            (MapEntry<String, dynamic> e) => incoming[e.key] != e.value,
+          )) {
+        fallbackNeedsPersist = true;
+      }
+      updatedBuckets[unprefixed] = merged;
+    }
+
+    final Map<GenericStore<String>, Map<String, String>> hydratedByStore =
+        <GenericStore<String>, Map<String, String>>{};
+    for (final GenericStore<String> keyChain in liveKeyChains) {
+      final Map<String, dynamic>? mergedBucket =
+          updatedBuckets[keyChain.storageKey];
+      if (mergedBucket == null) {
+        continue;
+      }
+      final Map<String, String> hydrated = <String, String>{};
+      try {
+        for (final MapEntry<String, dynamic> entry in mergedBucket.entries) {
+          hydrated[entry.key] = keyChain.fromJson(entry.value);
+        }
+      } on Object catch (error) {
+        _logger.warning(
+          'Failed hydrating imported legacy keychain bucket '
+          '${keyChain.storageKey} into live GenericStore '
+          '(${error.runtimeType})',
+        );
+        return false;
+      }
+      hydratedByStore[keyChain] = hydrated;
+    }
+
+    if (fallbackNeedsPersist) {
+      try {
+        for (final MapEntry<String, Map<String, dynamic>> entry
+            in updatedBuckets.entries) {
+          await _setFallbackEntryPersistently(entry.key, entry.value);
+        }
+      } on Object catch (error) {
+        _logger.warning(
+          'Failed persisting merged live keychain entries after legacy import '
+          '(${error.runtimeType})',
+        );
+        return false;
+      }
+    }
+
+    for (final MapEntry<String, Map<String, dynamic>> entry
+        in updatedBuckets.entries) {
+      _map[_addPrefix(entry.key)] = entry.value;
+      _ownedFallbackKeys.add(entry.key);
+    }
+    for (final MapEntry<GenericStore<String>, Map<String, String>> entry
+        in hydratedByStore.entries) {
+      entry.key.data.addAll(entry.value);
+    }
+    return true;
+  });
 
   /// Records deleted sub-keys inside a map bucket (such as Reown's
   /// `0.3//keychain` bucket) while operating in non-authoritative transient

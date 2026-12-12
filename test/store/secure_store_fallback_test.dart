@@ -7852,6 +7852,133 @@ void main() {
         expect(rawOs.data[scoped.legacyMigrationCompleteKey], 'true');
       },
     );
+
+    test(
+      'WalletScopedSecureStorage serializes concurrent readAll and write so '
+      'legacy migration retry cannot overwrite a newer wallet-scoped write',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedPrefix = 'wc_wallet_$walletA:';
+        const String scopedBucketKey = '$scopedPrefix$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"old-symkey"}',
+              },
+            )..corruptWriteForKey = scopedBucketKey;
+
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+
+        // Pass 1: corrupt copy leaves key listed in unverified marker.
+        await scoped.readAll();
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+
+        // Pass 2: pause readAll() right after its initial snapshot, launch a
+        // concurrent write() with a newer value, then release readAll().
+        final Completer<void> readAllEntered = Completer<void>();
+        final Completer<void> releaseReadAll = Completer<void>();
+        rawOs
+          ..corruptWriteForKey = null
+          ..onReadAllStarted = readAllEntered
+          ..readAllGate = releaseReadAll;
+
+        final Future<Map<String, String>> readAllFuture = scoped.readAll();
+        await readAllEntered.future;
+
+        bool writeCompleted = false;
+        final Future<void> writeFuture = scoped
+            .write(key: legacyBucketKey, value: '{"topic-new":"newer-symkey"}')
+            .then((_) {
+              writeCompleted = true;
+            });
+
+        // Serialization keeps write() queued until readAll() finishes.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(writeCompleted, isFalse);
+
+        releaseReadAll.complete();
+        await readAllFuture;
+        await writeFuture;
+        expect(writeCompleted, isTrue);
+
+        // Final persisted value MUST be the newer write, never overwritten by
+        // the legacy value.
+        expect(rawOs.data[scopedBucketKey], '{"topic-new":"newer-symkey"}');
+        expect(rawOs.data.containsKey(legacyBucketKey), isFalse);
+      },
+    );
+
+    test(
+      'WalletScopedSecureStorage.write verifies marker deletion before '
+      'reporting that a newer write supersedes legacy migration',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedPrefix = 'wc_wallet_$walletA:';
+        const String scopedBucketKey = '$scopedPrefix$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"old-symkey"}',
+              },
+            )..corruptWriteForKey = scopedBucketKey;
+
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+
+        // Pass 1: corrupt copy leaves key listed in unverified marker.
+        await scoped.readAll();
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+
+        // Delegate silently ignores deletion of the unverified marker: write()
+        // MUST fail closed instead of caching _noUnverifiedMarker = true.
+        rawOs.corruptWriteForKey = null;
+        rawOs.silentlyIgnoreDeleteKeys.add(scoped.legacyMigrationUnverifiedKey);
+        await expectLater(
+          scoped.write(
+            key: legacyBucketKey,
+            value: '{"topic-new":"newer-symkey"}',
+          ),
+          throwsStateError,
+        );
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+
+        // Once marker deletion works again, a subsequent write clears the
+        // marker and lets readAll() preserve the newer value.
+        rawOs.silentlyIgnoreDeleteKeys.clear();
+        await scoped.write(
+          key: legacyBucketKey,
+          value: '{"topic-new":"newer-symkey"}',
+        );
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isFalse,
+        );
+        final Map<String, String> afterRetry = await scoped.readAll();
+        expect(afterRetry[legacyBucketKey], '{"topic-new":"newer-symkey"}');
+      },
+    );
   });
 }
 
@@ -7859,6 +7986,59 @@ class _CorruptingCopyFakeSecureStorage extends _FakeSecureStorage {
   _CorruptingCopyFakeSecureStorage({super.initialData});
 
   String? corruptWriteForKey;
+  Completer<void>? onReadAllStarted;
+  Completer<void>? readAllGate;
+  final Set<String> silentlyIgnoreDeleteKeys = <String>{};
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final Map<String, String> snapshot = await super.readAll(
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+    if (onReadAllStarted != null && !onReadAllStarted!.isCompleted) {
+      onReadAllStarted!.complete();
+    }
+    if (readAllGate != null) {
+      await readAllGate!.future;
+    }
+    return snapshot;
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (silentlyIgnoreDeleteKeys.contains(key)) {
+      return;
+    }
+    await super.delete(
+      key: key,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
 
   @override
   Future<void> write({

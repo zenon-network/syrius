@@ -1030,6 +1030,135 @@ void main() {
         await owner.close();
       },
     );
+
+    test(
+      'hasPendingLegacyLoginKeychainMigration returns false once the last '
+      'session and pairing are removed and does not re-arm for later sessions',
+      () async {
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//session', <String, dynamic>{
+          'legacy-session': <String, dynamic>{'topic': 'legacy-session'},
+        });
+        await legacyPrefs.set('0.3//pairing', <String, dynamic>{
+          'legacy-pairing': <String, dynamic>{'topic': 'legacy-pairing'},
+        });
+
+        final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          legacyPrefsStoreOverride: legacyPrefs,
+        );
+        await store.init();
+        expect(store.hasPendingLegacyLoginKeychainMigration, isTrue);
+
+        // Removing the session while a pairing still exists keeps it pending.
+        await store.set('0.3//session', <String, dynamic>{});
+        expect(store.hasPendingLegacyLoginKeychainMigration, isTrue);
+
+        // Removing the last pairing clears pending login-Keychain migration.
+        await store.set('0.3//pairing', <String, dynamic>{});
+        expect(store.hasPendingLegacyLoginKeychainMigration, isFalse);
+
+        // Creating a fresh session later must not re-arm the legacy prompt.
+        await store.set('0.3//keychain', <String, dynamic>{
+          'CLIENT_SEED': 'fresh-seed',
+        });
+        await store.set('0.3//session', <String, dynamic>{
+          'brand-new': <String, dynamic>{'topic': 'brand-new'},
+        });
+        expect(store.hasPendingLegacyLoginKeychainMigration, isFalse);
+        await store.close();
+
+        // Persisted state across reopen stays false as well.
+        final EncryptedWalletConnectStore reopened =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await reopened.init();
+        expect(reopened.hasPendingLegacyLoginKeychainMigration, isFalse);
+        await reopened.close();
+      },
+    );
+
+    test(
+      'importLegacyOsKeychainBuckets preserves pending legacy preference '
+      'deletion metadata when SharedPreferences are still unavailable',
+      () async {
+        final _FailInitSharedPrefsStore legacyPrefs =
+            _FailInitSharedPrefsStore()..failInit = true;
+        legacyPrefs.map['${ReownConstants.CORE_STORAGE_PREFIX}0.3//session'] =
+            <String, dynamic>{
+              'keep-session': <String, dynamic>{'v': 'keep'},
+              'deleted-session': <String, dynamic>{'v': 'remove-me'},
+            };
+        legacyPrefs.map['${ReownConstants.CORE_STORAGE_PREFIX}0.3//pairing'] =
+            <String, dynamic>{
+              'deleted-pairing': <String, dynamic>{'p': 'remove-me'},
+            };
+
+        final EncryptedWalletConnectStore firstOpen =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await firstOpen.init();
+        // Record both a sub-key deletion and a whole-bucket deletion while
+        // SharedPreferences cannot be opened.
+        await firstOpen.set('0.3//session', <String, dynamic>{
+          'keep-session': <String, dynamic>{'v': 'keep'},
+          'deleted-session': <String, dynamic>{'v': 'temp'},
+        });
+        await firstOpen.set('0.3//session', <String, dynamic>{
+          'keep-session': <String, dynamic>{'v': 'keep'},
+        });
+        await firstOpen.delete('0.3//pairing');
+
+        // Run login-Keychain bucket import before SharedPreferences recover.
+        expect(
+          await firstOpen.importLegacyOsKeychainBuckets(
+            <String, Map<String, dynamic>>{
+              '0.3//keychain': <String, dynamic>{'topic-a': 'symkey-a'},
+            },
+          ),
+          isTrue,
+        );
+        await firstOpen.close();
+
+        // Once SharedPreferences recover, delayed migration must still honor
+        // the recorded bucket and sub-key deletions.
+        legacyPrefs.failInit = false;
+        final EncryptedWalletConnectStore reopened =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await reopened.init();
+
+        expect(reopened.get('0.3//session'), <String, dynamic>{
+          'keep-session': <String, dynamic>{'v': 'keep'},
+        });
+        expect(reopened.has('0.3//pairing'), isFalse);
+        expect(reopened.get('0.3//keychain'), <String, dynamic>{
+          'topic-a': 'symkey-a',
+        });
+        await reopened.close();
+      },
+    );
   });
 }
 
