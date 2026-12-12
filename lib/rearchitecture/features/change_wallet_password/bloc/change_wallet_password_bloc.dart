@@ -10,6 +10,8 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/legacy_htlc_swaps_migrator.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
+import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -31,6 +33,7 @@ class ChangeWalletPasswordBloc
     this._syncService,
     this._storageApi,
     this._legacyMigrator,
+    this._web3WalletService,
     this._reportError,
     Future<void> Function()? clearBiometricCredential,
     List<int> Function()? generateHtlcDbKey,
@@ -56,6 +59,7 @@ class ChangeWalletPasswordBloc
   final HtlcSwapSyncService? _syncService;
   final HtlcSwapLocalStorageApi? _storageApi;
   final LegacyHtlcSwapsMigrator? _legacyMigrator;
+  final IWeb3WalletService? _web3WalletService;
   final Future<void> Function(Object error, String title)? _reportError;
   final Future<void> Function() _clearBiometricCredential;
   final List<int> Function() _generateHtlcDbKey;
@@ -179,6 +183,11 @@ class ChangeWalletPasswordBloc
         _storageApi ?? sl<HtlcSwapLocalStorageApi>();
     final LegacyHtlcSwapsMigrator migrator =
         _legacyMigrator ?? sl<LegacyHtlcSwapsMigrator>();
+    final IWeb3WalletService? wcService =
+        _web3WalletService ??
+        (sl.isRegistered<IWeb3WalletService>()
+            ? sl<IWeb3WalletService>()
+            : null);
 
     final WalletFile walletFile = _walletFileProvider()!;
     final List<int> legacyHiveKey = Crypto.digest(utf8.encode(currentPassword));
@@ -194,21 +203,64 @@ class ChangeWalletPasswordBloc
           encryptionKey: legacyHiveKey,
         );
       }
+      if (!identical(_walletFileProvider(), walletFile)) {
+        throw StateError('Wallet was locked before password rotation began');
+      }
       await dataProvider.beginRekey(
         oldEncryptionKey: oldEncryptionKey,
         newEncryptionKey: newEncryptionKey,
       );
+      bool wcRekeyBegun = false;
       try {
+        if (wcService != null) {
+          final String? normalizedBase =
+              baseAddress != null && baseAddress.trim().isNotEmpty
+              ? EncryptedWalletConnectStore.normalizeWalletId(baseAddress)
+              : null;
+          final bool wcStoreUnavailableAtUnlock =
+              wcService.activeWalletId == null &&
+              normalizedBase != null &&
+              wcService.unavailableStoreWalletId == normalizedBase;
+          if (wcStoreUnavailableAtUnlock) {
+            Logger('ChangeWalletPasswordBloc').warning(
+              'Skipping WalletConnect store rekey because encrypted '
+              'WalletConnect storage was unavailable at unlock for '
+              '$normalizedBase; next unlock will start fresh',
+            );
+          } else {
+            await wcService.beginRekeyActiveWalletStore(
+              oldEncryptionKey: oldEncryptionKey,
+              newEncryptionKey: newEncryptionKey,
+              expectedWalletId: baseAddress,
+            );
+            wcRekeyBegun = true;
+          }
+        }
         await walletFile.changePassword(
           currentPassword,
           newPassword,
           newHtlcDbKey: newEncryptionKey,
         );
       } on Object {
+        if (wcRekeyBegun && wcService != null) {
+          try {
+            await wcService.rollbackRekeyActiveWalletStore(oldEncryptionKey);
+          } on Object catch (rollbackError, rollbackStackTrace) {
+            Logger('ChangeWalletPasswordBloc').log(
+              Level.WARNING,
+              'Failed to roll back encrypted WalletConnect store rekey',
+              rollbackError,
+              rollbackStackTrace,
+            );
+          }
+        }
         await dataProvider.rollbackRekey(oldEncryptionKey);
         rethrow;
       }
       await dataProvider.commitRekey();
+      if (wcRekeyBegun && wcService != null) {
+        await wcService.commitRekeyActiveWalletStore();
+      }
     } finally {
       handler.start();
     }

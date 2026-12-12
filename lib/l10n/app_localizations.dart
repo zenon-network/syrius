@@ -7126,6 +7126,36 @@ abstract class AppLocalizations {
   /// **'Pending OS keychain cleanup is still incomplete.'**
   String get osKeychainCleanupStillIncomplete;
 
+  /// No description provided for @legacyKeychainImportPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Legacy keychain import paused'**
+  String get legacyKeychainImportPaused;
+
+  /// No description provided for @legacyKeychainImportPausedDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous WalletConnect sessions were preserved while legacy macOS Keychain import is paused. Retry when ready.'**
+  String get legacyKeychainImportPausedDetails;
+
+  /// No description provided for @legacyKeychainImportCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Legacy keychain import completed.'**
+  String get legacyKeychainImportCompleted;
+
+  /// No description provided for @legacyKeychainImportStillPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Legacy keychain import is still paused.'**
+  String get legacyKeychainImportStillPaused;
+
+  /// No description provided for @retryLegacyImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry Import'**
+  String get retryLegacyImport;
+
   /// No description provided for @pendingWalletConnectKeychainCleanup.
   ///
   /// In en, this message translates to:
