@@ -313,6 +313,22 @@ class InitUtils {
     await sharedPrefsService!.put(legacyWalletConnectOwnerInitializedKey, true);
   }
 
+  /// Returns `true` when [walletPath] (defaulting to [kWalletPath]) matches
+  /// the recorded pre-upgrade legacy WalletConnect owner wallet path.
+  static bool isRecordedLegacyWalletConnectOwner({String? walletPath}) {
+    final Object? recordedOwner = sharedPrefsService?.get(
+      legacyWalletConnectOwnerWalletPathKey,
+    );
+    if (recordedOwner is! String || recordedOwner.isEmpty) {
+      return false;
+    }
+    final String? activePath = walletPath ?? kWalletPath;
+    if (activePath == null || activePath.isEmpty) {
+      return false;
+    }
+    return WalletUtils.isSameWalletPath(activePath, recordedOwner);
+  }
+
   /// Returns whether [walletPath] (defaulting to [kWalletPath]) is permitted to
   /// adopt pre-upgrade unscoped WalletConnect entries during unlock.
   static Future<bool> shouldAllowLegacyWalletConnectMigration({

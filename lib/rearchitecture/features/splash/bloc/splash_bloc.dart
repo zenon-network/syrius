@@ -830,7 +830,14 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       if (!purgeOrphanedPerWalletStores &&
           trimmedBase != null &&
           trimmedBase.isNotEmpty) {
-        await service.deleteWalletStore(trimmedBase);
+        if (InitUtils.isRecordedLegacyWalletConnectOwner()) {
+          await service.deleteWalletStore(
+            trimmedBase,
+            purgeLegacyLoginKeychain: true,
+          );
+        } else {
+          await service.deleteWalletStore(trimmedBase);
+        }
         return;
       }
       if (purgeOrphanedPerWalletStores) {
@@ -932,7 +939,14 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     String baseAddress,
   ) async {
     if (sl.isRegistered<IWeb3WalletService>()) {
-      await sl<IWeb3WalletService>().deleteWalletStore(baseAddress);
+      if (InitUtils.isRecordedLegacyWalletConnectOwner()) {
+        await sl<IWeb3WalletService>().deleteWalletStore(
+          baseAddress,
+          purgeLegacyLoginKeychain: true,
+        );
+      } else {
+        await sl<IWeb3WalletService>().deleteWalletStore(baseAddress);
+      }
     }
   }
 

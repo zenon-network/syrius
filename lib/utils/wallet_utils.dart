@@ -1078,7 +1078,20 @@ class WalletUtils {
           );
         }
         if (sl.isRegistered<IWeb3WalletService>()) {
-          await sl<IWeb3WalletService>().deleteWalletStore(resolvedBaseAddress);
+          final bool isLegacyWcOwner =
+              InitUtils.isRecordedLegacyWalletConnectOwner(
+                walletPath: walletPath,
+              );
+          if (isLegacyWcOwner) {
+            await sl<IWeb3WalletService>().deleteWalletStore(
+              resolvedBaseAddress,
+              purgeLegacyLoginKeychain: true,
+            );
+          } else {
+            await sl<IWeb3WalletService>().deleteWalletStore(
+              resolvedBaseAddress,
+            );
+          }
         } else {
           await EncryptedWalletConnectStore.deleteStoreForWallet(
             resolvedBaseAddress,

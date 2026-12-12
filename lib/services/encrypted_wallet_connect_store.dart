@@ -87,7 +87,7 @@ class _DecodedEnvelope {
   const _DecodedEnvelope({
     required this.entries,
     required this.legacyPrefsMigrated,
-    this.pendingLegacyLoginKeychainMigration = false,
+    this.pendingLegacyLoginKeychainMigration,
     this.clearedBeforeLegacyMigration = false,
     this.deletedLegacyBuckets = const <String>{},
     this.deletedLegacySubKeys = const <String, Set<String>>{},
@@ -95,7 +95,7 @@ class _DecodedEnvelope {
 
   final Map<String, Map<String, dynamic>> entries;
   final bool legacyPrefsMigrated;
-  final bool pendingLegacyLoginKeychainMigration;
+  final bool? pendingLegacyLoginKeychainMigration;
   final bool clearedBeforeLegacyMigration;
   final Set<String> deletedLegacyBuckets;
   final Map<String, Set<String>> deletedLegacySubKeys;
@@ -223,7 +223,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   bool _initialized = false;
   bool _closed = false;
   bool _legacyPrefsMigrated = false;
-  bool _pendingLegacyLoginKeychainMigration = false;
+  bool? _pendingLegacyLoginKeychainMigration = false;
   bool _clearedBeforeLegacyMigration = false;
   final Set<String> _deletedLegacyBuckets = <String>{};
   final Map<String, Set<String>> _deletedLegacySubKeys =
@@ -504,9 +504,13 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     if (!_hasSessionsOrPairingsIn(_map)) {
       return false;
     }
-    if (_pendingLegacyLoginKeychainMigration) {
-      return true;
+    final bool? explicit = _pendingLegacyLoginKeychainMigration;
+    if (explicit != null) {
+      return explicit;
     }
+    // Backward-compatibility heuristic for older encrypted snapshots that
+    // predate the explicit `pendingLegacyLoginKeychainMigration` envelope
+    // field.
     final Map<String, dynamic>? keyChain = _map[_addPrefix('0.3//keychain')];
     return keyChain == null || keyChain.isEmpty;
   }
@@ -515,8 +519,10 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   /// confirmed unneeded (for example when the legacy login Keychain holds no
   /// WalletConnect buckets or Data Protection Keychain is entitled).
   Future<void> markLegacyLoginKeychainMigrationComplete() =>
-      _mutex.protect(() async {
-        if (_closed || !_initialized || !_pendingLegacyLoginKeychainMigration) {
+      _protectWhenNoRekeyActive(() async {
+        if (_closed ||
+            !_initialized ||
+            _pendingLegacyLoginKeychainMigration == false) {
           return;
         }
         _pendingLegacyLoginKeychainMigration = false;
@@ -527,6 +533,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
               _map,
               _requireKeys(),
               legacyPrefsMigrated: _legacyPrefsMigrated,
+              pendingLegacyLoginKeychainMigration: false,
               clearedBeforeLegacyMigration: _clearedBeforeLegacyMigration,
               deletedLegacyBuckets: _deletedLegacyBuckets,
               deletedLegacySubKeys: _deletedLegacySubKeys,
@@ -541,9 +548,15 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   /// `keychain` from an upgraded unsigned macOS install's legacy login
   /// Keychain) into this encrypted store with directory `fsync` and read-back
   /// verification before callers remove legacy copies.
+  ///
+  /// Any sub-keys listed in [excludedKeyChainSubKeys] or already recorded as
+  /// deleted in the persisted fallback flag (`deletedSubKeys`, `deletedKeys`,
+  /// `clearedAll`) are omitted from incoming buckets unless explicitly
+  /// recreated in the current store.
   Future<bool> importLegacyOsKeychainBuckets(
-    Map<String, Map<String, dynamic>> buckets,
-  ) => _mutex.protect(() async {
+    Map<String, Map<String, dynamic>> buckets, {
+    Set<String> excludedKeyChainSubKeys = const <String>{},
+  }) => _protectWhenNoRekeyActive(() async {
     if (_closed || !_initialized || buckets.isEmpty) {
       return false;
     }
@@ -553,6 +566,41 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           for (final MapEntry<String, Map<String, dynamic>> e in _map.entries)
             e.key: _deepCloneJsonMap(e.value),
         };
+    final String prefixedFlagKey = _addPrefix(_fallbackFlagUnprefixedKey);
+    final Map<String, dynamic>? existingFlag = next[prefixedFlagKey];
+    final bool fallbackClearedAll = existingFlag?['clearedAll'] == true;
+    final Set<String> fallbackDeletedKeys = <String>{};
+    final Object? rawDeletedKeys = existingFlag?['deletedKeys'];
+    if (rawDeletedKeys is List<dynamic>) {
+      for (final Object? item in rawDeletedKeys) {
+        if (item is String && item.isNotEmpty) {
+          fallbackDeletedKeys.add(item);
+        }
+      }
+    }
+    final Map<String, Set<String>> fallbackDeletedSubKeys =
+        <String, Set<String>>{};
+    final Object? rawDeletedSubKeys = existingFlag?['deletedSubKeys'];
+    if (rawDeletedSubKeys is Map<String, dynamic>) {
+      for (final MapEntry<String, dynamic> e in rawDeletedSubKeys.entries) {
+        final Object? rawList = e.value;
+        if (rawList is List<dynamic>) {
+          final Set<String> keys = <String>{};
+          for (final Object? item in rawList) {
+            if (item is String && item.isNotEmpty) {
+              keys.add(item);
+            }
+          }
+          if (keys.isNotEmpty) {
+            fallbackDeletedSubKeys[e.key] = keys;
+          }
+        }
+      }
+    }
+
+    const String keyChainBucketKey =
+        '${StoreVersions.VERSION_KEYCHAIN}//'
+        '${StoreVersions.CONTEXT_KEYCHAIN}';
     final Set<String> importedUnprefixedKeys = <String>{};
     for (final MapEntry<String, Map<String, dynamic>> entry
         in buckets.entries) {
@@ -560,8 +608,28 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           ? entry.key.substring(storagePrefix.length)
           : entry.key;
       final String prefixed = _addPrefix(unprefixed);
-      final Map<String, dynamic> incoming = _deepCloneJsonMap(entry.value);
       final Map<String, dynamic>? existing = next[prefixed];
+      if ((fallbackClearedAll || fallbackDeletedKeys.contains(unprefixed)) &&
+          unprefixed != StoreVersions.CONTEXT_KEYCHAIN) {
+        if (existing != null) {
+          importedUnprefixedKeys.add(unprefixed);
+        }
+        continue;
+      }
+      final Map<String, dynamic> incoming = _deepCloneJsonMap(entry.value);
+      final Set<String>? flagDeletedForBucket =
+          fallbackDeletedSubKeys[unprefixed];
+      if (flagDeletedForBucket != null && flagDeletedForBucket.isNotEmpty) {
+        incoming.removeWhere(
+          (String k, _) => flagDeletedForBucket.contains(k),
+        );
+      }
+      if (unprefixed == keyChainBucketKey &&
+          excludedKeyChainSubKeys.isNotEmpty) {
+        incoming.removeWhere(
+          (String k, _) => excludedKeyChainSubKeys.contains(k),
+        );
+      }
       if (existing != null) {
         // Restore legacy transport keys (and original CLIENT_SEED if present
         // in the legacy keychain) while retaining any newly created topics.
@@ -569,25 +637,24 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           ...incoming,
           ...existing,
         };
-        if (unprefixed == '0.3//keychain' &&
+        if (unprefixed == keyChainBucketKey &&
             incoming.containsKey('CLIENT_SEED')) {
           merged['CLIENT_SEED'] = incoming['CLIENT_SEED'];
         }
         next[prefixed] = merged;
-      } else {
+        importedUnprefixedKeys.add(unprefixed);
+      } else if (incoming.isNotEmpty) {
         next[prefixed] = incoming;
+        importedUnprefixedKeys.add(unprefixed);
       }
-      importedUnprefixedKeys.add(unprefixed);
     }
-    if (importedUnprefixedKeys.contains('0.3//keychain') &&
+    if (importedUnprefixedKeys.contains(keyChainBucketKey) &&
         !next.containsKey(_addPrefix(StoreVersions.CONTEXT_KEYCHAIN))) {
       next[_addPrefix(StoreVersions.CONTEXT_KEYCHAIN)] = <String, dynamic>{
         'version': StoreVersions.VERSION_KEYCHAIN,
       };
       importedUnprefixedKeys.add(StoreVersions.CONTEXT_KEYCHAIN);
     }
-    final String prefixedFlagKey = _addPrefix(_fallbackFlagUnprefixedKey);
-    final Map<String, dynamic>? existingFlag = next[prefixedFlagKey];
     final Set<String> mergedKeys = <String>{...importedUnprefixedKeys};
     final Object? rawKeys = existingFlag?['keys'];
     if (rawKeys is List<dynamic>) {
@@ -613,6 +680,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         next,
         activeKeys,
         legacyPrefsMigrated: _legacyPrefsMigrated,
+        pendingLegacyLoginKeychainMigration: false,
         clearedBeforeLegacyMigration: _clearedBeforeLegacyMigration,
         deletedLegacyBuckets: _deletedLegacyBuckets,
         deletedLegacySubKeys: _deletedLegacySubKeys,
@@ -637,43 +705,50 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   /// preferences read/durability failure) and scrubs plaintext `wc@2:core:*`
   /// entries from refreshed `SharedPreferences` only after parent-directory
   /// durability is confirmed.
-  Future<bool> retryLegacyPlaintextCleanup() => _mutex.protect(() async {
-    if (_closed || !_initialized) {
-      return !_hasPendingLegacyPlaintextCleanup.value;
-    }
-    if (allowLegacyPlaintextMigration && !_legacyPrefsMigrated) {
-      await _migrateFromLegacyPlaintextPrefsLocked(
-        _requireKeys(),
-        mergeIntoExisting: _map.isNotEmpty || await storeFile.exists(),
-        reloadPrefs: true,
-      );
-      return _legacyPrefsMigrated && !_hasPendingLegacyPlaintextCleanup.value;
-    }
-    if (!_legacyPrefsMigrated && !_hasPendingLegacyPlaintextCleanup.value) {
-      return true;
-    }
-    if (!await _ensureEncryptedStoreDirectoryDurableLocked()) {
-      _hasPendingLegacyPlaintextCleanup.value = true;
-      return false;
-    }
-    final bool scrubbed = await _scrubLegacyPrefsWithRetryLocked(
-      prefsStore: _legacyPrefsStoreOverride,
-      forceReloadFirst: true,
-    );
-    _hasPendingLegacyPlaintextCleanup.value = !scrubbed;
-    if (scrubbed) {
-      _logger.info(
-        'Completed pending legacy plaintext WalletConnect SharedPreferences '
-        'cleanup',
-      );
-    } else {
-      _logger.warning(
-        'Retry of legacy plaintext WalletConnect SharedPreferences cleanup '
-        'failed; cleanup remains pending',
-      );
-    }
-    return scrubbed;
-  });
+  ///
+  /// Waits for any active 2-phase [beginRekey] transaction to commit or roll
+  /// back before importing preferences so plaintext originals are never
+  /// migrated under an uncommitted key and lost on rollback.
+  Future<bool> retryLegacyPlaintextCleanup() =>
+      _protectWhenNoRekeyActive(() async {
+        if (_closed || !_initialized) {
+          return !_hasPendingLegacyPlaintextCleanup.value &&
+              (!allowLegacyPlaintextMigration || _legacyPrefsMigrated);
+        }
+        if (allowLegacyPlaintextMigration && !_legacyPrefsMigrated) {
+          await _migrateFromLegacyPlaintextPrefsLocked(
+            _requireKeys(),
+            mergeIntoExisting: _map.isNotEmpty || await storeFile.exists(),
+            reloadPrefs: true,
+          );
+          return _legacyPrefsMigrated &&
+              !_hasPendingLegacyPlaintextCleanup.value;
+        }
+        if (!_legacyPrefsMigrated && !_hasPendingLegacyPlaintextCleanup.value) {
+          return true;
+        }
+        if (!await _ensureEncryptedStoreDirectoryDurableLocked()) {
+          _hasPendingLegacyPlaintextCleanup.value = true;
+          return false;
+        }
+        final bool scrubbed = await _scrubLegacyPrefsWithRetryLocked(
+          prefsStore: _legacyPrefsStoreOverride,
+          forceReloadFirst: true,
+        );
+        _hasPendingLegacyPlaintextCleanup.value = !scrubbed;
+        if (scrubbed) {
+          _logger.info(
+            'Completed pending legacy plaintext WalletConnect '
+            'SharedPreferences cleanup',
+          );
+        } else {
+          _logger.warning(
+            'Retry of legacy plaintext WalletConnect SharedPreferences cleanup '
+            'failed; cleanup remains pending',
+          );
+        }
+        return scrubbed;
+      });
 
   @override
   Map<String, Map<String, dynamic>> get map => _map;
@@ -1098,6 +1173,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         );
       }
       _legacyPrefsMigrated = true;
+      _pendingLegacyLoginKeychainMigration ??= false;
       _clearedBeforeLegacyMigration = false;
       _deletedLegacyBuckets.clear();
       _deletedLegacySubKeys.clear();
@@ -1164,7 +1240,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     final bool hasImportedKeyChain =
         imported[_addPrefix('0.3//keychain')]?.isNotEmpty ?? false;
     bool nextPendingLoginKeychainMigration =
-        _pendingLegacyLoginKeychainMigration ||
+        (_pendingLegacyLoginKeychainMigration ?? false) ||
         (hasImportedSessionsOrPairings && !hasImportedKeyChain);
 
     if (mergeIntoExisting &&
@@ -1340,7 +1416,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
               e.key: _deepCloneJsonMap(e.value),
           };
       bool migratedFlag = _legacyPrefsMigrated;
-      bool pendingLoginMigrationFlag = _pendingLegacyLoginKeychainMigration;
+      bool? pendingLoginMigrationFlag = _pendingLegacyLoginKeychainMigration;
       bool clearedBeforeMigrationFlag = _clearedBeforeLegacyMigration;
       Set<String> deletedBuckets = Set<String>.from(_deletedLegacyBuckets);
       Map<String, Set<String>> deletedSubKeys = <String, Set<String>>{
@@ -1505,24 +1581,31 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     return values;
   }
 
-  Future<void> _protectMutation(Future<void> Function() action) async {
+  Future<T> _protectWhenNoRekeyActive<T>(Future<T> Function() action) async {
     while (true) {
       while (_rekeyGate != null) {
         await _rekeyGate!.future;
       }
-      final bool retried = await _mutex.protect(() async {
+      bool retried = false;
+      late T result;
+      await _mutex.protect(() async {
         if (_rekeyGate != null) {
-          return true;
+          retried = true;
+          return;
         }
-        _checkInitialized();
-        await action();
-        return false;
+        result = await action();
       });
       if (!retried) {
-        return;
+        return result;
       }
     }
   }
+
+  Future<void> _protectMutation(Future<void> Function() action) =>
+      _protectWhenNoRekeyActive(() async {
+        _checkInitialized();
+        await action();
+      });
 
   Map<String, Set<String>> _cloneDeletedSubKeys() => <String, Set<String>>{
     for (final MapEntry<String, Set<String>> e in _deletedLegacySubKeys.entries)
@@ -1568,9 +1651,11 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           Map<String, Map<String, dynamic>>.from(_map)..[prefixed] = copy;
       final Map<String, Set<String>> nextDeletedSubKeys =
           _updatedDeletedSubKeysForWrite(prefixed, copy);
-      final bool nextPendingLoginMigration =
-          _pendingLegacyLoginKeychainMigration &&
-          _hasSessionsOrPairingsIn(next);
+      final bool? nextPendingLoginMigration =
+          (_pendingLegacyLoginKeychainMigration != false &&
+              !_hasSessionsOrPairingsIn(next))
+          ? false
+          : _pendingLegacyLoginKeychainMigration;
       await _writeEncryptedSnapshotAtomically(
         storeFile,
         next,
@@ -1604,9 +1689,11 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           Map<String, Map<String, dynamic>>.from(_map)..[prefixed] = copy;
       final Map<String, Set<String>> nextDeletedSubKeys =
           _updatedDeletedSubKeysForWrite(prefixed, copy);
-      final bool nextPendingLoginMigration =
-          _pendingLegacyLoginKeychainMigration &&
-          _hasSessionsOrPairingsIn(next);
+      final bool? nextPendingLoginMigration =
+          (_pendingLegacyLoginKeychainMigration != false &&
+              !_hasSessionsOrPairingsIn(next))
+          ? false
+          : _pendingLegacyLoginKeychainMigration;
       await _writeEncryptedSnapshotAtomically(
         storeFile,
         next,
@@ -1646,9 +1733,11 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         nextDeletedBuckets.add(prefixed);
         nextDeletedSubKeys.remove(prefixed);
       }
-      final bool nextPendingLoginMigration =
-          _pendingLegacyLoginKeychainMigration &&
-          _hasSessionsOrPairingsIn(next);
+      final bool? nextPendingLoginMigration =
+          (_pendingLegacyLoginKeychainMigration != false &&
+              !_hasSessionsOrPairingsIn(next))
+          ? false
+          : _pendingLegacyLoginKeychainMigration;
       await _writeEncryptedSnapshotAtomically(
         storeFile,
         next,
@@ -1687,6 +1776,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         next,
         _requireKeys(),
         legacyPrefsMigrated: _legacyPrefsMigrated,
+        pendingLegacyLoginKeychainMigration: false,
         clearedBeforeLegacyMigration: nextCleared,
       );
       _map
@@ -1837,11 +1927,14 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         }
       }
     }
+    final Object? rawPendingLogin =
+        decoded['pendingLegacyLoginKeychainMigration'];
+    final bool? pendingLegacyLoginKeychainMigration =
+        rawPendingLogin is bool ? rawPendingLogin : null;
     return _DecodedEnvelope(
       entries: result,
       legacyPrefsMigrated: decoded['legacyPrefsMigrated'] == true,
-      pendingLegacyLoginKeychainMigration:
-          decoded['pendingLegacyLoginKeychainMigration'] == true,
+      pendingLegacyLoginKeychainMigration: pendingLegacyLoginKeychainMigration,
       clearedBeforeLegacyMigration:
           decoded['clearedBeforeLegacyMigration'] == true,
       deletedLegacyBuckets: deletedBuckets,
@@ -1853,7 +1946,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     Map<String, Map<String, dynamic>> snapshot,
     _DerivedStoreKeys derivedKeys, {
     required bool legacyPrefsMigrated,
-    bool pendingLegacyLoginKeychainMigration = false,
+    bool? pendingLegacyLoginKeychainMigration,
     bool clearedBeforeLegacyMigration = false,
     Set<String> deletedLegacyBuckets = const <String>{},
     Map<String, Set<String>> deletedLegacySubKeys =
@@ -1870,8 +1963,8 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         jsonEncode(<String, dynamic>{
           'version': _envelopeVersion,
           if (legacyPrefsMigrated) 'legacyPrefsMigrated': true,
-          if (pendingLegacyLoginKeychainMigration)
-            'pendingLegacyLoginKeychainMigration': true,
+          'pendingLegacyLoginKeychainMigration':
+              ?pendingLegacyLoginKeychainMigration,
           if (clearedBeforeLegacyMigration)
             'clearedBeforeLegacyMigration': true,
           if (deletedLegacyBuckets.isNotEmpty)
@@ -1929,7 +2022,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     Map<String, Map<String, dynamic>> snapshot,
     _DerivedStoreKeys derivedKeys, {
     required bool legacyPrefsMigrated,
-    bool pendingLegacyLoginKeychainMigration = false,
+    bool? pendingLegacyLoginKeychainMigration,
     bool clearedBeforeLegacyMigration = false,
     Set<String> deletedLegacyBuckets = const <String>{},
     Map<String, Set<String>> deletedLegacySubKeys =

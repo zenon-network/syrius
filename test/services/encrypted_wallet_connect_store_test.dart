@@ -1064,17 +1064,17 @@ void main() {
         await store.set('0.3//pairing', <String, dynamic>{});
         expect(store.hasPendingLegacyLoginKeychainMigration, isFalse);
 
-        // Creating a fresh session later must not re-arm the legacy prompt.
-        await store.set('0.3//keychain', <String, dynamic>{
-          'CLIENT_SEED': 'fresh-seed',
-        });
+        // Creating a fresh session BEFORE any 0.3//keychain bucket exists must
+        // NOT re-arm legacy login-Keychain migration through the empty-keychain
+        // fallback heuristic.
         await store.set('0.3//session', <String, dynamic>{
           'brand-new': <String, dynamic>{'topic': 'brand-new'},
         });
+        expect(store.has('0.3//keychain'), isFalse);
         expect(store.hasPendingLegacyLoginKeychainMigration, isFalse);
         await store.close();
 
-        // Persisted state across reopen stays false as well.
+        // Persisted state across reopen stays false even without 0.3//keychain.
         final EncryptedWalletConnectStore reopened =
             EncryptedWalletConnectStore(
               walletId: walletA,
@@ -1084,6 +1084,7 @@ void main() {
               legacyPrefsStoreOverride: legacyPrefs,
             );
         await reopened.init();
+        expect(reopened.has('0.3//keychain'), isFalse);
         expect(reopened.hasPendingLegacyLoginKeychainMigration, isFalse);
         await reopened.close();
       },
@@ -1155,6 +1156,82 @@ void main() {
         expect(reopened.has('0.3//pairing'), isFalse);
         expect(reopened.get('0.3//keychain'), <String, dynamic>{
           'topic-a': 'symkey-a',
+        });
+        await reopened.close();
+      },
+    );
+
+    test(
+      'retryLegacyPlaintextCleanup waits for active rekey completion before '
+      'importing recovered SharedPreferences so rollback preserves records '
+      'under the old key',
+      () async {
+        final List<int> keyRotated = List<int>.generate(32, (int i) => i + 77);
+        final _FailInitSharedPrefsStore legacyPrefs =
+            _FailInitSharedPrefsStore()..failInit = true;
+        legacyPrefs.map['${ReownConstants.CORE_STORAGE_PREFIX}0.3//session'] =
+            <String, dynamic>{
+              'legacy-topic': <String, dynamic>{'v': 'preserved'},
+            };
+
+        final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          legacyPrefsStoreOverride: legacyPrefs,
+        );
+        await store.init();
+        await store.set('0.3//pairing', <String, dynamic>{'p': 'initial'});
+
+        // Begin 2-phase rekey and recover preferences while keystore write is
+        // still pending.
+        await store.beginRekey(
+          oldEncryptionKey: keyA,
+          newEncryptionKey: keyRotated,
+        );
+        legacyPrefs.failInit = false;
+
+        bool retryFinished = false;
+        final Future<bool> retryFuture = store
+            .retryLegacyPlaintextCleanup()
+            .then((bool result) {
+              retryFinished = true;
+              return result;
+            });
+
+        // Must wait on _rekeyGate without touching or scrubbing preferences.
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(retryFinished, isFalse);
+        expect(
+          await EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefs,
+          ),
+          isTrue,
+        );
+
+        // Roll back rekey -> retry now runs under old key (keyA) and imports
+        // the legacy session cleanly without losing it!
+        await store.rollbackRekey(keyA);
+        expect(await retryFuture, isTrue);
+        expect(retryFinished, isTrue);
+        expect(store.get('0.3//session'), <String, dynamic>{
+          'legacy-topic': <String, dynamic>{'v': 'preserved'},
+        });
+        await store.close();
+
+        // Reopen with old keyA verifies imported session persisted under keyA.
+        final EncryptedWalletConnectStore reopened =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await reopened.init();
+        expect(reopened.get('0.3//session'), <String, dynamic>{
+          'legacy-topic': <String, dynamic>{'v': 'preserved'},
         });
         await reopened.close();
       },

@@ -7979,6 +7979,234 @@ void main() {
         expect(afterRetry[legacyBucketKey], '{"topic-new":"newer-symkey"}');
       },
     );
+
+    test(
+      'WalletScopedSecureStorage records deletion intent on delete() and '
+      'deleteAll() for the migration owner so unremoved legacy originals never '
+      'resurrect while keeping non-owner deletions scoped',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String walletB = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedKeyA = 'wc_wallet_$walletA:$legacyBucketKey';
+        const String scopedKeyB = 'wc_wallet_$walletB:$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"old-symkey"}',
+                scopedKeyB: '{"topic-b":"keep-b"}',
+              },
+            )..silentlyIgnoreDeleteKeys.add(legacyBucketKey);
+
+        final WalletScopedSecureStorage owner = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+        final WalletScopedSecureStorage nonOwner = WalletScopedSecureStorage(
+          walletId: walletB,
+          delegate: rawOs,
+        );
+
+        // 1. Pass 1 copies legacy bucket to owner, but legacy delete fails.
+        final Map<String, String> pass1 = await owner.readAll();
+        expect(pass1[legacyBucketKey], '{"topic-old":"old-symkey"}');
+        expect(rawOs.data.containsKey(legacyBucketKey), isTrue);
+
+        // Non-owner deleteAll() stays scoped and does NOT touch legacy key.
+        await nonOwner.deleteAll();
+        expect(rawOs.data.containsKey(scopedKeyB), isFalse);
+        expect(rawOs.data.containsKey(legacyBucketKey), isTrue);
+
+        // 2. Owner deletes scoped copy while legacy original still cannot be
+        // removed -> next readAll() MUST NOT resurrect the legacy original!
+        await owner.delete(key: legacyBucketKey);
+        expect(rawOs.data.containsKey(scopedKeyA), isFalse);
+        final Map<String, String> afterDelete = await owner.readAll();
+        expect(afterDelete.containsKey(legacyBucketKey), isFalse);
+        expect(rawOs.data.containsKey(scopedKeyA), isFalse);
+
+        // Once legacy deletion succeeds, readAll() deletes legacy original and
+        // retires the deletion marker.
+        rawOs.silentlyIgnoreDeleteKeys.clear();
+        final Map<String, String> afterCleanup = await owner.readAll();
+        expect(afterCleanup.containsKey(legacyBucketKey), isFalse);
+        expect(rawOs.data.containsKey(legacyBucketKey), isFalse);
+        expect(
+          rawOs.data.containsKey(owner.legacyMigrationDeletedKey),
+          isFalse,
+        );
+
+        // 3. Owner deleteAll() with an undeletable legacy original records
+        // cleared-all intent so readAll() returns {} instead of restoring it.
+        final _CorruptingCopyFakeSecureStorage rawOs2 =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"must-not-resurrect"}',
+              },
+            )..silentlyIgnoreDeleteKeys.add(legacyBucketKey);
+        final WalletScopedSecureStorage owner2 = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs2,
+        );
+        await owner2.readAll();
+        await owner2.deleteAll();
+        expect(
+          rawOs2.data[owner2.legacyMigrationClearedAllKey],
+          equals('true'),
+        );
+        final Map<String, String> afterClearAll = await owner2.readAll();
+        expect(afterClearAll, isEmpty);
+        expect(rawOs2.data.containsKey(scopedKeyA), isFalse);
+
+        rawOs2.silentlyIgnoreDeleteKeys.clear();
+        final Map<String, String> afterClearAllCleanup = await owner2.readAll();
+        expect(afterClearAllCleanup, isEmpty);
+        expect(rawOs2.data.containsKey(legacyBucketKey), isFalse);
+        expect(
+          rawOs2.data.containsKey(owner2.legacyMigrationClearedAllKey),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'MacOsKeychainFallbackSecureStorage.purgeLegacyLoginKeychainWalletConnect'
+      'Entries unions both index copies when primary is malformed and fails '
+      'closed when no valid index exists',
+      () async {
+        const String walletKey =
+            'wc_wallet_z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7:'
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String indexKey =
+            MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey;
+        const String indexBackupKey =
+            '${MacOsKeychainFallbackSecureStorage.legacyBackupKeyPrefix}'
+            '$indexKey';
+
+        // 1. Primary index malformed, backup valid -> backup-listed wallet key
+        // MUST be discovered, purged, and verified absent.
+        final _MacOsTierFakeStorage fakeWithBackup = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        final Map<String, String> legacyBucket = fakeWithBackup
+            .legacyLoginEntries
+            .putIfAbsent(
+              MacOsKeychainFallbackSecureStorage.macOsServiceName,
+              () => <String, String>{},
+            );
+        legacyBucket[indexKey] = '{not-valid-json';
+        legacyBucket[indexBackupKey] = jsonEncode(<String>[walletKey]);
+        legacyBucket[walletKey] = '{"topic-hidden":"secret"}';
+
+        final MacOsKeychainFallbackSecureStorage storageWithBackup =
+            MacOsKeychainFallbackSecureStorage(
+              allowLegacyLoginKeychain: false,
+              delegate: fakeWithBackup,
+              isMacOsOverride: true,
+            );
+        await storageWithBackup.purgeLegacyLoginKeychainWalletConnectEntries();
+        expect(legacyBucket.containsKey(walletKey), isFalse);
+        expect(legacyBucket.containsKey(indexKey), isFalse);
+        expect(legacyBucket.containsKey(indexBackupKey), isFalse);
+
+        // 2. Primary malformed and NO valid backup -> MUST throw
+        // FormatException and retain the unreadable index record instead of
+        // claiming erasure.
+        final _MacOsTierFakeStorage fakeAllCorrupt = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        final Map<String, String> corruptBucket = fakeAllCorrupt
+            .legacyLoginEntries
+            .putIfAbsent(
+              MacOsKeychainFallbackSecureStorage.macOsServiceName,
+              () => <String, String>{},
+            );
+        corruptBucket[indexKey] = '{corrupt-index';
+        corruptBucket[walletKey] = '{"topic-hidden":"still-present"}';
+
+        final MacOsKeychainFallbackSecureStorage storageCorrupt =
+            MacOsKeychainFallbackSecureStorage(
+              allowLegacyLoginKeychain: false,
+              delegate: fakeAllCorrupt,
+              isMacOsOverride: true,
+            );
+        await expectLater(
+          storageCorrupt.purgeLegacyLoginKeychainWalletConnectEntries(),
+          throwsFormatException,
+        );
+        expect(corruptBucket[indexKey], '{corrupt-index');
+      },
+    );
+
+    test(
+      'syncImportedFallbackBuckets filters pending topic deletions and '
+      'preserves live GenericStore updates made during persist await',
+      () async {
+        final _FakeSecureStorage failingOs = _FakeSecureStorage(
+          failReads: true,
+          failWrites: true,
+        );
+        final _HookedMemoryStore fallback = _HookedMemoryStore();
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: failingOs,
+          fallbackIsEncrypted: true,
+        );
+        final GenericStore<String> liveKeyChain = GenericStore<String>(
+          storage: store,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        store.attachedKeyChain = liveKeyChain;
+        await liveKeyChain.init();
+
+        // 1. Record a pending deletion for topic-x while topic-y remains.
+        await store.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+          'topic-x',
+        ]);
+        await liveKeyChain.set('topic-live', 'initial-live');
+
+        // 2. While syncImportedFallbackBuckets awaits fallback.set(), simulate
+        // an SDK live mutation on topic-live.
+        bool mutatedDuringPersist = false;
+        fallback.onAfterSet = (String key) {
+          if (key == '0.3//keychain' && !mutatedDuringPersist) {
+            mutatedDuringPersist = true;
+            // Synchronously mutate liveKeyChain.data + emit update event just
+            // like GenericStore.set() does before queuing persist().
+            liveKeyChain.data['topic-live'] = 'newer-during-await';
+            liveKeyChain.onUpdate.broadcast(
+              StoreUpdateEvent<String>('topic-live', 'newer-during-await'),
+            );
+          }
+        };
+
+        final bool synced = await store.syncImportedFallbackBuckets(
+          <String, Map<String, dynamic>>{
+            '0.3//keychain': <String, dynamic>{
+              'topic-x': 'must-stay-deleted',
+              'topic-y': 'keep-y',
+              'topic-live': 'stale-legacy-live',
+            },
+          },
+        );
+        expect(synced, isTrue);
+        expect(mutatedDuringPersist, isTrue);
+        // Deleted topic-x MUST NOT be resurrected; topic-y IS hydrated;
+        // live update to topic-live MUST NOT be overwritten!
+        expect(liveKeyChain.data.containsKey('topic-x'), isFalse);
+        expect(liveKeyChain.data['topic-y'], 'keep-y');
+        expect(liveKeyChain.data['topic-live'], 'newer-during-await');
+        expect(store.get('0.3//keychain')!.containsKey('topic-x'), isFalse);
+        expect(store.get('0.3//keychain')!['topic-y'], 'keep-y');
+        expect(store.get('0.3//keychain')!['topic-live'], 'newer-during-await');
+      },
+    );
   });
 }
 

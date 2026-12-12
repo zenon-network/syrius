@@ -47,9 +47,14 @@ abstract class IWeb3WalletService extends Disposable {
 
   /// Permanently deletes all persisted WalletConnect data (encrypted local
   /// store and wallet-scoped OS keychain entries, if entitled) for [walletId].
+  ///
+  /// When [purgeLegacyLoginKeychain] is `true`, also purges any pre-upgrade
+  /// unscoped WalletConnect entries from macOS `login.keychain-db` (for
+  /// example when cold-deleting the recorded legacy owner wallet).
   Future<void> deleteWalletStore(
     String walletId, {
     Directory? cacheDirectory,
+    bool purgeLegacyLoginKeychain = false,
   }) async {}
 
   /// Permanently deletes ALL per-wallet encrypted WalletConnect stores, legacy
