@@ -2283,5 +2283,46 @@ void main() {
       expect(kWalletPath, externalWallet);
       expect(keyStoreBox.get(0), externalWallet);
     });
+
+    test('snapshotRenameMetadata matches legacyWalletConnectOwnerWalletPathKey '
+        'using isSameWalletPath across relocated mobile containers and '
+        'equivalent paths', () async {
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      sharedPrefsService = prefs;
+      addTearDown(() {
+        sharedPrefsService = originalPrefs;
+      });
+
+      await prefs.put(
+        InitUtils.legacyWalletConnectOwnerWalletPathKey,
+        '/var/mobile/Containers/Data/Application/OLD-UUID/Documents/wallets/Main',
+      );
+
+      final WalletRenameMetadataSnapshot relocatedSnapshot =
+          WalletUtils.snapshotRenameMetadata(
+            '/var/mobile/Containers/Data/Application/NEW-UUID/Documents/wallets/Main',
+            capabilities: const RuntimePlatformCapabilities.ios(),
+          );
+      expect(relocatedSnapshot.legacyWcOwnerMatched, isTrue);
+
+      final WalletRenameMetadataSnapshot differentWalletSnapshot =
+          WalletUtils.snapshotRenameMetadata(
+            '/var/mobile/Containers/Data/Application/NEW-UUID/Documents/wallets/Other',
+            capabilities: const RuntimePlatformCapabilities.ios(),
+          );
+      expect(differentWalletSnapshot.legacyWcOwnerMatched, isFalse);
+
+      // Migrate the matched snapshot so ownership follows the renamed wallet.
+      await WalletUtils.migrateFailedUnlockAttemptsOnRename(
+        '/var/mobile/Containers/Data/Application/NEW-UUID/Documents/wallets/Main',
+        '/var/mobile/Containers/Data/Application/NEW-UUID/Documents/wallets/Treasury',
+        snapshot: relocatedSnapshot,
+      );
+      expect(
+        prefs.get(InitUtils.legacyWalletConnectOwnerWalletPathKey),
+        '/var/mobile/Containers/Data/Application/NEW-UUID/Documents/wallets/Treasury',
+      );
+    });
   });
 }

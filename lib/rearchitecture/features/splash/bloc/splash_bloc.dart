@@ -819,7 +819,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
 
   static Future<void> _defaultDeleteWeb3Cache({
     String? walletBaseAddress,
-    bool purgeOrphanedPerWalletStores = true,
+    bool purgeOrphanedPerWalletStores = false,
   }) async {
     if (!sl.isRegistered<IWeb3WalletService>()) {
       return;
@@ -833,7 +833,14 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         await service.deleteWalletStore(trimmedBase);
         return;
       }
-      await service.disconnectEverything();
+      if (purgeOrphanedPerWalletStores) {
+        await service.purgeAllWalletStores();
+        return;
+      }
+      // Target wallet address could not be resolved and global purge is NOT
+      // authorized (another wallet may still survive on disk): preserve
+      // per-wallet encrypted stores and only lock any currently open session.
+      await service.lockWalletSession();
     } on Object catch (e, stackTrace) {
       Logger(
         'SplashScreen',

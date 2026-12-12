@@ -2,12 +2,16 @@
 // non-blocking on the UI isolate.
 // ignore_for_file: avoid_slow_async_io
 
+import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:ffi/ffi.dart' as pkg_ffi;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
 import 'package:mutex/mutex.dart';
@@ -16,6 +20,77 @@ import 'package:reown_core/reown_core.dart';
 import 'package:reown_core/store/i_store.dart';
 import 'package:reown_core/store/shared_prefs_store.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
+
+typedef _PosixOpenNative =
+    ffi.Int32 Function(ffi.Pointer<pkg_ffi.Utf8>, ffi.Int32, ffi.VarArgs<()>);
+typedef _PosixOpenDart = int Function(ffi.Pointer<pkg_ffi.Utf8>, int);
+typedef _PosixFsyncNative = ffi.Int32 Function(ffi.Int32);
+typedef _PosixFsyncDart = int Function(int);
+typedef _PosixCloseNative = ffi.Int32 Function(ffi.Int32);
+typedef _PosixCloseDart = int Function(int);
+typedef _PosixErrnoLocationNative = ffi.Pointer<ffi.Int32> Function();
+typedef _PosixErrnoLocationDart = ffi.Pointer<ffi.Int32> Function();
+
+final class _PosixDirSyncBindings {
+  _PosixDirSyncBindings._()
+    : _open = _lib.lookupFunction<_PosixOpenNative, _PosixOpenDart>('open'),
+      _fsync = _lib.lookupFunction<_PosixFsyncNative, _PosixFsyncDart>('fsync'),
+      _close = _lib.lookupFunction<_PosixCloseNative, _PosixCloseDart>('close'),
+      _errnoLocation = _lib
+          .lookupFunction<_PosixErrnoLocationNative, _PosixErrnoLocationDart>(
+            Platform.isMacOS || Platform.isIOS ? '__error' : '__errno_location',
+          );
+
+  static final ffi.DynamicLibrary _lib = ffi.DynamicLibrary.process();
+  static final _PosixDirSyncBindings instance = _PosixDirSyncBindings._();
+
+  static const int _oRdonly = 0;
+  static const int _eintr = 4;
+
+  final _PosixOpenDart _open;
+  final _PosixFsyncDart _fsync;
+  final _PosixCloseDart _close;
+  final _PosixErrnoLocationDart _errnoLocation;
+
+  void syncDirectory(String dirPath) {
+    final ffi.Pointer<pkg_ffi.Utf8> cPath = dirPath.toNativeUtf8();
+    int fd = -1;
+    try {
+      do {
+        fd = _open(cPath, _oRdonly);
+      } while (fd < 0 && _errnoLocation().value == _eintr);
+      if (fd < 0) {
+        return;
+      }
+      int rc;
+      do {
+        rc = _fsync(fd);
+      } while (rc < 0 && _errnoLocation().value == _eintr);
+    } finally {
+      if (fd >= 0) {
+        _close(fd);
+      }
+      pkg_ffi.calloc.free(cPath);
+    }
+  }
+}
+
+enum _StoreLoadOutcome {
+  loadedExisting,
+  recoveredFromSibling,
+  quarantinedToEmpty,
+  freshEmpty,
+}
+
+class _DecodedEnvelope {
+  const _DecodedEnvelope({
+    required this.entries,
+    required this.legacyPrefsMigrated,
+  });
+
+  final Map<String, Map<String, dynamic>> entries;
+  final bool legacyPrefsMigrated;
+}
 
 /// Exception thrown when an [EncryptedWalletConnectStore] file fails header
 /// validation, Encrypt-then-MAC authentication, or JSON envelope decoding.
@@ -80,6 +155,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     this.allowLegacyPlaintextMigration = false,
     this.quarantineOnCorruptOrWrongKey = true,
     SharedPrefsStores? legacyPrefsStoreOverride,
+    Future<bool> Function({required bool reloadPrefs})? legacyScrubberOverride,
   }) : normalizedWalletId = normalizeWalletId(walletId),
        // Public parameter names are intentionally non-underscored.
        // ignore: prefer_initializing_formals
@@ -87,6 +163,9 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
        // Public parameter names are intentionally non-underscored.
        // ignore: prefer_initializing_formals
        _legacyPrefsStoreOverride = legacyPrefsStoreOverride,
+       // Public parameter names are intentionally non-underscored.
+       // ignore: prefer_initializing_formals
+       _legacyScrubberOverride = legacyScrubberOverride,
        _keys = _DerivedStoreKeys.derive(
          masterKey: encryptionKey,
          normalizedWalletId: normalizeWalletId(walletId),
@@ -117,14 +196,21 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
 
   final Directory? _cacheDirectory;
   final SharedPrefsStores? _legacyPrefsStoreOverride;
+  final Future<bool> Function({required bool reloadPrefs})?
+  _legacyScrubberOverride;
   final Logger _logger = Logger('EncryptedWalletConnectStore');
   final Mutex _mutex = Mutex();
   final Map<String, Map<String, dynamic>> _map =
       <String, Map<String, dynamic>>{};
+  final ValueNotifier<bool> _hasPendingLegacyPlaintextCleanup =
+      ValueNotifier<bool>(false);
 
   _DerivedStoreKeys? _keys;
   bool _initialized = false;
   bool _closed = false;
+  bool _legacyPrefsMigrated = false;
+  bool _rekeyInProgress = false;
+  Completer<void>? _rekeyGate;
 
   /// Validates that [masterKey] is a 32-byte array of unsigned byte values.
   static void validateMasterKey(List<int> masterKey) {
@@ -215,9 +301,13 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   /// [cacheDirectory] (used during full wallet/cache resets when no wallets
   /// remain) and scrubs any leftover legacy `wc@2:core:*` keys from
   /// `SharedPreferences`.
-  static Future<void> deleteAllWalletStores({
+  ///
+  /// Returns `true` only when legacy plaintext `SharedPreferences` cleanup also
+  /// succeeded (retrying once with refreshed preferences if needed).
+  static Future<bool> deleteAllWalletStores({
     Directory? cacheDirectory,
-    @visibleForTesting SharedPrefsStores? legacyPrefsStoreOverride,
+    SharedPrefsStores? legacyPrefsStoreOverride,
+    Future<bool> Function({required bool reloadPrefs})? legacyScrubberOverride,
   }) async {
     final Directory? dir = _tryResolveCacheDirectory(cacheDirectory);
     if (dir != null && await dir.exists()) {
@@ -235,19 +325,34 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
             await _deleteFileIfExists(entity);
           }
         }
+        _syncContainingDirectory(dir);
       } on FileSystemException {
         // Best-effort directory sweep.
       }
     }
-    await scrubLegacyPlaintextSharedPreferences(
-      legacyPrefsStoreOverride: legacyPrefsStoreOverride,
-    );
+    Future<bool> runScrub({required bool reloadPrefs}) =>
+        legacyScrubberOverride != null
+        ? legacyScrubberOverride(reloadPrefs: reloadPrefs)
+        : scrubLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefsStoreOverride,
+            reloadPrefs: reloadPrefs,
+          );
+    bool scrubbed = await runScrub(reloadPrefs: false);
+    if (!scrubbed) {
+      scrubbed = await runScrub(reloadPrefs: true);
+    }
+    if (!scrubbed) {
+      Logger('EncryptedWalletConnectStore').warning(
+        'Legacy plaintext WalletConnect SharedPreferences cleanup failed '
+        'during full store wipe; cleanup remains pending',
+      );
+    }
+    return scrubbed;
   }
 
-  /// Returns whether `SharedPreferences` currently contains any legacy
-  /// `wc@2:core:*` WalletConnect entries.
-  static Future<bool> hasLegacyPlaintextSharedPreferences({
-    @visibleForTesting SharedPrefsStores? legacyPrefsStoreOverride,
+  static Future<bool?> _tryHasLegacyPlaintextSharedPreferences({
+    SharedPrefsStores? legacyPrefsStoreOverride,
+    bool reloadPrefs = false,
   }) async {
     try {
       final SharedPrefsStores store =
@@ -258,17 +363,36 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           (String k) => k.startsWith(ReownConstants.CORE_STORAGE_PREFIX),
         );
       }
+      if (reloadPrefs) {
+        await store.prefs.reload();
+      }
       return store.prefs.getKeys().any(
         (String k) => k.startsWith(ReownConstants.CORE_STORAGE_PREFIX),
       );
     } on Object {
-      return false;
+      return null;
     }
   }
 
+  /// Returns whether `SharedPreferences` currently contains any legacy
+  /// `wc@2:core:*` WalletConnect entries.
+  static Future<bool> hasLegacyPlaintextSharedPreferences({
+    SharedPrefsStores? legacyPrefsStoreOverride,
+    bool reloadPrefs = false,
+  }) async =>
+      await _tryHasLegacyPlaintextSharedPreferences(
+        legacyPrefsStoreOverride: legacyPrefsStoreOverride,
+        reloadPrefs: reloadPrefs,
+      ) ??
+      false;
+
   /// Removes all legacy `wc@2:core:*` plaintext keys from `SharedPreferences`.
+  ///
+  /// When [reloadPrefs] is `true`, reloads the underlying `SharedPreferences`
+  /// cache before enumerating and removing keys.
   static Future<bool> scrubLegacyPlaintextSharedPreferences({
-    @visibleForTesting SharedPrefsStores? legacyPrefsStoreOverride,
+    SharedPrefsStores? legacyPrefsStoreOverride,
+    bool reloadPrefs = false,
   }) async {
     try {
       final SharedPrefsStores store =
@@ -279,6 +403,9 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           (String k, _) => k.startsWith(ReownConstants.CORE_STORAGE_PREFIX),
         );
         return true;
+      }
+      if (reloadPrefs) {
+        await store.prefs.reload();
       }
       final List<String> wcKeys = store.prefs
           .getKeys()
@@ -324,6 +451,48 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   /// Whether [close] has zeroized this store's in-memory keys and entries.
   bool get isClosed => _closed;
 
+  /// Whether a 2-phase [beginRekey] transaction is currently open on this
+  /// store.
+  bool get isRekeyInProgress => _rekeyInProgress;
+
+  /// Whether legacy plaintext `wc@2:core:*` entries in `SharedPreferences`
+  /// failed to scrub after a verified encrypted migration and remain pending
+  /// retry.
+  bool get hasPendingLegacyPlaintextCleanup =>
+      _hasPendingLegacyPlaintextCleanup.value;
+
+  /// Reactive listenable for [hasPendingLegacyPlaintextCleanup].
+  ValueListenable<bool> get hasPendingLegacyPlaintextCleanupListenable =>
+      _hasPendingLegacyPlaintextCleanup;
+
+  /// Retries scrubbing legacy plaintext `wc@2:core:*` entries from refreshed
+  /// `SharedPreferences` after a verified migration.
+  Future<bool> retryLegacyPlaintextCleanup() => _mutex.protect(() async {
+    if (_closed || !_initialized) {
+      return !_hasPendingLegacyPlaintextCleanup.value;
+    }
+    if (!_legacyPrefsMigrated && !_hasPendingLegacyPlaintextCleanup.value) {
+      return true;
+    }
+    final bool scrubbed = await _scrubLegacyPrefsWithRetryLocked(
+      prefsStore: _legacyPrefsStoreOverride,
+      forceReloadFirst: true,
+    );
+    _hasPendingLegacyPlaintextCleanup.value = !scrubbed;
+    if (scrubbed) {
+      _logger.info(
+        'Completed pending legacy plaintext WalletConnect SharedPreferences '
+        'cleanup',
+      );
+    } else {
+      _logger.warning(
+        'Retry of legacy plaintext WalletConnect SharedPreferences cleanup '
+        'failed; cleanup remains pending',
+      );
+    }
+    return scrubbed;
+  });
+
   @override
   Map<String, Map<String, dynamic>> get map => _map;
 
@@ -355,33 +524,85 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     final bool primaryExists = await primary.exists();
     final bool backupExists = await backup.exists();
 
+    final _StoreLoadOutcome outcome;
     if (primaryExists || backupExists) {
-      await _loadExistingFilesLocked(
+      outcome = await _loadExistingFilesLocked(
         primary: primary,
         backup: backup,
         primaryExists: primaryExists,
         backupExists: backupExists,
         activeKeys: activeKeys,
       );
-      if (allowLegacyPlaintextMigration) {
-        // If a previous run migrated into this encrypted file and crashed
-        // before scrubbing SharedPreferences, finish scrubbing now.
-        await scrubLegacyPlaintextSharedPreferences(
-          legacyPrefsStoreOverride: _legacyPrefsStoreOverride,
-        );
-      }
-      _initialized = true;
-      return;
+    } else if (await _probeAndRecoverCorruptSiblingLocked(
+      primary,
+      activeKeys,
+    )) {
+      outcome = _StoreLoadOutcome.recoveredFromSibling;
+    } else {
+      outcome = _StoreLoadOutcome.freshEmpty;
     }
 
     if (allowLegacyPlaintextMigration) {
-      await _migrateFromLegacyPlaintextPrefsLocked(activeKeys);
+      switch (outcome) {
+        case _StoreLoadOutcome.freshEmpty:
+        case _StoreLoadOutcome.quarantinedToEmpty:
+          await _migrateFromLegacyPlaintextPrefsLocked(activeKeys);
+        case _StoreLoadOutcome.loadedExisting:
+        case _StoreLoadOutcome.recoveredFromSibling:
+          if (_legacyPrefsMigrated) {
+            await _finishPendingLegacyScrubIfPresentLocked();
+          }
+      }
     }
 
     _initialized = true;
   }
 
-  Future<void> _loadExistingFilesLocked({
+  Future<void> _finishPendingLegacyScrubIfPresentLocked() async {
+    final bool? hasRemaining = await _tryHasLegacyPlaintextSharedPreferences(
+      legacyPrefsStoreOverride: _legacyPrefsStoreOverride,
+      reloadPrefs: true,
+    );
+    if (hasRemaining == false && _legacyScrubberOverride == null) {
+      _hasPendingLegacyPlaintextCleanup.value = false;
+      return;
+    }
+    final bool scrubbed = await _scrubLegacyPrefsWithRetryLocked(
+      prefsStore: _legacyPrefsStoreOverride,
+    );
+    _hasPendingLegacyPlaintextCleanup.value = !scrubbed;
+    if (scrubbed) {
+      _logger.info(
+        'Finished scrubbing remaining legacy plaintext WalletConnect '
+        'SharedPreferences entries',
+      );
+    } else {
+      _logger.warning(
+        'Failed to scrub remaining legacy plaintext WalletConnect '
+        'SharedPreferences entries; cleanup remains pending',
+      );
+    }
+  }
+
+  Future<bool> _scrubLegacyPrefsWithRetryLocked({
+    SharedPrefsStores? prefsStore,
+    bool forceReloadFirst = false,
+  }) async {
+    Future<bool> attempt({required bool reloadPrefs}) =>
+        _legacyScrubberOverride != null
+        ? _legacyScrubberOverride(reloadPrefs: reloadPrefs)
+        : scrubLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: prefsStore ?? _legacyPrefsStoreOverride,
+            reloadPrefs: reloadPrefs,
+          );
+    bool scrubbed = await attempt(reloadPrefs: forceReloadFirst);
+    if (!scrubbed && !forceReloadFirst) {
+      scrubbed = await attempt(reloadPrefs: true);
+    }
+    return scrubbed;
+  }
+
+  Future<_StoreLoadOutcome> _loadExistingFilesLocked({
     required File primary,
     required File backup,
     required bool primaryExists,
@@ -390,31 +611,38 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   }) async {
     if (primaryExists) {
       try {
-        final Map<String, Map<String, dynamic>> decoded =
-            await _readAndDecryptFile(primary, activeKeys);
+        final _DecodedEnvelope decoded = await _readAndDecryptFile(
+          primary,
+          activeKeys,
+        );
         _map
           ..clear()
-          ..addAll(decoded);
+          ..addAll(decoded.entries);
+        _legacyPrefsMigrated = decoded.legacyPrefsMigrated;
         if (backupExists) {
           // Primary decrypted under current key; retire leftover rekey backup.
           await _deleteFileIfExists(backup);
         }
-        return;
+        return _StoreLoadOutcome.loadedExisting;
       } on EncryptedWalletConnectStoreCorruptException catch (primaryError) {
         if (backupExists) {
           try {
-            final Map<String, Map<String, dynamic>> fromBackup =
-                await _readAndDecryptFile(backup, activeKeys);
+            final _DecodedEnvelope fromBackup = await _readAndDecryptFile(
+              backup,
+              activeKeys,
+            );
+            _legacyPrefsMigrated = fromBackup.legacyPrefsMigrated;
             await _writeEncryptedSnapshotAtomically(
               primary,
-              fromBackup,
+              fromBackup.entries,
               activeKeys,
+              legacyPrefsMigrated: _legacyPrefsMigrated,
             );
             await _deleteFileIfExists(backup);
             _map
               ..clear()
-              ..addAll(fromBackup);
-            return;
+              ..addAll(fromBackup.entries);
+            return _StoreLoadOutcome.loadedExisting;
           } on EncryptedWalletConnectStoreCorruptException {
             // Fall through to quarantine handling below while leaving backup
             // untouched.
@@ -423,37 +651,50 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         if (!quarantineOnCorruptOrWrongKey) {
           rethrow;
         }
-        await _quarantineAndRecoverOrResetLocked(
+        return await _quarantineAndRecoverOrResetLocked(
           primary,
           activeKeys,
           primaryError,
         );
-        return;
       }
     }
 
     // Only backupExists is true (interrupted rekey rollback).
     try {
-      final Map<String, Map<String, dynamic>> fromBackup =
-          await _readAndDecryptFile(backup, activeKeys);
-      await _writeEncryptedSnapshotAtomically(primary, fromBackup, activeKeys);
+      final _DecodedEnvelope fromBackup = await _readAndDecryptFile(
+        backup,
+        activeKeys,
+      );
+      _legacyPrefsMigrated = fromBackup.legacyPrefsMigrated;
+      await _writeEncryptedSnapshotAtomically(
+        primary,
+        fromBackup.entries,
+        activeKeys,
+        legacyPrefsMigrated: _legacyPrefsMigrated,
+      );
       await _deleteFileIfExists(backup);
       _map
         ..clear()
-        ..addAll(fromBackup);
+        ..addAll(fromBackup.entries);
+      return _StoreLoadOutcome.loadedExisting;
     } on EncryptedWalletConnectStoreCorruptException {
       if (!quarantineOnCorruptOrWrongKey) {
         rethrow;
+      }
+      if (await _probeAndRecoverCorruptSiblingLocked(primary, activeKeys)) {
+        return _StoreLoadOutcome.recoveredFromSibling;
       }
       _logger.warning(
         'Encrypted WalletConnect rekey backup could not be opened with active '
         'wallet key; preserving backup and starting fresh store',
       );
       _map.clear();
+      _legacyPrefsMigrated = false;
+      return _StoreLoadOutcome.quarantinedToEmpty;
     }
   }
 
-  Future<void> _quarantineAndRecoverOrResetLocked(
+  Future<_StoreLoadOutcome> _quarantineAndRecoverOrResetLocked(
     File primary,
     _DerivedStoreKeys activeKeys,
     EncryptedWalletConnectStoreCorruptException reason,
@@ -463,23 +704,50 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       '${primary.path}.corrupt.$micros.${_tmpCounter++}',
     );
     await primary.rename(quarantined.path);
+    _syncContainingDirectory(primary.parent);
 
+    if (await _probeAndRecoverCorruptSiblingLocked(
+      primary,
+      activeKeys,
+      excludeFile: quarantined,
+    )) {
+      return _StoreLoadOutcome.recoveredFromSibling;
+    }
+
+    _logger.warning(
+      'Quarantined unreadable encrypted WalletConnect store to '
+      '${p.basename(quarantined.path)} (${reason.message}); starting fresh',
+    );
+    _map.clear();
+    _legacyPrefsMigrated = false;
+    return _StoreLoadOutcome.quarantinedToEmpty;
+  }
+
+  Future<bool> _probeAndRecoverCorruptSiblingLocked(
+    File primary,
+    _DerivedStoreKeys activeKeys, {
+    File? excludeFile,
+  }) async {
     // Probe newest `.corrupt.*` siblings (supporting duplicate keystores that
     // share a base address under distinct passwords, matching HTLC swap DBs).
     final String baseName = p.basename(primary.path);
     final String corruptPrefix = '$baseName.corrupt.';
+    final String? normalizedExclude = excludeFile == null
+        ? null
+        : p.normalize(excludeFile.path);
     final List<File> candidates = <File>[];
     try {
       await for (final FileSystemEntity entity in primary.parent.list()) {
         if (entity is File &&
             p.basename(entity.path).startsWith(corruptPrefix)) {
-          if (p.normalize(entity.path) != p.normalize(quarantined.path)) {
+          if (normalizedExclude == null ||
+              p.normalize(entity.path) != normalizedExclude) {
             candidates.add(entity);
           }
         }
       }
     } on FileSystemException {
-      // Ignore listing failure and start fresh.
+      return false;
     }
 
     candidates.sort(
@@ -489,23 +757,22 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       _maxQuarantineRecoveryCandidates,
     )) {
       try {
-        final Map<String, Map<String, dynamic>> recovered =
-            await _readAndDecryptFile(candidate, activeKeys);
+        final _DecodedEnvelope recovered = await _readAndDecryptFile(
+          candidate,
+          activeKeys,
+        );
         await candidate.rename(primary.path);
+        _syncContainingDirectory(primary.parent);
         _map
           ..clear()
-          ..addAll(recovered);
-        return;
+          ..addAll(recovered.entries);
+        _legacyPrefsMigrated = recovered.legacyPrefsMigrated;
+        return true;
       } on Object {
         continue;
       }
     }
-
-    _logger.warning(
-      'Quarantined unreadable encrypted WalletConnect store to '
-      '${p.basename(quarantined.path)} (${reason.message}); starting fresh',
-    );
-    _map.clear();
+    return false;
   }
 
   Future<void> _migrateFromLegacyPlaintextPrefsLocked(
@@ -597,34 +864,65 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       };
     }
 
-    // Persist and read-back verify the encrypted store file BEFORE scrubbing
-    // any legacy entries from SharedPreferences so an interrupted migration
-    // never loses existing sessions.
-    await _writeEncryptedSnapshotAtomically(storeFile, imported, activeKeys);
-    final Map<String, Map<String, dynamic>> verified =
-        await _readAndDecryptFile(storeFile, activeKeys);
+    // Persist, sync directory metadata, and read-back verify the encrypted
+    // store file BEFORE scrubbing any legacy entries from SharedPreferences so
+    // an interrupted migration never loses existing sessions.
+    await _writeEncryptedSnapshotAtomically(
+      storeFile,
+      imported,
+      activeKeys,
+      legacyPrefsMigrated: true,
+    );
+    final _DecodedEnvelope verified = await _readAndDecryptFile(
+      storeFile,
+      activeKeys,
+    );
     _map
       ..clear()
-      ..addAll(verified);
+      ..addAll(verified.entries);
+    _legacyPrefsMigrated = verified.legacyPrefsMigrated;
 
-    await scrubLegacyPlaintextSharedPreferences(
-      legacyPrefsStoreOverride: prefsStore,
+    final bool scrubbed = await _scrubLegacyPrefsWithRetryLocked(
+      prefsStore: prefsStore,
     );
-    _logger.info(
-      'Migrated legacy WalletConnect entries into encrypted per-wallet store '
-      'and scrubbed plaintext SharedPreferences copies',
-    );
+    _hasPendingLegacyPlaintextCleanup.value = !scrubbed;
+    if (scrubbed) {
+      _logger.info(
+        'Migrated legacy WalletConnect entries into encrypted per-wallet store '
+        'and scrubbed plaintext SharedPreferences copies',
+      );
+    } else {
+      _logger.warning(
+        'Migrated legacy WalletConnect entries into encrypted per-wallet '
+        'store, but plaintext SharedPreferences cleanup failed and remains '
+        'pending retry',
+      );
+    }
   }
 
-  /// Phase 1 of crash-safe 2-phase password rotation: backs up the current
-  /// encrypted store file, verifies [oldEncryptionKey] when an encrypted file
-  /// exists on disk, and re-encrypts the store under [newEncryptionKey].
+  void _releaseRekeyGateLocked() {
+    _rekeyInProgress = false;
+    final Completer<void>? gate = _rekeyGate;
+    _rekeyGate = null;
+    if (gate != null && !gate.isCompleted) {
+      gate.complete();
+    }
+  }
+
+  /// Phase 1 of crash-safe 2-phase password rotation: pauses concurrent store
+  /// mutations until [commitRekey] or [rollbackRekey] finishes, backs up the
+  /// current encrypted store file, verifies [oldEncryptionKey] when an
+  /// encrypted file exists on disk, and re-encrypts the store under
+  /// [newEncryptionKey].
   Future<void> beginRekey({
     required List<int> oldEncryptionKey,
     required List<int> newEncryptionKey,
   }) => _mutex.protect(() async {
     if (_closed) {
       throw StateError('EncryptedWalletConnectStore has been closed');
+    }
+    if (_rekeyInProgress) {
+      throw StateError('EncryptedWalletConnectStore rekey already in progress');
     }
     final _DerivedStoreKeys oldDerived = _DerivedStoreKeys.derive(
       masterKey: oldEncryptionKey,
@@ -642,16 +940,29 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
             for (final MapEntry<String, Map<String, dynamic>> e in _map.entries)
               e.key: _deepCloneJsonMap(e.value),
           };
+      bool migratedFlag = _legacyPrefsMigrated;
       if (await primary.exists()) {
         final Uint8List rawBytes = await primary.readAsBytes();
+        final _DecodedEnvelope verifiedOld = _decryptBytes(
+          rawBytes,
+          oldDerived,
+        );
         if (!_initialized) {
-          snapshot = _decryptBytes(rawBytes, oldDerived);
+          snapshot = verifiedOld.entries;
+          migratedFlag = verifiedOld.legacyPrefsMigrated;
         }
         await _writeRawBytesAtomically(backup, rawBytes);
       }
-      await _writeEncryptedSnapshotAtomically(primary, snapshot, newDerived);
+      await _writeEncryptedSnapshotAtomically(
+        primary,
+        snapshot,
+        newDerived,
+        legacyPrefsMigrated: migratedFlag,
+      );
       _keys?.zeroize();
       _keys = newDerived;
+      _rekeyInProgress = true;
+      _rekeyGate = Completer<void>();
     } on Object {
       newDerived.zeroize();
       rethrow;
@@ -660,33 +971,63 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     }
   });
 
-  /// Rolls back an uncommitted [beginRekey] after a failed keystore write.
+  /// Rolls back an uncommitted [beginRekey] after a failed keystore write and
+  /// resumes any queued store mutations under [oldEncryptionKey].
   Future<void> rollbackRekey(List<int> oldEncryptionKey) =>
       _mutex.protect(() async {
         if (_closed) {
+          _releaseRekeyGateLocked();
           return;
         }
         final _DerivedStoreKeys oldDerived = _DerivedStoreKeys.derive(
           masterKey: oldEncryptionKey,
           normalizedWalletId: normalizedWalletId,
         );
-        final File primary = storeFile;
-        final File backup = _rekeyBackupFile;
-        if (await backup.exists()) {
-          final Uint8List rawBackup = await backup.readAsBytes();
-          await _writeRawBytesAtomically(primary, rawBackup);
-          await _deleteFileIfExists(backup);
-        } else if (_map.isNotEmpty) {
-          await _writeEncryptedSnapshotAtomically(primary, _map, oldDerived);
+        try {
+          final File primary = storeFile;
+          final File backup = _rekeyBackupFile;
+          if (await backup.exists()) {
+            final Uint8List rawBackup = await backup.readAsBytes();
+            final _DecodedEnvelope restored = _decryptBytes(
+              rawBackup,
+              oldDerived,
+            );
+            await _writeRawBytesAtomically(primary, rawBackup);
+            await _deleteFileIfExists(backup);
+            _map
+              ..clear()
+              ..addAll(restored.entries);
+            _legacyPrefsMigrated = restored.legacyPrefsMigrated;
+          } else if (_map.isNotEmpty) {
+            await _writeEncryptedSnapshotAtomically(
+              primary,
+              _map,
+              oldDerived,
+              legacyPrefsMigrated: _legacyPrefsMigrated,
+            );
+          } else {
+            await _deleteFileIfExists(primary);
+          }
+          _keys?.zeroize();
+          _keys = oldDerived;
+        } on Object {
+          oldDerived.zeroize();
+          rethrow;
+        } finally {
+          _releaseRekeyGateLocked();
         }
-        _keys?.zeroize();
-        _keys = oldDerived;
       });
 
   /// Commits a [beginRekey] once the updated keystore metadata has been
-  /// persisted on disk.
+  /// persisted on disk and resumes any queued store mutations under the new
+  /// key.
   Future<void> commitRekey() => _mutex.protect(() async {
-    await _deleteFileIfExists(_rekeyBackupFile);
+    try {
+      await _deleteFileIfExists(_rekeyBackupFile);
+      _syncContainingDirectory(storeFile.parent);
+    } finally {
+      _releaseRekeyGateLocked();
+    }
   });
 
   /// Locks this store in memory, zeroizing derived encryption/MAC keys and
@@ -700,6 +1041,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     _map.clear();
     _keys?.zeroize();
     _keys = null;
+    _releaseRekeyGateLocked();
   });
 
   @override
@@ -729,16 +1071,39 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     return values;
   }
 
+  Future<void> _protectMutation(Future<void> Function() action) async {
+    while (true) {
+      while (_rekeyGate != null) {
+        await _rekeyGate!.future;
+      }
+      final bool retried = await _mutex.protect(() async {
+        if (_rekeyGate != null) {
+          return true;
+        }
+        _checkInitialized();
+        await action();
+        return false;
+      });
+      if (!retried) {
+        return;
+      }
+    }
+  }
+
   @override
   Future<void> set(String key, Map<String, dynamic> value) {
     _checkInitialized();
-    return _mutex.protect(() async {
-      _checkInitialized();
+    return _protectMutation(() async {
       final String prefixed = _addPrefix(key);
       final Map<String, dynamic> copy = _deepCloneJsonMap(value);
       final Map<String, Map<String, dynamic>> next =
           Map<String, Map<String, dynamic>>.from(_map)..[prefixed] = copy;
-      await _writeEncryptedSnapshotAtomically(storeFile, next, _requireKeys());
+      await _writeEncryptedSnapshotAtomically(
+        storeFile,
+        next,
+        _requireKeys(),
+        legacyPrefsMigrated: _legacyPrefsMigrated,
+      );
       _map[prefixed] = copy;
     });
   }
@@ -746,8 +1111,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   @override
   Future<void> update(String key, Map<String, dynamic> value) {
     _checkInitialized();
-    return _mutex.protect(() async {
-      _checkInitialized();
+    return _protectMutation(() async {
       final String prefixed = _addPrefix(key);
       if (!_map.containsKey(prefixed)) {
         // ReownCoreError does not implement Error/Exception upstream.
@@ -757,7 +1121,12 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       final Map<String, dynamic> copy = _deepCloneJsonMap(value);
       final Map<String, Map<String, dynamic>> next =
           Map<String, Map<String, dynamic>>.from(_map)..[prefixed] = copy;
-      await _writeEncryptedSnapshotAtomically(storeFile, next, _requireKeys());
+      await _writeEncryptedSnapshotAtomically(
+        storeFile,
+        next,
+        _requireKeys(),
+        legacyPrefsMigrated: _legacyPrefsMigrated,
+      );
       _map[prefixed] = copy;
     });
   }
@@ -765,15 +1134,19 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   @override
   Future<void> delete(String key) {
     _checkInitialized();
-    return _mutex.protect(() async {
-      _checkInitialized();
+    return _protectMutation(() async {
       final String prefixed = _addPrefix(key);
       if (!_map.containsKey(prefixed)) {
         return;
       }
       final Map<String, Map<String, dynamic>> next =
           Map<String, Map<String, dynamic>>.from(_map)..remove(prefixed);
-      await _writeEncryptedSnapshotAtomically(storeFile, next, _requireKeys());
+      await _writeEncryptedSnapshotAtomically(
+        storeFile,
+        next,
+        _requireKeys(),
+        legacyPrefsMigrated: _legacyPrefsMigrated,
+      );
       _map.remove(prefixed);
     });
   }
@@ -781,14 +1154,18 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   @override
   Future<void> deleteAll() {
     _checkInitialized();
-    return _mutex.protect(() async {
-      _checkInitialized();
+    return _protectMutation(() async {
       final Map<String, Map<String, dynamic>> next =
           <String, Map<String, dynamic>>{
             for (final MapEntry<String, Map<String, dynamic>> e in _map.entries)
               if (!e.key.startsWith(storagePrefix)) e.key: e.value,
           };
-      await _writeEncryptedSnapshotAtomically(storeFile, next, _requireKeys());
+      await _writeEncryptedSnapshotAtomically(
+        storeFile,
+        next,
+        _requireKeys(),
+        legacyPrefsMigrated: _legacyPrefsMigrated,
+      );
       _map
         ..clear()
         ..addAll(next);
@@ -803,7 +1180,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     return current;
   }
 
-  Future<Map<String, Map<String, dynamic>>> _readAndDecryptFile(
+  Future<_DecodedEnvelope> _readAndDecryptFile(
     File file,
     _DerivedStoreKeys derivedKeys,
   ) async {
@@ -811,7 +1188,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     return _decryptBytes(rawBytes, derivedKeys);
   }
 
-  Map<String, Map<String, dynamic>> _decryptBytes(
+  _DecodedEnvelope _decryptBytes(
     Uint8List rawBytes,
     _DerivedStoreKeys derivedKeys,
   ) {
@@ -906,17 +1283,22 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       }
       result[entry.key] = _deepCloneJsonMap(val);
     }
-    return result;
+    return _DecodedEnvelope(
+      entries: result,
+      legacyPrefsMigrated: decoded['legacyPrefsMigrated'] == true,
+    );
   }
 
   Uint8List _encryptSnapshotBytes(
     Map<String, Map<String, dynamic>> snapshot,
-    _DerivedStoreKeys derivedKeys,
-  ) {
+    _DerivedStoreKeys derivedKeys, {
+    required bool legacyPrefsMigrated,
+  }) {
     final Uint8List plainBytes = Uint8List.fromList(
       utf8.encode(
         jsonEncode(<String, dynamic>{
           'version': _envelopeVersion,
+          if (legacyPrefsMigrated) 'legacyPrefsMigrated': true,
           'entries': snapshot,
         }),
       ),
@@ -966,9 +1348,14 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   Future<void> _writeEncryptedSnapshotAtomically(
     File targetFile,
     Map<String, Map<String, dynamic>> snapshot,
-    _DerivedStoreKeys derivedKeys,
-  ) async {
-    final Uint8List encoded = _encryptSnapshotBytes(snapshot, derivedKeys);
+    _DerivedStoreKeys derivedKeys, {
+    required bool legacyPrefsMigrated,
+  }) async {
+    final Uint8List encoded = _encryptSnapshotBytes(
+      snapshot,
+      derivedKeys,
+      legacyPrefsMigrated: legacyPrefsMigrated,
+    );
     await _writeRawBytesAtomically(targetFile, encoded);
   }
 
@@ -984,9 +1371,24 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     try {
       await tmpFile.writeAsBytes(bytes, flush: true);
       await tmpFile.rename(targetFile.path);
+      _syncContainingDirectory(targetFile.parent);
     } on Object {
       await _deleteFileIfExists(tmpFile);
       rethrow;
+    }
+  }
+
+  static void _syncContainingDirectory(Directory dir) {
+    if (!(Platform.isMacOS ||
+        Platform.isLinux ||
+        Platform.isIOS ||
+        Platform.isAndroid)) {
+      return;
+    }
+    try {
+      _PosixDirSyncBindings.instance.syncDirectory(dir.path);
+    } on Object {
+      // Best-effort directory metadata fsync on POSIX filesystems.
     }
   }
 

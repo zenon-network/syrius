@@ -457,10 +457,259 @@ void main() {
       await storeB.close();
 
       // Deleting all wallet stores sweeps wallet B as well.
-      await EncryptedWalletConnectStore.deleteAllWalletStores(
-        cacheDirectory: tempDir,
+      expect(
+        await EncryptedWalletConnectStore.deleteAllWalletStores(
+          cacheDirectory: tempDir,
+          legacyPrefsStoreOverride: SharedPrefsStores(memoryStore: true),
+        ),
+        isTrue,
       );
       expect(storeB.storeFile.existsSync(), isFalse);
     });
+
+    test(
+      'gates concurrent writes during 2-phase rekey so rollback preserves '
+      'updates under old key and commit persists under new key',
+      () async {
+        final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+        );
+        await store.init();
+        await store.set('0.3//session', <String, dynamic>{'v': 'initial'});
+
+        // 1. Start rekey, issue a concurrent set(), then roll back.
+        await store.beginRekey(oldEncryptionKey: keyA, newEncryptionKey: keyB);
+        bool writeCompleted = false;
+        final Future<void> pendingWrite = store
+            .set('0.3//session', <String, dynamic>{'v': 'during-rollback'})
+            .then((_) {
+              writeCompleted = true;
+            });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(writeCompleted, isFalse);
+
+        await store.rollbackRekey(keyA);
+        await pendingWrite;
+        expect(writeCompleted, isTrue);
+        await store.close();
+
+        // Reopening under old key must retain the update accepted during rekey.
+        final EncryptedWalletConnectStore afterRollback =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+            );
+        await afterRollback.init();
+        expect(
+          afterRollback.get('0.3//session'),
+          <String, dynamic>{'v': 'during-rollback'},
+        );
+
+        // 2. Start rekey, issue a concurrent set(), then commit.
+        await afterRollback.beginRekey(
+          oldEncryptionKey: keyA,
+          newEncryptionKey: keyB,
+        );
+        bool commitWriteCompleted = false;
+        final Future<void> pendingCommitWrite = afterRollback
+            .set('0.3//session', <String, dynamic>{'v': 'during-commit'})
+            .then((_) {
+              commitWriteCompleted = true;
+            });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(commitWriteCompleted, isFalse);
+
+        await afterRollback.commitRekey();
+        await pendingCommitWrite;
+        expect(commitWriteCompleted, isTrue);
+        await afterRollback.close();
+
+        final EncryptedWalletConnectStore afterCommit =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyB,
+              cacheDirectory: tempDir,
+            );
+        await afterCommit.init();
+        expect(
+          afterCommit.get('0.3//session'),
+          <String, dynamic>{'v': 'during-commit'},
+        );
+        await afterCommit.close();
+      },
+    );
+
+    test(
+      'recovers quarantined .corrupt.* sibling even when neither primary nor '
+      'rekey backup exists',
+      () async {
+        // Keystore 1 saves a session for walletA.
+        final EncryptedWalletConnectStore keystore1 =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+            );
+        await keystore1.init();
+        await keystore1.set('0.3//session', <String, dynamic>{
+          'owner': 'keystore-1',
+        });
+        await keystore1.close();
+
+        // Keystore 2 (same base address, distinct password) unlocks ->
+        // quarantines keystore 1's primary file, then locks WITHOUT writing a
+        // new primary file.
+        final EncryptedWalletConnectStore keystore2 =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyB,
+              cacheDirectory: tempDir,
+            );
+        await keystore2.init();
+        await keystore2.close();
+
+        final File primary = EncryptedWalletConnectStore.storeFileForWallet(
+          walletA,
+          cacheDirectory: tempDir,
+        );
+        final File backup = File('${primary.path}.rekey-backup');
+        expect(primary.existsSync(), isFalse);
+        expect(backup.existsSync(), isFalse);
+
+        // Keystore 1 unlocks again and must recover its quarantined snapshot.
+        final EncryptedWalletConnectStore keystore1Recovered =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+            );
+        await keystore1Recovered.init();
+        expect(
+          keystore1Recovered.get('0.3//session'),
+          <String, dynamic>{'owner': 'keystore-1'},
+        );
+        expect(primary.existsSync(), isTrue);
+        await keystore1Recovered.close();
+      },
+    );
+
+    test(
+      'imports legacy SharedPreferences instead of blindly scrubbing them '
+      'after an empty quarantine recovery',
+      () async {
+        // Seed an unreadable primary .enc file (corrupt or wrong key).
+        EncryptedWalletConnectStore.storeFileForWallet(
+          walletA,
+          cacheDirectory: tempDir,
+        ).writeAsBytesSync(utf8.encode('corrupted-not-valid-envelope'));
+
+        // Legacy plaintext SharedPreferences still hold the owner's session.
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//session', <String, dynamic>{
+          'topic': 'legacy-surviving-topic',
+        });
+
+        final EncryptedWalletConnectStore owner = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          legacyPrefsStoreOverride: legacyPrefs,
+        );
+        await owner.init();
+
+        // Legacy session was imported into the encrypted store BEFORE legacy
+        // SharedPreferences were scrubbed.
+        expect(
+          owner.get('0.3//session'),
+          <String, dynamic>{'topic': 'legacy-surviving-topic'},
+        );
+        expect(
+          await EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefs,
+          ),
+          isFalse,
+        );
+        expect(owner.hasPendingLegacyPlaintextCleanup, isFalse);
+        await owner.close();
+      },
+    );
+
+    test(
+      'tracks pending legacy SharedPreferences cleanup when scrub returns '
+      'false, retries with reloadPrefs: true, and returns false on full-wipe '
+      'scrub failure',
+      () async {
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//keychain', <String, dynamic>{
+          'topic-1': 'secret-symkey-1',
+        });
+
+        final List<bool> scrubReloadArgs = <bool>[];
+        bool allowScrub = false;
+        Future<bool> fakeScrubber({required bool reloadPrefs}) async {
+          scrubReloadArgs.add(reloadPrefs);
+          if (!allowScrub) {
+            return false;
+          }
+          await EncryptedWalletConnectStore
+              .scrubLegacyPlaintextSharedPreferences(
+                legacyPrefsStoreOverride: legacyPrefs,
+                reloadPrefs: reloadPrefs,
+              );
+          return true;
+        }
+
+        final EncryptedWalletConnectStore owner = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          legacyPrefsStoreOverride: legacyPrefs,
+          legacyScrubberOverride: fakeScrubber,
+        );
+        await owner.init();
+
+        // Initial migration tried reloadPrefs=false, then reloadPrefs=true.
+        expect(scrubReloadArgs, <bool>[false, true]);
+        expect(owner.hasPendingLegacyPlaintextCleanup, isTrue);
+        expect(
+          owner.get('0.3//keychain'),
+          <String, dynamic>{'topic-1': 'secret-symkey-1'},
+        );
+
+        // Retry after SharedPreferences recovers reloads first and clears flag.
+        allowScrub = true;
+        scrubReloadArgs.clear();
+        expect(await owner.retryLegacyPlaintextCleanup(), isTrue);
+        expect(scrubReloadArgs, <bool>[true]);
+        expect(owner.hasPendingLegacyPlaintextCleanup, isFalse);
+        await owner.close();
+
+        // Full-wipe deleteAllWalletStores reports false when scrub fails and
+        // retries with reloadPrefs=true.
+        final List<bool> wipeReloadArgs = <bool>[];
+        expect(
+          await EncryptedWalletConnectStore.deleteAllWalletStores(
+            cacheDirectory: tempDir,
+            legacyScrubberOverride: ({required bool reloadPrefs}) async {
+              wipeReloadArgs.add(reloadPrefs);
+              return false;
+            },
+          ),
+          isFalse,
+        );
+        expect(wipeReloadArgs, <bool>[false, true]);
+      },
+    );
   });
 }

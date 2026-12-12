@@ -1093,7 +1093,10 @@ class WalletUtils {
   /// Captures the persisted unlock/ownership metadata for [oldPath] prior to
   /// renaming the keystore file so retries can recover cleanly if a preference
   /// write or rollback fails partway through.
-  static WalletRenameMetadataSnapshot snapshotRenameMetadata(String oldPath) {
+  static WalletRenameMetadataSnapshot snapshotRenameMetadata(
+    String oldPath, {
+    PlatformCapabilities? capabilities,
+  }) {
     if (sharedPrefsService == null) {
       return WalletRenameMetadataSnapshot(oldPath: oldPath);
     }
@@ -1116,7 +1119,11 @@ class WalletUtils {
     );
     final bool legacyWcOwnerMatched =
         rawLegacyWcOwner is String &&
-        path.normalize(rawLegacyWcOwner) == path.normalize(oldPath);
+        isSameWalletPath(
+          rawLegacyWcOwner,
+          oldPath,
+          capabilities: capabilities,
+        );
     return WalletRenameMetadataSnapshot(
       oldPath: oldPath,
       oldFailedAttempts: rawFailed is int ? rawFailed : null,

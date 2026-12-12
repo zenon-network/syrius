@@ -202,6 +202,9 @@ class ChangeWalletPasswordBloc
           encryptionKey: legacyHiveKey,
         );
       }
+      if (!identical(_walletFileProvider(), walletFile)) {
+        throw StateError('Wallet was locked before password rotation began');
+      }
       await dataProvider.beginRekey(
         oldEncryptionKey: oldEncryptionKey,
         newEncryptionKey: newEncryptionKey,
@@ -212,6 +215,7 @@ class ChangeWalletPasswordBloc
           await wcService.beginRekeyActiveWalletStore(
             oldEncryptionKey: oldEncryptionKey,
             newEncryptionKey: newEncryptionKey,
+            expectedWalletId: baseAddress,
           );
           wcRekeyBegun = true;
         }

@@ -216,9 +216,13 @@ class NoOpWeb3WalletService implements IWeb3WalletService {
   }) async {}
 
   @override
+  Future<void> purgeAllWalletStores({Directory? cacheDirectory}) async {}
+
+  @override
   Future<void> beginRekeyActiveWalletStore({
     required List<int> oldEncryptionKey,
     required List<int> newEncryptionKey,
+    String? expectedWalletId,
   }) async {}
 
   @override

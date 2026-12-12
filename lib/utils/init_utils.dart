@@ -370,7 +370,9 @@ class InitUtils {
       encryptionKey: encryptionKey,
       allowLegacyPlaintextMigration: allowLegacyMigration,
     );
-    wcService.registerAccountsIfNeeded();
+    if (wcService.activeWalletId != null) {
+      wcService.registerAccountsIfNeeded();
+    }
   }
 
   static void _setChainId() {

@@ -167,9 +167,18 @@ class SafeDisconnectReownSign extends ReownSign {
 /// the signing engine; payment links remain explicitly unsupported here.
 class DesktopSigningWalletKit extends ReownWalletKit {
   /// Creates the desktop signing client without a native payment initializer.
-  DesktopSigningWalletKit({required super.core, required super.metadata});
+  DesktopSigningWalletKit({
+    required super.core,
+    required super.metadata,
+    @visibleForTesting
+    this.closeInitWaitTimeout = const Duration(seconds: 5),
+  });
 
+  /// Maximum time [close] waits for an in-flight [init] before returning.
+  @visibleForTesting
+  final Duration closeInitWaitTimeout;
   Future<void>? _initialization;
+  Future<void>? _closeInFlight;
   bool _initialized = false;
   bool _observerRegistered = false;
   bool _closed = false;
@@ -204,11 +213,37 @@ class DesktopSigningWalletKit extends ReownWalletKit {
   /// Tears down local observers, heartbeat timers, connectivity listeners, and
   /// the live relay WebSocket transport without deleting persisted sessions or
   /// pairings (used on wallet lock and wallet switch).
-  Future<void> close() async {
-    if (_closed) {
-      return;
+  ///
+  /// When called while [init] (`core.start()`) is still in flight, awaits
+  /// startup settlement (bounded by [closeInitWaitTimeout]) and tears down
+  /// resources again afterward; [_initializeSigning]'s `finally` block also
+  /// tears down any late resources created if `core.start()` completes later.
+  Future<void> close() {
+    final Future<void>? existing = _closeInFlight;
+    if (existing != null) {
+      return existing;
     }
     _closed = true;
+    final Future<void> closing = _closeInternal();
+    _closeInFlight = closing;
+    return closing;
+  }
+
+  Future<void> _closeInternal() async {
+    await _disposeLocalResources();
+    final Future<void>? inFlightInit = _initialization;
+    if (inFlightInit != null) {
+      try {
+        await inFlightInit.timeout(closeInitWaitTimeout);
+      } on Object {
+        // Best-effort wait; _initializeSigning's finally block guarantees
+        // cleanup of any resources created if core.start() finishes later.
+      }
+      await _disposeLocalResources();
+    }
+  }
+
+  Future<void> _disposeLocalResources() async {
     if (_observerRegistered) {
       _observerRegistered = false;
       try {
@@ -229,34 +264,38 @@ class DesktopSigningWalletKit extends ReownWalletKit {
       // core.start() finishes.
     }
     try {
-      if (core.relayClient.isConnected) {
-        await core.relayClient.disconnect();
-      }
+      await core.relayClient.disconnect();
     } on Object {
       // Best-effort relay socket close on lock/switch.
     }
   }
 
   Future<void> _initializeSigning() async {
-    await core.start();
-    if (_closed) {
-      return;
+    try {
+      await core.start();
+      if (_closed) {
+        return;
+      }
+      core.events.setQueryParams(<String, String>{
+        'projectId': core.projectId,
+        'st': 'events_sdk',
+        'sv': ReownCoreUtils.coreSdkVersion(packageVersion),
+      });
+      await core.events.sendStoredEvents();
+      if (_closed) {
+        return;
+      }
+      await reOwnSign.init();
+      if (_closed) {
+        return;
+      }
+      WidgetsBinding.instance.addObserver(this);
+      _observerRegistered = true;
+      _initialized = true;
+    } finally {
+      if (_closed) {
+        await _disposeLocalResources();
+      }
     }
-    core.events.setQueryParams(<String, String>{
-      'projectId': core.projectId,
-      'st': 'events_sdk',
-      'sv': ReownCoreUtils.coreSdkVersion(packageVersion),
-    });
-    await core.events.sendStoredEvents();
-    if (_closed) {
-      return;
-    }
-    await reOwnSign.init();
-    if (_closed) {
-      return;
-    }
-    WidgetsBinding.instance.addObserver(this);
-    _observerRegistered = true;
-    _initialized = true;
   }
 }

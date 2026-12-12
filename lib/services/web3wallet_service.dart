@@ -226,8 +226,14 @@ class Web3WalletService extends IWeb3WalletService {
   final Mutex _walletSessionMutex = Mutex();
   StickyFallbackSecureStore? _attachedSecureStore;
   EncryptedWalletConnectStore? _activeEncryptedStore;
+  EncryptedWalletConnectStore? _rekeyingStore;
+  Completer<void>? _activeRekeyDone;
   String? _activeWalletId;
+  Directory? _activeCacheDirectory;
+  FlutterSecureStorage? _activeOsStorageOverride;
   int _walletSessionEpoch = 0;
+  bool _hasPendingOsKeychainPurges = false;
+  bool _hasPendingLegacyPlaintextCleanupOnReset = false;
   Future<void>? _startupSecureStorageRecoveryInFlight;
   Timer? _startupRecoveryGraceTimer;
   bool _hasNotifiedFallbackWarning = false;
@@ -1621,8 +1627,40 @@ class Web3WalletService extends IWeb3WalletService {
   Future<bool> retrySecureStorage() async {
     _attachSecureStoreFallbackListener();
     final StickyFallbackSecureStore? store = _attachedSecureStore;
-    if (_isDisposed || _wcClient == null) {
+    if (_isDisposed) {
       return false;
+    }
+    if (_wcClient == null) {
+      final ({bool fullPurge, Set<String> wallets}) pendingMarker =
+          await _readPendingOsPurgeMarker(
+            cacheDirectory: _activeCacheDirectory,
+          );
+      final bool hasPendingMarker =
+          pendingMarker.fullPurge || pendingMarker.wallets.isNotEmpty;
+      if (!_hasPendingOsKeychainPurges &&
+          !hasPendingMarker &&
+          !_hasPendingLegacyPlaintextCleanupOnReset) {
+        return false;
+      }
+      bool ok = true;
+      if (_hasPendingLegacyPlaintextCleanupOnReset) {
+        final bool scrubbed = await _retryResetLegacyPrefsScrub();
+        _hasPendingLegacyPlaintextCleanupOnReset = !scrubbed;
+        if (!scrubbed) {
+          ok = false;
+        }
+      }
+      if (_hasPendingOsKeychainPurges || hasPendingMarker) {
+        final bool purged = await _drainPendingOsKeychainPurges(
+          cacheDirectory: _activeCacheDirectory,
+          secureStorageOverride: _activeOsStorageOverride,
+        );
+        if (!purged) {
+          ok = false;
+        }
+      }
+      _syncFallbackWarningState();
+      return ok;
     }
     await _reconcileOrphanedUnconfirmedDeactivationsForRetry();
     if (_isDisposed ||
@@ -1659,6 +1697,16 @@ class Web3WalletService extends IWeb3WalletService {
       return false;
     }
     final int capturedResetGeneration = _resetGeneration;
+    if (!await _drainPendingOsKeychainPurges(
+      cacheDirectory: _activeCacheDirectory,
+      secureStorageOverride: _activeOsStorageOverride,
+    )) {
+      _startupRecoveryGraceTimer?.cancel();
+      _startupRecoveryGraceTimer = null;
+      _suppressFallbackWarningNotification = false;
+      _syncFallbackWarningState();
+      return false;
+    }
     if (!await _flushPendingTransientKeyDeletions()) {
       _startupRecoveryGraceTimer?.cancel();
       _startupRecoveryGraceTimer = null;
@@ -1694,11 +1742,31 @@ class Web3WalletService extends IWeb3WalletService {
           await _flushPendingTransientKeyDeletions() &&
           !_hasPendingTransientKeyDeletions;
     }
+    if (_activeEncryptedStore != null &&
+        _activeEncryptedStore!.hasPendingLegacyPlaintextCleanup) {
+      final bool scrubbed = await _activeEncryptedStore!
+          .retryLegacyPlaintextCleanup();
+      if (!scrubbed) {
+        restored = false;
+      }
+    }
+    if (_hasPendingLegacyPlaintextCleanupOnReset) {
+      final bool scrubbed = await _retryResetLegacyPrefsScrub();
+      _hasPendingLegacyPlaintextCleanupOnReset = !scrubbed;
+      if (!scrubbed) {
+        restored = false;
+      }
+    }
+    final bool hasPendingActiveLegacyScrub =
+        _activeEncryptedStore?.hasPendingLegacyPlaintextCleanup ?? false;
     if (restored &&
         (store.isUsingFallback ||
             _abortedApprovalCleanupInFlight != null ||
             _abortedApprovalSessionCleanupTopics.isNotEmpty ||
-            _hasPendingTransientKeyDeletions)) {
+            _hasPendingTransientKeyDeletions ||
+            hasPendingActiveLegacyScrub ||
+            _hasPendingLegacyPlaintextCleanupOnReset ||
+            _hasPendingOsKeychainPurges)) {
       restored = false;
     }
     _startupRecoveryGraceTimer?.cancel();
@@ -1773,6 +1841,12 @@ class Web3WalletService extends IWeb3WalletService {
         _inFlightDisconnectCalls.isNotEmpty ||
         _hasBlockingResetForSecureStorageRecovery ||
         _resetGeneration != capturedResetGeneration) {
+      return;
+    }
+    if (!await _drainPendingOsKeychainPurges(
+      cacheDirectory: _activeCacheDirectory,
+      secureStorageOverride: _activeOsStorageOverride,
+    )) {
       return;
     }
     if (!await _flushPendingTransientKeyDeletions()) {
@@ -1880,6 +1954,8 @@ class Web3WalletService extends IWeb3WalletService {
       _syncFallbackWarningState,
     );
     _attachedSecureStore = null;
+    _activeEncryptedStore?.hasPendingLegacyPlaintextCleanupListenable
+        .removeListener(_syncFallbackWarningState);
   }
 
   void _syncFallbackWarningState() {
@@ -1890,10 +1966,16 @@ class Web3WalletService extends IWeb3WalletService {
         _attachedSecureStore?.isUsingFallback ?? false;
     final bool storeUsingInsecureFallback =
         _attachedSecureStore?.isUsingUnencryptedFallback ?? false;
+    final bool hasPendingLegacyPlaintextCleanup =
+        (_activeEncryptedStore?.hasPendingLegacyPlaintextCleanup ?? false) ||
+        _hasPendingLegacyPlaintextCleanupOnReset;
     final bool hasUnsettledPostCutoverDeletions =
-        !storeUsingAnyFallback &&
-        ((_attachedSecureStore != null && _hasPendingTransientKeyDeletions) ||
-            _abortedApprovalSessionCleanupTopics.isNotEmpty);
+        (!storeUsingAnyFallback &&
+            ((_attachedSecureStore != null &&
+                    _hasPendingTransientKeyDeletions) ||
+                _abortedApprovalSessionCleanupTopics.isNotEmpty)) ||
+        hasPendingLegacyPlaintextCleanup ||
+        _hasPendingOsKeychainPurges;
     if (_isUsingInsecureFallbackStorage.value != storeUsingInsecureFallback) {
       _isUsingInsecureFallbackStorage.value = storeUsingInsecureFallback;
     }
@@ -1909,6 +1991,26 @@ class Web3WalletService extends IWeb3WalletService {
     } else if (!storeUsingInsecureFallback) {
       _hasNotifiedFallbackWarning = false;
     }
+  }
+
+  void _notifyEncryptedStoreUnavailable() {
+    if (!sl.isRegistered<NotificationsBloc>()) {
+      return;
+    }
+    unawaited(
+      sl<NotificationsBloc>().addNotification(
+        WalletNotification(
+          title: 'WalletConnect unavailable',
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          details:
+              'Encrypted WalletConnect local storage could not be opened for '
+              'this wallet. Your wallet remains accessible, and WalletConnect '
+              'has been disabled for this session without falling back to '
+              'plaintext storage.',
+          type: NotificationType.error,
+        ),
+      ),
+    );
   }
 
   void _notifyInsecureFallbackActive() {
@@ -1957,6 +2059,211 @@ class Web3WalletService extends IWeb3WalletService {
     _attachSecureStoreFallbackListener();
   }
 
+  static Future<bool> _retryResetLegacyPrefsScrub() =>
+      EncryptedWalletConnectStore.scrubLegacyPlaintextSharedPreferences(
+        reloadPrefs: true,
+      );
+
+  static File? _pendingOsPurgeMarkerFile({Directory? cacheDirectory}) {
+    final Directory? dir;
+    if (cacheDirectory != null) {
+      dir = cacheDirectory;
+    } else {
+      try {
+        dir = znnDefaultPaths.cache;
+      } on Object {
+        return null;
+      }
+    }
+    final String sep = Platform.pathSeparator;
+    return File('${dir.path}${sep}wc_pending_os_purges.json');
+  }
+
+  static Future<({bool fullPurge, Set<String> wallets})>
+  _readPendingOsPurgeMarker({Directory? cacheDirectory}) async {
+    final File? file = _pendingOsPurgeMarkerFile(
+      cacheDirectory: cacheDirectory,
+    );
+    if (file == null || !file.existsSync()) {
+      return (fullPurge: false, wallets: <String>{});
+    }
+    try {
+      final Object? decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map<String, dynamic>) {
+        return (fullPurge: false, wallets: <String>{});
+      }
+      final bool fullPurge = decoded['fullPurge'] == true;
+      final Set<String> wallets = <String>{};
+      final Object? rawWallets = decoded['wallets'];
+      if (rawWallets is List<dynamic>) {
+        for (final Object? entry in rawWallets) {
+          if (entry is String && entry.isNotEmpty) {
+            wallets.add(entry);
+          }
+        }
+      }
+      return (fullPurge: fullPurge, wallets: wallets);
+    } on Object {
+      return (fullPurge: false, wallets: <String>{});
+    }
+  }
+
+  static Future<void> _writePendingOsPurgeMarker({
+    required bool fullPurge,
+    required Set<String> wallets,
+    Directory? cacheDirectory,
+  }) async {
+    final File? file = _pendingOsPurgeMarkerFile(
+      cacheDirectory: cacheDirectory,
+    );
+    if (file == null) {
+      return;
+    }
+    if (!fullPurge && wallets.isEmpty) {
+      try {
+        if (file.existsSync()) {
+          await file.delete();
+        }
+      } on Object {
+        // Best-effort marker cleanup.
+      }
+      return;
+    }
+    try {
+      await file.parent.create(recursive: true);
+      final File tmp = File(
+        '${file.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}',
+      );
+      final List<String> sortedWallets = wallets.toList()..sort();
+      await tmp.writeAsString(
+        jsonEncode(<String, dynamic>{
+          'fullPurge': fullPurge,
+          'wallets': sortedWallets,
+        }),
+        flush: true,
+      );
+      await tmp.rename(file.path);
+    } on Object {
+      // Best-effort pending purge marker persistence.
+    }
+  }
+
+  Future<void> _recordPendingOsKeychainPurge({
+    String? walletId,
+    bool fullPurge = false,
+    Directory? cacheDirectory,
+  }) async {
+    final ({bool fullPurge, Set<String> wallets}) current =
+        await _readPendingOsPurgeMarker(cacheDirectory: cacheDirectory);
+    final Set<String> nextWallets = Set<String>.from(current.wallets);
+    if (walletId != null && walletId.isNotEmpty) {
+      nextWallets.add(walletId);
+    }
+    await _writePendingOsPurgeMarker(
+      fullPurge: current.fullPurge || fullPurge,
+      wallets: nextWallets,
+      cacheDirectory: cacheDirectory,
+    );
+  }
+
+  Future<void> _removePendingOsKeychainPurge({
+    required String walletId,
+    Directory? cacheDirectory,
+  }) async {
+    final ({bool fullPurge, Set<String> wallets}) current =
+        await _readPendingOsPurgeMarker(cacheDirectory: cacheDirectory);
+    if (!current.wallets.remove(walletId)) {
+      return;
+    }
+    await _writePendingOsPurgeMarker(
+      fullPurge: current.fullPurge,
+      wallets: current.wallets,
+      cacheDirectory: cacheDirectory,
+    );
+    if (!current.fullPurge && current.wallets.isEmpty) {
+      _hasPendingOsKeychainPurges = false;
+    }
+  }
+
+  Future<void> _clearAllPendingOsKeychainPurges({
+    Directory? cacheDirectory,
+  }) async {
+    await _writePendingOsPurgeMarker(
+      fullPurge: false,
+      wallets: <String>{},
+      cacheDirectory: cacheDirectory,
+    );
+    _hasPendingOsKeychainPurges = false;
+  }
+
+  Future<bool> _drainPendingOsKeychainPurges({
+    Directory? cacheDirectory,
+    FlutterSecureStorage? secureStorageOverride,
+  }) async {
+    final ({bool fullPurge, Set<String> wallets}) pending =
+        await _readPendingOsPurgeMarker(cacheDirectory: cacheDirectory);
+    if (!pending.fullPurge && pending.wallets.isEmpty) {
+      _hasPendingOsKeychainPurges = false;
+      return true;
+    }
+    final FlutterSecureStorage osDelegate =
+        secureStorageOverride ??
+        MacOsKeychainFallbackSecureStorage(allowLegacyLoginKeychain: false);
+    if (pending.fullPurge) {
+      try {
+        await WalletScopedSecureStorage.purgeAllWalletConnectEntries(
+          osDelegate,
+        );
+        await _clearAllPendingOsKeychainPurges(cacheDirectory: cacheDirectory);
+        return true;
+      } on Object catch (error) {
+        if (!MacOsKeychainFallbackSecureStorage.isMissingEntitlementError(
+          error,
+        )) {
+          _hasPendingOsKeychainPurges = true;
+        }
+        return false;
+      }
+    }
+    final Set<String> remaining = Set<String>.from(pending.wallets);
+    bool anyNonEntitlementError = false;
+    for (final String deletedWalletId in pending.wallets) {
+      try {
+        final WalletScopedSecureStorage scopedOs = WalletScopedSecureStorage(
+          walletId: deletedWalletId,
+          delegate: osDelegate,
+        );
+        await scopedOs.deleteAll();
+        remaining.remove(deletedWalletId);
+      } on Object catch (error) {
+        if (!MacOsKeychainFallbackSecureStorage.isMissingEntitlementError(
+          error,
+        )) {
+          anyNonEntitlementError = true;
+        }
+      }
+    }
+    await _writePendingOsPurgeMarker(
+      fullPurge: false,
+      wallets: remaining,
+      cacheDirectory: cacheDirectory,
+    );
+    _hasPendingOsKeychainPurges =
+        anyNonEntitlementError && remaining.isNotEmpty;
+    return remaining.isEmpty;
+  }
+
+  Future<void> _awaitActiveRekeyCompletion() async {
+    while (_activeRekeyDone != null) {
+      await _activeRekeyDone!.future;
+    }
+  }
+
+  /// Opens the per-wallet encrypted WalletConnect store for [walletId] and
+  /// binds a wallet-scoped OS secure storage namespace
+  /// (`wc_wallet_<walletId>:`) using [walletId] (the wallet base address) as
+  /// the consistent wallet owner identity across both stores so password
+  /// rotations never orphan OS keychain credentials.
   @override
   Future<void> unlockForWallet({
     required String walletId,
@@ -1967,92 +2274,145 @@ class Web3WalletService extends IWeb3WalletService {
     @visibleForTesting FlutterSecureStorage? secureStorageOverride,
     @visibleForTesting SharedPrefsStores? legacyPrefsStoreOverride,
     @visibleForTesting
+    Future<bool> Function({required bool reloadPrefs})? legacyScrubberOverride,
+    @visibleForTesting
     ReownWalletKit Function(IReownCore core)? walletKitBuilder,
-  }) => _walletSessionMutex.protect(() async {
-    if (_isDisposed) {
-      return;
-    }
-    final String normalizedId = EncryptedWalletConnectStore.normalizeWalletId(
-      walletId,
-    );
-    await _teardownActiveSessionLocked();
+  }) async {
+    await _awaitActiveRekeyCompletion();
+    await _walletSessionMutex.protect(() async {
+      if (_isDisposed) {
+        return;
+      }
+      final String normalizedId = EncryptedWalletConnectStore.normalizeWalletId(
+        walletId,
+      );
+      await _teardownActiveSessionLocked();
 
-    final EncryptedWalletConnectStore encryptedStore =
-        EncryptedWalletConnectStore(
-          walletId: normalizedId,
-          encryptionKey: encryptionKey,
-          cacheDirectory: cacheDirectory,
-          allowLegacyPlaintextMigration: allowLegacyPlaintextMigration,
-          legacyPrefsStoreOverride: legacyPrefsStoreOverride,
+      final EncryptedWalletConnectStore encryptedStore =
+          EncryptedWalletConnectStore(
+            walletId: normalizedId,
+            encryptionKey: encryptionKey,
+            cacheDirectory: cacheDirectory,
+            allowLegacyPlaintextMigration: allowLegacyPlaintextMigration,
+            legacyPrefsStoreOverride: legacyPrefsStoreOverride,
+            legacyScrubberOverride: legacyScrubberOverride,
+          );
+      try {
+        await encryptedStore.init();
+      } on Object catch (error, stackTrace) {
+        try {
+          await encryptedStore.close();
+        } on Object {
+          // Best-effort close of partially initialized store.
+        }
+        _logger.warning(
+          'Encrypted WalletConnect store initialization failed; leaving '
+          'WalletConnect unavailable for this session without blocking wallet '
+          'unlock',
+          error,
+          stackTrace,
         );
-    await encryptedStore.init();
+        if (!_isDisposed) {
+          _notifyEncryptedStoreUnavailable();
+          _syncFallbackWarningState();
+        }
+        return;
+      }
 
-    if (kWcProjectId.isEmpty && walletKitBuilder == null) {
+      if (_isDisposed) {
+        await encryptedStore.close();
+        return;
+      }
+
+      _activeCacheDirectory = cacheDirectory;
+      _activeOsStorageOverride = secureStorageOverride;
+
+      final FlutterSecureStorage osDelegate =
+          secureStorageOverride ??
+          MacOsKeychainFallbackSecureStorage(allowLegacyLoginKeychain: false);
+      // Drain any previously deferred OS keychain purges BEFORE binding and
+      // initializing the newly unlocked wallet's OS namespace so stale secrets
+      // from a deleted/reset wallet are purged before new keys are created.
+      await _drainPendingOsKeychainPurges(
+        cacheDirectory: cacheDirectory,
+        secureStorageOverride: osDelegate,
+      );
+      if (_isDisposed) {
+        await encryptedStore.close();
+        return;
+      }
+
+      encryptedStore.hasPendingLegacyPlaintextCleanupListenable.addListener(
+        _syncFallbackWarningState,
+      );
+
+      if (kWcProjectId.isEmpty && walletKitBuilder == null) {
+        _activeEncryptedStore = encryptedStore;
+        _activeWalletId = normalizedId;
+        _syncFallbackWarningState();
+        _logger.warning('WalletConnect project id missing');
+        return;
+      }
+
+      final WalletScopedSecureStorage scopedSecureStorage =
+          WalletScopedSecureStorage(
+            walletId: normalizedId,
+            allowLegacyUnscopedMigration: allowLegacyPlaintextMigration,
+            delegate: osDelegate,
+          );
+      final ReownCore core = createDesktopReownCore(
+        projectId: kWcProjectId.isEmpty ? 'syrius-test' : kWcProjectId,
+        coreStorage: encryptedStore,
+        fallbackIsEncrypted: true,
+        secureStorage: scopedSecureStorage,
+      );
+
       _activeEncryptedStore = encryptedStore;
       _activeWalletId = normalizedId;
-      _logger.warning('WalletConnect project id missing');
-      return;
-    }
+      _wcClient = walletKitBuilder != null
+          ? walletKitBuilder(core)
+          : DesktopSigningWalletKit(
+              core: core,
+              metadata: _defaultPairingMetadata,
+            );
+      _subscribeListeners();
+      _attachSecureStoreFallbackListener();
 
-    final WalletScopedSecureStorage scopedSecureStorage =
-        WalletScopedSecureStorage(
-          walletId: normalizedId,
-          allowLegacyUnscopedMigration: allowLegacyPlaintextMigration,
-          delegate:
-              secureStorageOverride ??
-              MacOsKeychainFallbackSecureStorage(
-                allowLegacyLoginKeychain: false,
-              ),
-        );
-    final ReownCore core = createDesktopReownCore(
-      projectId: kWcProjectId.isEmpty ? 'syrius-test' : kWcProjectId,
-      coreStorage: encryptedStore,
-      fallbackIsEncrypted: true,
-      secureStorage: scopedSecureStorage,
-    );
-
-    _activeEncryptedStore = encryptedStore;
-    _activeWalletId = normalizedId;
-    _wcClient = walletKitBuilder != null
-        ? walletKitBuilder(core)
-        : DesktopSigningWalletKit(
-            core: core,
-            metadata: _defaultPairingMetadata,
-          );
-    _subscribeListeners();
-    _attachSecureStoreFallbackListener();
-
-    if (startBackgroundInit) {
-      final int capturedEpoch = _walletSessionEpoch;
-      unawaited(
-        retry<void>(
-          () async {
-            if (_isDisposed || _walletSessionEpoch != capturedEpoch) {
-              return;
+      if (startBackgroundInit) {
+        final int capturedEpoch = _walletSessionEpoch;
+        unawaited(
+          retry<void>(
+            () async {
+              if (_isDisposed || _walletSessionEpoch != capturedEpoch) {
+                return;
+              }
+              await init();
+            },
+            retryIf: (Exception e) =>
+                !_isDisposed &&
+                _walletSessionEpoch == capturedEpoch &&
+                (e is SocketException || e is TimeoutException),
+            maxAttempts: 0x7FFFFFFFFFFFFFFF,
+          ).catchError((Object e, StackTrace s) {
+            if (!_isDisposed && _walletSessionEpoch == capturedEpoch) {
+              _logger.warning('Background WalletConnect init failed', e, s);
             }
-            await init();
-          },
-          retryIf: (Exception e) =>
-              !_isDisposed &&
-              _walletSessionEpoch == capturedEpoch &&
-              (e is SocketException || e is TimeoutException),
-          maxAttempts: 0x7FFFFFFFFFFFFFFF,
-        ).catchError((Object e, StackTrace s) {
-          if (!_isDisposed && _walletSessionEpoch == capturedEpoch) {
-            _logger.warning('Background WalletConnect init failed', e, s);
-          }
-        }),
-      );
-    }
-  });
+          }),
+        );
+      }
+    });
+  }
 
   @override
-  Future<void> lockWalletSession() => _walletSessionMutex.protect(() async {
-    if (_isDisposed) {
-      return;
-    }
-    await _teardownActiveSessionLocked();
-  });
+  Future<void> lockWalletSession() async {
+    await _awaitActiveRekeyCompletion();
+    await _walletSessionMutex.protect(() async {
+      if (_isDisposed) {
+        return;
+      }
+      await _teardownActiveSessionLocked();
+    });
+  }
 
   @override
   Future<void> deleteWalletStore(
@@ -2067,9 +2427,27 @@ class Web3WalletService extends IWeb3WalletService {
       if (_wcClient != null && _isInitialized) {
         try {
           await disconnectEverything();
-        } on Object {
-          // Proceed with local store destruction even if relay cleanup fails.
+        } on Object catch (error, stackTrace) {
+          _logger.warning(
+            'Remote WalletConnect disconnect did not complete before local '
+            'store deletion for wallet $normalizedId',
+            error,
+            stackTrace,
+          );
         }
+        if (_hasUnresolvedReset ||
+            _hasPendingOrUnconfirmedRelayUnsubscriptions) {
+          _logger.warning(
+            'WalletConnect remote/relay cleanup remained unfinished when '
+            'destroying deleted wallet $normalizedId local store',
+          );
+        }
+      } else if (_wcClient != null) {
+        _logger.warning(
+          'WalletConnect client was uninitialized when deleting wallet '
+          '$normalizedId; local store will be destroyed without remote relay '
+          'disconnect',
+        );
       }
       await lockWalletSession();
     }
@@ -2077,52 +2455,213 @@ class Web3WalletService extends IWeb3WalletService {
       normalizedId,
       cacheDirectory: cacheDirectory,
     );
+    final FlutterSecureStorage osDelegate =
+        secureStorageOverride ??
+        MacOsKeychainFallbackSecureStorage(allowLegacyLoginKeychain: false);
+    final WalletScopedSecureStorage scopedOs = WalletScopedSecureStorage(
+      walletId: normalizedId,
+      delegate: osDelegate,
+    );
     try {
-      final WalletScopedSecureStorage scopedOs = WalletScopedSecureStorage(
-        walletId: normalizedId,
-        delegate:
-            secureStorageOverride ??
-            MacOsKeychainFallbackSecureStorage(allowLegacyLoginKeychain: false),
-      );
       await scopedOs.deleteAll();
-    } on Object {
-      // Unentitled macOS (-34018) or unavailable OS keyring has no OS entries.
+      await _removePendingOsKeychainPurge(
+        walletId: normalizedId,
+        cacheDirectory: cacheDirectory,
+      );
+    } on Object catch (error, stackTrace) {
+      await _recordPendingOsKeychainPurge(
+        walletId: normalizedId,
+        cacheDirectory: cacheDirectory,
+      );
+      if (!MacOsKeychainFallbackSecureStorage.isMissingEntitlementError(
+        error,
+      )) {
+        _hasPendingOsKeychainPurges = true;
+      }
+      _logger.warning(
+        'OS keychain purge failed for deleted wallet $normalizedId '
+        '(${error.runtimeType}); recorded wallet-scoped cleanup target for '
+        'retry',
+        error,
+        stackTrace,
+      );
     }
+    _activeCacheDirectory = cacheDirectory ?? _activeCacheDirectory;
+    _activeOsStorageOverride =
+        secureStorageOverride ?? _activeOsStorageOverride;
+    _syncFallbackWarningState();
+  }
+
+  @override
+  Future<void> purgeAllWalletStores({
+    Directory? cacheDirectory,
+    @visibleForTesting FlutterSecureStorage? secureStorageOverride,
+    @visibleForTesting SharedPrefsStores? legacyPrefsStoreOverride,
+    @visibleForTesting
+    Future<bool> Function({required bool reloadPrefs})? legacyScrubberOverride,
+  }) async {
+    if (!_isDisposed && _wcClient != null) {
+      if (_isInitialized) {
+        try {
+          await disconnectEverything();
+        } on Object catch (error, stackTrace) {
+          _logger.warning(
+            'Remote WalletConnect disconnect did not complete before full '
+            'wallet store purge',
+            error,
+            stackTrace,
+          );
+        }
+        if (_hasUnresolvedReset ||
+            _hasPendingOrUnconfirmedRelayUnsubscriptions) {
+          _logger.warning(
+            'WalletConnect remote/relay cleanup remained unfinished when '
+            'purging all local WalletConnect stores',
+          );
+        }
+      } else {
+        _logger.warning(
+          'WalletConnect client was uninitialized during full wallet store '
+          'purge; local stores will be destroyed without remote relay '
+          'disconnect',
+        );
+      }
+      await lockWalletSession();
+    }
+    final bool prefsScrubbed =
+        await EncryptedWalletConnectStore.deleteAllWalletStores(
+          cacheDirectory: cacheDirectory,
+          legacyPrefsStoreOverride: legacyPrefsStoreOverride,
+          legacyScrubberOverride: legacyScrubberOverride,
+        );
+    _hasPendingLegacyPlaintextCleanupOnReset = !prefsScrubbed;
+
+    final FlutterSecureStorage osDelegate =
+        secureStorageOverride ??
+        MacOsKeychainFallbackSecureStorage(allowLegacyLoginKeychain: false);
+    try {
+      await WalletScopedSecureStorage.purgeAllWalletConnectEntries(osDelegate);
+      await _clearAllPendingOsKeychainPurges(cacheDirectory: cacheDirectory);
+    } on Object catch (error, stackTrace) {
+      await _recordPendingOsKeychainPurge(
+        fullPurge: true,
+        cacheDirectory: cacheDirectory,
+      );
+      if (!MacOsKeychainFallbackSecureStorage.isMissingEntitlementError(
+        error,
+      )) {
+        _hasPendingOsKeychainPurges = true;
+      }
+      _logger.warning(
+        'OS keychain WalletConnect namespace purge failed during full reset '
+        '(${error.runtimeType}); recorded full purge for retry',
+        error,
+        stackTrace,
+      );
+    }
+    _activeCacheDirectory = cacheDirectory ?? _activeCacheDirectory;
+    _activeOsStorageOverride =
+        secureStorageOverride ?? _activeOsStorageOverride;
+    _syncFallbackWarningState();
   }
 
   @override
   Future<void> beginRekeyActiveWalletStore({
     required List<int> oldEncryptionKey,
     required List<int> newEncryptionKey,
-  }) async {
+    String? expectedWalletId,
+  }) => _walletSessionMutex.protect(() async {
+    if (_rekeyingStore != null) {
+      throw StateError('A WalletConnect store rekey is already in progress');
+    }
     final EncryptedWalletConnectStore? store = _activeEncryptedStore;
-    if (store == null || store.isClosed) {
-      return;
+    if (_isDisposed || store == null || store.isClosed) {
+      throw StateError(
+        'Cannot rekey WalletConnect store: no active unlocked store',
+      );
+    }
+    if (expectedWalletId != null && expectedWalletId.trim().isNotEmpty) {
+      final String expectedNormalized =
+          EncryptedWalletConnectStore.normalizeWalletId(expectedWalletId);
+      if (_activeWalletId != expectedNormalized) {
+        throw StateError(
+          'Cannot rekey WalletConnect store: active store wallet '
+          '($_activeWalletId) does not match $expectedNormalized',
+        );
+      }
     }
     await store.beginRekey(
       oldEncryptionKey: oldEncryptionKey,
       newEncryptionKey: newEncryptionKey,
     );
-  }
+    _rekeyingStore = store;
+    _activeRekeyDone = Completer<void>();
+  });
 
   @override
   Future<void> rollbackRekeyActiveWalletStore(
     List<int> oldEncryptionKey,
   ) async {
-    final EncryptedWalletConnectStore? store = _activeEncryptedStore;
-    if (store == null || store.isClosed) {
-      return;
+    final EncryptedWalletConnectStore? store = _rekeyingStore;
+    final Completer<void>? done = _activeRekeyDone;
+    if (store == null ||
+        !identical(store, _activeEncryptedStore) ||
+        store.isClosed) {
+      _rekeyingStore = null;
+      _activeRekeyDone = null;
+      if (done != null && !done.isCompleted) {
+        done.complete();
+      }
+      throw StateError(
+        'Cannot roll back WalletConnect store rekey: active rekey store is '
+        'no longer open',
+      );
     }
-    await store.rollbackRekey(oldEncryptionKey);
+    try {
+      await store.rollbackRekey(oldEncryptionKey);
+    } finally {
+      if (identical(_rekeyingStore, store)) {
+        _rekeyingStore = null;
+      }
+      if (identical(_activeRekeyDone, done)) {
+        _activeRekeyDone = null;
+      }
+      if (done != null && !done.isCompleted) {
+        done.complete();
+      }
+    }
   }
 
   @override
   Future<void> commitRekeyActiveWalletStore() async {
-    final EncryptedWalletConnectStore? store = _activeEncryptedStore;
-    if (store == null || store.isClosed) {
-      return;
+    final EncryptedWalletConnectStore? store = _rekeyingStore;
+    final Completer<void>? done = _activeRekeyDone;
+    if (store == null ||
+        !identical(store, _activeEncryptedStore) ||
+        store.isClosed) {
+      _rekeyingStore = null;
+      _activeRekeyDone = null;
+      if (done != null && !done.isCompleted) {
+        done.complete();
+      }
+      throw StateError(
+        'Cannot commit WalletConnect store rekey: active rekey store is '
+        'no longer open',
+      );
     }
-    await store.commitRekey();
+    try {
+      await store.commitRekey();
+    } finally {
+      if (identical(_rekeyingStore, store)) {
+        _rekeyingStore = null;
+      }
+      if (identical(_activeRekeyDone, done)) {
+        _activeRekeyDone = null;
+      }
+      if (done != null && !done.isCompleted) {
+        done.complete();
+      }
+    }
   }
 
   Future<void> _teardownActiveSessionLocked() async {
@@ -2145,8 +2684,7 @@ class Web3WalletService extends IWeb3WalletService {
     if (!_isDisposed) {
       pairings.value = <PairingInfo>[];
       sessions.value = <SessionData>[];
-      _isUsingInsecureFallbackStorage.value = false;
-      _hasPendingKeychainKeyDeletion.value = false;
+      _syncFallbackWarningState();
     }
   }
 
@@ -2386,6 +2924,12 @@ class Web3WalletService extends IWeb3WalletService {
     _isDisposed = true;
     _walletSessionEpoch++;
     _notifyResetStarted();
+    _rekeyingStore = null;
+    final Completer<void>? pendingRekey = _activeRekeyDone;
+    _activeRekeyDone = null;
+    if (pendingRekey != null && !pendingRekey.isCompleted) {
+      pendingRekey.complete();
+    }
 
     final ReownWalletKit? previousClient = _wcClient;
     final EncryptedWalletConnectStore? previousStore = _activeEncryptedStore;
@@ -5458,7 +6002,9 @@ class Web3WalletService extends IWeb3WalletService {
   @override
   Future<void> disconnectEverything() async {
     if (_wcClient == null) {
-      await EncryptedWalletConnectStore.deleteAllWalletStores();
+      // When locked (_wcClient == null), do NOT sweep all per-wallet encrypted
+      // stores implicitly; full multi-wallet erasure requires explicit
+      // authorization via purgeAllWalletStores().
       return;
     }
 

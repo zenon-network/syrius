@@ -52,11 +52,20 @@ abstract class IWeb3WalletService extends Disposable {
     Directory? cacheDirectory,
   }) async {}
 
+  /// Permanently deletes ALL per-wallet encrypted WalletConnect stores, legacy
+  /// plaintext `SharedPreferences` entries, and WalletConnect-scoped OS
+  /// keychain entries without starting the relay.
+  ///
+  /// Must ONLY be called when wallet reset has verified that no wallets
+  /// survive on disk.
+  Future<void> purgeAllWalletStores({Directory? cacheDirectory}) async {}
+
   /// Phase 1 of 2-phase atomic password rotation for the active wallet's
   /// encrypted WalletConnect store.
   Future<void> beginRekeyActiveWalletStore({
     required List<int> oldEncryptionKey,
     required List<int> newEncryptionKey,
+    String? expectedWalletId,
   }) async {}
 
   /// Rolls back an uncommitted [beginRekeyActiveWalletStore] call.
