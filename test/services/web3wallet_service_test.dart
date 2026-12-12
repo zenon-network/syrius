@@ -19421,6 +19421,510 @@ void main() {
         expect(service.hasPendingKeychainKeyDeletion.value, isFalse);
       },
     );
+
+    test(
+      'retrySecureStorage retries active encrypted store pending plaintext '
+      'cleanup even when _wcClient is null (missing projectId)',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_no_client_scrub_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        final List<int> keyA = List<int>.generate(32, (int i) => i + 1);
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//keychain', <String, dynamic>{
+          'topic-no-client': 'symkey-no-client',
+        });
+
+        bool allowScrub = false;
+        final Web3WalletService service = Web3WalletService(
+          chainResolver: (String _) => nomService,
+          startupRecoveryNotificationGrace: Duration.zero,
+        );
+        addTearDown(service.onDispose);
+
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          startBackgroundInit: false,
+          projectIdOverride: '',
+          legacyPrefsStoreOverride: legacyPrefs,
+          legacyScrubberOverride: ({required bool reloadPrefs}) async =>
+              allowScrub,
+        );
+
+        expect(service.activeWalletId, walletA);
+        expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
+        expect(await service.retrySecureStorage(), isFalse);
+
+        allowScrub = true;
+        expect(await service.retrySecureStorage(), isTrue);
+        expect(service.hasPendingKeychainKeyDeletion.value, isFalse);
+      },
+    );
+
+    test(
+      'deleteWalletStore retains failed OS purge in memory when marker '
+      'persistence fails, and concurrent purge recorded during an in-flight '
+      'drain is never overwritten by the stale drain',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_purge_race_and_marker_fail_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String walletB = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+        const String keyAEntry =
+            'wc_wallet_$walletA:${ReownConstants.CORE_STORAGE_PREFIX}'
+            '0.3//keychain';
+        const String keyBEntry =
+            'wc_wallet_$walletB:${ReownConstants.CORE_STORAGE_PREFIX}'
+            '0.3//keychain';
+
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(dpkEntitled: true);
+        final Map<String, String> dpkBucket = darwinFake.dataProtectionEntries
+            .putIfAbsent(
+              AppleOptions.defaultAccountName,
+              () => <String, String>{},
+            );
+        dpkBucket[keyAEntry] = '{"a":"1"}';
+        dpkBucket[keyBEntry] = '{"b":"2"}';
+
+        // 1. Force BOTH OS delete AND marker rename failure (directory at
+        // marker path -> EISDIR on rename).
+        final Directory blockingMarkerDir = Directory(
+          '${tempDir.path}${Platform.pathSeparator}wc_pending_os_purges.json',
+        )..createSync(recursive: true);
+        darwinFake.dpkDeleteErrorOverride = PlatformException(
+          code: 'Unexpected security result code',
+          message: 'Code: -25308, Message: User interaction is not allowed.',
+          details: -25308,
+        );
+
+        final Web3WalletService service = Web3WalletService(
+          chainResolver: (String _) => nomService,
+          startupRecoveryNotificationGrace: Duration.zero,
+        );
+        addTearDown(service.onDispose);
+
+        await service.deleteWalletStore(
+          walletA,
+          cacheDirectory: tempDir,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+        );
+        expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
+
+        // Remove blocking marker dir, allow Wallet A's delete to enter and
+        // pause so Wallet B's failed delete records concurrently during drain.
+        blockingMarkerDir.deleteSync(recursive: true);
+        final Completer<void> walletADeleteEntered = Completer<void>();
+        final Completer<void> releaseWalletADelete = Completer<void>();
+        bool failWalletBDelete = true;
+        darwinFake
+          ..dpkDeleteErrorOverride = null
+          ..onDpkDelete = (String key) async {
+            if (key == keyAEntry) {
+              if (!walletADeleteEntered.isCompleted) {
+                walletADeleteEntered.complete();
+              }
+              await releaseWalletADelete.future;
+            } else if (key == keyBEntry && failWalletBDelete) {
+              throw PlatformException(
+                code: 'Unexpected security result code',
+                message:
+                    'Code: -25308, Message: User interaction is not allowed.',
+                details: -25308,
+              );
+            }
+          };
+
+        final Future<bool> firstRetry = service.retrySecureStorage();
+        await walletADeleteEntered.future;
+
+        // While Wallet A's drain is in flight, Wallet B's deletion fails and
+        // records Wallet B in the marker.
+        await service.deleteWalletStore(
+          walletB,
+          cacheDirectory: tempDir,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+        );
+
+        releaseWalletADelete.complete();
+        expect(await firstRetry, isFalse);
+        expect(dpkBucket.containsKey(keyAEntry), isFalse);
+        expect(dpkBucket.containsKey(keyBEntry), isTrue);
+        expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
+
+        // Next retry drains Wallet B cleanly.
+        failWalletBDelete = false;
+        expect(await service.retrySecureStorage(), isTrue);
+        expect(dpkBucket.containsKey(keyBEntry), isFalse);
+        expect(service.hasPendingKeychainKeyDeletion.value, isFalse);
+      },
+    );
+
+    test(
+      'upgraded unsigned macOS install migrates pre-upgrade legacy login '
+      'Keychain transport keys once into EncryptedWalletConnectStore without '
+      'prompting on subsequent unlocks',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_legacy_login_upgrade_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        final List<int> keyA = List<int>.generate(32, (int i) => i + 1);
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//session', <String, dynamic>{
+          'topic-legacy': <String, dynamic>{'topic': 'topic-legacy'},
+        });
+
+        int legacyReadCount = 0;
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(dpkEntitled: false)
+              ..onLegacyRead = (_) async {
+                legacyReadCount++;
+              };
+        final Map<String, String> legacyBucket = darwinFake.legacyLoginEntries
+            .putIfAbsent(
+              MacOsKeychainFallbackSecureStorage.macOsServiceName,
+              () => <String, String>{},
+            );
+        const String legacyKeyChainKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        legacyBucket[legacyKeyChainKey] =
+            '{"topic-legacy":"symkey-from-login"}';
+
+        final Web3WalletService service = Web3WalletService(
+          chainResolver: (String _) => nomService,
+          startupRecoveryNotificationGrace: Duration.zero,
+        );
+        addTearDown(service.onDispose);
+
+        // 1. Upgrade unlock: migrates legacy login Keychain transport keys once
+        // into EncryptedWalletConnectStore and deletes the legacy copy.
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          startBackgroundInit: false,
+          legacyPrefsStoreOverride: legacyPrefs,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+
+        expect(legacyReadCount, greaterThan(0));
+        expect(legacyBucket.containsKey(legacyKeyChainKey), isFalse);
+        expect(
+          service.activeEncryptedStore?.get('0.3//keychain'),
+          <String, dynamic>{'topic-legacy': 'symkey-from-login'},
+        );
+        await service.lockWalletSession();
+
+        // 2. Subsequent unlock: ZERO legacy login Keychain reads or prompts.
+        legacyReadCount = 0;
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          startBackgroundInit: false,
+          legacyPrefsStoreOverride: legacyPrefs,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+        expect(legacyReadCount, 0);
+        expect(
+          service.activeEncryptedStore?.get('0.3//keychain'),
+          <String, dynamic>{'topic-legacy': 'symkey-from-login'},
+        );
+      },
+    );
+
+    test(
+      'unlockForWallet blocks OS namespace access for a wallet covered by an '
+      'unresolved purge without blocking wallet access or unrelated wallets',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_purge_gated_unlock_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String walletB = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+        final List<int> keyA = List<int>.generate(32, (int i) => i + 1);
+        final List<int> keyB = List<int>.generate(32, (int i) => i + 50);
+        const String keyAEntry =
+            'wc_wallet_$walletA:${ReownConstants.CORE_STORAGE_PREFIX}'
+            '0.3//keychain';
+        const String keyBEntry =
+            'wc_wallet_$walletB:${ReownConstants.CORE_STORAGE_PREFIX}'
+            '0.3//keychain';
+
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(dpkEntitled: true);
+        final Map<String, String> dpkBucket = darwinFake.dataProtectionEntries
+            .putIfAbsent(
+              AppleOptions.defaultAccountName,
+              () => <String, String>{},
+            );
+        dpkBucket[keyAEntry] = '{"erased-topic":"must-not-resurrect"}';
+        dpkBucket[keyBEntry] = '{"wallet-b-topic":"wallet-b-symkey"}';
+
+        // Deletes fail while reads still work: Wallet A's purge stays pending.
+        darwinFake.dpkDeleteErrorOverride = PlatformException(
+          code: 'Unexpected security result code',
+          message: 'Code: -25308, Message: User interaction is not allowed.',
+          details: -25308,
+        );
+
+        final Web3WalletService service = Web3WalletService(
+          chainResolver: (String _) => nomService,
+          startupRecoveryNotificationGrace: Duration.zero,
+        );
+        addTearDown(service.onDispose);
+
+        await service.deleteWalletStore(
+          walletA,
+          cacheDirectory: tempDir,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+        );
+
+        // Unlock Wallet A while its purge is unresolved: wallet unlocks cleanly
+        // on encrypted storage, NEVER reads erased OS keychain entry.
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          startBackgroundInit: false,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+        await service.getWeb3Wallet().core.secureStorage.init();
+        expect(
+          service.getWeb3Wallet().core.secureStorage.has('0.3//keychain'),
+          isFalse,
+        );
+        expect(service.hasPendingKeychainKeyDeletion.value, isTrue);
+
+        // Unlock unrelated Wallet B: NOT blocked by Wallet A's pending purge!
+        await service.unlockForWallet(
+          walletId: walletB,
+          encryptionKey: keyB,
+          cacheDirectory: tempDir,
+          startBackgroundInit: false,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+        await service.getWeb3Wallet().core.secureStorage.init();
+        expect(
+          service.getWeb3Wallet().core.secureStorage.get('0.3//keychain'),
+          equals(<String, dynamic>{'wallet-b-topic': 'wallet-b-symkey'}),
+        );
+      },
+    );
+
+    test(
+      'lockWalletSession rechecks rekey gate under session mutex during '
+      'in-flight beginRekey, and onDispose during beginRekey never publishes '
+      'a stale gate',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_rekey_mutex_dispose_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        final List<int> keyA = List<int>.generate(32, (int i) => i + 1);
+        final List<int> keyARotated = List<int>.generate(
+          32,
+          (int i) => i + 50,
+        );
+
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(
+              dpkEntitled: false,
+              failLegacyLogin: true,
+            );
+        final Web3WalletService service = Web3WalletService(
+          chainResolver: (String _) => nomService,
+          startupRecoveryNotificationGrace: Duration.zero,
+        );
+        addTearDown(service.onDispose);
+
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          startBackgroundInit: false,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+        await service.activeEncryptedStore!.set(
+          '0.3//session',
+          <String, dynamic>{'v': '1'},
+        );
+
+        // 1. Start beginRekey and immediately queue lockWalletSession() before
+        // beginRekey finishes publishing _activeRekeyDone.
+        final Future<void> beginFuture = service.beginRekeyActiveWalletStore(
+          oldEncryptionKey: keyA,
+          newEncryptionKey: keyARotated,
+          expectedWalletId: walletA,
+        );
+        bool lockCompleted = false;
+        final Future<void> lockFuture = service.lockWalletSession().then((_) {
+          lockCompleted = true;
+        });
+
+        await beginFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(lockCompleted, isFalse);
+        expect(service.activeWalletId, walletA);
+
+        await service.commitRekeyActiveWalletStore();
+        await lockFuture;
+        expect(lockCompleted, isTrue);
+
+        // 2. Disposal racing with in-flight beginRekey fails closed and never
+        // leaves a stale rekey gate that blocks later lock/unlock calls.
+        final Web3WalletService disposingService = Web3WalletService(
+          chainResolver: (String _) => nomService,
+          startupRecoveryNotificationGrace: Duration.zero,
+        );
+        await disposingService.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyARotated,
+          cacheDirectory: tempDir,
+          startBackgroundInit: false,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+
+        final Future<void> racedBegin = disposingService
+            .beginRekeyActiveWalletStore(
+              oldEncryptionKey: keyARotated,
+              newEncryptionKey: keyA,
+              expectedWalletId: walletA,
+            );
+        await disposingService.onDispose();
+        await expectLater(racedBegin, throwsStateError);
+        // Must return promptly instead of deadlocking on a stale gate.
+        await disposingService.lockWalletSession();
+      },
+    );
   });
 }
 
@@ -19463,6 +19967,8 @@ class _MacOsServiceFakeSecureStorage extends FlutterSecureStorage {
   bool dpkEntitled;
   bool failLegacyLogin;
   Exception? dpkErrorOverride;
+  Exception? dpkDeleteErrorOverride;
+  Future<void> Function(String key)? onDpkDelete;
   Completer<void>? legacyReadGate;
   Completer<void>? onLegacyReadBlocked;
   Future<void> Function(String key)? onLegacyRead;
@@ -19610,8 +20116,14 @@ class _MacOsServiceFakeSecureStorage extends FlutterSecureStorage {
       if (dpkErrorOverride != null) {
         throw dpkErrorOverride!;
       }
+      if (dpkDeleteErrorOverride != null) {
+        throw dpkDeleteErrorOverride!;
+      }
       if (!dpkEntitled) {
         throw _minus34018();
+      }
+      if (onDpkDelete != null) {
+        await onDpkDelete!(key);
       }
       _bucket(mOptions).remove(key);
       return;

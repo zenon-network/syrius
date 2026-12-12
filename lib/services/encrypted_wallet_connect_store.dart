@@ -52,7 +52,7 @@ final class _PosixDirSyncBindings {
   final _PosixCloseDart _close;
   final _PosixErrnoLocationDart _errnoLocation;
 
-  void syncDirectory(String dirPath) {
+  bool syncDirectory(String dirPath) {
     final ffi.Pointer<pkg_ffi.Utf8> cPath = dirPath.toNativeUtf8();
     int fd = -1;
     try {
@@ -60,12 +60,13 @@ final class _PosixDirSyncBindings {
         fd = _open(cPath, _oRdonly);
       } while (fd < 0 && _errnoLocation().value == _eintr);
       if (fd < 0) {
-        return;
+        return false;
       }
       int rc;
       do {
         rc = _fsync(fd);
       } while (rc < 0 && _errnoLocation().value == _eintr);
+      return rc == 0;
     } finally {
       if (fd >= 0) {
         _close(fd);
@@ -156,6 +157,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     this.quarantineOnCorruptOrWrongKey = true,
     SharedPrefsStores? legacyPrefsStoreOverride,
     Future<bool> Function({required bool reloadPrefs})? legacyScrubberOverride,
+    @visibleForTesting this.dirSyncOverride,
   }) : normalizedWalletId = normalizeWalletId(walletId),
        // Public parameter names are intentionally non-underscored.
        // ignore: prefer_initializing_formals
@@ -198,6 +200,10 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   final SharedPrefsStores? _legacyPrefsStoreOverride;
   final Future<bool> Function({required bool reloadPrefs})?
   _legacyScrubberOverride;
+
+  /// Test hook overriding parent-directory durability `fsync`.
+  @visibleForTesting
+  final bool Function(Directory dir)? dirSyncOverride;
   final Logger _logger = Logger('EncryptedWalletConnectStore');
   final Mutex _mutex = Mutex();
   final Map<String, Map<String, dynamic>> _map =
@@ -465,11 +471,118 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   ValueListenable<bool> get hasPendingLegacyPlaintextCleanupListenable =>
       _hasPendingLegacyPlaintextCleanup;
 
-  /// Retries scrubbing legacy plaintext `wc@2:core:*` entries from refreshed
-  /// `SharedPreferences` after a verified migration.
+  /// Whether this store has migrated legacy sessions/pairings without transport
+  /// keys in `0.3//keychain` (e.g. an unsigned macOS install upgrading from the
+  /// legacy file-based `login.keychain-db` tier).
+  bool get hasMigratedSessionsWithoutKeychain {
+    if (_closed || !_initialized || !allowLegacyPlaintextMigration) {
+      return false;
+    }
+    final Map<String, dynamic>? sessions = _map[_addPrefix('0.3//session')];
+    final Map<String, dynamic>? pairings = _map[_addPrefix('0.3//pairing')];
+    final bool hasSessionsOrPairings =
+        (sessions != null && sessions.isNotEmpty) ||
+        (pairings != null && pairings.isNotEmpty);
+    if (!hasSessionsOrPairings) {
+      return false;
+    }
+    final Map<String, dynamic>? keyChain = _map[_addPrefix('0.3//keychain')];
+    return keyChain == null || keyChain.isEmpty;
+  }
+
+  /// Durably imports legacy OS keychain buckets (such as `0.3//keychain` and
+  /// `keychain` from an upgraded unsigned macOS install's legacy login
+  /// Keychain) into this encrypted store with directory `fsync` and read-back
+  /// verification before callers remove legacy copies.
+  Future<bool> importLegacyOsKeychainBuckets(
+    Map<String, Map<String, dynamic>> buckets,
+  ) => _mutex.protect(() async {
+    if (_closed || !_initialized || buckets.isEmpty) {
+      return false;
+    }
+    final _DerivedStoreKeys activeKeys = _requireKeys();
+    final Map<String, Map<String, dynamic>> next =
+        <String, Map<String, dynamic>>{
+          for (final MapEntry<String, Map<String, dynamic>> e in _map.entries)
+            e.key: _deepCloneJsonMap(e.value),
+        };
+    final Set<String> importedUnprefixedKeys = <String>{};
+    for (final MapEntry<String, Map<String, dynamic>> entry
+        in buckets.entries) {
+      final String unprefixed = entry.key.startsWith(storagePrefix)
+          ? entry.key.substring(storagePrefix.length)
+          : entry.key;
+      final String prefixed = _addPrefix(unprefixed);
+      final Map<String, dynamic> incoming = _deepCloneJsonMap(entry.value);
+      final Map<String, dynamic>? existing = next[prefixed];
+      if (existing != null) {
+        next[prefixed] = <String, dynamic>{...incoming, ...existing};
+      } else {
+        next[prefixed] = incoming;
+      }
+      importedUnprefixedKeys.add(unprefixed);
+    }
+    final String prefixedFlagKey = _addPrefix(_fallbackFlagUnprefixedKey);
+    final Map<String, dynamic>? existingFlag = next[prefixedFlagKey];
+    final Set<String> mergedKeys = <String>{...importedUnprefixedKeys};
+    final Object? rawKeys = existingFlag?['keys'];
+    if (rawKeys is List<dynamic>) {
+      for (final Object? item in rawKeys) {
+        if (item is String &&
+            item.isNotEmpty &&
+            item != _fallbackFlagUnprefixedKey &&
+            item != _pendingCleanupUnprefixedKey) {
+          mergedKeys.add(item);
+        }
+      }
+    }
+    final List<String> sortedKeys = mergedKeys.toList()..sort();
+    next[prefixedFlagKey] = <String, dynamic>{
+      ...?existingFlag,
+      'enabled': true,
+      'authoritative': false,
+      'keys': sortedKeys,
+    };
+    try {
+      await _writeEncryptedSnapshotAtomically(
+        storeFile,
+        next,
+        activeKeys,
+        legacyPrefsMigrated: _legacyPrefsMigrated,
+        requireDirectorySync: true,
+      );
+      final _DecodedEnvelope verified = await _readAndDecryptFile(
+        storeFile,
+        activeKeys,
+      );
+      _map
+        ..clear()
+        ..addAll(verified.entries);
+      _legacyPrefsMigrated = verified.legacyPrefsMigrated;
+      return true;
+    } on Object catch (error) {
+      _logger.warning(
+        'Failed durable import of legacy macOS login Keychain buckets '
+        '(${error.runtimeType})',
+      );
+      return false;
+    }
+  });
+
+  /// Retries legacy `SharedPreferences` migration (if previously blocked by a
+  /// preferences read/durability failure) and scrubs plaintext `wc@2:core:*`
+  /// entries from refreshed `SharedPreferences`.
   Future<bool> retryLegacyPlaintextCleanup() => _mutex.protect(() async {
     if (_closed || !_initialized) {
       return !_hasPendingLegacyPlaintextCleanup.value;
+    }
+    if (allowLegacyPlaintextMigration && !_legacyPrefsMigrated) {
+      await _migrateFromLegacyPlaintextPrefsLocked(
+        _requireKeys(),
+        mergeIntoExisting: _map.isNotEmpty || await storeFile.exists(),
+        reloadPrefs: true,
+      );
+      return _legacyPrefsMigrated && !_hasPendingLegacyPlaintextCleanup.value;
     }
     if (!_legacyPrefsMigrated && !_hasPendingLegacyPlaintextCleanup.value) {
       return true;
@@ -551,6 +664,11 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
         case _StoreLoadOutcome.recoveredFromSibling:
           if (_legacyPrefsMigrated) {
             await _finishPendingLegacyScrubIfPresentLocked();
+          } else {
+            await _migrateFromLegacyPlaintextPrefsLocked(
+              activeKeys,
+              mergeIntoExisting: true,
+            );
           }
       }
     }
@@ -776,16 +894,22 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
   }
 
   Future<void> _migrateFromLegacyPlaintextPrefsLocked(
-    _DerivedStoreKeys activeKeys,
-  ) async {
+    _DerivedStoreKeys activeKeys, {
+    bool mergeIntoExisting = false,
+    bool reloadPrefs = false,
+  }) async {
     final SharedPrefsStores prefsStore =
         _legacyPrefsStoreOverride ?? SharedPrefsStores();
     try {
       await prefsStore.init();
+      if (!prefsStore.memoryStore && reloadPrefs) {
+        await prefsStore.prefs.reload();
+      }
     } on Object catch (e) {
+      _hasPendingLegacyPlaintextCleanup.value = true;
       _logger.warning(
         'Could not open SharedPreferences for legacy WalletConnect migration '
-        '(${e.runtimeType})',
+        '(${e.runtimeType}); migration remains pending',
       );
       return;
     }
@@ -823,6 +947,20 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     }
 
     if (imported.isEmpty) {
+      _legacyPrefsMigrated = true;
+      _hasPendingLegacyPlaintextCleanup.value = false;
+      if (mergeIntoExisting && await storeFile.exists()) {
+        try {
+          await _writeEncryptedSnapshotAtomically(
+            storeFile,
+            _map,
+            activeKeys,
+            legacyPrefsMigrated: true,
+          );
+        } on Object {
+          // Best-effort marker upgrade; next write persists the flag.
+        }
+      }
       return;
     }
 
@@ -864,23 +1002,87 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       };
     }
 
-    // Persist, sync directory metadata, and read-back verify the encrypted
-    // store file BEFORE scrubbing any legacy entries from SharedPreferences so
-    // an interrupted migration never loses existing sessions.
-    await _writeEncryptedSnapshotAtomically(
-      storeFile,
-      imported,
-      activeKeys,
-      legacyPrefsMigrated: true,
-    );
-    final _DecodedEnvelope verified = await _readAndDecryptFile(
-      storeFile,
-      activeKeys,
-    );
-    _map
-      ..clear()
-      ..addAll(verified.entries);
-    _legacyPrefsMigrated = verified.legacyPrefsMigrated;
+    final Map<String, Map<String, dynamic>> toPersist;
+    if (mergeIntoExisting && _map.isNotEmpty) {
+      toPersist = <String, Map<String, dynamic>>{
+        for (final MapEntry<String, Map<String, dynamic>> e in imported.entries)
+          e.key: _deepCloneJsonMap(e.value),
+      };
+      final String prefixedKeyChainKey = _addPrefix('0.3//keychain');
+      for (final MapEntry<String, Map<String, dynamic>> existing
+          in _map.entries) {
+        if (existing.key == prefixedKeyChainKey &&
+            toPersist.containsKey(prefixedKeyChainKey)) {
+          // Rescue missing legacy session symKeys while letting newer
+          // encrypted entries win on any key collision.
+          toPersist[prefixedKeyChainKey] = <String, dynamic>{
+            ...toPersist[prefixedKeyChainKey]!,
+            ..._deepCloneJsonMap(existing.value),
+          };
+        } else if (existing.key == prefixedFlagKey &&
+            toPersist.containsKey(prefixedFlagKey)) {
+          final Set<String> mergedKeys = <String>{};
+          for (final Map<String, dynamic> flag in <Map<String, dynamic>>[
+            toPersist[prefixedFlagKey]!,
+            existing.value,
+          ]) {
+            final Object? raw = flag['keys'];
+            if (raw is List<dynamic>) {
+              for (final Object? item in raw) {
+                if (item is String &&
+                    item.isNotEmpty &&
+                    item != _fallbackFlagUnprefixedKey &&
+                    item != _pendingCleanupUnprefixedKey) {
+                  mergedKeys.add(item);
+                }
+              }
+            }
+          }
+          final List<String> sorted = mergedKeys.toList()..sort();
+          toPersist[prefixedFlagKey] = <String, dynamic>{
+            ...toPersist[prefixedFlagKey]!,
+            ..._deepCloneJsonMap(existing.value),
+            'enabled': true,
+            'authoritative': false,
+            'keys': sorted,
+          };
+        } else {
+          // Preserve newer encrypted entries without overwriting them.
+          toPersist[existing.key] = _deepCloneJsonMap(existing.value);
+        }
+      }
+    } else {
+      toPersist = imported;
+    }
+
+    // Persist, require durable parent-directory fsync, and read-back verify the
+    // encrypted store file BEFORE scrubbing any legacy entries from
+    // SharedPreferences so power loss or I/O failure never loses sessions.
+    try {
+      await _writeEncryptedSnapshotAtomically(
+        storeFile,
+        toPersist,
+        activeKeys,
+        legacyPrefsMigrated: true,
+        requireDirectorySync: true,
+      );
+      final _DecodedEnvelope verified = await _readAndDecryptFile(
+        storeFile,
+        activeKeys,
+      );
+      _map
+        ..clear()
+        ..addAll(verified.entries);
+      _legacyPrefsMigrated = verified.legacyPrefsMigrated;
+    } on Object catch (error) {
+      _hasPendingLegacyPlaintextCleanup.value = true;
+      _logger.warning(
+        'Failed durable encrypted snapshot persistence during legacy '
+        'WalletConnect migration (${error.runtimeType}); retaining '
+        'SharedPreferences entries for retry',
+      );
+      return;
+    }
 
     final bool scrubbed = await _scrubLegacyPrefsWithRetryLocked(
       prefsStore: prefsStore,
@@ -973,6 +1175,11 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
 
   /// Rolls back an uncommitted [beginRekey] after a failed keystore write and
   /// resumes any queued store mutations under [oldEncryptionKey].
+  ///
+  /// If rollback itself fails (for example due to a disk error restoring the
+  /// backup), closes and zeroizes this store before releasing waiters so
+  /// queued writes fail closed instead of persisting under the uncommitted new
+  /// key.
   Future<void> rollbackRekey(List<int> oldEncryptionKey) =>
       _mutex.protect(() async {
         if (_closed) {
@@ -1010,11 +1217,18 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           }
           _keys?.zeroize();
           _keys = oldDerived;
+          _releaseRekeyGateLocked();
         } on Object {
           oldDerived.zeroize();
-          rethrow;
-        } finally {
+          // Fail closed: keep the store unavailable for writes so queued
+          // mutations cannot succeed under the uncommitted new key.
+          _closed = true;
+          _initialized = false;
+          _map.clear();
+          _keys?.zeroize();
+          _keys = null;
           _releaseRekeyGateLocked();
+          rethrow;
         }
       });
 
@@ -1350,19 +1564,25 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     Map<String, Map<String, dynamic>> snapshot,
     _DerivedStoreKeys derivedKeys, {
     required bool legacyPrefsMigrated,
+    bool requireDirectorySync = false,
   }) async {
     final Uint8List encoded = _encryptSnapshotBytes(
       snapshot,
       derivedKeys,
       legacyPrefsMigrated: legacyPrefsMigrated,
     );
-    await _writeRawBytesAtomically(targetFile, encoded);
+    await _writeRawBytesAtomically(
+      targetFile,
+      encoded,
+      requireDirectorySync: requireDirectorySync,
+    );
   }
 
   Future<void> _writeRawBytesAtomically(
     File targetFile,
-    Uint8List bytes,
-  ) async {
+    Uint8List bytes, {
+    bool requireDirectorySync = false,
+  }) async {
     await targetFile.parent.create(recursive: true);
     final int micros = DateTime.now().microsecondsSinceEpoch;
     final File tmpFile = File(
@@ -1371,25 +1591,61 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     try {
       await tmpFile.writeAsBytes(bytes, flush: true);
       await tmpFile.rename(targetFile.path);
-      _syncContainingDirectory(targetFile.parent);
     } on Object {
       await _deleteFileIfExists(tmpFile);
       rethrow;
     }
+    syncContainingDirectory(
+      targetFile.parent,
+      throwOnError: requireDirectorySync,
+      dirSyncOverride: dirSyncOverride,
+    );
   }
 
-  static void _syncContainingDirectory(Directory dir) {
+  /// Synchronizes POSIX parent-directory metadata (`fsync`) after atomic file
+  /// renames or deletions.
+  ///
+  /// When [throwOnError] is `true`, throws [FileSystemException] if directory
+  /// synchronization fails so destructive follow-up operations (such as
+  /// scrubbing legacy plaintext preferences) can fail closed.
+  static bool syncContainingDirectory(
+    Directory dir, {
+    bool throwOnError = false,
+    bool Function(Directory dir)? dirSyncOverride,
+  }) {
+    if (dirSyncOverride != null) {
+      final bool ok = dirSyncOverride(dir);
+      if (!ok && throwOnError) {
+        throw FileSystemException(
+          'Failed to sync containing directory',
+          dir.path,
+        );
+      }
+      return ok;
+    }
     if (!(Platform.isMacOS ||
         Platform.isLinux ||
         Platform.isIOS ||
         Platform.isAndroid)) {
-      return;
+      return true;
     }
+    bool synced = false;
     try {
-      _PosixDirSyncBindings.instance.syncDirectory(dir.path);
+      synced = _PosixDirSyncBindings.instance.syncDirectory(dir.path);
     } on Object {
-      // Best-effort directory metadata fsync on POSIX filesystems.
+      synced = false;
     }
+    if (!synced && throwOnError) {
+      throw FileSystemException(
+        'Failed to fsync containing directory',
+        dir.path,
+      );
+    }
+    return synced;
+  }
+
+  static void _syncContainingDirectory(Directory dir) {
+    syncContainingDirectory(dir);
   }
 
   static Map<String, dynamic> _deepCloneJsonMap(Map<String, dynamic> source) {

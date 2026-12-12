@@ -7695,7 +7695,145 @@ void main() {
         );
       },
     );
+
+    test(
+      'WalletScopedSecureStorage.readAll retains legacy original when a '
+      'scoped copy fails read-back verification and overwrites the unverified '
+      'copy on retry instead of mistaking it for a newer value',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedPrefix = 'wc_wallet_$walletA:';
+        const String scopedBucketKey = '$scopedPrefix$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-a":"good-symkey-a"}',
+              },
+            )..corruptWriteForKey = scopedBucketKey;
+
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+
+        // Pass 1: scoped write leaves corrupt bytes -> read-back fails,
+        // unverified marker persists, and legacy original is preserved.
+        final Map<String, String> firstPass = await scoped.readAll();
+        expect(firstPass.containsKey(legacyBucketKey), isFalse);
+        expect(rawOs.data[scopedBucketKey], 'corrupt-partial-write');
+        expect(rawOs.data[legacyBucketKey], '{"topic-a":"good-symkey-a"}');
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationCompleteKey),
+          isFalse,
+        );
+
+        // Pass 2: backend recovers -> sees unverified marker, overwrites the
+        // corrupt scoped value with the valid legacy original, verifies
+        // read-back, removes legacy original, and writes completion marker.
+        rawOs.corruptWriteForKey = null;
+        final Map<String, String> secondPass = await scoped.readAll();
+        expect(secondPass[legacyBucketKey], '{"topic-a":"good-symkey-a"}');
+        expect(rawOs.data[scopedBucketKey], '{"topic-a":"good-symkey-a"}');
+        expect(rawOs.data.containsKey(legacyBucketKey), isFalse);
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isFalse,
+        );
+        expect(rawOs.data[scoped.legacyMigrationCompleteKey], 'true');
+      },
+    );
+
+    test(
+      'user cancellation (-128) during startup reconciliation write marks '
+      'shouldSkipImmediateStartupRecovery while preserving explicit retry',
+      () async {
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'topic-cancel': 'symkey-cancel',
+        });
+
+        bool cancelWrites = true;
+        final _FakeSecureStorage rawOs =
+            _FakeSecureStorage(
+              initialData: <String, String>{
+                '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain':
+                    '{"existing-topic":"existing-symkey"}',
+              },
+            )..onBeforeWrite = (String key) async {
+              if (cancelWrites) {
+                throw PlatformException(
+                  code: 'Unexpected security result code',
+                  message: 'Code: -128, Message: User canceled the operation.',
+                  details: -128,
+                );
+              }
+            };
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: rawOs,
+        );
+
+        await store.init();
+        expect(store.isUsingFallback, isTrue);
+        expect(store.shouldSkipImmediateStartupRecovery, isTrue);
+
+        // Explicit retry still recovers cleanly once user allows access.
+        cancelWrites = false;
+        expect(await store.retrySecureStorage(), isTrue);
+        expect(store.isUsingFallback, isFalse);
+      },
+    );
   });
+}
+
+class _CorruptingCopyFakeSecureStorage extends _FakeSecureStorage {
+  _CorruptingCopyFakeSecureStorage({super.initialData});
+
+  String? corruptWriteForKey;
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (key == corruptWriteForKey && value != null) {
+      data[key] = 'corrupt-partial-write';
+      return;
+    }
+    await super.write(
+      key: key,
+      value: value,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
 }
 
 class _HookedMemoryStore extends _MemoryStore {

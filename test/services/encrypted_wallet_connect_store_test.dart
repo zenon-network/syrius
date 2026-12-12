@@ -711,5 +711,180 @@ void main() {
         expect(wipeReloadArgs, <bool>[false, true]);
       },
     );
+
+    test(
+      'resumes legacy SharedPreferences migration on next unlock after '
+      'initial prefs open failure without overwriting newer encrypted entries',
+      () async {
+        final _FailInitSharedPrefsStore legacyPrefs =
+            _FailInitSharedPrefsStore()..failInit = true;
+        // Seed legacy SharedPreferences directly in its underlying map.
+        legacyPrefs.map['${ReownConstants.CORE_STORAGE_PREFIX}0.3//session'] =
+            <String, dynamic>{'legacy-topic': 'legacy-session'};
+        legacyPrefs.map['${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain'] =
+            <String, dynamic>{
+              'legacy-topic': 'legacy-symkey',
+              'shared-key': 'older-legacy-value',
+            };
+
+        // 1. First unlock: SharedPreferences init fails -> migration stays
+        // pending, wallet writes newer encrypted entries.
+        final EncryptedWalletConnectStore firstOpen =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await firstOpen.init();
+        expect(firstOpen.hasPendingLegacyPlaintextCleanup, isTrue);
+        await firstOpen.set('0.3//keychain', <String, dynamic>{
+          'shared-key': 'newer-encrypted-value',
+          'new-topic': 'new-symkey',
+        });
+        await firstOpen.close();
+
+        // 2. Second unlock after SharedPreferences recovers: merges missing
+        // legacy entries without overwriting newer encrypted values, verifies,
+        // and scrubs legacy prefs.
+        legacyPrefs.failInit = false;
+        final EncryptedWalletConnectStore secondOpen =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await secondOpen.init();
+        expect(secondOpen.hasPendingLegacyPlaintextCleanup, isFalse);
+        expect(
+          secondOpen.get('0.3//session'),
+          <String, dynamic>{'legacy-topic': 'legacy-session'},
+        );
+        expect(
+          secondOpen.get('0.3//keychain'),
+          <String, dynamic>{
+            'legacy-topic': 'legacy-symkey',
+            'shared-key': 'newer-encrypted-value',
+            'new-topic': 'new-symkey',
+          },
+        );
+        expect(
+          await EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefs,
+          ),
+          isFalse,
+        );
+        await secondOpen.close();
+      },
+    );
+
+    test(
+      'closes store and rejects queued writes when rollbackRekey fails '
+      'instead of resuming under the uncommitted new key',
+      () async {
+        final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+        );
+        await store.init();
+        await store.set('0.3//session', <String, dynamic>{'v': 'original'});
+
+        await store.beginRekey(oldEncryptionKey: keyA, newEncryptionKey: keyB);
+        // Corrupt the rekey backup so rollbackRekey(keyA) fails authentication.
+        File(
+          '${store.storeFile.path}.rekey-backup',
+        ).writeAsBytesSync(utf8.encode('corrupted-backup'));
+
+        final Future<void> queuedWrite = store.set(
+          '0.3//session',
+          <String, dynamic>{'v': 'must-not-write-under-new-key'},
+        );
+        final Future<void> queuedWriteExpectation = expectLater(
+          queuedWrite,
+          throwsA(anything),
+        );
+
+        await expectLater(
+          store.rollbackRekey(keyA),
+          throwsA(isA<EncryptedWalletConnectStoreCorruptException>()),
+        );
+        await queuedWriteExpectation;
+        expect(store.isClosed, isTrue);
+        expect(
+          () => store.set('0.3//session', <String, dynamic>{'v': 'after'}),
+          throwsA(anything),
+        );
+      },
+    );
+
+    test(
+      'retains legacy SharedPreferences when migration parent-directory fsync '
+      'fails and completes migration on retry after fsync recovers',
+      () async {
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//session', <String, dynamic>{
+          'topic': 'durable-before-scrub',
+        });
+
+        bool allowDirSync = false;
+        final EncryptedWalletConnectStore owner = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          legacyPrefsStoreOverride: legacyPrefs,
+          dirSyncOverride: (_) => allowDirSync,
+        );
+        await owner.init();
+
+        // Directory fsync failed -> legacy prefs MUST remain intact and
+        // cleanup remains pending.
+        expect(owner.hasPendingLegacyPlaintextCleanup, isTrue);
+        expect(
+          await EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefs,
+          ),
+          isTrue,
+        );
+
+        // Once directory fsync succeeds, retry completes durable migration and
+        // scrubs legacy prefs.
+        allowDirSync = true;
+        expect(await owner.retryLegacyPlaintextCleanup(), isTrue);
+        expect(owner.hasPendingLegacyPlaintextCleanup, isFalse);
+        expect(
+          owner.get('0.3//session'),
+          <String, dynamic>{'topic': 'durable-before-scrub'},
+        );
+        expect(
+          await EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefs,
+          ),
+          isFalse,
+        );
+        await owner.close();
+      },
+    );
   });
+}
+
+class _FailInitSharedPrefsStore extends SharedPrefsStores {
+  _FailInitSharedPrefsStore() : super(memoryStore: true);
+
+  bool failInit = false;
+
+  @override
+  Future<void> init() async {
+    if (failInit) {
+      throw StateError('injected SharedPreferences init failure');
+    }
+    await super.init();
+  }
 }

@@ -595,6 +595,174 @@ class SafeDisconnectPairing extends Pairing {
 
 enum _MacOsKeychainMode { unresolved, dataProtection, legacyLogin, unavailable }
 
+/// Exception thrown by [PurgeGatedSecureStorage] when a wallet's OS keychain
+/// namespace is covered by an unresolved purge from a prior reset/deletion and
+/// must not be read or written until that purge completes.
+class PendingOsPurgeBlockedException implements Exception {
+  /// Creates a [PendingOsPurgeBlockedException].
+  const PendingOsPurgeBlockedException(this.message);
+
+  /// Human-readable reason.
+  final String message;
+
+  @override
+  String toString() => 'PendingOsPurgeBlockedException: $message';
+}
+
+/// [FlutterSecureStorage] decorator that blocks all OS keychain operations for
+/// a wallet namespace while an unresolved reset/deletion purge covering that
+/// wallet remains pending.
+class PurgeGatedSecureStorage extends FlutterSecureStorage {
+  /// Creates a [PurgeGatedSecureStorage].
+  PurgeGatedSecureStorage({required this.delegate, required this.isBlocked});
+
+  /// Wrapped OS secure storage delegate.
+  final FlutterSecureStorage delegate;
+
+  /// Predicate returning `true` while OS access for this namespace must stay
+  /// blocked pending purge completion.
+  final bool Function() isBlocked;
+
+  void _checkUnblocked() {
+    if (isBlocked()) {
+      throw const PendingOsPurgeBlockedException(
+        'OS keychain namespace is blocked pending completion of an unresolved '
+        'purge',
+      );
+    }
+  }
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    _checkUnblocked();
+    await delegate.write(
+      key: key,
+      value: value,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    _checkUnblocked();
+    return await delegate.read(
+      key: key,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
+
+  @override
+  Future<bool> containsKey({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    _checkUnblocked();
+    return await delegate.containsKey(
+      key: key,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    _checkUnblocked();
+    await delegate.delete(
+      key: key,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    _checkUnblocked();
+    return await delegate.readAll(
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
+
+  @override
+  Future<void> deleteAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    _checkUnblocked();
+    await delegate.deleteAll(
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
+}
+
 /// [FlutterSecureStorage] decorator that namespaces all keys under a specific
 /// wallet identifier (`wc_wallet_<walletId>:`) so multiple wallets sharing OS
 /// secure storage (e.g. signed macOS Data Protection Keychain, Linux
@@ -633,10 +801,20 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
   static const String legacyMigrationCompleteSuffix =
       'legacy_unscoped_migrated';
 
+  /// Internal wallet-scoped write-ahead marker listing legacy keys whose
+  /// scoped copy started and has not yet passed read-back verification.
+  static const String legacyMigrationUnverifiedSuffix =
+      'legacy_unscoped_unverified';
+
   /// Full storage key of the legacy migration completion marker for this
   /// wallet.
   String get legacyMigrationCompleteKey =>
       '$keyPrefix$legacyMigrationCompleteSuffix';
+
+  /// Full storage key of the write-ahead unverified legacy migration set for
+  /// this wallet.
+  String get legacyMigrationUnverifiedKey =>
+      '$keyPrefix$legacyMigrationUnverifiedSuffix';
 
   /// Deletes all WalletConnect-scoped (`wc_wallet_*`) and legacy unscoped
   /// (`wc@2:core:*`) entries from [delegate] and verifies that none remain.
@@ -795,9 +973,14 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
     final Map<String, String> scoped = <String, String>{};
     final Map<String, String> legacyUnscoped = <String, String>{};
     bool migrationCompleted = false;
+    String? rawUnverifiedMarker;
     for (final MapEntry<String, String> entry in all.entries) {
       if (entry.key == legacyMigrationCompleteKey) {
         migrationCompleted = entry.value == 'true';
+        continue;
+      }
+      if (entry.key == legacyMigrationUnverifiedKey) {
+        rawUnverifiedMarker = entry.value;
         continue;
       }
       if (entry.key.startsWith(keyPrefix)) {
@@ -812,40 +995,128 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
     if (allowLegacyUnscopedMigration &&
         !migrationCompleted &&
         legacyUnscoped.isNotEmpty) {
+      final Set<String> unverifiedKeys = <String>{};
+      if (rawUnverifiedMarker != null) {
+        try {
+          final Object? decoded = jsonDecode(rawUnverifiedMarker);
+          if (decoded is List<dynamic>) {
+            for (final Object? item in decoded) {
+              if (item is String && item.isNotEmpty) {
+                unverifiedKeys.add(item);
+              }
+            }
+          } else {
+            unverifiedKeys.addAll(legacyUnscoped.keys);
+          }
+        } on Object {
+          // Malformed marker: fail closed and re-verify all legacy keys before
+          // deleting any legacy originals.
+          unverifiedKeys.addAll(legacyUnscoped.keys);
+        }
+      }
+
+      Future<bool> persistUnverifiedMarker() async {
+        try {
+          if (unverifiedKeys.isEmpty) {
+            if (rawUnverifiedMarker != null) {
+              await _delegate.delete(
+                key: legacyMigrationUnverifiedKey,
+                iOptions: iOptions,
+                aOptions: aOptions,
+                lOptions: lOptions,
+                webOptions: webOptions,
+                mOptions: mOptions,
+                wOptions: wOptions,
+              );
+              rawUnverifiedMarker = null;
+            }
+            return true;
+          }
+          final List<String> sorted = unverifiedKeys.toList()..sort();
+          final String encoded = jsonEncode(sorted);
+          await _delegate.write(
+            key: legacyMigrationUnverifiedKey,
+            value: encoded,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            mOptions: mOptions,
+            wOptions: wOptions,
+          );
+          final String? readBack = await _delegate.read(
+            key: legacyMigrationUnverifiedKey,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            mOptions: mOptions,
+            wOptions: wOptions,
+          );
+          if (readBack != encoded) {
+            return false;
+          }
+          rawUnverifiedMarker = encoded;
+          return true;
+        } on Object {
+          return false;
+        }
+      }
+
       bool allCopied = true;
       for (final MapEntry<String, String> entry in legacyUnscoped.entries) {
-        if (scoped.containsKey(entry.key)) {
-          // Preserve newer wallet-scoped values if a previous migration copied
-          // part of the namespace before exiting.
+        final bool previouslyUnverified = unverifiedKeys.contains(entry.key);
+        if (scoped.containsKey(entry.key) && !previouslyUnverified) {
+          // Preserve genuinely pre-existing or newer wallet-scoped values
+          // that are not marked as an unverified incomplete copy.
           continue;
         }
+        // Write-ahead: record this key as unverified BEFORE writing its scoped
+        // copy so a failed or corrupt write is never mistaken for a newer
+        // scoped value on the next pass.
+        if (!previouslyUnverified) {
+          unverifiedKeys.add(entry.key);
+          if (!await persistUnverifiedMarker()) {
+            allCopied = false;
+            break;
+          }
+        }
         final String targetKey = _scopeKey(entry.key);
-        await _delegate.write(
-          key: targetKey,
-          value: entry.value,
-          iOptions: iOptions,
-          aOptions: aOptions,
-          lOptions: lOptions,
-          webOptions: webOptions,
-          mOptions: mOptions,
-          wOptions: wOptions,
-        );
-        final String? verified = await _delegate.read(
-          key: targetKey,
-          iOptions: iOptions,
-          aOptions: aOptions,
-          lOptions: lOptions,
-          webOptions: webOptions,
-          mOptions: mOptions,
-          wOptions: wOptions,
-        );
-        if (verified != entry.value) {
+        try {
+          await _delegate.write(
+            key: targetKey,
+            value: entry.value,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            mOptions: mOptions,
+            wOptions: wOptions,
+          );
+          final String? verified = await _delegate.read(
+            key: targetKey,
+            iOptions: iOptions,
+            aOptions: aOptions,
+            lOptions: lOptions,
+            webOptions: webOptions,
+            mOptions: mOptions,
+            wOptions: wOptions,
+          );
+          if (verified != entry.value) {
+            scoped.remove(entry.key);
+            allCopied = false;
+            break;
+          }
+        } on Object {
+          scoped.remove(entry.key);
           allCopied = false;
           break;
         }
         scoped[entry.key] = entry.value;
+        unverifiedKeys.remove(entry.key);
+        await persistUnverifiedMarker();
       }
-      if (allCopied) {
+      if (allCopied && unverifiedKeys.isEmpty) {
         bool allLegacyDeleted = true;
         for (final String legacyKey in legacyUnscoped.keys) {
           try {
@@ -1112,6 +1383,90 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   @visibleForTesting
   bool get isMacOsDataProtectionUnavailable =>
       _mode == _MacOsKeychainMode.unavailable;
+
+  /// One-time upgrade helper for unsigned macOS builds: when Data Protection
+  /// Keychain is unentitled (`-34018`), reads any pre-upgrade unscoped
+  /// WalletConnect transport key buckets (`0.3//keychain`, `keychain`) from
+  /// the scoped file-based macOS login Keychain so they can be migrated into
+  /// [EncryptedWalletConnectStore] without stranding active sessions or
+  /// triggering routine login-Keychain prompts on subsequent unlocks.
+  ///
+  /// Returns `null` on non-macOS platforms, when Data Protection Keychain is
+  /// entitled, or when reading the legacy login Keychain fails (for example if
+  /// the user cancels the prompt).
+  Future<Map<String, Map<String, dynamic>>?>
+  readLegacyLoginKeychainWalletConnectBuckets() async {
+    if (!_isMacOs) {
+      return null;
+    }
+    bool dpkUnavailable = false;
+    try {
+      final _MacOsKeychainMode mode = await _resolveMacOsMode();
+      if (mode == _MacOsKeychainMode.dataProtection) {
+        return null;
+      }
+      dpkUnavailable =
+          mode == _MacOsKeychainMode.unavailable ||
+          mode == _MacOsKeychainMode.legacyLogin;
+    } on Object catch (error) {
+      dpkUnavailable = isMissingEntitlementError(error);
+    }
+    if (!dpkUnavailable) {
+      return null;
+    }
+    const List<String> legacyKeys = <String>[
+      '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain',
+      '${ReownConstants.CORE_STORAGE_PREFIX}keychain',
+    ];
+    final Map<String, Map<String, dynamic>> found =
+        <String, Map<String, dynamic>>{};
+    for (final String key in legacyKeys) {
+      try {
+        final String? raw = await _readLegacyValueWithBackupRecovery(
+          key: key,
+          effectiveMOptions: legacyLoginMacOsOptions,
+        );
+        if (raw == null || raw.isEmpty) {
+          continue;
+        }
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic> && decoded.isNotEmpty) {
+          found[key] = decoded;
+        }
+      } on Object catch (error) {
+        _logger.warning(
+          'One-time legacy macOS login Keychain read failed for $key '
+          '(${error.runtimeType})',
+        );
+        return null;
+      }
+    }
+    return found;
+  }
+
+  /// Removes migrated pre-upgrade WalletConnect transport key buckets from the
+  /// scoped file-based macOS login Keychain after they have been durably
+  /// imported and verified in [EncryptedWalletConnectStore].
+  Future<void> deleteLegacyLoginKeychainWalletConnectBuckets(
+    Iterable<String> keys,
+  ) async {
+    if (!_isMacOs) {
+      return;
+    }
+    for (final String key in keys) {
+      try {
+        await _deleteLegacyEntryWithBackup(
+          key: key,
+          effectiveMOptions: legacyLoginMacOsOptions,
+        );
+      } on Object catch (error) {
+        _logger.warning(
+          'Best-effort cleanup of migrated legacy macOS login Keychain key '
+          '$key failed (${error.runtimeType})',
+        );
+      }
+    }
+  }
 
   /// Returns `true` when [error] represents user cancellation of an OS
   /// authentication / Keychain prompt (`errSecUserCanceled` / `OSStatus -128`).
@@ -4432,7 +4787,8 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
           MacOsKeychainFallbackSecureStorage.isMissingEntitlementError(e);
       if (unentitledWithEncryptedLocal ||
           MacOsKeychainFallbackSecureStorage.isUserCanceledError(e) ||
-          e is TimeoutException) {
+          e is TimeoutException ||
+          e is PendingOsPurgeBlockedException) {
         _skipAutomaticPostInitRecovery = true;
       }
       if (unentitledWithEncryptedLocal) {
@@ -5912,6 +6268,14 @@ class StickyFallbackSecureStore implements IStore<Map<String, dynamic>> {
       }
       return;
     } on Object catch (writeError) {
+      if (MacOsKeychainFallbackSecureStorage.isUserCanceledError(writeError) ||
+          writeError is PendingOsPurgeBlockedException ||
+          (fallbackIsEncrypted &&
+              MacOsKeychainFallbackSecureStorage.isMissingEntitlementError(
+                writeError,
+              ))) {
+        _skipAutomaticPostInitRecovery = true;
+      }
       final bool isSubKeyDeletionOnlyWork =
           deletedSubKeys.isNotEmpty && !hasNonSubKeyDeletionOsWork;
       if (isSubKeyDeletionOnlyWork) {
