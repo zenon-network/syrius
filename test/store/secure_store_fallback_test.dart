@@ -7800,6 +7800,58 @@ void main() {
         expect(store.isUsingFallback, isFalse);
       },
     );
+
+    test(
+      'WalletScopedSecureStorage.write clears unverified migration marker '
+      'after a verified regular write so later readAll() preserves the newer '
+      'value instead of overwriting it with legacy data',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedPrefix = 'wc_wallet_$walletA:';
+        const String scopedBucketKey = '$scopedPrefix$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"old-symkey"}',
+              },
+            )..corruptWriteForKey = scopedBucketKey;
+
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+
+        // Pass 1: legacy copy leaves corrupt bytes and marks key unverified.
+        await scoped.readAll();
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+
+        // Regular verified write supersedes the failed copy and clears marker.
+        rawOs.corruptWriteForKey = null;
+        await scoped.write(
+          key: legacyBucketKey,
+          value: '{"topic-new":"newer-symkey"}',
+        );
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isFalse,
+        );
+
+        // Subsequent readAll() must preserve the newer value written by write()
+        // instead of overwriting it with the legacy original.
+        final Map<String, String> afterRetry = await scoped.readAll();
+        expect(afterRetry[legacyBucketKey], '{"topic-new":"newer-symkey"}');
+        expect(rawOs.data[scopedBucketKey], '{"topic-new":"newer-symkey"}');
+        expect(rawOs.data.containsKey(legacyBucketKey), isFalse);
+        expect(rawOs.data[scoped.legacyMigrationCompleteKey], 'true');
+      },
+    );
   });
 }
 

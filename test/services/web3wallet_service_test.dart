@@ -19657,6 +19657,7 @@ void main() {
             ),
           ),
         );
+        await service.legacyLoginKeychainMigrationInFlight;
 
         expect(legacyReadCount, greaterThan(0));
         expect(legacyBucket.containsKey(legacyKeyChainKey), isFalse);
@@ -19923,6 +19924,250 @@ void main() {
         await expectLater(racedBegin, throwsStateError);
         // Must return promptly instead of deadlocking on a stale gate.
         await disposingService.lockWalletSession();
+      },
+    );
+
+    test(
+      'canceled legacy login Keychain read (-128) keeps wallet eligible for '
+      'import on later unlock even after Reown writes a fresh CLIENT_SEED',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_legacy_login_cancel_retry_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        final List<int> keyA = List<int>.generate(32, (int i) => i + 1);
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//session', <String, dynamic>{
+          'topic-legacy': <String, dynamic>{'topic': 'topic-legacy'},
+        });
+
+        bool cancelLegacyRead = true;
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(dpkEntitled: false)
+              ..onLegacyRead = (_) async {
+                if (cancelLegacyRead) {
+                  throw PlatformException(
+                    code: 'Unexpected security result code',
+                    message:
+                        'Code: -128, Message: User canceled the operation.',
+                    details: -128,
+                  );
+                }
+              };
+        final Map<String, String> legacyBucket = darwinFake.legacyLoginEntries
+            .putIfAbsent(
+              MacOsKeychainFallbackSecureStorage.macOsServiceName,
+              () => <String, String>{},
+            );
+        const String legacyKeyChainKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        legacyBucket[legacyKeyChainKey] =
+            '{"CLIENT_SEED":"legacy-seed","topic-legacy":"legacy-symkey"}';
+
+        final Web3WalletService service = Web3WalletService(
+          chainResolver: (String _) => nomService,
+          startupRecoveryNotificationGrace: Duration.zero,
+        );
+        addTearDown(service.onDispose);
+
+        // 1. First unlock: user cancels login Keychain prompt (-128), and Reown
+        // writes a fresh CLIENT_SEED into 0.3//keychain.
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          startBackgroundInit: false,
+          legacyPrefsStoreOverride: legacyPrefs,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+        await service.legacyLoginKeychainMigrationInFlight;
+        await service.activeEncryptedStore!.set(
+          '0.3//keychain',
+          <String, dynamic>{'CLIENT_SEED': 'temp-seed', 'new-topic': 'new-key'},
+        );
+        expect(
+          service.activeEncryptedStore!.hasPendingLegacyLoginKeychainMigration,
+          isTrue,
+        );
+        await service.lockWalletSession();
+
+        // 2. Second unlock: user allows login Keychain -> legacy transport keys
+        // and legacy CLIENT_SEED are imported while keeping new-topic, and the
+        // legacy login Keychain copy is deleted.
+        cancelLegacyRead = false;
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          startBackgroundInit: false,
+          legacyPrefsStoreOverride: legacyPrefs,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+        await service.legacyLoginKeychainMigrationInFlight;
+
+        expect(
+          service.activeEncryptedStore!.hasPendingLegacyLoginKeychainMigration,
+          isFalse,
+        );
+        expect(
+          service.activeEncryptedStore!.get('0.3//keychain'),
+          <String, dynamic>{
+            'CLIENT_SEED': 'legacy-seed',
+            'topic-legacy': 'legacy-symkey',
+            'new-topic': 'new-key',
+          },
+        );
+        expect(legacyBucket.containsKey(legacyKeyChainKey), isFalse);
+      },
+    );
+
+    test(
+      'unanswered legacy login Keychain prompt runs outside session mutex so '
+      'lock and wallet switch never block, and stale results are discarded '
+      'without deleting legacy keys',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_legacy_login_nonblocking_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String walletB = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+        final List<int> keyA = List<int>.generate(32, (int i) => i + 1);
+        final List<int> keyB = List<int>.generate(32, (int i) => i + 90);
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//session', <String, dynamic>{
+          'topic-legacy': <String, dynamic>{'topic': 'topic-legacy'},
+        });
+
+        final Completer<void> promptBlocked = Completer<void>();
+        final Completer<void> releasePrompt = Completer<void>();
+        final _MacOsServiceFakeSecureStorage darwinFake =
+            _MacOsServiceFakeSecureStorage(
+              dpkEntitled: false,
+              legacyReadGate: releasePrompt,
+              onLegacyReadBlocked: promptBlocked,
+            );
+        final Map<String, String> legacyBucket = darwinFake.legacyLoginEntries
+            .putIfAbsent(
+              MacOsKeychainFallbackSecureStorage.macOsServiceName,
+              () => <String, String>{},
+            );
+        const String legacyKeyChainKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        legacyBucket[legacyKeyChainKey] = '{"topic-legacy":"keep-intact"}';
+
+        final Web3WalletService service = Web3WalletService(
+          chainResolver: (String _) => nomService,
+          startupRecoveryNotificationGrace: Duration.zero,
+        );
+        addTearDown(service.onDispose);
+
+        // Unlock Wallet A -> returns immediately while legacy prompt is open.
+        await service.unlockForWallet(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          startBackgroundInit: false,
+          legacyPrefsStoreOverride: legacyPrefs,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+        final Future<void>? migrationTask =
+            service.legacyLoginKeychainMigrationInFlight;
+        expect(migrationTask, isNotNull);
+        await promptBlocked.future;
+
+        // Switching to Wallet B (and locking) completes IMMEDIATELY while the
+        // prompt for Wallet A is still unanswered.
+        await service.unlockForWallet(
+          walletId: walletB,
+          encryptionKey: keyB,
+          cacheDirectory: tempDir,
+          startBackgroundInit: false,
+          secureStorageOverride: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+          walletKitBuilder: (IReownCore core) => DesktopSigningWalletKit(
+            core: core,
+            metadata: const PairingMetadata(
+              name: 'Test',
+              description: 'Test',
+              url: 'https://example.invalid',
+            ),
+          ),
+        );
+        expect(service.activeWalletId, walletB);
+
+        // Answering the stale prompt later discards Wallet A's result without
+        // mutating Wallet B or deleting Wallet A's legacy login Keychain entry.
+        releasePrompt.complete();
+        await migrationTask;
+        expect(service.activeWalletId, walletB);
+        expect(
+          service.activeEncryptedStore!.has('0.3//keychain'),
+          isFalse,
+        );
+        expect(
+          legacyBucket[legacyKeyChainKey],
+          '{"topic-legacy":"keep-intact"}',
+        );
       },
     );
   });

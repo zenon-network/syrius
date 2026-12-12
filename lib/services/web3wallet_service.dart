@@ -241,6 +241,7 @@ class Web3WalletService extends IWeb3WalletService {
   int _pendingOsPurgeEpochCounter = 0;
   bool _hasPendingLegacyPlaintextCleanupOnReset = false;
   Future<void>? _startupSecureStorageRecoveryInFlight;
+  Future<void>? _legacyLoginKeychainMigrationInFlight;
   Timer? _startupRecoveryGraceTimer;
   bool _hasNotifiedFallbackWarning = false;
   bool _suppressFallbackWarningNotification = false;
@@ -259,6 +260,12 @@ class Web3WalletService extends IWeb3WalletService {
   @visibleForTesting
   Future<void>? get startupSecureStorageRecoveryInFlight =>
       _startupSecureStorageRecoveryInFlight;
+
+  /// In-flight one-time unsigned macOS legacy login-Keychain transport key
+  /// migration task, if any.
+  @visibleForTesting
+  Future<void>? get legacyLoginKeychainMigrationInFlight =>
+      _legacyLoginKeychainMigrationInFlight;
 
   /// Currently active per-wallet [EncryptedWalletConnectStore], or `null` when
   /// locked or initialized via unencrypted legacy test wiring.
@@ -2521,157 +2528,267 @@ class Web3WalletService extends IWeb3WalletService {
     @visibleForTesting
     ReownWalletKit Function(IReownCore core)? walletKitBuilder,
     @visibleForTesting String? projectIdOverride,
-  }) => _protectSessionWhenNoRekeyActive(() async {
-    final String normalizedId = EncryptedWalletConnectStore.normalizeWalletId(
-      walletId,
-    );
-    await _teardownActiveSessionLocked();
+  }) async {
+    ({
+      EncryptedWalletConnectStore store,
+      String walletId,
+      int sessionEpoch,
+      MacOsKeychainFallbackSecureStorage osDelegate,
+    })?
+    pendingLegacyLoginMigration;
 
-    final EncryptedWalletConnectStore encryptedStore =
-        EncryptedWalletConnectStore(
-          walletId: normalizedId,
-          encryptionKey: encryptionKey,
-          cacheDirectory: cacheDirectory,
-          allowLegacyPlaintextMigration: allowLegacyPlaintextMigration,
-          legacyPrefsStoreOverride: legacyPrefsStoreOverride,
-          legacyScrubberOverride: legacyScrubberOverride,
-        );
-    try {
-      await encryptedStore.init();
-    } on Object catch (error, stackTrace) {
-      try {
-        await encryptedStore.close();
-      } on Object {
-        // Best-effort close of partially initialized store.
-      }
-      _logger.warning(
-        'Encrypted WalletConnect store initialization failed; leaving '
-        'WalletConnect unavailable for this session without blocking wallet '
-        'unlock',
-        error,
-        stackTrace,
+    await _protectSessionWhenNoRekeyActive(() async {
+      final String normalizedId = EncryptedWalletConnectStore.normalizeWalletId(
+        walletId,
       );
-      if (!_isDisposed) {
-        _notifyEncryptedStoreUnavailable();
-        _syncFallbackWarningState();
+      await _teardownActiveSessionLocked();
+
+      final EncryptedWalletConnectStore encryptedStore =
+          EncryptedWalletConnectStore(
+            walletId: normalizedId,
+            encryptionKey: encryptionKey,
+            cacheDirectory: cacheDirectory,
+            allowLegacyPlaintextMigration: allowLegacyPlaintextMigration,
+            legacyPrefsStoreOverride: legacyPrefsStoreOverride,
+            legacyScrubberOverride: legacyScrubberOverride,
+          );
+      try {
+        await encryptedStore.init();
+      } on Object catch (error, stackTrace) {
+        try {
+          await encryptedStore.close();
+        } on Object {
+          // Best-effort close of partially initialized store.
+        }
+        _logger.warning(
+          'Encrypted WalletConnect store initialization failed; leaving '
+          'WalletConnect unavailable for this session without blocking wallet '
+          'unlock',
+          error,
+          stackTrace,
+        );
+        if (!_isDisposed) {
+          _notifyEncryptedStoreUnavailable();
+          _syncFallbackWarningState();
+        }
+        return;
       }
-      return;
-    }
 
-    if (_isDisposed) {
-      await encryptedStore.close();
-      return;
-    }
-
-    _activeCacheDirectory = cacheDirectory;
-    _activeOsStorageOverride = secureStorageOverride;
-
-    final FlutterSecureStorage osDelegate =
-        secureStorageOverride ??
-        MacOsKeychainFallbackSecureStorage(allowLegacyLoginKeychain: false);
-    // Drain any previously deferred OS keychain purges BEFORE binding and
-    // initializing the newly unlocked wallet's OS namespace so stale secrets
-    // from a deleted/reset wallet are purged before new keys are created.
-    await _drainPendingOsKeychainPurges(
-      cacheDirectory: cacheDirectory,
-      secureStorageOverride: osDelegate,
-    );
-    if (_isDisposed) {
-      await encryptedStore.close();
-      return;
-    }
-
-    // One-time upgrade path for unsigned macOS builds: if legacy sessions or
-    // pairings were migrated from SharedPreferences without transport keys
-    // (because pre-upgrade transport keys lived in the legacy file-based
-    // login Keychain), import them once into the encrypted store and remove
-    // the legacy login Keychain copies so subsequent unlocks stay prompt-free.
-    if (encryptedStore.hasMigratedSessionsWithoutKeychain &&
-        osDelegate is MacOsKeychainFallbackSecureStorage &&
-        !_isWalletBlockedByPendingOsPurge(normalizedId)) {
-      final Map<String, Map<String, dynamic>>? legacyBuckets = await osDelegate
-          .readLegacyLoginKeychainWalletConnectBuckets();
       if (_isDisposed) {
         await encryptedStore.close();
         return;
       }
-      if (legacyBuckets != null && legacyBuckets.isNotEmpty) {
-        final bool imported = await encryptedStore
-            .importLegacyOsKeychainBuckets(legacyBuckets);
-        if (imported) {
-          await osDelegate.deleteLegacyLoginKeychainWalletConnectBuckets(
-            legacyBuckets.keys,
-          );
-        }
+
+      _activeCacheDirectory = cacheDirectory;
+      _activeOsStorageOverride = secureStorageOverride;
+
+      final FlutterSecureStorage osDelegate =
+          secureStorageOverride ??
+          MacOsKeychainFallbackSecureStorage(allowLegacyLoginKeychain: false);
+      // Drain any previously deferred OS keychain purges BEFORE binding and
+      // initializing the newly unlocked wallet's OS namespace so stale secrets
+      // from a deleted/reset wallet are purged before new keys are created.
+      await _drainPendingOsKeychainPurges(
+        cacheDirectory: cacheDirectory,
+        secureStorageOverride: osDelegate,
+      );
+      if (_isDisposed) {
+        await encryptedStore.close();
+        return;
       }
-    }
 
-    encryptedStore.hasPendingLegacyPlaintextCleanupListenable.addListener(
-      _syncFallbackWarningState,
-    );
+      encryptedStore.hasPendingLegacyPlaintextCleanupListenable.addListener(
+        _syncFallbackWarningState,
+      );
 
-    final String effectiveProjectId = projectIdOverride ?? kWcProjectId;
-    if (effectiveProjectId.isEmpty && walletKitBuilder == null) {
+      final String effectiveProjectId = projectIdOverride ?? kWcProjectId;
+      if (effectiveProjectId.isEmpty && walletKitBuilder == null) {
+        _activeEncryptedStore = encryptedStore;
+        _activeWalletId = normalizedId;
+        _syncFallbackWarningState();
+        _logger.warning('WalletConnect project id missing');
+        return;
+      }
+
+      // Gate OS storage for this wallet while any unresolved purge covers it so
+      // unlock cannot read erased credentials or write new keys into an
+      // unpurged OS namespace, while leaving unrelated wallets unblocked and
+      // keeping the wallet itself accessible on encrypted local storage.
+      final FlutterSecureStorage scopedSecureStorage = PurgeGatedSecureStorage(
+        delegate: WalletScopedSecureStorage(
+          walletId: normalizedId,
+          allowLegacyUnscopedMigration: allowLegacyPlaintextMigration,
+          delegate: osDelegate,
+        ),
+        isBlocked: () => _isWalletBlockedByPendingOsPurge(normalizedId),
+      );
+      final ReownCore core = createDesktopReownCore(
+        projectId: kWcProjectId.isEmpty ? 'syrius-test' : kWcProjectId,
+        coreStorage: encryptedStore,
+        fallbackIsEncrypted: true,
+        secureStorage: scopedSecureStorage,
+      );
+
       _activeEncryptedStore = encryptedStore;
       _activeWalletId = normalizedId;
-      _syncFallbackWarningState();
-      _logger.warning('WalletConnect project id missing');
+      _wcClient = walletKitBuilder != null
+          ? walletKitBuilder(core)
+          : DesktopSigningWalletKit(
+              core: core,
+              metadata: _defaultPairingMetadata,
+            );
+      _subscribeListeners();
+      _attachSecureStoreFallbackListener();
+
+      if (encryptedStore.hasPendingLegacyLoginKeychainMigration &&
+          osDelegate is MacOsKeychainFallbackSecureStorage &&
+          !_isWalletBlockedByPendingOsPurge(normalizedId)) {
+        pendingLegacyLoginMigration = (
+          store: encryptedStore,
+          walletId: normalizedId,
+          sessionEpoch: _walletSessionEpoch,
+          osDelegate: osDelegate,
+        );
+      }
+
+      if (startBackgroundInit) {
+        final int capturedEpoch = _walletSessionEpoch;
+        unawaited(
+          retry<void>(
+            () async {
+              if (_isDisposed || _walletSessionEpoch != capturedEpoch) {
+                return;
+              }
+              await init();
+            },
+            retryIf: (Exception e) =>
+                !_isDisposed &&
+                _walletSessionEpoch == capturedEpoch &&
+                (e is SocketException || e is TimeoutException),
+            maxAttempts: 0x7FFFFFFFFFFFFFFF,
+          ).catchError((Object e, StackTrace s) {
+            if (!_isDisposed && _walletSessionEpoch == capturedEpoch) {
+              _logger.warning('Background WalletConnect init failed', e, s);
+            }
+          }),
+        );
+      }
+    });
+
+    // Run any one-time interactive legacy macOS login-Keychain migration
+    // OUTSIDE _walletSessionMutex so an unanswered OS prompt never blocks
+    // locking or switching wallets.
+    final ({
+      EncryptedWalletConnectStore store,
+      String walletId,
+      int sessionEpoch,
+      MacOsKeychainFallbackSecureStorage osDelegate,
+    })?
+    migration = pendingLegacyLoginMigration;
+    if (migration != null) {
+      _scheduleLegacyMacOsLoginKeychainMigration(
+        store: migration.store,
+        walletId: migration.walletId,
+        sessionEpoch: migration.sessionEpoch,
+        osDelegate: migration.osDelegate,
+      );
+    }
+  }
+
+  void _scheduleLegacyMacOsLoginKeychainMigration({
+    required EncryptedWalletConnectStore store,
+    required String walletId,
+    required int sessionEpoch,
+    required MacOsKeychainFallbackSecureStorage osDelegate,
+  }) {
+    late final Future<void> task;
+    task =
+        _runLegacyMacOsLoginKeychainMigration(
+          store: store,
+          walletId: walletId,
+          sessionEpoch: sessionEpoch,
+          osDelegate: osDelegate,
+        ).whenComplete(() {
+          if (identical(_legacyLoginKeychainMigrationInFlight, task)) {
+            _legacyLoginKeychainMigrationInFlight = null;
+          }
+        });
+    _legacyLoginKeychainMigrationInFlight = task;
+    unawaited(task);
+  }
+
+  Future<void> _runLegacyMacOsLoginKeychainMigration({
+    required EncryptedWalletConnectStore store,
+    required String walletId,
+    required int sessionEpoch,
+    required MacOsKeychainFallbackSecureStorage osDelegate,
+  }) async {
+    bool isSessionStillActive() =>
+        !_isDisposed &&
+        _walletSessionEpoch == sessionEpoch &&
+        _activeWalletId == walletId &&
+        identical(_activeEncryptedStore, store) &&
+        !store.isClosed;
+
+    if (!isSessionStillActive()) {
+      return;
+    }
+    final Map<String, Map<String, dynamic>>? legacyBuckets = await osDelegate
+        .readLegacyLoginKeychainWalletConnectBuckets();
+    if (!isSessionStillActive()) {
+      // Session ended while prompt was pending: discard stale result without
+      // mutating the store or deleting the legacy login Keychain source.
+      return;
+    }
+    if (legacyBuckets == null) {
+      if (osDelegate.isUsingDataProtectionKeychain) {
+        await _protectSessionWhenNoRekeyActive(() async {
+          if (!isSessionStillActive()) {
+            return;
+          }
+          await store.markLegacyLoginKeychainMigrationComplete();
+        });
+      }
+      return;
+    }
+    if (legacyBuckets.isEmpty) {
+      await _protectSessionWhenNoRekeyActive(() async {
+        if (!isSessionStillActive()) {
+          return;
+        }
+        await store.markLegacyLoginKeychainMigrationComplete();
+      });
       return;
     }
 
-    // Gate OS storage for this wallet while any unresolved purge covers it so
-    // unlock cannot read erased credentials or write new keys into an unpurged
-    // OS namespace, while leaving unrelated wallets unblocked and keeping the
-    // wallet itself accessible on encrypted local storage.
-    final FlutterSecureStorage scopedSecureStorage = PurgeGatedSecureStorage(
-      delegate: WalletScopedSecureStorage(
-        walletId: normalizedId,
-        allowLegacyUnscopedMigration: allowLegacyPlaintextMigration,
-        delegate: osDelegate,
-      ),
-      isBlocked: () => _isWalletBlockedByPendingOsPurge(normalizedId),
-    );
-    final ReownCore core = createDesktopReownCore(
-      projectId: kWcProjectId.isEmpty ? 'syrius-test' : kWcProjectId,
-      coreStorage: encryptedStore,
-      fallbackIsEncrypted: true,
-      secureStorage: scopedSecureStorage,
-    );
-
-    _activeEncryptedStore = encryptedStore;
-    _activeWalletId = normalizedId;
-    _wcClient = walletKitBuilder != null
-        ? walletKitBuilder(core)
-        : DesktopSigningWalletKit(
-            core: core,
-            metadata: _defaultPairingMetadata,
-          );
-    _subscribeListeners();
-    _attachSecureStoreFallbackListener();
-
-    if (startBackgroundInit) {
-      final int capturedEpoch = _walletSessionEpoch;
-      unawaited(
-        retry<void>(
-          () async {
-            if (_isDisposed || _walletSessionEpoch != capturedEpoch) {
-              return;
+    bool imported = false;
+    await _protectSessionWhenNoRekeyActive(() async {
+      if (!isSessionStillActive()) {
+        return;
+      }
+      imported = await store.importLegacyOsKeychainBuckets(legacyBuckets);
+      if (imported && _attachedSecureStore != null) {
+        final StickyFallbackSecureStore sticky = _attachedSecureStore!;
+        if (sticky.isInitialized && sticky.isUsingFallback) {
+          final Map<String, dynamic>? mergedKeyChain =
+              store.has('0.3//keychain') ? store.get('0.3//keychain') : null;
+          if (mergedKeyChain != null && mergedKeyChain.isNotEmpty) {
+            try {
+              await sticky.set('0.3//keychain', mergedKeyChain);
+            } on Object {
+              // Best-effort live cache sync; encrypted store already holds the
+              // durably verified transport keys.
             }
-            await init();
-          },
-          retryIf: (Exception e) =>
-              !_isDisposed &&
-              _walletSessionEpoch == capturedEpoch &&
-              (e is SocketException || e is TimeoutException),
-          maxAttempts: 0x7FFFFFFFFFFFFFFF,
-        ).catchError((Object e, StackTrace s) {
-          if (!_isDisposed && _walletSessionEpoch == capturedEpoch) {
-            _logger.warning('Background WalletConnect init failed', e, s);
           }
-        }),
+        }
+      }
+    });
+    if (imported && isSessionStillActive()) {
+      await osDelegate.deleteLegacyLoginKeychainWalletConnectBuckets(
+        legacyBuckets.keys,
       );
     }
-  });
+  }
 
   @override
   Future<void> lockWalletSession() =>

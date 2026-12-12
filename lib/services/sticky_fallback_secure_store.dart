@@ -788,6 +788,7 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
   final bool allowLegacyUnscopedMigration;
 
   final FlutterSecureStorage _delegate;
+  bool _noUnverifiedMarker = false;
 
   /// Underlying [FlutterSecureStorage] delegate.
   @visibleForTesting
@@ -885,16 +886,99 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) => _delegate.write(
-    key: _scopeKey(key),
-    value: value,
-    iOptions: iOptions,
-    aOptions: aOptions,
-    lOptions: lOptions,
-    webOptions: webOptions,
-    mOptions: mOptions,
-    wOptions: wOptions,
-  );
+  }) async {
+    final String scopedKey = _scopeKey(key);
+    await _delegate.write(
+      key: scopedKey,
+      value: value,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+    if (!allowLegacyUnscopedMigration || value == null || _noUnverifiedMarker) {
+      return;
+    }
+    final String unscopedKey = key.startsWith(keyPrefix)
+        ? key.substring(keyPrefix.length)
+        : key;
+    if (unscopedKey == legacyMigrationCompleteSuffix ||
+        unscopedKey == legacyMigrationUnverifiedSuffix ||
+        unscopedKey == MacOsKeychainFallbackSecureStorage.secureStoreProbeKey) {
+      return;
+    }
+    final String? rawMarker = await _delegate.read(
+      key: legacyMigrationUnverifiedKey,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+    if (rawMarker == null) {
+      _noUnverifiedMarker = true;
+      return;
+    }
+    final Set<String> unverified = <String>{};
+    try {
+      final Object? decoded = jsonDecode(rawMarker);
+      if (decoded is! List<dynamic>) {
+        return;
+      }
+      for (final Object? item in decoded) {
+        if (item is String && item.isNotEmpty) {
+          unverified.add(item);
+        }
+      }
+    } on Object {
+      return;
+    }
+    if (!unverified.contains(unscopedKey)) {
+      return;
+    }
+    // Verify the regular write durably succeeded before recording that it
+    // supersedes a previously failed legacy copy.
+    final String? readBack = await _delegate.read(
+      key: scopedKey,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+    if (readBack != value) {
+      return;
+    }
+    unverified.remove(unscopedKey);
+    if (unverified.isEmpty) {
+      await _delegate.delete(
+        key: legacyMigrationUnverifiedKey,
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: mOptions,
+        wOptions: wOptions,
+      );
+      _noUnverifiedMarker = true;
+    } else {
+      final List<String> sorted = unverified.toList()..sort();
+      await _delegate.write(
+        key: legacyMigrationUnverifiedKey,
+        value: jsonEncode(sorted),
+        iOptions: iOptions,
+        aOptions: aOptions,
+        lOptions: lOptions,
+        webOptions: webOptions,
+        mOptions: mOptions,
+        wOptions: wOptions,
+      );
+    }
+  }
 
   @override
   Future<String?> read({
@@ -1030,8 +1114,10 @@ class WalletScopedSecureStorage extends FlutterSecureStorage {
               );
               rawUnverifiedMarker = null;
             }
+            _noUnverifiedMarker = true;
             return true;
           }
+          _noUnverifiedMarker = false;
           final List<String> sorted = unverifiedKeys.toList()..sort();
           final String encoded = jsonEncode(sorted);
           await _delegate.write(
@@ -1373,7 +1459,6 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
       _mode == _MacOsKeychainMode.legacyLogin;
 
   /// Whether macOS operations have resolved to the Data Protection Keychain.
-  @visibleForTesting
   bool get isUsingDataProtectionKeychain =>
       _mode == _MacOsKeychainMode.dataProtection;
 

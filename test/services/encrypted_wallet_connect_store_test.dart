@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reown_core/reown_core.dart';
 import 'package:reown_core/store/shared_prefs_store.dart';
@@ -853,14 +853,39 @@ void main() {
           ),
           isTrue,
         );
+        await owner.close();
 
-        // Once directory fsync succeeds, retry completes durable migration and
-        // scrubs legacy prefs.
-        allowDirSync = true;
-        expect(await owner.retryLegacyPlaintextCleanup(), isTrue);
-        expect(owner.hasPendingLegacyPlaintextCleanup, isFalse);
+        // Opening a FRESH store instance while directory fsync is STILL failing
+        // must recheck directory sync before resuming the scrub and retain
+        // legacy SharedPreferences.
+        final EncryptedWalletConnectStore reopenedStillFailing =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+              dirSyncOverride: (_) => allowDirSync,
+            );
+        await reopenedStillFailing.init();
+        expect(reopenedStillFailing.hasPendingLegacyPlaintextCleanup, isTrue);
         expect(
-          owner.get('0.3//session'),
+          await EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefs,
+          ),
+          isTrue,
+        );
+
+        // Once directory fsync succeeds, retry confirms directory durability
+        // and completes scrubbing legacy prefs.
+        allowDirSync = true;
+        expect(
+          await reopenedStillFailing.retryLegacyPlaintextCleanup(),
+          isTrue,
+        );
+        expect(reopenedStillFailing.hasPendingLegacyPlaintextCleanup, isFalse);
+        expect(
+          reopenedStillFailing.get('0.3//session'),
           <String, dynamic>{'topic': 'durable-before-scrub'},
         );
         expect(
@@ -869,6 +894,139 @@ void main() {
           ),
           isFalse,
         );
+        await reopenedStillFailing.close();
+      },
+    );
+
+    test(
+      'preserves distinct legacy session and pairing topics during delayed '
+      'migration while newer records win collisions and recorded deletions '
+      'prevent resurrecting removed topics',
+      () async {
+        final _FailInitSharedPrefsStore legacyPrefs =
+            _FailInitSharedPrefsStore()..failInit = true;
+        legacyPrefs.map['${ReownConstants.CORE_STORAGE_PREFIX}0.3//session'] =
+            <String, dynamic>{
+              'legacy-session': <String, dynamic>{'v': 'legacy'},
+              'shared-session': <String, dynamic>{'v': 'older'},
+              'removed-session': <String, dynamic>{'v': 'deleted'},
+            };
+        legacyPrefs.map['${ReownConstants.CORE_STORAGE_PREFIX}0.3//pairing'] =
+            <String, dynamic>{
+              'legacy-pairing': <String, dynamic>{'p': 'legacy'},
+            };
+
+        // 1. First unlock: prefs unavailable -> wallet creates new session &
+        // pairing, updates shared-session, and removes removed-session.
+        final EncryptedWalletConnectStore firstOpen =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await firstOpen.init();
+        await firstOpen.set('0.3//session', <String, dynamic>{
+          'new-session': <String, dynamic>{'v': 'new'},
+          'shared-session': <String, dynamic>{'v': 'newer'},
+          'removed-session': <String, dynamic>{'v': 'temp'},
+        });
+        await firstOpen.set('0.3//session', <String, dynamic>{
+          'new-session': <String, dynamic>{'v': 'new'},
+          'shared-session': <String, dynamic>{'v': 'newer'},
+        });
+        await firstOpen.set('0.3//pairing', <String, dynamic>{
+          'new-pairing': <String, dynamic>{'p': 'new'},
+        });
+        await firstOpen.close();
+
+        // 2. Second unlock after prefs recover: merges distinct legacy topics,
+        // lets newer encrypted records win collisions, and never resurrects
+        // removed-session.
+        legacyPrefs.failInit = false;
+        final EncryptedWalletConnectStore secondOpen =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await secondOpen.init();
+
+        expect(secondOpen.get('0.3//session'), <String, dynamic>{
+          'legacy-session': <String, dynamic>{'v': 'legacy'},
+          'new-session': <String, dynamic>{'v': 'new'},
+          'shared-session': <String, dynamic>{'v': 'newer'},
+        });
+        expect(secondOpen.get('0.3//pairing'), <String, dynamic>{
+          'legacy-pairing': <String, dynamic>{'p': 'legacy'},
+          'new-pairing': <String, dynamic>{'p': 'new'},
+        });
+        expect(
+          await EncryptedWalletConnectStore.hasLegacyPlaintextSharedPreferences(
+            legacyPrefsStoreOverride: legacyPrefs,
+          ),
+          isFalse,
+        );
+        await secondOpen.close();
+      },
+    );
+
+    test(
+      'keeps cleanup pending when only malformed legacy SharedPreferences '
+      'entries exist and removal fails, then clears once removal succeeds',
+      () async {
+        const MethodChannel prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        const String malformedKey =
+            'flutter.${ReownConstants.CORE_STORAGE_PREFIX}0.3//session';
+        final Map<String, Object> diskPrefs = <String, Object>{
+          malformedKey: '{not-valid-json',
+        };
+        bool failRemove = true;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(prefsChannel, (MethodCall call) async {
+              switch (call.method) {
+                case 'getAll':
+                case 'getAllWithParameters':
+                  return Map<String, Object>.from(diskPrefs);
+                case 'remove':
+                  final Map<Object?, Object?> args =
+                      call.arguments as Map<Object?, Object?>;
+                  final String key = args['key']! as String;
+                  if (failRemove) {
+                    return false;
+                  }
+                  diskPrefs.remove(key);
+                  return true;
+                default:
+                  return true;
+              }
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(prefsChannel, null);
+        });
+
+        final EncryptedWalletConnectStore owner = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+        );
+        await owner.init();
+        expect(owner.hasPendingLegacyPlaintextCleanup, isTrue);
+        expect(diskPrefs.containsKey(malformedKey), isTrue);
+
+        // Once SharedPreferences.remove succeeds, retry clears the malformed
+        // entry and marks cleanup complete.
+        failRemove = false;
+        expect(await owner.retryLegacyPlaintextCleanup(), isTrue);
+        expect(owner.hasPendingLegacyPlaintextCleanup, isFalse);
+        expect(diskPrefs.containsKey(malformedKey), isFalse);
         await owner.close();
       },
     );
