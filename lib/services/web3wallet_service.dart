@@ -60,6 +60,8 @@ class Web3WalletService extends IWeb3WalletService {
     @visibleForTesting
     Future<bool> Function({
       required Set<String> pendingImportOwners,
+      required Set<String> declinedLegacyOwners,
+      required Set<String> pausedImportOwners,
       required Map<String, Set<String>> stagedSourceCleanup,
       required Map<String, Set<String>> pendingSourceCleanup,
       Directory? cacheDirectory,
@@ -131,6 +133,8 @@ class Web3WalletService extends IWeb3WalletService {
   _pendingOsPurgeMarkerWriterOverride;
   final Future<bool> Function({
     required Set<String> pendingImportOwners,
+    required Set<String> declinedLegacyOwners,
+    required Set<String> pausedImportOwners,
     required Map<String, Set<String>> stagedSourceCleanup,
     required Map<String, Set<String>> pendingSourceCleanup,
     Directory? cacheDirectory,
@@ -276,6 +280,8 @@ class Web3WalletService extends IWeb3WalletService {
       ValueNotifier<bool>(false);
   final ValueNotifier<bool> _hasPendingKeychainKeyDeletion =
       ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _hasPausedLegacyKeychainImport =
+      ValueNotifier<bool>(false);
   final Mutex _walletSessionMutex = Mutex();
   final Mutex _pendingOsPurgeMarkerMutex = Mutex();
   StickyFallbackSecureStore? _attachedSecureStore;
@@ -360,6 +366,10 @@ class Web3WalletService extends IWeb3WalletService {
   @override
   ValueListenable<bool> get hasPendingKeychainKeyDeletion =>
       _hasPendingKeychainKeyDeletion;
+
+  @override
+  ValueListenable<bool> get hasPausedLegacyKeychainImport =>
+      _hasPausedLegacyKeychainImport;
 
   /// Returns `true` when [marker] is a non-`fullReset` partial cleanup marker
   /// created in this process whose every entry is still tracked in memory (in
@@ -2661,6 +2671,7 @@ class Web3WalletService extends IWeb3WalletService {
     ({
       Set<String> pendingImportOwners,
       Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
       Map<String, Set<String>> stagedSourceCleanup,
       Map<String, Set<String>> pendingSourceCleanup,
     })
@@ -2673,6 +2684,7 @@ class Web3WalletService extends IWeb3WalletService {
       return (
         pendingImportOwners: <String>{},
         declinedLegacyOwners: <String>{},
+        pausedImportOwners: <String>{},
         stagedSourceCleanup: <String, Set<String>>{},
         pendingSourceCleanup: <String, Set<String>>{},
       );
@@ -2690,6 +2702,7 @@ class Web3WalletService extends IWeb3WalletService {
         return (
           pendingImportOwners: owners,
           declinedLegacyOwners: <String>{},
+          pausedImportOwners: <String>{},
           stagedSourceCleanup: <String, Set<String>>{},
           pendingSourceCleanup: <String, Set<String>>{},
         );
@@ -2698,6 +2711,7 @@ class Web3WalletService extends IWeb3WalletService {
         return (
           pendingImportOwners: <String>{},
           declinedLegacyOwners: <String>{},
+          pausedImportOwners: <String>{},
           stagedSourceCleanup: <String, Set<String>>{},
           pendingSourceCleanup: <String, Set<String>>{},
         );
@@ -2743,6 +2757,7 @@ class Web3WalletService extends IWeb3WalletService {
       return (
         pendingImportOwners: parseStringSet(decoded['pendingImportOwners']),
         declinedLegacyOwners: parseStringSet(decoded['declinedLegacyOwners']),
+        pausedImportOwners: parseStringSet(decoded['pausedImportOwners']),
         stagedSourceCleanup: parseKeyMap(decoded['stagedSourceCleanup']),
         pendingSourceCleanup: parseKeyMap(decoded['pendingSourceCleanup']),
       );
@@ -2750,6 +2765,7 @@ class Web3WalletService extends IWeb3WalletService {
       return (
         pendingImportOwners: <String>{},
         declinedLegacyOwners: <String>{},
+        pausedImportOwners: <String>{},
         stagedSourceCleanup: <String, Set<String>>{},
         pendingSourceCleanup: <String, Set<String>>{},
       );
@@ -2761,10 +2777,13 @@ class Web3WalletService extends IWeb3WalletService {
     required Map<String, Set<String>> stagedSourceCleanup,
     required Map<String, Set<String>> pendingSourceCleanup,
     Set<String> declinedLegacyOwners = const <String>{},
+    Set<String> pausedImportOwners = const <String>{},
     Directory? cacheDirectory,
   }) async {
     final Future<bool> Function({
       required Set<String> pendingImportOwners,
+      required Set<String> declinedLegacyOwners,
+      required Set<String> pausedImportOwners,
       required Map<String, Set<String>> stagedSourceCleanup,
       required Map<String, Set<String>> pendingSourceCleanup,
       Directory? cacheDirectory,
@@ -2773,6 +2792,8 @@ class Web3WalletService extends IWeb3WalletService {
     if (override != null) {
       return await override(
         pendingImportOwners: pendingImportOwners,
+        declinedLegacyOwners: declinedLegacyOwners,
+        pausedImportOwners: pausedImportOwners,
         stagedSourceCleanup: stagedSourceCleanup,
         pendingSourceCleanup: pendingSourceCleanup,
         cacheDirectory: cacheDirectory,
@@ -2781,6 +2802,7 @@ class Web3WalletService extends IWeb3WalletService {
     return await _writePendingLegacyLoginState(
       pendingImportOwners: pendingImportOwners,
       declinedLegacyOwners: declinedLegacyOwners,
+      pausedImportOwners: pausedImportOwners,
       stagedSourceCleanup: stagedSourceCleanup,
       pendingSourceCleanup: pendingSourceCleanup,
       cacheDirectory: cacheDirectory,
@@ -2792,6 +2814,7 @@ class Web3WalletService extends IWeb3WalletService {
     required Map<String, Set<String>> stagedSourceCleanup,
     required Map<String, Set<String>> pendingSourceCleanup,
     Set<String> declinedLegacyOwners = const <String>{},
+    Set<String> pausedImportOwners = const <String>{},
     Directory? cacheDirectory,
   }) async {
     final File? file = _pendingLegacyLoginOwnersFile(
@@ -2822,6 +2845,7 @@ class Web3WalletService extends IWeb3WalletService {
     );
     if (pendingImportOwners.isEmpty &&
         declinedLegacyOwners.isEmpty &&
+        pausedImportOwners.isEmpty &&
         encodedStaged.isEmpty &&
         encodedCleanup.isEmpty) {
       try {
@@ -2845,10 +2869,12 @@ class Web3WalletService extends IWeb3WalletService {
       );
       final List<String> sortedOwners = pendingImportOwners.toList()..sort();
       final List<String> sortedDeclined = declinedLegacyOwners.toList()..sort();
+      final List<String> sortedPaused = pausedImportOwners.toList()..sort();
       await tmp.writeAsString(
         jsonEncode(<String, dynamic>{
           'pendingImportOwners': sortedOwners,
           if (sortedDeclined.isNotEmpty) 'declinedLegacyOwners': sortedDeclined,
+          if (sortedPaused.isNotEmpty) 'pausedImportOwners': sortedPaused,
           if (encodedStaged.isNotEmpty) 'stagedSourceCleanup': encodedStaged,
           'pendingSourceCleanup': encodedCleanup,
         }),
@@ -2883,10 +2909,16 @@ class Web3WalletService extends IWeb3WalletService {
     final ({
       Set<String> pendingImportOwners,
       Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
       Map<String, Set<String>> stagedSourceCleanup,
       Map<String, Set<String>> pendingSourceCleanup,
     })
     state = await _readPendingLegacyLoginState(cacheDirectory: cacheDirectory);
+    if (pending &&
+        (state.declinedLegacyOwners.contains(normalizedWalletId) ||
+            state.pausedImportOwners.contains(normalizedWalletId))) {
+      return true;
+    }
     final bool changed = pending
         ? state.pendingImportOwners.add(normalizedWalletId)
         : state.pendingImportOwners.remove(normalizedWalletId);
@@ -2896,16 +2928,18 @@ class Web3WalletService extends IWeb3WalletService {
     return await _persistPendingLegacyLoginState(
       pendingImportOwners: state.pendingImportOwners,
       declinedLegacyOwners: state.declinedLegacyOwners,
+      pausedImportOwners: state.pausedImportOwners,
       stagedSourceCleanup: state.stagedSourceCleanup,
       pendingSourceCleanup: state.pendingSourceCleanup,
       cacheDirectory: cacheDirectory,
     );
   });
 
-  /// Records that the user explicitly declined the one-time legacy macOS login
-  /// Keychain import for [normalizedWalletId]: stops future unlock prompts
-  /// while keeping the wallet marked so a later cold `deleteWalletStore` still
-  /// purges the un-imported legacy login Keychain entries.
+  /// Records that the user explicitly canceled (`errSecUserCanceled` / `-128`)
+  /// the one-time legacy macOS login Keychain import for [normalizedWalletId]:
+  /// stops future unlock prompts while keeping the wallet marked so a later
+  /// cold `deleteWalletStore` still purges the un-imported legacy login
+  /// Keychain entries.
   Future<bool> _markLegacyLoginImportDeclined({
     required String normalizedWalletId,
     Directory? cacheDirectory,
@@ -2913,16 +2947,81 @@ class Web3WalletService extends IWeb3WalletService {
     final ({
       Set<String> pendingImportOwners,
       Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
+      Map<String, Set<String>> stagedSourceCleanup,
+      Map<String, Set<String>> pendingSourceCleanup,
+    })
+    state = await _readPendingLegacyLoginState(cacheDirectory: cacheDirectory);
+    state.pendingImportOwners.remove(normalizedWalletId);
+    state.pausedImportOwners.remove(normalizedWalletId);
+    state.stagedSourceCleanup.remove(normalizedWalletId);
+    state.declinedLegacyOwners.add(normalizedWalletId);
+    return await _persistPendingLegacyLoginState(
+      pendingImportOwners: state.pendingImportOwners,
+      declinedLegacyOwners: state.declinedLegacyOwners,
+      pausedImportOwners: state.pausedImportOwners,
+      stagedSourceCleanup: state.stagedSourceCleanup,
+      pendingSourceCleanup: state.pendingSourceCleanup,
+      cacheDirectory: cacheDirectory,
+    );
+  });
+
+  /// Records that the one-time legacy macOS login Keychain import hit an
+  /// ambiguous authorization/authentication failure (`errSecAuthFailed` /
+  /// `-25293`) for [normalizedWalletId]: pauses automatic unlock prompts while
+  /// preserving all sessions, pairings, `pendingLegacyLoginKeychainMigration`,
+  /// and cold-delete legacy Keychain purge eligibility until the user retries
+  /// explicitly.
+  Future<bool> _markLegacyLoginImportPaused({
+    required String normalizedWalletId,
+    Directory? cacheDirectory,
+  }) => _pendingLegacyLoginOwnersMutex.protect(() async {
+    final ({
+      Set<String> pendingImportOwners,
+      Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
       Map<String, Set<String>> stagedSourceCleanup,
       Map<String, Set<String>> pendingSourceCleanup,
     })
     state = await _readPendingLegacyLoginState(cacheDirectory: cacheDirectory);
     state.pendingImportOwners.remove(normalizedWalletId);
     state.stagedSourceCleanup.remove(normalizedWalletId);
-    state.declinedLegacyOwners.add(normalizedWalletId);
+    state.pausedImportOwners.add(normalizedWalletId);
     return await _persistPendingLegacyLoginState(
       pendingImportOwners: state.pendingImportOwners,
       declinedLegacyOwners: state.declinedLegacyOwners,
+      pausedImportOwners: state.pausedImportOwners,
+      stagedSourceCleanup: state.stagedSourceCleanup,
+      pendingSourceCleanup: state.pendingSourceCleanup,
+      cacheDirectory: cacheDirectory,
+    );
+  });
+
+  Future<bool> _clearLegacyLoginImportPaused({
+    required String normalizedWalletId,
+    Directory? cacheDirectory,
+  }) => _pendingLegacyLoginOwnersMutex.protect(() async {
+    final ({
+      Set<String> pendingImportOwners,
+      Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
+      Map<String, Set<String>> stagedSourceCleanup,
+      Map<String, Set<String>> pendingSourceCleanup,
+    })
+    state = await _readPendingLegacyLoginState(cacheDirectory: cacheDirectory);
+    final bool removedPaused = state.pausedImportOwners.remove(
+      normalizedWalletId,
+    );
+    final bool removedPending = state.pendingImportOwners.remove(
+      normalizedWalletId,
+    );
+    if (!removedPaused && !removedPending) {
+      return true;
+    }
+    return await _persistPendingLegacyLoginState(
+      pendingImportOwners: state.pendingImportOwners,
+      declinedLegacyOwners: state.declinedLegacyOwners,
+      pausedImportOwners: state.pausedImportOwners,
       stagedSourceCleanup: state.stagedSourceCleanup,
       pendingSourceCleanup: state.pendingSourceCleanup,
       cacheDirectory: cacheDirectory,
@@ -2941,6 +3040,7 @@ class Web3WalletService extends IWeb3WalletService {
     final ({
       Set<String> pendingImportOwners,
       Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
       Map<String, Set<String>> stagedSourceCleanup,
       Map<String, Set<String>> pendingSourceCleanup,
     })
@@ -2961,6 +3061,7 @@ class Web3WalletService extends IWeb3WalletService {
     return await _persistPendingLegacyLoginState(
       pendingImportOwners: state.pendingImportOwners,
       declinedLegacyOwners: state.declinedLegacyOwners,
+      pausedImportOwners: state.pausedImportOwners,
       stagedSourceCleanup: state.stagedSourceCleanup,
       pendingSourceCleanup: state.pendingSourceCleanup,
       cacheDirectory: cacheDirectory,
@@ -2979,12 +3080,14 @@ class Web3WalletService extends IWeb3WalletService {
     final ({
       Set<String> pendingImportOwners,
       Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
       Map<String, Set<String>> stagedSourceCleanup,
       Map<String, Set<String>> pendingSourceCleanup,
     })
     state = await _readPendingLegacyLoginState(cacheDirectory: cacheDirectory);
     state.pendingImportOwners.remove(normalizedWalletId);
     state.declinedLegacyOwners.remove(normalizedWalletId);
+    state.pausedImportOwners.remove(normalizedWalletId);
     final Set<String>? previouslyStaged = state.stagedSourceCleanup.remove(
       normalizedWalletId,
     );
@@ -3006,6 +3109,7 @@ class Web3WalletService extends IWeb3WalletService {
     final bool persisted = await _persistPendingLegacyLoginState(
       pendingImportOwners: state.pendingImportOwners,
       declinedLegacyOwners: state.declinedLegacyOwners,
+      pausedImportOwners: state.pausedImportOwners,
       stagedSourceCleanup: state.stagedSourceCleanup,
       pendingSourceCleanup: state.pendingSourceCleanup,
       cacheDirectory: cacheDirectory,
@@ -3021,6 +3125,7 @@ class Web3WalletService extends IWeb3WalletService {
     final ({
       Set<String> pendingImportOwners,
       Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
       Map<String, Set<String>> stagedSourceCleanup,
       Map<String, Set<String>> pendingSourceCleanup,
     })
@@ -3044,6 +3149,7 @@ class Web3WalletService extends IWeb3WalletService {
       await _persistPendingLegacyLoginState(
         pendingImportOwners: state.pendingImportOwners,
         declinedLegacyOwners: state.declinedLegacyOwners,
+        pausedImportOwners: state.pausedImportOwners,
         stagedSourceCleanup: state.stagedSourceCleanup,
         pendingSourceCleanup: state.pendingSourceCleanup,
         cacheDirectory: cacheDirectory,
@@ -3058,6 +3164,7 @@ class Web3WalletService extends IWeb3WalletService {
     final ({
       Set<String> pendingImportOwners,
       Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
       Map<String, Set<String>> stagedSourceCleanup,
       Map<String, Set<String>> pendingSourceCleanup,
     })
@@ -3068,14 +3175,22 @@ class Web3WalletService extends IWeb3WalletService {
     final bool removedDeclined = state.declinedLegacyOwners.remove(
       normalizedWalletId,
     );
+    final bool removedPaused = state.pausedImportOwners.remove(
+      normalizedWalletId,
+    );
     final bool removedStaged =
         state.stagedSourceCleanup.remove(normalizedWalletId) != null;
     final bool removedCleanup =
         state.pendingSourceCleanup.remove(normalizedWalletId) != null;
-    if (removedOwner || removedDeclined || removedStaged || removedCleanup) {
+    if (removedOwner ||
+        removedDeclined ||
+        removedPaused ||
+        removedStaged ||
+        removedCleanup) {
       await _persistPendingLegacyLoginState(
         pendingImportOwners: state.pendingImportOwners,
         declinedLegacyOwners: state.declinedLegacyOwners,
+        pausedImportOwners: state.pausedImportOwners,
         stagedSourceCleanup: state.stagedSourceCleanup,
         pendingSourceCleanup: state.pendingSourceCleanup,
         cacheDirectory: cacheDirectory,
@@ -3752,6 +3867,7 @@ class Web3WalletService extends IWeb3WalletService {
     bool allowLegacyPlaintextMigration = false,
     Directory? cacheDirectory,
     bool startBackgroundInit = true,
+    bool Function()? isSessionStillValid,
     @visibleForTesting FlutterSecureStorage? secureStorageOverride,
     @visibleForTesting SharedPrefsStores? legacyPrefsStoreOverride,
     @visibleForTesting
@@ -3760,6 +3876,9 @@ class Web3WalletService extends IWeb3WalletService {
     ReownWalletKit Function(IReownCore core)? walletKitBuilder,
     @visibleForTesting String? projectIdOverride,
   }) async {
+    bool isCallerSessionValid() =>
+        !_isDisposed && (isSessionStillValid == null || isSessionStillValid());
+
     ({
       EncryptedWalletConnectStore store,
       String walletId,
@@ -3778,8 +3897,12 @@ class Web3WalletService extends IWeb3WalletService {
     pendingLegacyLoginSourceCleanup;
     ({Directory? cacheDirectory, FlutterSecureStorage osDelegate})?
     pendingOsPurgeDrain;
+    bool notifyDeclinedOnUnlock = false;
 
     await _protectSessionWhenNoRekeyActive(() async {
+      if (!isCallerSessionValid()) {
+        return;
+      }
       final String normalizedId = EncryptedWalletConnectStore.normalizeWalletId(
         walletId,
       );
@@ -3809,7 +3932,7 @@ class Web3WalletService extends IWeb3WalletService {
           error,
           stackTrace,
         );
-        if (!_isDisposed) {
+        if (isCallerSessionValid()) {
           _unavailableStoreWalletId = normalizedId;
           _notifyEncryptedStoreUnavailable();
           _syncFallbackWarningState();
@@ -3817,7 +3940,7 @@ class Web3WalletService extends IWeb3WalletService {
         return;
       }
 
-      if (_isDisposed) {
+      if (!isCallerSessionValid()) {
         await encryptedStore.close();
         return;
       }
@@ -3852,7 +3975,8 @@ class Web3WalletService extends IWeb3WalletService {
             osDelegate: osDelegate,
           );
         }
-        if (_isDisposed) {
+        if (!isCallerSessionValid()) {
+          pendingOsPurgeDrain = null;
           await encryptedStore.close();
           return;
         }
@@ -3868,6 +3992,123 @@ class Web3WalletService extends IWeb3WalletService {
           _syncFallbackWarningState();
           _logger.warning('WalletConnect project id missing');
           return;
+        }
+
+        bool hasPendingLegacyLogin =
+            encryptedStore.hasPendingLegacyLoginKeychainMigration;
+        Set<String> pendingLegacySourceKeys = const <String>{};
+        bool suppressAutoLegacyMigration = false;
+        bool pausedLegacyImportOnUnlock = false;
+        if (osDelegate is MacOsKeychainFallbackSecureStorage &&
+            osDelegate.isMacOs) {
+          final ({
+            Set<String> pendingImportOwners,
+            Set<String> declinedLegacyOwners,
+            Set<String> pausedImportOwners,
+            Map<String, Set<String>> stagedSourceCleanup,
+            Map<String, Set<String>> pendingSourceCleanup,
+          })
+          legacyState = await _readPendingLegacyLoginState(
+            cacheDirectory: cacheDirectory,
+          );
+          if (!isCallerSessionValid()) {
+            pendingOsPurgeDrain = null;
+            encryptedStore.hasPendingLegacyPlaintextCleanupListenable
+                .removeListener(_syncFallbackWarningState);
+            if (!encryptedStore.isClosed) {
+              await encryptedStore.close();
+            }
+            return;
+          }
+          final Set<String>? cleanupKeys =
+              legacyState.pendingSourceCleanup[normalizedId];
+          final bool wasDeclined = legacyState.declinedLegacyOwners.contains(
+            normalizedId,
+          );
+          final bool wasPaused = legacyState.pausedImportOwners.contains(
+            normalizedId,
+          );
+          if (cleanupKeys != null && cleanupKeys.isNotEmpty) {
+            pendingLegacySourceKeys = Set<String>.from(cleanupKeys);
+            // `pendingSourceCleanup` is only populated AFTER a verified
+            // encrypted import + live handoff. If a previous session crashed
+            // before clearing `pendingLegacyLoginKeychainMigration`, this fresh
+            // client already loaded the verified encrypted snapshot: finalize
+            // the flag so reopen runs source-only cleanup without re-importing.
+            if (hasPendingLegacyLogin) {
+              await encryptedStore.markLegacyLoginKeychainMigrationComplete();
+              hasPendingLegacyLogin = false;
+            }
+            if (wasPaused) {
+              await _clearLegacyLoginImportPaused(
+                normalizedWalletId: normalizedId,
+                cacheDirectory: cacheDirectory,
+              );
+            }
+          } else if (hasPendingLegacyLogin && wasDeclined) {
+            // Prior session durably recorded explicit user cancellation before
+            // the encrypted snapshot finished pruning keyless sessions. Resume
+            // local cleanup without touching the legacy login Keychain again.
+            suppressAutoLegacyMigration = true;
+            final ({
+              bool persisted,
+              Set<String> droppedSessionTopics,
+              Set<String> droppedPairingTopics,
+            })
+            discarded = await encryptedStore
+                .discardKeylessLegacySessionsAndPairings();
+            if (!isCallerSessionValid()) {
+              pendingOsPurgeDrain = null;
+              encryptedStore.hasPendingLegacyPlaintextCleanupListenable
+                  .removeListener(_syncFallbackWarningState);
+              if (!encryptedStore.isClosed) {
+                await encryptedStore.close();
+              }
+              return;
+            }
+            if (encryptedStore.isClosed) {
+              throw StateError(
+                'Encrypted WalletConnect store closed after failed '
+                'post-rename sync during declined legacy migration cleanup',
+              );
+            }
+            if (discarded.persisted) {
+              hasPendingLegacyLogin = false;
+              notifyDeclinedOnUnlock =
+                  discarded.droppedSessionTopics.isNotEmpty ||
+                  discarded.droppedPairingTopics.isNotEmpty;
+            }
+          } else if (hasPendingLegacyLogin && wasPaused) {
+            // Prior session hit ambiguous errSecAuthFailed (-25293): suppress
+            // repeated automatic prompts while keeping sessions, pairings,
+            // pending migration, and cold-delete ownership intact until the
+            // user explicitly retries from the banner.
+            suppressAutoLegacyMigration = true;
+            pausedLegacyImportOnUnlock = true;
+          } else if (!hasPendingLegacyLogin && wasPaused) {
+            await _clearLegacyLoginImportPaused(
+              normalizedWalletId: normalizedId,
+              cacheDirectory: cacheDirectory,
+            );
+          }
+
+          if (!suppressAutoLegacyMigration) {
+            await _setPendingLegacyLoginImportOwner(
+              normalizedWalletId: normalizedId,
+              pending: hasPendingLegacyLogin,
+              cacheDirectory: cacheDirectory,
+            );
+          }
+          if (!isCallerSessionValid()) {
+            pendingOsPurgeDrain = null;
+            notifyDeclinedOnUnlock = false;
+            encryptedStore.hasPendingLegacyPlaintextCleanupListenable
+                .removeListener(_syncFallbackWarningState);
+            if (!encryptedStore.isClosed) {
+              await encryptedStore.close();
+            }
+            return;
+          }
         }
 
         // Gate OS storage for this wallet while any unresolved purge covers it
@@ -3900,40 +4141,8 @@ class Web3WalletService extends IWeb3WalletService {
               );
         _subscribeListeners();
         _attachSecureStoreFallbackListener();
-
-        bool hasPendingLegacyLogin =
-            encryptedStore.hasPendingLegacyLoginKeychainMigration;
-        Set<String> pendingLegacySourceKeys = const <String>{};
-        if (osDelegate is MacOsKeychainFallbackSecureStorage &&
-            osDelegate.isMacOs) {
-          final ({
-            Set<String> pendingImportOwners,
-            Set<String> declinedLegacyOwners,
-            Map<String, Set<String>> stagedSourceCleanup,
-            Map<String, Set<String>> pendingSourceCleanup,
-          })
-          legacyState = await _readPendingLegacyLoginState(
-            cacheDirectory: cacheDirectory,
-          );
-          final Set<String>? cleanupKeys =
-              legacyState.pendingSourceCleanup[normalizedId];
-          if (cleanupKeys != null && cleanupKeys.isNotEmpty) {
-            pendingLegacySourceKeys = Set<String>.from(cleanupKeys);
-            // `pendingSourceCleanup` is only populated AFTER a verified
-            // encrypted import + live handoff. If a previous session crashed
-            // before clearing `pendingLegacyLoginKeychainMigration`, this fresh
-            // client already loaded the verified encrypted snapshot: finalize
-            // the flag so reopen runs source-only cleanup without re-importing.
-            if (hasPendingLegacyLogin) {
-              await encryptedStore.markLegacyLoginKeychainMigrationComplete();
-              hasPendingLegacyLogin = false;
-            }
-          }
-          await _setPendingLegacyLoginImportOwner(
-            normalizedWalletId: normalizedId,
-            pending: hasPendingLegacyLogin,
-            cacheDirectory: cacheDirectory,
-          );
+        if (pausedLegacyImportOnUnlock && !_isDisposed) {
+          _hasPausedLegacyKeychainImport.value = true;
         }
 
         if (osDelegate is MacOsKeychainFallbackSecureStorage &&
@@ -3949,7 +4158,7 @@ class Web3WalletService extends IWeb3WalletService {
               legacyKeys: pendingLegacySourceKeys,
               cacheDirectory: cacheDirectory,
             );
-          } else if (hasPendingLegacyLogin) {
+          } else if (hasPendingLegacyLogin && !suppressAutoLegacyMigration) {
             pendingLegacyLoginMigration = (
               store: encryptedStore,
               walletId: normalizedId,
@@ -3965,7 +4174,9 @@ class Web3WalletService extends IWeb3WalletService {
           unawaited(
             retry<void>(
               () async {
-                if (_isDisposed || _walletSessionEpoch != capturedEpoch) {
+                if (_isDisposed ||
+                    _walletSessionEpoch != capturedEpoch ||
+                    (isSessionStillValid != null && !isSessionStillValid())) {
                   return;
                 }
                 await init();
@@ -3973,6 +4184,7 @@ class Web3WalletService extends IWeb3WalletService {
               retryIf: (Exception e) =>
                   !_isDisposed &&
                   _walletSessionEpoch == capturedEpoch &&
+                  (isSessionStillValid == null || isSessionStillValid()) &&
                   (e is SocketException || e is TimeoutException),
               maxAttempts: 0x7FFFFFFFFFFFFFFF,
             ).catchError((Object e, StackTrace s) {
@@ -3986,6 +4198,7 @@ class Web3WalletService extends IWeb3WalletService {
         pendingOsPurgeDrain = null;
         pendingLegacyLoginMigration = null;
         pendingLegacyLoginSourceCleanup = null;
+        notifyDeclinedOnUnlock = false;
         try {
           if (identical(_activeEncryptedStore, encryptedStore) ||
               _wcClient != null) {
@@ -4007,13 +4220,21 @@ class Web3WalletService extends IWeb3WalletService {
           error,
           stackTrace,
         );
-        if (!_isDisposed) {
+        if (isCallerSessionValid()) {
           _unavailableStoreWalletId = normalizedId;
           _notifyEncryptedStoreUnavailable();
           _syncFallbackWarningState();
         }
       }
     });
+
+    if (!isCallerSessionValid()) {
+      return;
+    }
+
+    if (notifyDeclinedOnUnlock) {
+      _notifyLegacyKeychainImportDeclined();
+    }
 
     // Run pending OS purge draining and any one-time interactive legacy macOS
     // login-Keychain migration OUTSIDE _walletSessionMutex so an unanswered OS
@@ -4061,6 +4282,83 @@ class Web3WalletService extends IWeb3WalletService {
         );
       }
     }
+  }
+
+  @override
+  Future<bool> retryLegacyKeychainImport() async {
+    if (_isDisposed) {
+      return false;
+    }
+    final Future<void>? inFlight = _legacyLoginKeychainMigrationInFlight;
+    if (inFlight != null) {
+      try {
+        await inFlight;
+      } on Object {
+        // Re-check state after in-flight migration finishes.
+      }
+    }
+    if (_isDisposed) {
+      return false;
+    }
+    final EncryptedWalletConnectStore? store = _activeEncryptedStore;
+    final String? walletId = _activeWalletId;
+    final int sessionEpoch = _walletSessionEpoch;
+    if (store == null || store.isClosed || walletId == null) {
+      return false;
+    }
+    if (!store.hasPendingLegacyLoginKeychainMigration) {
+      if (!_isDisposed && _hasPausedLegacyKeychainImport.value) {
+        _hasPausedLegacyKeychainImport.value = false;
+      }
+      await _clearLegacyLoginImportPaused(
+        normalizedWalletId: walletId,
+        cacheDirectory: _activeCacheDirectory,
+      );
+      return true;
+    }
+    final FlutterSecureStorage osDelegate =
+        _activeOsStorageOverride ??
+        MacOsKeychainFallbackSecureStorage(allowLegacyLoginKeychain: false);
+    if (osDelegate is! MacOsKeychainFallbackSecureStorage ||
+        !osDelegate.isMacOs ||
+        _pendingLegacyLoginOsPurge ||
+        _inFlightLegacyLoginOsPurgeOp != null ||
+        _isWalletBlockedByPendingOsPurge(walletId)) {
+      return false;
+    }
+    final Directory? cacheDirectory = _activeCacheDirectory;
+    final Completer<bool> completer = Completer<bool>();
+    late final Future<void> trackedTask;
+    trackedTask =
+        _runLegacyMacOsLoginKeychainMigration(
+              store: store,
+              walletId: walletId,
+              sessionEpoch: sessionEpoch,
+              osDelegate: osDelegate,
+              cacheDirectory: cacheDirectory,
+            )
+            .then<void>(
+              (bool completed) {
+                if (!completer.isCompleted) {
+                  completer.complete(completed);
+                }
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                if (!completer.isCompleted) {
+                  completer.complete(false);
+                }
+              },
+            )
+            .whenComplete(() {
+              if (identical(
+                _legacyLoginKeychainMigrationInFlight,
+                trackedTask,
+              )) {
+                _legacyLoginKeychainMigrationInFlight = null;
+              }
+            });
+    _legacyLoginKeychainMigrationInFlight = trackedTask;
+    return await completer.future;
   }
 
   void _scheduleLegacyMacOsLoginKeychainMigration({
@@ -4137,7 +4435,7 @@ class Web3WalletService extends IWeb3WalletService {
     }
   }
 
-  Future<void> _runLegacyMacOsLoginKeychainMigration({
+  Future<bool> _runLegacyMacOsLoginKeychainMigration({
     required EncryptedWalletConnectStore store,
     required String walletId,
     required int sessionEpoch,
@@ -4152,7 +4450,7 @@ class Web3WalletService extends IWeb3WalletService {
         !store.isClosed;
 
     if (!isSessionStillActive()) {
-      return;
+      return false;
     }
     final ({
       LegacyLoginKeychainReadStatus status,
@@ -4163,7 +4461,7 @@ class Web3WalletService extends IWeb3WalletService {
     if (!isSessionStillActive()) {
       // Session ended while prompt was pending: discard stale result without
       // mutating the store or deleting the legacy login Keychain source.
-      return;
+      return false;
     }
     switch (readResult.status) {
       case LegacyLoginKeychainReadStatus.notApplicable:
@@ -4173,27 +4471,47 @@ class Web3WalletService extends IWeb3WalletService {
               return;
             }
             await store.markLegacyLoginKeychainMigrationComplete();
+            if (isSessionStillActive() &&
+                _hasPausedLegacyKeychainImport.value) {
+              _hasPausedLegacyKeychainImport.value = false;
+            }
           });
-          await _setPendingLegacyLoginImportOwner(
+          await _clearLegacyLoginImportPaused(
             normalizedWalletId: walletId,
-            pending: false,
             cacheDirectory: cacheDirectory,
           );
+          return true;
         }
-        return;
+        return false;
       case LegacyLoginKeychainReadStatus.transientFailure:
-        // Transient Keychain unavailability (e.g. -25308 locked): keep
-        // pendingLegacyLoginKeychainMigration intact so a subsequent unlock
-        // retries cleanly even if Reown wrote a fresh CLIENT_SEED.
-        return;
-      case LegacyLoginKeychainReadStatus.userDenied:
-        // User explicitly denied/canceled the one-time legacy macOS Keychain
-        // prompt: drop unusable keyless migrated sessions/pairings (preserving
-        // any sessions/pairings with local transport keys), mark migration
-        // complete so the prompt never repeats on future unlocks, record
-        // `declinedLegacyOwners` before clearing the pending flag so wallet
-        // deletion still purges legacy entries even across a crash, and notify
-        // the user to re-pair.
+        // Transient Keychain unavailability (e.g. -25308 locked) or corrupt
+        // legacy bucket: keep pendingLegacyLoginKeychainMigration intact so a
+        // subsequent unlock retries cleanly even if Reown wrote a fresh
+        // CLIENT_SEED.
+        return false;
+      case LegacyLoginKeychainReadStatus.authFailed:
+        // macOS errSecAuthFailed (-25293) is returned both for an ACL Deny
+        // click AND for an incorrect Keychain password or transient auth
+        // failure. Never discard sessions or pairings on -25293: pause
+        // automatic unlock prompts, preserve the pending migration flag and
+        // cold-delete ownership, and let the user retry explicitly from the
+        // banner.
+        await _markLegacyLoginImportPaused(
+          normalizedWalletId: walletId,
+          cacheDirectory: cacheDirectory,
+        );
+        if (isSessionStillActive() && !_hasPausedLegacyKeychainImport.value) {
+          _hasPausedLegacyKeychainImport.value = true;
+        }
+        return false;
+      case LegacyLoginKeychainReadStatus.userCanceled:
+        // User explicitly canceled (`errSecUserCanceled` / `-128`) the one-time
+        // legacy macOS Keychain prompt: durably record `declinedLegacyOwners`
+        // BEFORE clearing keyless sessions/pairings so a failed sidecar write
+        // never forgets cold-delete cleanup, then drop unusable keyless
+        // migrated sessions/pairings (preserving any sessions/pairings with
+        // local transport keys), mark migration complete so the prompt never
+        // repeats on future unlocks, and notify the user to re-pair.
         bool droppedPersisted = false;
         Set<String> droppedSessions = const <String>{};
         Set<String> droppedPairings = const <String>{};
@@ -4210,7 +4528,7 @@ class Web3WalletService extends IWeb3WalletService {
             );
           }
           if (!isSessionStillActive()) {
-            return;
+            return false;
           }
           bool retryAfterDisconnects = false;
           await _protectSessionWhenNoRekeyActive(() async {
@@ -4221,21 +4539,57 @@ class Web3WalletService extends IWeb3WalletService {
               retryAfterDisconnects = true;
               return;
             }
-            await _markLegacyLoginImportDeclined(
-              normalizedWalletId: walletId,
-              cacheDirectory: cacheDirectory,
-            );
+            final bool declinedPersisted =
+                await _markLegacyLoginImportDeclined(
+                  normalizedWalletId: walletId,
+                  cacheDirectory: cacheDirectory,
+                );
+            if (!declinedPersisted) {
+              _logger.warning(
+                'Failed to durably persist declined legacy macOS login '
+                'Keychain state for wallet $walletId; keeping legacy '
+                'migration pending so cold cleanup is not lost',
+              );
+              return;
+            }
+            if (!isSessionStillActive() || _hasActiveOrPendingReset) {
+              return;
+            }
+            if (_inFlightDisconnectCalls.isNotEmpty || _resetInFlight != null) {
+              retryAfterDisconnects = true;
+              return;
+            }
             final ({
               bool persisted,
               Set<String> droppedSessionTopics,
               Set<String> droppedPairingTopics,
             })
             discarded = await store.discardKeylessLegacySessionsAndPairings();
+            if (store.isClosed &&
+                !_isDisposed &&
+                identical(_activeEncryptedStore, store)) {
+              _logger.warning(
+                'Encrypted WalletConnect store closed after failed '
+                'post-rename sync during declined legacy migration cleanup '
+                'for wallet $walletId; tearing down active WalletConnect '
+                'session',
+              );
+              await _teardownActiveSessionLocked();
+              if (!_isDisposed) {
+                _unavailableStoreWalletId = walletId;
+                _notifyEncryptedStoreUnavailable();
+                _syncFallbackWarningState();
+              }
+              return;
+            }
             droppedPersisted = discarded.persisted;
             droppedSessions = discarded.droppedSessionTopics;
             droppedPairings = discarded.droppedPairingTopics;
             if (!droppedPersisted) {
               return;
+            }
+            if (!_isDisposed && _hasPausedLegacyKeychainImport.value) {
+              _hasPausedLegacyKeychainImport.value = false;
             }
             final ReownWalletKit? client = _wcClient;
             if (client != null) {
@@ -4284,7 +4638,7 @@ class Web3WalletService extends IWeb3WalletService {
             !_isDisposed) {
           _notifyLegacyKeychainImportDeclined();
         }
-        return;
+        return droppedPersisted;
       case LegacyLoginKeychainReadStatus.ok:
         break;
     }
@@ -4295,12 +4649,15 @@ class Web3WalletService extends IWeb3WalletService {
           return;
         }
         await store.markLegacyLoginKeychainMigrationComplete();
+        if (isSessionStillActive() && _hasPausedLegacyKeychainImport.value) {
+          _hasPausedLegacyKeychainImport.value = false;
+        }
       });
       await _clearPendingLegacyLoginWalletState(
         normalizedWalletId: walletId,
         cacheDirectory: cacheDirectory,
       );
-      return;
+      return true;
     }
 
     String? extractLegacyClientSeed() {
@@ -4417,7 +4774,7 @@ class Web3WalletService extends IWeb3WalletService {
         );
       }
       if (!isSessionStillActive()) {
-        return;
+        return false;
       }
       bool retryAfterDisconnects = false;
       bool deferredForUnconfirmed = false;
@@ -4544,7 +4901,7 @@ class Web3WalletService extends IWeb3WalletService {
         continue;
       }
       if (deferredForUnconfirmed) {
-        return;
+        return false;
       }
       break;
     }
@@ -4561,16 +4918,19 @@ class Web3WalletService extends IWeb3WalletService {
             cacheDirectory: cacheDirectory,
           );
       if (!promoted.persisted || !isSessionStillActive()) {
-        return;
+        return false;
       }
       await _protectSessionWhenNoRekeyActive(() async {
         if (!isSessionStillActive()) {
           return;
         }
         await store.markLegacyLoginKeychainMigrationComplete();
+        if (isSessionStillActive() && _hasPausedLegacyKeychainImport.value) {
+          _hasPausedLegacyKeychainImport.value = false;
+        }
       });
       if (promoted.keys.isEmpty || !isSessionStillActive()) {
-        return;
+        return true;
       }
       final bool legacyDeleted = await osDelegate
           .deleteLegacyLoginKeychainWalletConnectBuckets(promoted.keys);
@@ -4581,7 +4941,9 @@ class Web3WalletService extends IWeb3WalletService {
           cacheDirectory: cacheDirectory,
         );
       }
+      return true;
     }
+    return false;
   }
 
   @override
@@ -4611,6 +4973,7 @@ class Web3WalletService extends IWeb3WalletService {
     final ({
       Set<String> pendingImportOwners,
       Set<String> declinedLegacyOwners,
+      Set<String> pausedImportOwners,
       Map<String, Set<String>> stagedSourceCleanup,
       Map<String, Set<String>> pendingSourceCleanup,
     })
@@ -4620,6 +4983,7 @@ class Web3WalletService extends IWeb3WalletService {
     final bool hasPersistedLegacyOwnerState =
         persistedLegacyState.pendingImportOwners.contains(normalizedId) ||
         persistedLegacyState.declinedLegacyOwners.contains(normalizedId) ||
+        persistedLegacyState.pausedImportOwners.contains(normalizedId) ||
         (persistedLegacyState.stagedSourceCleanup[normalizedId]?.isNotEmpty ??
             false) ||
         (persistedLegacyState.pendingSourceCleanup[normalizedId]?.isNotEmpty ??
@@ -4741,6 +5105,8 @@ class Web3WalletService extends IWeb3WalletService {
       );
     }
 
+    bool scopedPurgeCompleted = false;
+    bool scopedPurgeDurable = false;
     final WalletScopedSecureStorage scopedOs = WalletScopedSecureStorage(
       walletId: normalizedId,
       delegate: osDelegate,
@@ -4758,6 +5124,8 @@ class Web3WalletService extends IWeb3WalletService {
           cacheDirectory: cacheDirectory,
         );
       }
+      scopedPurgeCompleted = ran;
+      scopedPurgeDurable = ran || recordedBeforeDelete.persisted;
     } on Object catch (error, stackTrace) {
       final bool persisted =
           recordedBeforeDelete.persisted ||
@@ -4765,6 +5133,7 @@ class Web3WalletService extends IWeb3WalletService {
             walletId: normalizedId,
             cacheDirectory: cacheDirectory,
           );
+      scopedPurgeDurable = persisted;
       if (!persisted ||
           !MacOsKeychainFallbackSecureStorage.isMissingEntitlementError(
             error,
@@ -4784,10 +5153,12 @@ class Web3WalletService extends IWeb3WalletService {
       );
     }
 
-    LegacyWalletConnectCleanupStatus legacyStatus =
-        LegacyWalletConnectCleanupStatus.completed;
+    bool legacyLoginPurgeCompleted = true;
+    bool legacyLoginPurgeDurable = true;
     if (recordedBeforeDelete.legacyLoginPurgeEpoch != null &&
         osDelegate is MacOsKeychainFallbackSecureStorage) {
+      legacyLoginPurgeCompleted = false;
+      legacyLoginPurgeDurable = false;
       try {
         final bool ran = await _runTrackedLegacyLoginOsPurgeIfPending(
           osDelegate.purgeLegacyLoginKeychainWalletConnectEntries,
@@ -4799,6 +5170,8 @@ class Web3WalletService extends IWeb3WalletService {
             cacheDirectory: cacheDirectory,
           );
         }
+        legacyLoginPurgeCompleted = ran;
+        legacyLoginPurgeDurable = ran || recordedBeforeDelete.persisted;
       } on Object catch (error, stackTrace) {
         final bool persisted =
             recordedBeforeDelete.persisted ||
@@ -4806,10 +5179,8 @@ class Web3WalletService extends IWeb3WalletService {
               legacyLoginPurge: true,
               cacheDirectory: cacheDirectory,
             );
+        legacyLoginPurgeDurable = persisted;
         _hasPendingOsKeychainPurges = true;
-        legacyStatus = persisted
-            ? LegacyWalletConnectCleanupStatus.durableRetryRecorded
-            : LegacyWalletConnectCleanupStatus.inMemoryRetryOnly;
         _logger.warning(
           persisted
               ? 'macOS legacy login Keychain purge failed for deleted wallet '
@@ -4824,8 +5195,15 @@ class Web3WalletService extends IWeb3WalletService {
         );
       }
     }
-    if (shouldPurgeLegacyLogin && !legacyPlaintextScrubbed) {
+    final LegacyWalletConnectCleanupStatus legacyStatus;
+    if ((!scopedPurgeCompleted && !scopedPurgeDurable) ||
+        (!legacyLoginPurgeCompleted && !legacyLoginPurgeDurable) ||
+        (shouldPurgeLegacyLogin && !legacyPlaintextScrubbed)) {
       legacyStatus = LegacyWalletConnectCleanupStatus.inMemoryRetryOnly;
+    } else if (!scopedPurgeCompleted || !legacyLoginPurgeCompleted) {
+      legacyStatus = LegacyWalletConnectCleanupStatus.durableRetryRecorded;
+    } else {
+      legacyStatus = LegacyWalletConnectCleanupStatus.completed;
     }
     _activeCacheDirectory = cacheDirectory ?? _activeCacheDirectory;
     _activeOsStorageOverride =
@@ -4938,7 +5316,8 @@ class Web3WalletService extends IWeb3WalletService {
           cacheDirectory: cacheDirectory,
         );
       }
-      osFullPurgeCompleted = true;
+      osFullPurgeCompleted = ran;
+      osFullPurgeDurable = ran || recordedFull.persisted;
     } on Object catch (error, stackTrace) {
       final bool persisted =
           recordedFull.persisted ||
@@ -4982,9 +5361,9 @@ class Web3WalletService extends IWeb3WalletService {
             cacheDirectory: cacheDirectory,
           );
         }
-        legacyLoginPurgeCompleted = true;
-        legacyLoginPurgeDurable = true;
-        if (prefsScrubbed || prefsScrubDurable) {
+        legacyLoginPurgeCompleted = ran;
+        legacyLoginPurgeDurable = ran || recordedFull.persisted;
+        if (ran && (prefsScrubbed || prefsScrubDurable)) {
           await _clearAllPendingLegacyLoginOwners(
             cacheDirectory: cacheDirectory,
           );
@@ -5016,7 +5395,7 @@ class Web3WalletService extends IWeb3WalletService {
           stackTrace,
         );
       }
-    } else if (prefsScrubbed || prefsScrubDurable) {
+    } else if (osFullPurgeCompleted && (prefsScrubbed || prefsScrubDurable)) {
       await _clearAllPendingLegacyLoginOwners(cacheDirectory: cacheDirectory);
     }
     _activeCacheDirectory = cacheDirectory ?? _activeCacheDirectory;
@@ -5393,6 +5772,9 @@ class Web3WalletService extends IWeb3WalletService {
     _hasNotifiedFallbackWarning = false;
     _suppressFallbackWarningNotification = false;
     _hasAttemptedStartupSecureStorageRecovery = false;
+    if (!_isDisposed && _hasPausedLegacyKeychainImport.value) {
+      _hasPausedLegacyKeychainImport.value = false;
+    }
     _pendingResetMarkerPersist = null;
     _initFuture = null;
     _isInitialized = false;

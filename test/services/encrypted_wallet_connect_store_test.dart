@@ -1550,6 +1550,82 @@ void main() {
         await reopened.close();
       },
     );
+
+    test(
+      'discardKeylessLegacySessionsAndPairings keeps store open on pre-rename '
+      'failure and closes store fail-closed on post-rename dirSync failure',
+      () async {
+        final SharedPrefsStores legacyPrefs = SharedPrefsStores(
+          memoryStore: true,
+        );
+        await legacyPrefs.init();
+        await legacyPrefs.set('0.3//session', <String, dynamic>{
+          'legacy-session-keyless': <String, dynamic>{
+            'topic': 'legacy-session-keyless',
+          },
+        });
+        await legacyPrefs.set('0.3//pairing', <String, dynamic>{
+          'legacy-pairing-keyless': <String, dynamic>{
+            'topic': 'legacy-pairing-keyless',
+          },
+        });
+
+        bool failDirSync = false;
+        final EncryptedWalletConnectStore store = EncryptedWalletConnectStore(
+          walletId: walletA,
+          encryptionKey: keyA,
+          cacheDirectory: tempDir,
+          allowLegacyPlaintextMigration: true,
+          legacyPrefsStoreOverride: legacyPrefs,
+          dirSyncOverride: (Directory dir) {
+            if (failDirSync) {
+              throw FileSystemException(
+                'simulated post-rename dirSync failure',
+                dir.path,
+                const OSError('I/O error', 5),
+              );
+            }
+            return true;
+          },
+        );
+        await store.init();
+        expect(store.hasPendingLegacyLoginKeychainMigration, isTrue);
+
+        // Post-rename dirSync failure: replacement snapshot is already on disk,
+        // so store MUST close fail-closed so subsequent writes cannot resurrect
+        // the dropped keyless topics.
+        failDirSync = true;
+        final ({
+          bool persisted,
+          Set<String> droppedSessionTopics,
+          Set<String> droppedPairingTopics,
+        })
+        failedPostRename = await store
+            .discardKeylessLegacySessionsAndPairings();
+        expect(failedPostRename.persisted, isFalse);
+        expect(store.isClosed, isTrue);
+        await expectLater(
+          () => store.set('0.3//custom', <String, dynamic>{'k': 'v'}),
+          throwsA(isA<ReownCoreError>()),
+        );
+
+        // Reopening from disk loads the pruned post-rename snapshot cleanly.
+        failDirSync = false;
+        final EncryptedWalletConnectStore reopened =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+              allowLegacyPlaintextMigration: true,
+              legacyPrefsStoreOverride: legacyPrefs,
+            );
+        await reopened.init();
+        expect(reopened.hasPendingLegacyLoginKeychainMigration, isFalse);
+        expect(reopened.has('0.3//session'), isFalse);
+        expect(reopened.has('0.3//pairing'), isFalse);
+        await reopened.close();
+      },
+    );
   });
 }
 

@@ -1876,12 +1876,19 @@ enum LegacyLoginKeychainReadStatus {
   /// login-Keychain import does not apply.
   notApplicable,
 
-  /// The user explicitly denied or canceled the macOS Keychain access prompt
-  /// (`errSecUserCanceled` / `-128` or `errSecAuthFailed` / `-25293`).
-  userDenied,
+  /// The user explicitly canceled the macOS Keychain access prompt
+  /// (`errSecUserCanceled` / `-128`).
+  userCanceled,
+
+  /// macOS returned `errSecAuthFailed` (`-25293`), which is ambiguous between
+  /// an ACL "Deny" button click and an authentication/passphrase failure.
+  /// Callers pause automatic unlock prompts while preserving recoverable
+  /// sessions for explicit user retry.
+  authFailed,
 
   /// Reading failed due to a non-user/transient Keychain error (for example
-  /// `errSecInteractionNotAllowed` / `-25308` while Keychain was locked).
+  /// `errSecInteractionNotAllowed` / `-25308` while Keychain was locked, or a
+  /// malformed/non-map bucket payload).
   transientFailure,
 }
 
@@ -2064,11 +2071,12 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
   /// [EncryptedWalletConnectStore] without stranding active sessions or
   /// triggering routine login-Keychain prompts on subsequent unlocks.
   ///
-  /// Distinguishes explicit user denial/cancellation
-  /// ([LegacyLoginKeychainReadStatus.userDenied]) from transient Keychain
-  /// errors ([LegacyLoginKeychainReadStatus.transientFailure]) and
-  /// non-applicable environments
-  /// ([LegacyLoginKeychainReadStatus.notApplicable]).
+  /// Distinguishes explicit user cancellation
+  /// ([LegacyLoginKeychainReadStatus.userCanceled]), ambiguous authorization/
+  /// authentication failure ([LegacyLoginKeychainReadStatus.authFailed]),
+  /// transient Keychain or malformed-bucket errors
+  /// ([LegacyLoginKeychainReadStatus.transientFailure]), and non-applicable
+  /// environments ([LegacyLoginKeychainReadStatus.notApplicable]).
   Future<
     ({
       LegacyLoginKeychainReadStatus status,
@@ -2115,11 +2123,17 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
           key: key,
           effectiveMOptions: legacyLoginMacOsOptions,
         );
-        if (raw == null || raw.isEmpty) {
+        if (raw == null) {
           continue;
         }
         final Object? decoded = jsonDecode(raw);
-        if (decoded is Map<String, dynamic> && decoded.isNotEmpty) {
+        if (decoded is! Map<String, dynamic>) {
+          throw const FormatException(
+            'Legacy macOS login Keychain WalletConnect bucket is not a JSON '
+            'object',
+          );
+        }
+        if (decoded.isNotEmpty) {
           found[key] = decoded;
         }
       } on Object catch (error) {
@@ -2127,10 +2141,16 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
           'One-time legacy macOS login Keychain read failed for $key '
           '(${error.runtimeType})',
         );
+        final LegacyLoginKeychainReadStatus status;
+        if (isUserCanceledError(error)) {
+          status = LegacyLoginKeychainReadStatus.userCanceled;
+        } else if (isAuthFailedError(error)) {
+          status = LegacyLoginKeychainReadStatus.authFailed;
+        } else {
+          status = LegacyLoginKeychainReadStatus.transientFailure;
+        }
         return (
-          status: isUserDeniedOrCanceledError(error)
-              ? LegacyLoginKeychainReadStatus.userDenied
-              : LegacyLoginKeychainReadStatus.transientFailure,
+          status: status,
           buckets: const <String, Map<String, dynamic>>{},
         );
       }
@@ -2369,13 +2389,10 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
     r'(?:^|[^0-9-])(?:-25293)(?:$|[^0-9])',
   );
 
-  /// Returns `true` when [error] represents an explicit user cancellation or
-  /// denial of a macOS Keychain access prompt (`errSecUserCanceled` / `-128`
-  /// or `errSecAuthFailed` / `-25293`).
-  static bool isUserDeniedOrCanceledError(Object error) {
-    if (isUserCanceledError(error)) {
-      return true;
-    }
+  /// Returns `true` when [error] represents Apple's `errSecAuthFailed`
+  /// (`OSStatus -25293`), which macOS emits both for ACL denial and for
+  /// authentication failures.
+  static bool isAuthFailedError(Object error) {
     if (error is! PlatformException) {
       return false;
     }
@@ -2390,8 +2407,7 @@ class MacOsKeychainFallbackSecureStorage extends FlutterSecureStorage {
     final String combined =
         '${error.code} ${error.message ?? ''} ${details ?? ''}'.toLowerCase();
     return _errSecAuthFailedStatusPattern.hasMatch(combined) ||
-        combined.contains('errsecauthfailed') ||
-        combined.contains('user denied');
+        combined.contains('errsecauthfailed');
   }
 
   /// Returns `true` when [error] represents user cancellation of an OS

@@ -20,7 +20,12 @@ class WalletConnectFallbackBanner extends StatefulWidget {
       _WalletConnectFallbackBannerState();
 }
 
-enum _BannerMode { hidden, plaintextFallback, pendingKeychainCleanup }
+enum _BannerMode {
+  hidden,
+  plaintextFallback,
+  pendingKeychainCleanup,
+  pausedLegacyKeychainImport,
+}
 
 class _WalletConnectFallbackBannerState
     extends State<WalletConnectFallbackBanner> {
@@ -29,6 +34,7 @@ class _WalletConnectFallbackBannerState
   IWeb3WalletService? _boundService;
   ValueListenable<bool>? _boundFallbackListenable;
   ValueListenable<bool>? _boundPendingDeletionListenable;
+  ValueListenable<bool>? _boundPausedLegacyImportListenable;
   _BannerMode _lastBannerMode = _BannerMode.hidden;
   int _bindingGeneration = 0;
 
@@ -47,6 +53,9 @@ class _WalletConnectFallbackBannerState
     }
     if (_boundPendingDeletionListenable?.value ?? false) {
       return _BannerMode.pendingKeychainCleanup;
+    }
+    if (_boundPausedLegacyImportListenable?.value ?? false) {
+      return _BannerMode.pausedLegacyKeychainImport;
     }
     return _BannerMode.hidden;
   }
@@ -74,9 +83,12 @@ class _WalletConnectFallbackBannerState
         service?.isUsingInsecureFallbackStorage;
     final ValueListenable<bool>? nextPending =
         service?.hasPendingKeychainKeyDeletion;
+    final ValueListenable<bool>? nextPausedImport =
+        service?.hasPausedLegacyKeychainImport;
     if (identical(_boundService, service) &&
         identical(_boundFallbackListenable, nextFallback) &&
-        identical(_boundPendingDeletionListenable, nextPending)) {
+        identical(_boundPendingDeletionListenable, nextPending) &&
+        identical(_boundPausedLegacyImportListenable, nextPausedImport)) {
       return;
     }
     _unbindListenables();
@@ -86,17 +98,21 @@ class _WalletConnectFallbackBannerState
     _boundService = service;
     _boundFallbackListenable = nextFallback;
     _boundPendingDeletionListenable = nextPending;
+    _boundPausedLegacyImportListenable = nextPausedImport;
     _boundFallbackListenable?.addListener(_onListenableChanged);
     _boundPendingDeletionListenable?.addListener(_onListenableChanged);
+    _boundPausedLegacyImportListenable?.addListener(_onListenableChanged);
     _lastBannerMode = _currentBannerMode;
   }
 
   void _unbindListenables() {
     _boundFallbackListenable?.removeListener(_onListenableChanged);
     _boundPendingDeletionListenable?.removeListener(_onListenableChanged);
+    _boundPausedLegacyImportListenable?.removeListener(_onListenableChanged);
     _boundService = null;
     _boundFallbackListenable = null;
     _boundPendingDeletionListenable = null;
+    _boundPausedLegacyImportListenable = null;
     _lastBannerMode = _BannerMode.hidden;
   }
 
@@ -116,7 +132,7 @@ class _WalletConnectFallbackBannerState
 
   Future<void> _onRetryPressed(
     IWeb3WalletService service, {
-    required bool wasPlaintextFallback,
+    required _BannerMode mode,
   }) async {
     if (_retrying) {
       return;
@@ -127,52 +143,68 @@ class _WalletConnectFallbackBannerState
       _statusMessage = null;
     });
     try {
-      final bool restored = await service.retrySecureStorage();
+      final bool restored = mode == _BannerMode.pausedLegacyKeychainImport
+          ? await service.retryLegacyKeychainImport()
+          : await service.retrySecureStorage();
       if (!mounted || capturedGeneration != _bindingGeneration) {
         return;
       }
-      final bool nowUsingFallback =
-          service.isUsingInsecureFallbackStorage?.value ?? wasPlaintextFallback;
-      final bool nowPendingKeyDeletion =
-          !nowUsingFallback &&
-          (service.hasPendingKeychainKeyDeletion?.value ?? false);
-      final bool stillActive = nowUsingFallback || nowPendingKeyDeletion;
+      final _BannerMode nextMode = _currentBannerMode;
       setState(() {
         _retrying = false;
-        _statusMessage = !stillActive
+        _statusMessage = nextMode == _BannerMode.hidden
             ? null
             : restored
-            ? (wasPlaintextFallback
-                  ? context.l10n.osKeychainRestored
-                  : context.l10n.osKeychainCleanupCompleted)
-            : (nowUsingFallback
-                  ? context.l10n.osKeychainStillUnavailable
-                  : context.l10n.osKeychainCleanupStillIncomplete);
+            ? switch (mode) {
+                _BannerMode.plaintextFallback =>
+                  context.l10n.osKeychainRestored,
+                _BannerMode.pendingKeychainCleanup =>
+                  context.l10n.osKeychainCleanupCompleted,
+                _BannerMode.pausedLegacyKeychainImport =>
+                  context.l10n.legacyKeychainImportCompleted,
+                _BannerMode.hidden => null,
+              }
+            : switch (nextMode) {
+                _BannerMode.plaintextFallback =>
+                  context.l10n.osKeychainStillUnavailable,
+                _BannerMode.pendingKeychainCleanup =>
+                  context.l10n.osKeychainCleanupStillIncomplete,
+                _BannerMode.pausedLegacyKeychainImport =>
+                  context.l10n.legacyKeychainImportStillPaused,
+                _BannerMode.hidden => null,
+              };
       });
     } on Object {
       if (!mounted || capturedGeneration != _bindingGeneration) {
         return;
       }
-      final bool nowUsingFallback =
-          service.isUsingInsecureFallbackStorage?.value ?? wasPlaintextFallback;
-      final bool nowPendingKeyDeletion =
-          !nowUsingFallback &&
-          (service.hasPendingKeychainKeyDeletion?.value ?? false);
-      final bool stillActive = nowUsingFallback || nowPendingKeyDeletion;
+      final _BannerMode nextMode = _currentBannerMode;
       setState(() {
         _retrying = false;
-        _statusMessage = !stillActive
-            ? null
-            : nowUsingFallback
-            ? context.l10n.osKeychainStillUnavailable
-            : context.l10n.osKeychainCleanupStillIncomplete;
+        _statusMessage = switch (nextMode) {
+          _BannerMode.plaintextFallback =>
+            context.l10n.osKeychainStillUnavailable,
+          _BannerMode.pendingKeychainCleanup =>
+            context.l10n.osKeychainCleanupStillIncomplete,
+          _BannerMode.pausedLegacyKeychainImport =>
+            context.l10n.legacyKeychainImportStillPaused,
+          _BannerMode.hidden => null,
+        };
       });
     }
   }
 
-  Widget _buildRetryButtonContent(BuildContext context, Color accentColor) {
+  Widget _buildRetryButtonContent(
+    BuildContext context,
+    Color accentColor,
+    _BannerMode mode,
+  ) {
     if (!_retrying) {
-      return Text(context.l10n.retryOsKeychain);
+      return Text(
+        mode == _BannerMode.pausedLegacyKeychainImport
+            ? context.l10n.retryLegacyImport
+            : context.l10n.retryOsKeychain,
+      );
     }
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -196,18 +228,37 @@ class _WalletConnectFallbackBannerState
     final ValueListenable<bool>? fallbackListenable = _boundFallbackListenable;
     final ValueListenable<bool>? pendingDeletionListenable =
         _boundPendingDeletionListenable;
+    final ValueListenable<bool>? pausedLegacyImportListenable =
+        _boundPausedLegacyImportListenable;
     if (service == null ||
-        (fallbackListenable == null && pendingDeletionListenable == null)) {
+        (fallbackListenable == null &&
+            pendingDeletionListenable == null &&
+            pausedLegacyImportListenable == null)) {
       return const SizedBox.shrink();
     }
 
-    final bool usingFallback = fallbackListenable?.value ?? false;
-    final bool pendingKeyDeletion =
-        !usingFallback && (pendingDeletionListenable?.value ?? false);
-    if (!usingFallback && !pendingKeyDeletion) {
+    final _BannerMode mode = _currentBannerMode;
+    if (mode == _BannerMode.hidden) {
       return const SizedBox.shrink();
     }
     const Color warningColor = Colors.orange;
+    final String title = switch (mode) {
+      _BannerMode.plaintextFallback => context.l10n.osKeychainUnavailable,
+      _BannerMode.pendingKeychainCleanup =>
+        context.l10n.osKeychainCleanupPending,
+      _BannerMode.pausedLegacyKeychainImport =>
+        context.l10n.legacyKeychainImportPaused,
+      _BannerMode.hidden => '',
+    };
+    final String details = switch (mode) {
+      _BannerMode.plaintextFallback =>
+        context.l10n.sessionKeysStoredUnencrypted,
+      _BannerMode.pendingKeychainCleanup =>
+        context.l10n.pendingWalletConnectKeychainCleanup,
+      _BannerMode.pausedLegacyKeychainImport =>
+        context.l10n.legacyKeychainImportPausedDetails,
+      _BannerMode.hidden => '',
+    };
     return Container(
       key: const Key('wc_insecure_fallback_banner'),
       width: double.infinity,
@@ -232,9 +283,7 @@ class _WalletConnectFallbackBannerState
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  usingFallback
-                      ? context.l10n.osKeychainUnavailable
-                      : context.l10n.osKeychainCleanupPending,
+                  title,
                   style: const TextStyle(
                     fontWeight: FontWeight.w700,
                     color: warningColor,
@@ -245,20 +294,13 @@ class _WalletConnectFallbackBannerState
                 key: const Key('wc_retry_os_keychain_button'),
                 onPressed: _retrying
                     ? null
-                    : () => _onRetryPressed(
-                        service,
-                        wasPlaintextFallback: usingFallback,
-                      ),
-                child: _buildRetryButtonContent(context, warningColor),
+                    : () => _onRetryPressed(service, mode: mode),
+                child: _buildRetryButtonContent(context, warningColor, mode),
               ),
             ],
           ),
           const SizedBox(height: 4),
-          Text(
-            usingFallback
-                ? context.l10n.sessionKeysStoredUnencrypted
-                : context.l10n.pendingWalletConnectKeychainCleanup,
-          ),
+          Text(details),
           if (_statusMessage != null) ...<Widget>[
             const SizedBox(height: 4),
             Text(

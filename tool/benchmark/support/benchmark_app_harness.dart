@@ -192,7 +192,13 @@ class NoOpWeb3WalletService implements IWeb3WalletService {
   ValueListenable<bool>? get hasPendingKeychainKeyDeletion => null;
 
   @override
+  ValueListenable<bool>? get hasPausedLegacyKeychainImport => null;
+
+  @override
   Future<bool> retrySecureStorage() async => true;
+
+  @override
+  Future<bool> retryLegacyKeychainImport() async => true;
 
   @override
   String? get activeWalletId => null;
@@ -207,6 +213,7 @@ class NoOpWeb3WalletService implements IWeb3WalletService {
     Directory? cacheDirectory,
     bool allowLegacyPlaintextMigration = false,
     bool startBackgroundInit = true,
+    bool Function()? isSessionStillValid,
   }) async {}
 
   @override

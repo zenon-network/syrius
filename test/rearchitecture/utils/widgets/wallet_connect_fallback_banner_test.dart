@@ -69,8 +69,10 @@ void main() {
       final _MockWeb3WalletService service = _MockWeb3WalletService();
       final ValueNotifier<bool> usingFallback = ValueNotifier<bool>(false);
       final ValueNotifier<bool> pendingKeyDeletion = ValueNotifier<bool>(false);
+      final ValueNotifier<bool> pausedLegacyImport = ValueNotifier<bool>(false);
       addTearDown(usingFallback.dispose);
       addTearDown(pendingKeyDeletion.dispose);
+      addTearDown(pausedLegacyImport.dispose);
 
       when(
         () => service.isUsingInsecureFallbackStorage,
@@ -78,6 +80,9 @@ void main() {
       when(
         () => service.hasPendingKeychainKeyDeletion,
       ).thenReturn(pendingKeyDeletion);
+      when(
+        () => service.hasPausedLegacyKeychainImport,
+      ).thenReturn(pausedLegacyImport);
       when(service.retrySecureStorage).thenAnswer((_) async => false);
 
       await tester.pumpWidget(
@@ -224,8 +229,10 @@ void main() {
       final _MockWeb3WalletService service = _MockWeb3WalletService();
       final ValueNotifier<bool> usingFallback = ValueNotifier<bool>(true);
       final ValueNotifier<bool> pendingKeyDeletion = ValueNotifier<bool>(false);
+      final ValueNotifier<bool> pausedLegacyImport = ValueNotifier<bool>(false);
       addTearDown(usingFallback.dispose);
       addTearDown(pendingKeyDeletion.dispose);
+      addTearDown(pausedLegacyImport.dispose);
 
       when(
         () => service.isUsingInsecureFallbackStorage,
@@ -233,6 +240,9 @@ void main() {
       when(
         () => service.hasPendingKeychainKeyDeletion,
       ).thenReturn(pendingKeyDeletion);
+      when(
+        () => service.hasPausedLegacyKeychainImport,
+      ).thenReturn(pausedLegacyImport);
 
       final Completer<bool> firstAttempt = Completer<bool>();
       int retryCalls = 0;
@@ -365,6 +375,74 @@ void main() {
         findsNothing,
       );
       expect(find.text('OS keychain unavailable'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'WalletConnectFallbackBanner displays paused legacy Keychain import '
+    'notice, calls retryLegacyKeychainImport(), reports still-paused on '
+    'failure, and hides on success',
+    (WidgetTester tester) async {
+      final _MockWeb3WalletService service = _MockWeb3WalletService();
+      final ValueNotifier<bool> usingFallback = ValueNotifier<bool>(false);
+      final ValueNotifier<bool> pendingKeyDeletion = ValueNotifier<bool>(false);
+      final ValueNotifier<bool> pausedLegacyImport = ValueNotifier<bool>(true);
+      addTearDown(usingFallback.dispose);
+      addTearDown(pendingKeyDeletion.dispose);
+      addTearDown(pausedLegacyImport.dispose);
+
+      when(
+        () => service.isUsingInsecureFallbackStorage,
+      ).thenReturn(usingFallback);
+      when(
+        () => service.hasPendingKeychainKeyDeletion,
+      ).thenReturn(pendingKeyDeletion);
+      when(
+        () => service.hasPausedLegacyKeychainImport,
+      ).thenReturn(pausedLegacyImport);
+
+      int retryCalls = 0;
+      when(service.retryLegacyKeychainImport).thenAnswer((_) async {
+        retryCalls++;
+        return false;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(body: WalletConnectFallbackBanner(service: service)),
+        ),
+      );
+
+      expect(
+        find.byKey(const Key('wc_insecure_fallback_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('Legacy keychain import paused'), findsOneWidget);
+      expect(find.text('Retry Import'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('wc_retry_os_keychain_button')));
+      await tester.pumpAndSettle();
+      expect(retryCalls, 1);
+      expect(
+        find.text('Legacy keychain import is still paused.'),
+        findsOneWidget,
+      );
+      verifyNever(service.retrySecureStorage);
+
+      when(service.retryLegacyKeychainImport).thenAnswer((_) async {
+        retryCalls++;
+        pausedLegacyImport.value = false;
+        return true;
+      });
+      await tester.tap(find.byKey(const Key('wc_retry_os_keychain_button')));
+      await tester.pumpAndSettle();
+      expect(retryCalls, 2);
+      expect(
+        find.byKey(const Key('wc_insecure_fallback_banner')),
+        findsNothing,
+      );
     },
   );
 }

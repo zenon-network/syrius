@@ -129,8 +129,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
        _onFetchBalances = onFetchBalances ?? _defaultFetchBalances,
        _onCatchUpAutoReceive =
            onCatchUpAutoReceive ?? NodeUtils.catchUpAutoReceiveAfterUnlock,
-       _onUnlockWeb3WalletSession =
-           onUnlockWeb3WalletSession ?? _defaultUnlockWeb3WalletSession,
+       _onUnlockWeb3WalletSessionOverride = onUnlockWeb3WalletSession,
        _sendErrorNotification =
            sendErrorNotification ?? NotificationUtils.sendNotificationError,
        _clearBiometricCredential =
@@ -184,8 +183,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final int Function() _getAutoEraseWalletLimit;
   final void Function() _onFetchBalances;
   final Future<void> Function() _onCatchUpAutoReceive;
-  final Future<void> Function(List<int> cipherKey, String walletPath)
-  _onUnlockWeb3WalletSession;
+  final Future<void> Function(List<int> cipherKey, String walletPath)?
+  _onUnlockWeb3WalletSessionOverride;
   final Future<void> Function(Object error, String title)
   _sendErrorNotification;
   final Future<void> Function() _clearBiometricCredential;
@@ -804,6 +803,10 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       }
 
       await _setWalletFile(walletFile);
+      final int unlockSessionGeneration = InitUtils.walletSessionGeneration;
+      bool isUnlockSessionStillValid() =>
+          InitUtils.walletSessionGeneration == unlockSessionGeneration &&
+          !_isWalletFileClosed(walletFile);
 
       if (!_isWalletInitCompleted()) {
         emit(
@@ -830,6 +833,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
             legacyHiveEncryptionKey: legacyPasswordKey,
           );
         }
+        if (!isUnlockSessionStillValid()) {
+          throw const WalletSessionCancelledException();
+        }
         _onFetchBalances();
         _afterInitCallback();
         if (!attemptsResetPersisted && postAuthResetError != null) {
@@ -847,11 +853,30 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         }
         final List<int> dbCipherKey =
             walletFile.htlcDbKey ?? Crypto.digest(utf8.encode(event.password));
-        await _onUnlockWeb3WalletSession(dbCipherKey, walletPath);
+        final Future<void> Function(List<int> cipherKey, String walletPath)?
+        unlockWeb3Override = _onUnlockWeb3WalletSessionOverride;
+        if (unlockWeb3Override != null) {
+          await unlockWeb3Override(dbCipherKey, walletPath);
+        } else {
+          await _defaultUnlockWeb3WalletSession(
+            dbCipherKey,
+            walletPath,
+            isSessionStillValid: isUnlockSessionStillValid,
+          );
+        }
+        if (!isUnlockSessionStillValid()) {
+          throw const WalletSessionCancelledException();
+        }
         await _afterUnlockCallback(event.password);
+        if (!isUnlockSessionStillValid()) {
+          throw const WalletSessionCancelledException();
+        }
         unawaited(_onCatchUpAutoReceive());
       }
 
+      if (!isUnlockSessionStillValid()) {
+        throw const WalletSessionCancelledException();
+      }
       emit(
         WalletUnlockState(
           status: WalletUnlockStatus.success,
@@ -859,6 +884,21 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
           autoEraseEnabled: autoEraseEnabled,
           nonce: state.nonce + 1,
           selectedWalletPath: walletPath,
+        ),
+      );
+    } on WalletSessionCancelledException {
+      if (markedUnfinishedAttempt && !attemptsResetPersisted) {
+        await _safeClearUnfinishedAttempt(targetWalletPath);
+      }
+      final int cancelRemaining = attemptsResetPersisted
+          ? _computeRemainingAttempts(limit: limit, failedAttempts: 0)
+          : currentRemaining;
+      emit(
+        WalletUnlockState(
+          remainingAttempts: cancelRemaining,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+          selectedWalletPath: _getWalletPath() ?? targetWalletPath,
         ),
       );
     } on IncorrectPasswordException catch (error, stackTrace) {
@@ -1480,15 +1520,27 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     );
   }
 
+  static bool _isWalletFileClosed(WalletFile walletFile) {
+    try {
+      return walletFile.isClosed;
+    } on Object {
+      return false;
+    }
+  }
+
   static Future<void> _defaultUnlockWeb3WalletSession(
     List<int> cipherKey,
-    String walletPath,
-  ) async {
+    String walletPath, {
+    bool Function()? isSessionStillValid,
+  }) async {
     try {
       await InitUtils.unlockWeb3WalletForActiveSession(
         cipherKey,
         walletPath: walletPath,
+        isSessionStillValid: isSessionStillValid,
       );
+    } on WalletSessionCancelledException {
+      rethrow;
     } on Object {
       // Best-effort re-unlock when an isolated unit test registers an unstubbed
       // mock IWeb3WalletService.

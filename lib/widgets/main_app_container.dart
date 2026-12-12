@@ -31,6 +31,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/extensions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/in_flight_tx_tracker.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notification_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
@@ -1746,6 +1747,7 @@ class _MainAppContainerState extends State<MainAppContainer>
   }
 
   Future<void> _onNavigateToLock() async {
+    InitUtils.invalidateWalletSessionGeneration();
     _deepLinkSessionEpoch += 1;
     _shellNavigation
       ..clearTransferRequest()

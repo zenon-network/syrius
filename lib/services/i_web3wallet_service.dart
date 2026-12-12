@@ -4,23 +4,24 @@ import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 
-/// Outcome of legacy unscoped WalletConnect cleanup (legacy plaintext
-/// `SharedPreferences` and macOS `login.keychain-db` entries) during a
-/// targeted [IWeb3WalletService.deleteWalletStore] call.
+/// Outcome of WalletConnect storage and Keychain cleanup (wallet-scoped OS
+/// keychain entries, legacy plaintext `SharedPreferences`, and macOS
+/// `login.keychain-db` entries) during [IWeb3WalletService.deleteWalletStore]
+/// or [IWeb3WalletService.purgeAllWalletStores].
 enum LegacyWalletConnectCleanupStatus {
-  /// No legacy cleanup was required, or every required legacy cleanup step
-  /// completed cleanly.
+  /// Every required WalletConnect cleanup step completed cleanly.
   completed,
 
-  /// Legacy login-Keychain cleanup did not finish immediately, but all legacy
-  /// plaintext entries were scrubbed and the retry target was durably
-  /// persisted on disk so future launches will finish cleanup.
+  /// One or more OS keychain cleanup steps did not finish immediately, but
+  /// every unfinished retry target was durably persisted on disk so future
+  /// launches will finish cleanup.
   durableRetryRecorded,
 
-  /// Legacy cleanup failed and durable retry persistence also failed (or
-  /// legacy plaintext preferences could not be scrubbed), leaving cleanup
-  /// tracked only in memory or pending plaintext scrub. Callers must keep
-  /// ownership/retry state intact and keep wallet reset retryable.
+  /// Required cleanup failed and durable retry persistence also failed (or
+  /// legacy plaintext preferences could not be scrubbed during targeted
+  /// deletion), leaving cleanup tracked only in memory or pending plaintext
+  /// scrub. Callers must keep ownership/retry state intact and keep wallet
+  /// reset retryable.
   inMemoryRetryOnly,
 }
 
@@ -42,6 +43,12 @@ abstract class IWeb3WalletService extends Disposable {
   /// when an implementation does not expose this status.
   ValueListenable<bool>? get hasPendingKeychainKeyDeletion => null;
 
+  /// Emits `true` when one-time macOS legacy login-Keychain transport key
+  /// import was paused after an ambiguous authentication failure (`-25293`),
+  /// preserving recoverable sessions for an explicit user retry, or `null`
+  /// when not supported.
+  ValueListenable<bool>? get hasPausedLegacyKeychainImport => null;
+
   /// Normalized identifier of the currently unlocked wallet's WalletConnect
   /// store, or `null` while locked.
   String? get activeWalletId => null;
@@ -59,14 +66,23 @@ abstract class IWeb3WalletService extends Disposable {
   /// keys back out of fallback storage.
   Future<bool> retrySecureStorage() async => true;
 
+  /// Explicitly retries a paused one-time macOS legacy login-Keychain
+  /// transport key import for the active wallet.
+  Future<bool> retryLegacyKeychainImport() async => true;
+
   /// Opens the per-wallet encrypted WalletConnect store for [walletId] using
   /// [encryptionKey] and starts the WalletConnect client for that wallet.
+  ///
+  /// When [isSessionStillValid] is supplied and returns `false` before the
+  /// unlock commits under the session lock, unlock aborts without mutating the
+  /// active session.
   Future<void> unlockForWallet({
     required String walletId,
     required List<int> encryptionKey,
     bool allowLegacyPlaintextMigration = false,
     Directory? cacheDirectory,
     bool startBackgroundInit = true,
+    bool Function()? isSessionStillValid,
   }) async {}
 
   /// Locks the active wallet's WalletConnect session, disconnecting the relay

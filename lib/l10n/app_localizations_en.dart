@@ -4199,6 +4199,24 @@ class AppLocalizationsEn extends AppLocalizations {
       'Pending OS keychain cleanup is still incomplete.';
 
   @override
+  String get legacyKeychainImportPaused => 'Legacy keychain import paused';
+
+  @override
+  String get legacyKeychainImportPausedDetails =>
+      'Previous WalletConnect sessions were preserved while legacy macOS Keychain import is paused. Retry when ready.';
+
+  @override
+  String get legacyKeychainImportCompleted =>
+      'Legacy keychain import completed.';
+
+  @override
+  String get legacyKeychainImportStillPaused =>
+      'Legacy keychain import is still paused.';
+
+  @override
+  String get retryLegacyImport => 'Retry Import';
+
+  @override
   String get pendingWalletConnectKeychainCleanup =>
       'Pending WalletConnect cleanup is still waiting to finish in the OS keychain.';
 

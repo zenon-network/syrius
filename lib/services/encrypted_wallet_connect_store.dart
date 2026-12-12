@@ -655,6 +655,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           }
         }
 
+        bool renamed = false;
         try {
           await _writeEncryptedSnapshotAtomically(
             storeFile,
@@ -666,6 +667,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
             deletedLegacyBuckets: _deletedLegacyBuckets,
             deletedLegacySubKeys: nextDeletedSubKeys,
             requireDirectorySync: true,
+            onRenamed: () => renamed = true,
           );
           final _DecodedEnvelope verified = await _readAndDecryptFile(
             storeFile,
@@ -678,9 +680,20 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
             droppedPairingTopics: droppedPairings,
           );
         } on Object catch (error) {
+          if (renamed) {
+            // The replacement snapshot without keyless topics is already on
+            // disk; fail closed so neither `_map` nor cached Reown stores can
+            // resurrect dropped topics via a subsequent write before reopen.
+            _closeLocked();
+          }
           _logger.warning(
-            'Failed persisting keyless legacy session/pairing cleanup after '
-            'user denied legacy login Keychain import (${error.runtimeType})',
+            renamed
+                ? 'Post-rename verification/sync failed during keyless legacy '
+                      'session/pairing cleanup (${error.runtimeType}); closed '
+                      'store to recover cleanly on next unlock'
+                : 'Failed persisting keyless legacy session/pairing cleanup '
+                      'after user declined legacy login Keychain import '
+                      '(${error.runtimeType})',
           );
           return (
             persisted: false,
@@ -1701,12 +1714,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
           oldDerived.zeroize();
           // Fail closed: keep the store unavailable for writes so queued
           // mutations cannot succeed under the uncommitted new key.
-          _closed = true;
-          _initialized = false;
-          _map.clear();
-          _keys?.zeroize();
-          _keys = null;
-          _releaseRekeyGateLocked();
+          _closeLocked();
           rethrow;
         }
       });
@@ -1723,18 +1731,22 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     }
   });
 
-  /// Locks this store in memory, zeroizing derived encryption/MAC keys and
-  /// clearing decrypted entries without modifying the encrypted file on disk.
-  Future<void> close() => _mutex.protect(() async {
-    if (_closed) {
-      return;
-    }
+  void _closeLocked() {
     _closed = true;
     _initialized = false;
     _map.clear();
     _keys?.zeroize();
     _keys = null;
     _releaseRekeyGateLocked();
+  }
+
+  /// Locks this store in memory, zeroizing derived encryption/MAC keys and
+  /// clearing decrypted entries without modifying the encrypted file on disk.
+  Future<void> close() => _mutex.protect(() async {
+    if (_closed) {
+      return;
+    }
+    _closeLocked();
   });
 
   @override
@@ -2211,6 +2223,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     Map<String, Set<String>> deletedLegacySubKeys =
         const <String, Set<String>>{},
     bool requireDirectorySync = false,
+    void Function()? onRenamed,
   }) async {
     final Uint8List encoded = _encryptSnapshotBytes(
       snapshot,
@@ -2225,6 +2238,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       targetFile,
       encoded,
       requireDirectorySync: requireDirectorySync,
+      onRenamed: onRenamed,
     );
   }
 
@@ -2232,6 +2246,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
     File targetFile,
     Uint8List bytes, {
     bool requireDirectorySync = false,
+    void Function()? onRenamed,
   }) async {
     await targetFile.parent.create(recursive: true);
     final int micros = DateTime.now().microsecondsSinceEpoch;
@@ -2245,6 +2260,7 @@ class EncryptedWalletConnectStore implements IStore<Map<String, dynamic>> {
       await _deleteFileIfExists(tmpFile);
       rethrow;
     }
+    onRenamed?.call();
     syncContainingDirectory(
       targetFile.parent,
       throwOnError: requireDirectorySync,

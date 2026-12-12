@@ -8262,6 +8262,166 @@ void main() {
         expect(all[keyChainKey], '{"fresh-topic":"fresh-secret"}');
       },
     );
+
+    test(
+      'readLegacyLoginKeychainWalletConnectBucketsWithStatus rejects non-map '
+      'or corrupt buckets with transientFailure, accepts empty JSON objects, '
+      'and distinguishes userCanceled (-128) from authFailed (-25293)',
+      () async {
+        const String legacyKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String legacyMetaKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}keychain';
+
+        _MacOsTierFakeStorage makeDelegate() =>
+            _MacOsTierFakeStorage(dpkEntitled: false);
+
+        // 1. Non-map JSON values (`[]`, `"str"`, empty string, malformed JSON)
+        // MUST return transientFailure instead of empty ok.
+        for (final String badValue in <String>[
+          '[]',
+          '"not-an-object"',
+          '123',
+          '',
+          '{corrupt-json',
+        ]) {
+          final _MacOsTierFakeStorage delegate = makeDelegate();
+          final Map<String, String> bucket = delegate.legacyLoginEntries
+              .putIfAbsent(
+                MacOsKeychainFallbackSecureStorage.macOsServiceName,
+                () => <String, String>{},
+              );
+          bucket[legacyKey] = badValue;
+          final MacOsKeychainFallbackSecureStorage storage =
+              MacOsKeychainFallbackSecureStorage(
+                delegate: delegate,
+                isMacOsOverride: true,
+                allowLegacyLoginKeychain: false,
+              );
+          final ({
+            LegacyLoginKeychainReadStatus status,
+            Map<String, Map<String, dynamic>> buckets,
+          })
+          result = await storage
+              .readLegacyLoginKeychainWalletConnectBucketsWithStatus();
+          expect(
+            result.status,
+            LegacyLoginKeychainReadStatus.transientFailure,
+            reason: 'Expected transientFailure for bucket payload: $badValue',
+          );
+          expect(result.buckets, isEmpty);
+        }
+
+        // 2. Valid empty JSON object `{}` with absent secondary bucket is ok.
+        {
+          final _MacOsTierFakeStorage delegate = makeDelegate();
+          final Map<String, String> bucket = delegate.legacyLoginEntries
+              .putIfAbsent(
+                MacOsKeychainFallbackSecureStorage.macOsServiceName,
+                () => <String, String>{},
+              );
+          bucket[legacyKey] = '{}';
+          final MacOsKeychainFallbackSecureStorage storage =
+              MacOsKeychainFallbackSecureStorage(
+                delegate: delegate,
+                isMacOsOverride: true,
+                allowLegacyLoginKeychain: false,
+              );
+          final ({
+            LegacyLoginKeychainReadStatus status,
+            Map<String, Map<String, dynamic>> buckets,
+          })
+          result = await storage
+              .readLegacyLoginKeychainWalletConnectBucketsWithStatus();
+          expect(result.status, LegacyLoginKeychainReadStatus.ok);
+          expect(result.buckets, isEmpty);
+        }
+
+        // 3. Valid primary + non-map secondary MUST still fail with
+        // transientFailure rather than partial ok.
+        {
+          final _MacOsTierFakeStorage delegate = makeDelegate();
+          final Map<String, String> bucket = delegate.legacyLoginEntries
+              .putIfAbsent(
+                MacOsKeychainFallbackSecureStorage.macOsServiceName,
+                () => <String, String>{},
+              );
+          bucket[legacyKey] = '{"CLIENT_SEED":"seed-1"}';
+          bucket[legacyMetaKey] = '[]';
+          final MacOsKeychainFallbackSecureStorage storage =
+              MacOsKeychainFallbackSecureStorage(
+                delegate: delegate,
+                isMacOsOverride: true,
+                allowLegacyLoginKeychain: false,
+              );
+          final ({
+            LegacyLoginKeychainReadStatus status,
+            Map<String, Map<String, dynamic>> buckets,
+          })
+          result = await storage
+              .readLegacyLoginKeychainWalletConnectBucketsWithStatus();
+          expect(result.status, LegacyLoginKeychainReadStatus.transientFailure);
+        }
+
+        // 4. Error classification: -128 -> userCanceled, -25293 -> authFailed,
+        // -25308 -> transientFailure.
+        Future<LegacyLoginKeychainReadStatus> classifyError(
+          PlatformException err,
+        ) async {
+          final _MacOsTierFakeStorage delegate = makeDelegate()
+            ..onLegacyReadAsync = (_) async {
+              throw err;
+            };
+          final MacOsKeychainFallbackSecureStorage storage =
+              MacOsKeychainFallbackSecureStorage(
+                delegate: delegate,
+                isMacOsOverride: true,
+                allowLegacyLoginKeychain: false,
+              );
+          final ({
+            LegacyLoginKeychainReadStatus status,
+            Map<String, Map<String, dynamic>> buckets,
+          })
+          res = await storage
+              .readLegacyLoginKeychainWalletConnectBucketsWithStatus();
+          return res.status;
+        }
+
+        expect(
+          await classifyError(
+            PlatformException(
+              code: 'Unexpected security result code',
+              message: 'Code: -128, Message: User canceled the operation.',
+              details: -128,
+            ),
+          ),
+          LegacyLoginKeychainReadStatus.userCanceled,
+        );
+        expect(
+          await classifyError(
+            PlatformException(
+              code: 'Unexpected security result code',
+              message:
+                  'Code: -25293, Message: The user name or passphrase you '
+                  'entered is not correct.',
+              details: -25293,
+            ),
+          ),
+          LegacyLoginKeychainReadStatus.authFailed,
+        );
+        expect(
+          await classifyError(
+            PlatformException(
+              code: 'Unexpected security result code',
+              message:
+                  'Code: -25308, Message: User interaction is not allowed.',
+              details: -25308,
+            ),
+          ),
+          LegacyLoginKeychainReadStatus.transientFailure,
+        );
+      },
+    );
   });
 }
 

@@ -389,7 +389,10 @@ class WalletUtils {
     final List<WalletFileMetadata?> peeked =
         await _mapWithConcurrencyLimit<String, WalletFileMetadata?>(
           candidatePaths,
-          WalletFile.peekMetadata,
+          (String filePath) => WalletFile.peekMetadata(
+            filePath,
+            throwOnIoError: throwOnDirectoryListError,
+          ),
         );
     final List<WalletFileMetadata> discovered =
         peeked.whereType<WalletFileMetadata>().toList()..sort(
@@ -474,6 +477,10 @@ class WalletUtils {
         previousWalletPath == null ||
         !isSameWalletPath(previousWalletPath, trimmedPath, capabilities: caps);
 
+    if (switchingWallets) {
+      InitUtils.invalidateWalletSessionGeneration();
+    }
+
     if (switchingWallets &&
         kSelectedAddress != null &&
         kSelectedAddress!.isNotEmpty &&
@@ -521,6 +528,10 @@ class WalletUtils {
   /// distinct previously active [WalletFile].
   static Future<void> setWalletFile(WalletFile? nextWalletFile) async {
     final WalletFile? previousWalletFile = kWalletFile;
+    if (nextWalletFile == null ||
+        !identical(previousWalletFile, nextWalletFile)) {
+      InitUtils.invalidateWalletSessionGeneration();
+    }
     kWalletFile = nextWalletFile;
     if (previousWalletFile != null &&
         !identical(previousWalletFile, nextWalletFile)) {
@@ -662,6 +673,7 @@ class WalletUtils {
           createdWalletFile.walletPath,
           capabilities: caps,
         );
+    InitUtils.invalidateWalletSessionGeneration();
     if (isDifferentWallet &&
         kSelectedAddress != null &&
         kSelectedAddress!.isNotEmpty &&
@@ -739,6 +751,7 @@ class WalletUtils {
           createdWalletFile.walletPath,
           capabilities: caps,
         );
+    InitUtils.invalidateWalletSessionGeneration();
     if (isDifferentWallet &&
         kSelectedAddress != null &&
         kSelectedAddress!.isNotEmpty &&
@@ -1049,40 +1062,58 @@ class WalletUtils {
     if (resolvedBaseAddress != null && resolvedBaseAddress.isNotEmpty) {
       final String normalizedDeleting = path.normalize(walletPath);
       final String normalizedBase = resolvedBaseAddress.trim().toLowerCase();
-      final List<WalletFileMetadata> remaining;
-      if (discoverRemainingWallets != null) {
-        remaining = await discoverRemainingWallets();
-      } else {
-        remaining = <WalletFileMetadata>[
-          ...await discoverWallets(
-            walletDirectory: walletDirectory,
-            includeActiveWalletPath: false,
-            throwOnDirectoryListError: true,
-          ),
-        ];
-        if (walletDirectory == null) {
-          final String parentPath = path.normalize(path.dirname(walletPath));
-          final String defaultPath = path.normalize(
-            znnDefaultWalletDirectory.path,
-          );
-          if (parentPath != defaultPath) {
-            remaining.addAll(
-              await discoverWallets(
-                walletDirectory: Directory(parentPath),
-                includeActiveWalletPath: false,
-                throwOnDirectoryListError: true,
-              ),
+      bool discoveryIncomplete = false;
+      List<WalletFileMetadata> remaining = const <WalletFileMetadata>[];
+      try {
+        if (discoverRemainingWallets != null) {
+          remaining = await discoverRemainingWallets();
+        } else {
+          final List<WalletFileMetadata> collected = <WalletFileMetadata>[
+            ...await discoverWallets(
+              walletDirectory: walletDirectory,
+              includeActiveWalletPath: false,
+              throwOnDirectoryListError: true,
+            ),
+          ];
+          if (walletDirectory == null) {
+            final String parentPath = path.normalize(path.dirname(walletPath));
+            final String defaultPath = path.normalize(
+              znnDefaultWalletDirectory.path,
             );
+            if (parentPath != defaultPath) {
+              collected.addAll(
+                await discoverWallets(
+                  walletDirectory: Directory(parentPath),
+                  includeActiveWalletPath: false,
+                  throwOnDirectoryListError: true,
+                ),
+              );
+            }
           }
+          remaining = collected;
         }
+      } on Object catch (error, stackTrace) {
+        // Fail closed when sibling discovery or metadata reads fail: defer
+        // base-scoped shared store cleanup and preserve legacy ownership so
+        // an unreadable sibling wallet's data is never deleted.
+        discoveryIncomplete = true;
+        Logger('WalletUtils').log(
+          Level.WARNING,
+          'Incomplete sibling wallet discovery during cleanup for $walletPath; '
+          'deferring base-scoped cleanup',
+          error,
+          stackTrace,
+        );
       }
-      final bool shouldDeferBaseCleanup = remaining.any(
-        (WalletFileMetadata meta) =>
-            path.normalize(meta.walletPath) != normalizedDeleting &&
-            (meta.baseAddress == null ||
-                meta.baseAddress!.trim().isEmpty ||
-                meta.baseAddress!.trim().toLowerCase() == normalizedBase),
-      );
+      final bool shouldDeferBaseCleanup =
+          discoveryIncomplete ||
+          remaining.any(
+            (WalletFileMetadata meta) =>
+                path.normalize(meta.walletPath) != normalizedDeleting &&
+                (meta.baseAddress == null ||
+                    meta.baseAddress!.trim().isEmpty ||
+                    meta.baseAddress!.trim().toLowerCase() == normalizedBase),
+          );
       final bool isLegacyWcOwner = InitUtils.isRecordedLegacyWalletConnectOwner(
         walletPath: walletPath,
         baseAddress: resolvedBaseAddress,

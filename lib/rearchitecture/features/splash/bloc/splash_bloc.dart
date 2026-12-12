@@ -139,6 +139,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final void Function() _exitApp;
   final PlatformCapabilities? _capabilities;
   final bool Function(String walletPath)? _walletFileExists;
+  _PendingDiscoveryWalletReset? _pendingDiscoveryWalletReset;
   _PendingSingleWalletReset? _pendingSingleWalletReset;
   _PendingFullWalletReset? _pendingFullWalletReset;
 
@@ -218,10 +219,14 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     _clearAutoReceivePool();
     onClearingChanged(isClearing: true);
 
+    final _PendingDiscoveryWalletReset? inFlightDiscoveryReset =
+        _pendingDiscoveryWalletReset;
     final _PendingSingleWalletReset? inFlightSingleReset =
         _pendingSingleWalletReset;
     final _PendingFullWalletReset? inFlightFullReset = _pendingFullWalletReset;
-    if (inFlightSingleReset != null) {
+    if (inFlightDiscoveryReset != null) {
+      await _resumeDiscoveryWalletReset(inFlightDiscoveryReset);
+    } else if (inFlightSingleReset != null) {
       await _deleteSingleWalletOnly(inFlightSingleReset);
       _pendingSingleWalletReset = null;
     } else if (inFlightFullReset != null) {
@@ -229,19 +234,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       _pendingFullWalletReset = null;
     } else {
       final String? deletingPath = _getWalletPath();
-      final List<WalletFileMetadata> remainingWallets = deletingPath != null
-          ? await _discoverRemainingWallets(deletingPath)
-          : const <WalletFileMetadata>[];
-
-      if (deletingPath != null && remainingWallets.isNotEmpty) {
-        final _PendingSingleWalletReset pending = _PendingSingleWalletReset(
-          deletingPath: deletingPath,
-          remainingWallets: remainingWallets,
-        );
-        _pendingSingleWalletReset = pending;
-        await _deleteSingleWalletOnly(pending);
-        _pendingSingleWalletReset = null;
-      } else {
+      if (deletingPath == null) {
         final String? targetBaseAddress = await _resolveResetTargetBaseAddress(
           deletingPath,
         );
@@ -250,8 +243,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
               walletPath: deletingPath,
               baseAddress: targetBaseAddress,
             );
-        // Snapshot surviving wallets' per-wallet metadata and address labels
-        // BEFORE deleting the keystore file and wiping kSharedPrefsBox.
         final _SurvivingWalletResetSnapshot survivingSnapshot =
             await _safeSnapshotSurvivingWalletData(
               deletingWalletPath: deletingPath,
@@ -261,17 +252,147 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
           deletingPath: deletingPath,
           targetBaseAddress: targetBaseAddress,
           survivingSnapshot: survivingSnapshot,
-          verifiedNoRemainingWallets: deletingPath != null,
+          verifiedNoRemainingWallets: false,
           purgeLegacyLoginKeychain: purgeLegacyLoginKeychain,
         );
         _pendingFullWalletReset = pending;
         await _runFullWalletReset(pending);
         _pendingFullWalletReset = null;
+      } else {
+        List<WalletFileMetadata>? remainingWallets;
+        Object? discoveryError;
+        StackTrace? discoveryStackTrace;
+        try {
+          remainingWallets = await _discoverRemainingWallets(deletingPath);
+        } on Object catch (error, stackTrace) {
+          discoveryError = error;
+          discoveryStackTrace = stackTrace;
+        }
+        if (discoveryError != null) {
+          // Preserve the fail-closed auto-erase guarantee even when survivor
+          // discovery fails: capture metadata while the keystore still exists,
+          // erase the selected keystore immediately, and retain the pending
+          // discovery stage without authorizing global cache/store purges.
+          final String? targetBaseAddress =
+              await _captureTargetBaseAddressBeforeDelete(deletingPath);
+          final bool purgeLegacyLoginKeychain =
+              InitUtils.isRecordedLegacyWalletConnectOwner(
+                walletPath: deletingPath,
+                baseAddress: targetBaseAddress,
+              );
+          final _PendingDiscoveryWalletReset pendingDiscovery =
+              _PendingDiscoveryWalletReset(
+                deletingPath: deletingPath,
+                targetBaseAddress: targetBaseAddress,
+                purgeLegacyLoginKeychain: purgeLegacyLoginKeychain,
+              );
+          _pendingDiscoveryWalletReset = pendingDiscovery;
+          await _closeAndDeleteWalletFile();
+          pendingDiscovery.fileDeleted = true;
+          Error.throwWithStackTrace(discoveryError, discoveryStackTrace!);
+        }
+
+        if (remainingWallets!.isNotEmpty) {
+          final _PendingSingleWalletReset pending = _PendingSingleWalletReset(
+            deletingPath: deletingPath,
+            remainingWallets: remainingWallets,
+          );
+          _pendingSingleWalletReset = pending;
+          await _deleteSingleWalletOnly(pending);
+          _pendingSingleWalletReset = null;
+        } else {
+          final String? targetBaseAddress =
+              await _resolveResetTargetBaseAddress(deletingPath);
+          final bool purgeLegacyLoginKeychain =
+              InitUtils.isRecordedLegacyWalletConnectOwner(
+                walletPath: deletingPath,
+                baseAddress: targetBaseAddress,
+              );
+          // Snapshot surviving wallets' per-wallet metadata and address labels
+          // BEFORE deleting the keystore file and wiping kSharedPrefsBox.
+          final _SurvivingWalletResetSnapshot survivingSnapshot =
+              await _safeSnapshotSurvivingWalletData(
+                deletingWalletPath: deletingPath,
+                deletedBaseAddress: targetBaseAddress,
+              );
+          final _PendingFullWalletReset pending = _PendingFullWalletReset(
+            deletingPath: deletingPath,
+            targetBaseAddress: targetBaseAddress,
+            survivingSnapshot: survivingSnapshot,
+            verifiedNoRemainingWallets: true,
+            purgeLegacyLoginKeychain: purgeLegacyLoginKeychain,
+          );
+          _pendingFullWalletReset = pending;
+          await _runFullWalletReset(pending);
+          _pendingFullWalletReset = null;
+        }
       }
     }
 
     onClearingChanged(isClearing: false);
     await initApp();
+  }
+
+  Future<String?> _captureTargetBaseAddressBeforeDelete(
+    String deletingPath,
+  ) async {
+    String? baseAddress = await _resolveResetTargetBaseAddress(deletingPath);
+    if (baseAddress == null || baseAddress.trim().isEmpty) {
+      try {
+        baseAddress = await _peekWalletBaseAddress(deletingPath);
+      } on Object catch (error, stackTrace) {
+        Logger('SplashScreen').log(
+          Level.WARNING,
+          'Failed to peek wallet base address before discovery-error erasure',
+          error,
+          stackTrace,
+        );
+      }
+    }
+    return baseAddress;
+  }
+
+  Future<void> _resumeDiscoveryWalletReset(
+    _PendingDiscoveryWalletReset pending,
+  ) async {
+    if (!pending.fileDeleted) {
+      await _closeAndDeleteWalletFile();
+      pending.fileDeleted = true;
+    }
+    final List<WalletFileMetadata> remainingWallets =
+        await _discoverRemainingWallets(pending.deletingPath);
+    _pendingDiscoveryWalletReset = null;
+
+    if (remainingWallets.isNotEmpty) {
+      final _PendingSingleWalletReset single =
+          _PendingSingleWalletReset(
+              deletingPath: pending.deletingPath,
+              remainingWallets: remainingWallets,
+            )
+            ..peekedBaseAddress = pending.targetBaseAddress
+            ..purgeLegacyLoginKeychain = pending.purgeLegacyLoginKeychain
+            ..baseAddressPeeked = true
+            ..fileDeleted = pending.fileDeleted;
+      _pendingSingleWalletReset = single;
+      await _deleteSingleWalletOnly(single);
+      _pendingSingleWalletReset = null;
+    } else {
+      final _SurvivingWalletResetSnapshot survivingSnapshot =
+          await _safeSnapshotSurvivingWalletData(
+            deletingWalletPath: pending.deletingPath,
+            deletedBaseAddress: pending.targetBaseAddress,
+          );
+      final _PendingFullWalletReset full = _PendingFullWalletReset(
+        deletingPath: pending.deletingPath,
+        targetBaseAddress: pending.targetBaseAddress,
+        survivingSnapshot: survivingSnapshot,
+        verifiedNoRemainingWallets: true,
+        purgeLegacyLoginKeychain: pending.purgeLegacyLoginKeychain,
+      )..fileDeleted = pending.fileDeleted;
+      _pendingFullWalletReset = full;
+      await _runFullWalletReset(full);
+      _pendingFullWalletReset = null;
+    }
   }
 
   Future<void> _runFullWalletReset(_PendingFullWalletReset pending) async {
@@ -851,6 +972,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   }
 
   static void _defaultSetWalletInitIncomplete() {
+    InitUtils.invalidateWalletSessionGeneration();
     kWalletInitCompleted = false;
   }
 
@@ -960,13 +1082,16 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
 
   static Future<void> _defaultCloseAndDeleteWalletFile() async {
     final WalletFile? walletFile = kWalletFile;
+    final String? pathToDelete = kWalletPath;
     kWalletFile = null;
     if (walletFile != null) {
       await walletFile.close();
     }
-    if (kWalletPath != null) {
-      await FileUtils.deleteFile(kWalletPath!);
-      kWalletPath = null;
+    if (pathToDelete != null) {
+      await FileUtils.deleteFile(pathToDelete);
+      if (kWalletPath == pathToDelete) {
+        kWalletPath = null;
+      }
     }
   }
 
@@ -1094,6 +1219,19 @@ class _SurvivingWalletResetSnapshot {
   final Map<String, String> addressLabels;
 
   bool get isEmpty => sharedPrefs.isEmpty && addressLabels.isEmpty;
+}
+
+class _PendingDiscoveryWalletReset {
+  _PendingDiscoveryWalletReset({
+    required this.deletingPath,
+    required this.targetBaseAddress,
+    required this.purgeLegacyLoginKeychain,
+  });
+
+  final String deletingPath;
+  final String? targetBaseAddress;
+  final bool purgeLegacyLoginKeychain;
+  bool fileDeleted = false;
 }
 
 class _PendingFullWalletReset {

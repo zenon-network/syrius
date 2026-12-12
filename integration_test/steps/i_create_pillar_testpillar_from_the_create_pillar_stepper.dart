@@ -117,9 +117,36 @@ Future<void> _completeQsrStep(
     await _pumpUntilFound(tester, depositButton);
     context.pillarQsrDepositAmount = depositAmount;
 
-    await tester.tap(depositButton);
-    await tester.pump();
-    await _pumpUntilFound(tester, qsrNextButton);
+    final PillarDepositQsrBloc depositBloc = tester
+        .element(depositButton)
+        .read<PillarDepositQsrBloc>();
+    final Completer<AccountBlockTemplate> depositCompleter =
+        Completer<AccountBlockTemplate>();
+    final StreamSubscription<PillarDepositQsrState> depositSubscription =
+        depositBloc.stream.listen((PillarDepositQsrState state) {
+          if (state is PillarDepositQsrDone && !depositCompleter.isCompleted) {
+            depositCompleter.complete(state.accountBlock);
+          } else if (state is PillarDepositQsrFailure &&
+              !depositCompleter.isCompleted) {
+            depositCompleter.completeError(state.exception);
+          }
+        });
+
+    try {
+      await tester.tap(depositButton);
+      context.pillarQsrDepositBlock = await _pumpUntilComplete(
+        tester,
+        depositCompleter.future,
+        'pillar QSR deposit submission',
+      );
+    } finally {
+      await depositSubscription.cancel();
+    }
+    await _pumpUntilFound(
+      tester,
+      qsrNextButton,
+      timeout: const Duration(seconds: 120),
+    );
   }
 
   await _tapAndSettle(tester, const Key('pillar_qsr_next_button'));
@@ -150,8 +177,12 @@ Future<void> _pumpUntilAnyFound(
   expect(finders.any((Finder finder) => finder.evaluate().isNotEmpty), isTrue);
 }
 
-Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
-  final DateTime deadline = DateTime.now().add(const Duration(seconds: 90));
+Future<void> _pumpUntilFound(
+  WidgetTester tester,
+  Finder finder, {
+  Duration timeout = const Duration(seconds: 90),
+}) async {
+  final DateTime deadline = DateTime.now().add(timeout);
   while (finder.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
     await tester.pump(const Duration(milliseconds: 100));
   }

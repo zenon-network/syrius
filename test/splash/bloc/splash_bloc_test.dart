@@ -2224,5 +2224,164 @@ void main() {
         expect(purgeAllCalls, 2);
       },
     );
+
+    test(
+      'resetWallet erases keystore immediately when survivor discovery throws, '
+      'never runs global purge or cache wipe while survivors are unknown, and '
+      'completes single-wallet cleanup cleanly on retry',
+      () async {
+        final IWeb3WalletService? previousWc =
+            sl.isRegistered<IWeb3WalletService>()
+            ? sl<IWeb3WalletService>()
+            : null;
+        addTearDown(() async {
+          if (sl.isRegistered<IWeb3WalletService>()) {
+            await sl.unregister<IWeb3WalletService>();
+          }
+          if (previousWc != null) {
+            sl.registerSingleton<IWeb3WalletService>(previousWc);
+          }
+        });
+
+        const String walletAPath = '/tmp/wallets/WalletA';
+        const String walletBPath = '/tmp/wallets/WalletB';
+        const String baseA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String baseB = 'z1qq9n7fpaowgyudcp3m63hq37uddc0000000000';
+
+        final _MockWeb3WalletService wc = _MockWeb3WalletService();
+        when(
+          () => wc.deleteWalletStore(
+            any(),
+            cacheDirectory: any(named: 'cacheDirectory'),
+            purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+            skipLocalStoreDeletion: any(named: 'skipLocalStoreDeletion'),
+          ),
+        ).thenAnswer((_) async => LegacyWalletConnectCleanupStatus.completed);
+        when(
+          () => wc.purgeAllWalletStores(
+            cacheDirectory: any(named: 'cacheDirectory'),
+          ),
+        ).thenAnswer((_) async => LegacyWalletConnectCleanupStatus.completed);
+        when(wc.lockWalletSession).thenAnswer((_) async {});
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        sl.registerSingleton<IWeb3WalletService>(wc);
+
+        bool failDiscovery = true;
+        int keystoreDeleteCalls = 0;
+        int cacheBoxDeleteCalls = 0;
+        int htlcGlobalDeleteCalls = 0;
+        final List<String> deletedSingleHtlc = <String>[];
+        final List<String> deletedSingleAddresses = <String>[];
+        String? selectedRemaining;
+        String? currentWalletPath = walletAPath;
+
+        final SplashBloc bloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (_) async {
+            cacheBoxDeleteCalls++;
+          },
+          deleteHtlcDatabase: () async {
+            htlcGlobalDeleteCalls++;
+          },
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {
+            keystoreDeleteCalls++;
+          },
+          clearBiometricCredentialForWallet: (_) async {},
+          clearWalletBackupStatus: () async {},
+          peekWalletBaseAddress: (String p) async =>
+              p == walletAPath ? baseA : null,
+          discoverRemainingWallets: (_) async {
+            if (failDiscovery) {
+              throw const FileSystemException(
+                'simulated directory listing error',
+              );
+            }
+            return const <WalletFileMetadata>[
+              WalletFileMetadata(
+                walletPath: walletBPath,
+                displayName: 'WalletB',
+                walletType: keyStoreWalletType,
+                baseAddress: baseB,
+              ),
+            ];
+          },
+          deleteSingleWalletHtlcDatabase: (String addr) async {
+            deletedSingleHtlc.add(addr);
+          },
+          deleteSingleWalletAddresses: (String addr) async {
+            deletedSingleAddresses.add(addr);
+          },
+          clearSingleWalletFailedAttempts: (_) async {},
+          selectRemainingWallet: (String nextPath) async {
+            selectedRemaining = nextPath;
+            currentWalletPath = nextPath;
+          },
+          getWalletPath: () => currentWalletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(bloc.close);
+
+        // Attempt 1: discovery fails -> selected keystore MUST STILL be erased
+        // immediately (preserving auto-erase), while global purge/cache wipe
+        // MUST NOT run because survivors are unknown.
+        bloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            isA<SplashFailure>().having(
+              (SplashFailure f) => f.failedWhileClearing,
+              'failedWhileClearing',
+              isTrue,
+            ),
+          ),
+        );
+        expect(keystoreDeleteCalls, 1);
+        expect(cacheBoxDeleteCalls, 0);
+        expect(htlcGlobalDeleteCalls, 0);
+        verifyNever(
+          () => wc.purgeAllWalletStores(
+            cacheDirectory: any(named: 'cacheDirectory'),
+          ),
+        );
+
+        // Attempt 2: discovery recovers and reveals surviving WalletB -> does
+        // not re-delete WalletA's file, cleans only WalletA's scoped stores,
+        // selects WalletB, and routes to lock screen.
+        failDiscovery = false;
+        bloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          bloc.stream,
+          emitsThrough(
+            const SplashNavigateTo(SplashDestination.nodeManagement),
+          ),
+        );
+        expect(keystoreDeleteCalls, 1);
+        expect(cacheBoxDeleteCalls, 0);
+        expect(htlcGlobalDeleteCalls, 0);
+        expect(deletedSingleHtlc, <String>[baseA]);
+        expect(deletedSingleAddresses, <String>[baseA]);
+        expect(selectedRemaining, walletBPath);
+        verify(() => wc.deleteWalletStore(baseA)).called(1);
+        verifyNever(
+          () => wc.purgeAllWalletStores(
+            cacheDirectory: any(named: 'cacheDirectory'),
+          ),
+        );
+      },
+    );
   });
 }

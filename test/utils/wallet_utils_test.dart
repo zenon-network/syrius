@@ -2669,5 +2669,193 @@ void main() {
         );
       },
     );
+
+    test(
+      'WalletFile.peekMetadata(throwOnIoError: true) propagates non-ENOENT '
+      'I/O errors and cleanupRemovedWalletData defers shared cleanup on '
+      'incomplete sibling discovery',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'wallet_utils_unreadable_sibling_',
+        );
+        final SharedPrefsService? originalPrefs = sharedPrefsService;
+        final IWeb3WalletService? previousWc =
+            sl.isRegistered<IWeb3WalletService>()
+            ? sl<IWeb3WalletService>()
+            : null;
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        sharedPrefsService = prefs;
+        final _MockWeb3WalletService mockWc = _MockWeb3WalletService();
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        sl.registerSingleton<IWeb3WalletService>(mockWc);
+        addTearDown(() async {
+          sharedPrefsService = originalPrefs;
+          if (sl.isRegistered<IWeb3WalletService>()) {
+            await sl.unregister<IWeb3WalletService>();
+          }
+          if (previousWc != null) {
+            sl.registerSingleton<IWeb3WalletService>(previousWc);
+          }
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        // Absent file returns null even with throwOnIoError: true.
+        expect(
+          await WalletFile.peekMetadata(
+            p.join(tempDir.path, 'missing_wallet'),
+            throwOnIoError: true,
+          ),
+          isNull,
+        );
+        // Non-wallet JSON returns null even with throwOnIoError: true.
+        final File notesFile = File(p.join(tempDir.path, 'notes.txt'))
+          ..writeAsStringSync('plain text');
+        expect(
+          await WalletFile.peekMetadata(notesFile.path, throwOnIoError: true),
+          isNull,
+        );
+        // Regular file whose open fails with non-ENOENT FileSystemException
+        // (e.g., EACCES) propagates when throwOnIoError: true, and still
+        // returns null when throwOnIoError: false.
+        final File unreadableSibling = File(
+          p.join(tempDir.path, 'unreadable_sibling'),
+        )..writeAsStringSync('{}');
+        Future<RandomAccessFile> failOpen(File file) async {
+          throw FileSystemException(
+            'Permission denied',
+            file.path,
+            const OSError('Permission denied', 13),
+          );
+        }
+
+        expect(
+          await WalletFile.peekMetadata(
+            unreadableSibling.path,
+            openFileOverride: failOpen,
+          ),
+          isNull,
+        );
+        await expectLater(
+          WalletFile.peekMetadata(
+            unreadableSibling.path,
+            throwOnIoError: true,
+            openFileOverride: failOpen,
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+
+        // When sibling discovery fails during cleanupRemovedWalletData, shared
+        // WalletConnect store MUST NOT be deleted and legacy ownership is
+        // retained on the base address.
+        const String sharedAddr = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        final String ownerPath = p.join(tempDir.path, 'MainOwner');
+        await prefs.put(
+          InitUtils.legacyWalletConnectOwnerWalletPathKey,
+          p.normalize(ownerPath),
+        );
+        await WalletUtils.cleanupRemovedWalletData(
+          ownerPath,
+          baseAddress: sharedAddr,
+          walletDirectory: tempDir,
+          discoverRemainingWallets: () async {
+            throw const FileSystemException(
+              'Permission denied',
+              '/tmp/unreadable_sibling',
+              OSError('Permission denied', 13),
+            );
+          },
+        );
+        verifyNever(
+          () => mockWc.deleteWalletStore(
+            any(),
+            cacheDirectory: any(named: 'cacheDirectory'),
+            purgeLegacyLoginKeychain: any(named: 'purgeLegacyLoginKeychain'),
+            skipLocalStoreDeletion: any(named: 'skipLocalStoreDeletion'),
+          ),
+        );
+        expect(
+          prefs.get(InitUtils.legacyWalletConnectOwnerBaseAddressKey),
+          sharedAddr,
+        );
+      },
+    );
+
+    test(
+      'InitUtils.unlockWeb3WalletForActiveSession skips WalletConnect unlock '
+      'and account registration when session validity is invalidated '
+      'mid-flight',
+      () async {
+        final IWeb3WalletService? previousWc =
+            sl.isRegistered<IWeb3WalletService>()
+            ? sl<IWeb3WalletService>()
+            : null;
+        final _MockWeb3WalletService mockWc = _MockWeb3WalletService();
+        bool sessionValid = true;
+        when(
+          () => mockWc.unlockForWallet(
+            walletId: any(named: 'walletId'),
+            encryptionKey: any(named: 'encryptionKey'),
+            allowLegacyPlaintextMigration: any(
+              named: 'allowLegacyPlaintextMigration',
+            ),
+            cacheDirectory: any(named: 'cacheDirectory'),
+            startBackgroundInit: any(named: 'startBackgroundInit'),
+            isSessionStillValid: any(named: 'isSessionStillValid'),
+          ),
+        ).thenAnswer((Invocation inv) async {
+          final bool Function()? check =
+              inv.namedArguments[#isSessionStillValid] as bool Function()?;
+          expect(check, isNotNull);
+          expect(check!(), isTrue);
+          // Simulate concurrent lock firing while unlockForWallet is awaiting.
+          sessionValid = false;
+        });
+        when(() => mockWc.activeWalletId).thenReturn('wallet-id');
+        if (sl.isRegistered<IWeb3WalletService>()) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        sl.registerSingleton<IWeb3WalletService>(mockWc);
+        addTearDown(() async {
+          if (sl.isRegistered<IWeb3WalletService>()) {
+            await sl.unregister<IWeb3WalletService>();
+          }
+          if (previousWc != null) {
+            sl.registerSingleton<IWeb3WalletService>(previousWc);
+          }
+        });
+
+        // Already invalid -> never calls unlockForWallet at all.
+        await InitUtils.unlockWeb3WalletForActiveSession(
+          List<int>.filled(32, 3),
+          walletBaseAddress: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+          isSessionStillValid: () => false,
+        );
+        verifyNever(
+          () => mockWc.unlockForWallet(
+            walletId: any(named: 'walletId'),
+            encryptionKey: any(named: 'encryptionKey'),
+            allowLegacyPlaintextMigration: any(
+              named: 'allowLegacyPlaintextMigration',
+            ),
+            cacheDirectory: any(named: 'cacheDirectory'),
+            startBackgroundInit: any(named: 'startBackgroundInit'),
+            isSessionStillValid: any(named: 'isSessionStillValid'),
+          ),
+        );
+
+        // Invalidated during unlockForWallet -> never calls
+        // registerAccountsIfNeeded.
+        await InitUtils.unlockWeb3WalletForActiveSession(
+          List<int>.filled(32, 3),
+          walletBaseAddress: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+          isSessionStillValid: () => sessionValid,
+        );
+        verifyNever(mockWc.registerAccountsIfNeeded);
+      },
+    );
   });
 }
