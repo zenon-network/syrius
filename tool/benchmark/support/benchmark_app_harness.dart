@@ -192,7 +192,60 @@ class NoOpWeb3WalletService implements IWeb3WalletService {
   ValueListenable<bool>? get hasPendingKeychainKeyDeletion => null;
 
   @override
+  ValueListenable<bool>? get hasPausedLegacyKeychainImport => null;
+
+  @override
   Future<bool> retrySecureStorage() async => true;
+
+  @override
+  Future<bool> retryLegacyKeychainImport() async => true;
+
+  @override
+  String? get activeWalletId => null;
+
+  @override
+  String? get unavailableStoreWalletId => null;
+
+  @override
+  Future<void> unlockForWallet({
+    required String walletId,
+    required List<int> encryptionKey,
+    Directory? cacheDirectory,
+    bool allowLegacyPlaintextMigration = false,
+    bool startBackgroundInit = true,
+    bool Function()? isSessionStillValid,
+  }) async {}
+
+  @override
+  Future<void> lockWalletSession() async {}
+
+  @override
+  Future<LegacyWalletConnectCleanupStatus> deleteWalletStore(
+    String walletId, {
+    Directory? cacheDirectory,
+    bool purgeLegacyLoginKeychain = false,
+    bool skipLocalStoreDeletion = false,
+  }) async => LegacyWalletConnectCleanupStatus.completed;
+
+  @override
+  Future<LegacyWalletConnectCleanupStatus> purgeAllWalletStores({
+    Directory? cacheDirectory,
+  }) async => LegacyWalletConnectCleanupStatus.completed;
+
+  @override
+  Future<void> beginRekeyActiveWalletStore({
+    required List<int> oldEncryptionKey,
+    required List<int> newEncryptionKey,
+    String? expectedWalletId,
+  }) async {}
+
+  @override
+  Future<void> rollbackRekeyActiveWalletStore(
+    List<int> oldEncryptionKey,
+  ) async {}
+
+  @override
+  Future<void> commitRekeyActiveWalletStore() async {}
 
   @override
   void create() {}

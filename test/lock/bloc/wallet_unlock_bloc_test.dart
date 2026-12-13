@@ -9,6 +9,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dar
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:znn_ledger_dart/znn_ledger_dart.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -2086,5 +2087,123 @@ void main() {
       expect(biometricCleared, 1);
       expect(backupCleared, 1);
     });
+
+    test(
+      'WalletUnlockBloc aborts cleanly without emitting success or running '
+      'post-init/post-unlock callbacks when session generation is invalidated '
+      'mid-flight',
+      () async {
+        final _MockWalletFile mockWalletFile = _MockWalletFile();
+        when(() => mockWalletFile.htlcDbKey).thenReturn(null);
+        when(() => mockWalletFile.isClosed).thenReturn(false);
+
+        // 1. First-time unlock invalidated during initWalletAfterDecryption.
+        int fetchBalancesCalls = 0;
+        int afterInitCalls = 0;
+        int errorNotifications = 0;
+        final Completer<void> initEntered = Completer<void>();
+        final Completer<void> releaseInit = Completer<void>();
+        final WalletUnlockBloc firstBloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async {},
+          afterInitCallback: () => afterInitCalls++,
+          decryptWallet: (_, _) async => mockWalletFile,
+          initWalletAfterDecryption: (_) async {
+            initEntered.complete();
+            await releaseInit.future;
+          },
+          getWalletPath: () => '/tmp/wallets/cancel_first_unlock',
+          setWalletFile: (_) {},
+          isWalletInitCompleted: () => false,
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getUnfinishedAttempt: () => false,
+          saveUnfinishedAttempt: ({required bool unfinished}) async {},
+          getAutoEraseWalletLimit: () => 5,
+          onFetchBalances: () => fetchBalancesCalls++,
+          sendErrorNotification: (_, _) async => errorNotifications++,
+        );
+        addTearDown(firstBloc.close);
+
+        final List<WalletUnlockStatus> firstStatuses = <WalletUnlockStatus>[];
+        final StreamSubscription<WalletUnlockState> firstSub = firstBloc.stream
+            .listen((WalletUnlockState s) => firstStatuses.add(s.status));
+        addTearDown(firstSub.cancel);
+
+        firstBloc.add(submitPassword('CorrectPassword1!'));
+        await initEntered.future;
+
+        // Simulate concurrent lock/switch invalidating the session generation.
+        InitUtils.invalidateWalletSessionGeneration();
+        releaseInit.complete();
+        await expectLater(
+          firstBloc.stream,
+          emitsThrough(
+            isA<WalletUnlockState>().having(
+              (WalletUnlockState s) => s.status,
+              'status',
+              WalletUnlockStatus.initial,
+            ),
+          ),
+        );
+        expect(firstStatuses, isNot(contains(WalletUnlockStatus.success)));
+        expect(firstStatuses, isNot(contains(WalletUnlockStatus.failure)));
+        expect(fetchBalancesCalls, 0);
+        expect(afterInitCalls, 0);
+        expect(errorNotifications, 0);
+
+        // 2. Warm re-unlock invalidated during WalletConnect session unlock.
+        int afterUnlockCalls = 0;
+        int catchUpCalls = 0;
+        final Completer<void> wcUnlockEntered = Completer<void>();
+        final Completer<void> releaseWcUnlock = Completer<void>();
+        final WalletUnlockBloc warmBloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async => afterUnlockCalls++,
+          afterInitCallback: () {},
+          decryptWallet: (_, _) async => mockWalletFile,
+          onUnlockWeb3WalletSession: (_, _) async {
+            wcUnlockEntered.complete();
+            await releaseWcUnlock.future;
+          },
+          onCatchUpAutoReceive: () async => catchUpCalls++,
+          getWalletPath: () => '/tmp/wallets/cancel_warm_unlock',
+          setWalletFile: (_) {},
+          isWalletInitCompleted: () => true,
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getUnfinishedAttempt: () => false,
+          saveUnfinishedAttempt: ({required bool unfinished}) async {},
+          getAutoEraseWalletLimit: () => 5,
+          onFetchBalances: () {},
+          sendErrorNotification: (_, _) async => errorNotifications++,
+        );
+        addTearDown(warmBloc.close);
+
+        final List<WalletUnlockStatus> warmStatuses = <WalletUnlockStatus>[];
+        final StreamSubscription<WalletUnlockState> warmSub = warmBloc.stream
+            .listen((WalletUnlockState s) => warmStatuses.add(s.status));
+        addTearDown(warmSub.cancel);
+
+        warmBloc.add(submitPassword('CorrectPassword1!'));
+        await wcUnlockEntered.future;
+
+        InitUtils.invalidateWalletSessionGeneration();
+        releaseWcUnlock.complete();
+        await expectLater(
+          warmBloc.stream,
+          emitsThrough(
+            isA<WalletUnlockState>().having(
+              (WalletUnlockState s) => s.status,
+              'status',
+              WalletUnlockStatus.initial,
+            ),
+          ),
+        );
+        expect(warmStatuses, isNot(contains(WalletUnlockStatus.success)));
+        expect(warmStatuses, isNot(contains(WalletUnlockStatus.failure)));
+        expect(afterUnlockCalls, 0);
+        expect(catchUpCalls, 0);
+        expect(errorNotifications, 0);
+      },
+    );
   });
 }

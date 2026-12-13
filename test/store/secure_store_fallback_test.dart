@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -10,6 +11,7 @@ import 'package:reown_core/reown_core.dart';
 import 'package:reown_core/store/generic_store.dart';
 import 'package:reown_core/store/i_store.dart';
 import 'package:reown_core/store/shared_prefs_store.dart';
+import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/sticky_fallback_secure_store.dart';
 
 /// In-memory stand-in for SharedPrefsStores: keys are stored with the core
@@ -7388,7 +7390,1125 @@ void main() {
         );
       },
     );
+
+    test(
+      'unsigned macOS (-34018) with EncryptedWalletConnectStore never touches '
+      'legacy login Keychain and seamlessly migrates to wallet-scoped Data '
+      'Protection Keychain once signed',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_wc_unsigned_macos_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String walletB = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+        final List<int> keyA = List<int>.generate(32, (int i) => i + 1);
+        final List<int> keyB = List<int>.generate(32, (int i) => 100 + i);
+
+        int legacyKeychainReads = 0;
+        int legacyKeychainWrites = 0;
+        final _MacOsTierFakeStorage darwinFake =
+            _MacOsTierFakeStorage(dpkEntitled: false)
+              ..onLegacyReadAsync = (_) async {
+                legacyKeychainReads += 1;
+              }
+              ..onLegacyWrite = (_, _, _) {
+                legacyKeychainWrites += 1;
+              };
+
+        // 1. Unsigned ad-hoc macOS build (dpkEntitled: false -> -34018).
+        final EncryptedWalletConnectStore encryptedStoreA =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+            );
+        await encryptedStoreA.init();
+
+        final MacOsKeychainFallbackSecureStorage unsignedMacStorageA =
+            MacOsKeychainFallbackSecureStorage(
+              delegate: darwinFake,
+              isMacOsOverride: true,
+              allowLegacyLoginKeychain: false,
+            );
+        final WalletScopedSecureStorage scopedUnsignedA =
+            WalletScopedSecureStorage(
+              walletId: walletA,
+              delegate: unsignedMacStorageA,
+            );
+        final StickyFallbackSecureStore stickyUnsignedA =
+            StickyFallbackSecureStore(
+              fallbackStorage: encryptedStoreA,
+              fallbackIsEncrypted: true,
+              secureStorage: scopedUnsignedA,
+            );
+
+        await stickyUnsignedA.init();
+        expect(legacyKeychainReads, 0);
+        expect(legacyKeychainWrites, 0);
+        expect(darwinFake.legacyLoginEntries, isEmpty);
+        expect(stickyUnsignedA.isUsingFallback, isTrue);
+        expect(stickyUnsignedA.isUsingUnencryptedFallback, isFalse);
+        expect(stickyUnsignedA.shouldSkipImmediateStartupRecovery, isTrue);
+
+        await stickyUnsignedA.set('0.3//keychain', <String, dynamic>{
+          'CLIENT_SEED': 'wallet-a-secret-seed',
+          'topic-wallet-a': 'symkey-wallet-a',
+        });
+        expect(legacyKeychainWrites, 0);
+
+        final Uint8List onDiskCiphertext = encryptedStoreA.storeFile
+            .readAsBytesSync();
+        expect(
+          utf8.decode(onDiskCiphertext, allowMalformed: true),
+          isNot(contains('wallet-a-secret-seed')),
+        );
+        await encryptedStoreA.close();
+
+        // 2. Upgrade to a signed & entitled macOS build (dpkEntitled: true):
+        // init() seamlessly migrates Wallet A's encrypted fallback entries into
+        // Data Protection Keychain under Wallet A's namespace without touching
+        // legacy login Keychain or leaking into Wallet B.
+        darwinFake.dpkEntitled = true;
+
+        final EncryptedWalletConnectStore reopenedStoreA =
+            EncryptedWalletConnectStore(
+              walletId: walletA,
+              encryptionKey: keyA,
+              cacheDirectory: tempDir,
+            );
+        await reopenedStoreA.init();
+        final StickyFallbackSecureStore stickySignedA =
+            StickyFallbackSecureStore(
+              fallbackStorage: reopenedStoreA,
+              fallbackIsEncrypted: true,
+              secureStorage: WalletScopedSecureStorage(
+                walletId: walletA,
+                delegate: MacOsKeychainFallbackSecureStorage(
+                  delegate: darwinFake,
+                  isMacOsOverride: true,
+                  allowLegacyLoginKeychain: false,
+                ),
+              ),
+            );
+        await stickySignedA.init();
+        // Mirrors Web3WalletService's automatic post-init background recovery
+        // once a macOS build becomes signed & entitled for Data Protection
+        // Keychain.
+        expect(
+          await stickySignedA.retrySecureStorage(preflightOutsideQueue: true),
+          isTrue,
+        );
+
+        expect(stickySignedA.isUsingFallback, isFalse);
+        expect(stickySignedA.isUsingUnencryptedFallback, isFalse);
+        expect(legacyKeychainReads, 0);
+        expect(legacyKeychainWrites, 0);
+        expect(
+          stickySignedA.get('0.3//keychain'),
+          equals(<String, dynamic>{
+            'CLIENT_SEED': 'wallet-a-secret-seed',
+            'topic-wallet-a': 'symkey-wallet-a',
+          }),
+        );
+        final Map<String, String>? dpkBucket = darwinFake
+            .dataProtectionEntries[AppleOptions.defaultAccountName];
+        expect(dpkBucket, isNotNull);
+        const String walletAScopedKey =
+            'wc_wallet_$walletA:${ReownConstants.CORE_STORAGE_PREFIX}'
+            '0.3//keychain';
+        expect(dpkBucket!.containsKey(walletAScopedKey), isTrue);
+        expect(
+          dpkBucket.containsKey(
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain',
+          ),
+          isFalse,
+        );
+
+        // Wallet B on the same signed macOS machine is isolated in DPK.
+        final EncryptedWalletConnectStore storeB = EncryptedWalletConnectStore(
+          walletId: walletB,
+          encryptionKey: keyB,
+          cacheDirectory: tempDir,
+        );
+        await storeB.init();
+        final StickyFallbackSecureStore stickySignedB =
+            StickyFallbackSecureStore(
+              fallbackStorage: storeB,
+              fallbackIsEncrypted: true,
+              secureStorage: WalletScopedSecureStorage(
+                walletId: walletB,
+                delegate: MacOsKeychainFallbackSecureStorage(
+                  delegate: darwinFake,
+                  isMacOsOverride: true,
+                  allowLegacyLoginKeychain: false,
+                ),
+              ),
+            );
+        await stickySignedB.init();
+        expect(stickySignedB.has('0.3//keychain'), isFalse);
+
+        await reopenedStoreA.close();
+        await storeB.close();
+      },
+    );
+
+    test(
+      'user-canceled OS keychain prompt (-128) marks '
+      'shouldSkipImmediateStartupRecovery to prevent duplicate startup prompt',
+      () async {
+        final _MemoryStore fallback = _MemoryStore();
+        final _MacOsTierFakeStorage darwinFake = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+          dpkErrorOverride: PlatformException(
+            code: 'Unexpected security result code',
+            message: 'Code: -128, Message: User canceled the operation.',
+            details: -128,
+          ),
+        );
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: MacOsKeychainFallbackSecureStorage(
+            delegate: darwinFake,
+            isMacOsOverride: true,
+            allowLegacyLoginKeychain: false,
+          ),
+        );
+
+        await store.init();
+        expect(store.isUsingFallback, isTrue);
+        expect(store.shouldSkipImmediateStartupRecovery, isTrue);
+      },
+    );
+
+    test(
+      'WalletScopedSecureStorage.readAll resumes partial legacy unscoped OS '
+      'migration without overwriting newer scoped entries and removes legacy '
+      'originals only after verified copy and marker write',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String legacyVersionKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}keychain';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedPrefix = 'wc_wallet_$walletA:';
+
+        // Simulate a crash mid-migration: `keychain` was already copied and
+        // updated inside the wallet-scoped namespace while `0.3//keychain`
+        // remained only in the legacy unscoped namespace (no marker).
+        final _FakeSecureStorage rawOs = _FakeSecureStorage(
+          initialData: <String, String>{
+            '$scopedPrefix$legacyVersionKey': '{"version":"0.4-newer"}',
+            legacyVersionKey: '{"version":"0.3-older"}',
+            legacyBucketKey: '{"topic-a":"symkey-a"}',
+          },
+        )..shouldFailOnDelete = (String key) => key == legacyBucketKey;
+
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+
+        final Map<String, String> firstPass = await scoped.readAll();
+        expect(firstPass[legacyVersionKey], '{"version":"0.4-newer"}');
+        expect(firstPass[legacyBucketKey], '{"topic-a":"symkey-a"}');
+        expect(rawOs.data['$scopedPrefix$legacyVersionKey'],
+            '{"version":"0.4-newer"}');
+        expect(rawOs.data['$scopedPrefix$legacyBucketKey'],
+            '{"topic-a":"symkey-a"}');
+        expect(rawOs.data.containsKey(legacyBucketKey), isTrue);
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationCompleteKey),
+          isFalse,
+        );
+
+        // Second attempt after transient delete error clears: finishes removing
+        // legacy original, writes completion marker, and preserves newer value.
+        rawOs.shouldFailOnDelete = null;
+        final Map<String, String> secondPass = await scoped.readAll();
+        expect(secondPass[legacyVersionKey], '{"version":"0.4-newer"}');
+        expect(secondPass[legacyBucketKey], '{"topic-a":"symkey-a"}');
+        expect(rawOs.data.containsKey(legacyVersionKey), isFalse);
+        expect(rawOs.data.containsKey(legacyBucketKey), isFalse);
+        expect(rawOs.data[scoped.legacyMigrationCompleteKey], 'true');
+      },
+    );
+
+    test(
+      'startup reconciliation TimeoutException marks '
+      'shouldSkipImmediateStartupRecovery while preserving explicit retry',
+      () async {
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'topic-timeout': 'symkey-timeout',
+        });
+
+        final Completer<void> stalledWrite = Completer<void>();
+        bool blockWrites = true;
+        final _FakeSecureStorage rawOs =
+            _FakeSecureStorage(
+              initialData: <String, String>{
+                '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain':
+                    '{"existing-topic":"existing-symkey"}',
+              },
+            )..onBeforeWrite = (String key) async {
+              if (blockWrites) {
+                await stalledWrite.future;
+              }
+            };
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: rawOs,
+          secureStorageIoTimeout: const Duration(milliseconds: 30),
+        );
+
+        await store.init();
+        expect(store.isUsingFallback, isTrue);
+        expect(store.shouldSkipImmediateStartupRecovery, isTrue);
+
+        // Unblock OS keychain writes -> explicit user retry still works.
+        blockWrites = false;
+        stalledWrite.complete();
+        expect(await store.retrySecureStorage(), isTrue);
+        expect(store.isUsingFallback, isFalse);
+        expect(
+          store.get('0.3//keychain'),
+          equals(<String, dynamic>{
+            'existing-topic': 'existing-symkey',
+            'topic-timeout': 'symkey-timeout',
+          }),
+        );
+      },
+    );
+
+    test(
+      'WalletScopedSecureStorage.readAll retains legacy original when a '
+      'scoped copy fails read-back verification and overwrites the unverified '
+      'copy on retry instead of mistaking it for a newer value',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedPrefix = 'wc_wallet_$walletA:';
+        const String scopedBucketKey = '$scopedPrefix$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-a":"good-symkey-a"}',
+              },
+            )..corruptWriteForKey = scopedBucketKey;
+
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+
+        // Pass 1: scoped write leaves corrupt bytes -> read-back fails,
+        // unverified marker persists, and legacy original is preserved.
+        final Map<String, String> firstPass = await scoped.readAll();
+        expect(firstPass.containsKey(legacyBucketKey), isFalse);
+        expect(rawOs.data[scopedBucketKey], 'corrupt-partial-write');
+        expect(rawOs.data[legacyBucketKey], '{"topic-a":"good-symkey-a"}');
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationCompleteKey),
+          isFalse,
+        );
+
+        // Pass 2: backend recovers -> sees unverified marker, overwrites the
+        // corrupt scoped value with the valid legacy original, verifies
+        // read-back, removes legacy original, and writes completion marker.
+        rawOs.corruptWriteForKey = null;
+        final Map<String, String> secondPass = await scoped.readAll();
+        expect(secondPass[legacyBucketKey], '{"topic-a":"good-symkey-a"}');
+        expect(rawOs.data[scopedBucketKey], '{"topic-a":"good-symkey-a"}');
+        expect(rawOs.data.containsKey(legacyBucketKey), isFalse);
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isFalse,
+        );
+        expect(rawOs.data[scoped.legacyMigrationCompleteKey], 'true');
+      },
+    );
+
+    test(
+      'user cancellation (-128) during startup reconciliation write marks '
+      'shouldSkipImmediateStartupRecovery while preserving explicit retry',
+      () async {
+        final _MemoryStore fallback = _MemoryStore();
+        await fallback.set(
+          StickyFallbackSecureStore.fallbackFlagKey,
+          <String, dynamic>{
+            'enabled': true,
+            'authoritative': false,
+            'keys': <String>['0.3//keychain'],
+          },
+        );
+        await fallback.set('0.3//keychain', <String, dynamic>{
+          'topic-cancel': 'symkey-cancel',
+        });
+
+        bool cancelWrites = true;
+        final _FakeSecureStorage rawOs =
+            _FakeSecureStorage(
+              initialData: <String, String>{
+                '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain':
+                    '{"existing-topic":"existing-symkey"}',
+              },
+            )..onBeforeWrite = (String key) async {
+              if (cancelWrites) {
+                throw PlatformException(
+                  code: 'Unexpected security result code',
+                  message: 'Code: -128, Message: User canceled the operation.',
+                  details: -128,
+                );
+              }
+            };
+
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: rawOs,
+        );
+
+        await store.init();
+        expect(store.isUsingFallback, isTrue);
+        expect(store.shouldSkipImmediateStartupRecovery, isTrue);
+
+        // Explicit retry still recovers cleanly once user allows access.
+        cancelWrites = false;
+        expect(await store.retrySecureStorage(), isTrue);
+        expect(store.isUsingFallback, isFalse);
+      },
+    );
+
+    test(
+      'WalletScopedSecureStorage.write clears unverified migration marker '
+      'after a verified regular write so later readAll() preserves the newer '
+      'value instead of overwriting it with legacy data',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedPrefix = 'wc_wallet_$walletA:';
+        const String scopedBucketKey = '$scopedPrefix$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"old-symkey"}',
+              },
+            )..corruptWriteForKey = scopedBucketKey;
+
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+
+        // Pass 1: legacy copy leaves corrupt bytes and marks key unverified.
+        await scoped.readAll();
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+
+        // Regular verified write supersedes the failed copy and clears marker.
+        rawOs.corruptWriteForKey = null;
+        await scoped.write(
+          key: legacyBucketKey,
+          value: '{"topic-new":"newer-symkey"}',
+        );
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isFalse,
+        );
+
+        // Subsequent readAll() must preserve the newer value written by write()
+        // instead of overwriting it with the legacy original.
+        final Map<String, String> afterRetry = await scoped.readAll();
+        expect(afterRetry[legacyBucketKey], '{"topic-new":"newer-symkey"}');
+        expect(rawOs.data[scopedBucketKey], '{"topic-new":"newer-symkey"}');
+        expect(rawOs.data.containsKey(legacyBucketKey), isFalse);
+        expect(rawOs.data[scoped.legacyMigrationCompleteKey], 'true');
+      },
+    );
+
+    test(
+      'WalletScopedSecureStorage serializes concurrent readAll and write so '
+      'legacy migration retry cannot overwrite a newer wallet-scoped write',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedPrefix = 'wc_wallet_$walletA:';
+        const String scopedBucketKey = '$scopedPrefix$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"old-symkey"}',
+              },
+            )..corruptWriteForKey = scopedBucketKey;
+
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+
+        // Pass 1: corrupt copy leaves key listed in unverified marker.
+        await scoped.readAll();
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+
+        // Pass 2: pause readAll() right after its initial snapshot, launch a
+        // concurrent write() with a newer value, then release readAll().
+        final Completer<void> readAllEntered = Completer<void>();
+        final Completer<void> releaseReadAll = Completer<void>();
+        rawOs
+          ..corruptWriteForKey = null
+          ..onReadAllStarted = readAllEntered
+          ..readAllGate = releaseReadAll;
+
+        final Future<Map<String, String>> readAllFuture = scoped.readAll();
+        await readAllEntered.future;
+
+        bool writeCompleted = false;
+        final Future<void> writeFuture = scoped
+            .write(key: legacyBucketKey, value: '{"topic-new":"newer-symkey"}')
+            .then((_) {
+              writeCompleted = true;
+            });
+
+        // Serialization keeps write() queued until readAll() finishes.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(writeCompleted, isFalse);
+
+        releaseReadAll.complete();
+        await readAllFuture;
+        await writeFuture;
+        expect(writeCompleted, isTrue);
+
+        // Final persisted value MUST be the newer write, never overwritten by
+        // the legacy value.
+        expect(rawOs.data[scopedBucketKey], '{"topic-new":"newer-symkey"}');
+        expect(rawOs.data.containsKey(legacyBucketKey), isFalse);
+      },
+    );
+
+    test(
+      'WalletScopedSecureStorage.write verifies marker deletion before '
+      'reporting that a newer write supersedes legacy migration',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedPrefix = 'wc_wallet_$walletA:';
+        const String scopedBucketKey = '$scopedPrefix$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"old-symkey"}',
+              },
+            )..corruptWriteForKey = scopedBucketKey;
+
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+
+        // Pass 1: corrupt copy leaves key listed in unverified marker.
+        await scoped.readAll();
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+
+        // Delegate silently ignores deletion of the unverified marker: write()
+        // MUST fail closed instead of caching _noUnverifiedMarker = true.
+        rawOs.corruptWriteForKey = null;
+        rawOs.silentlyIgnoreDeleteKeys.add(scoped.legacyMigrationUnverifiedKey);
+        await expectLater(
+          scoped.write(
+            key: legacyBucketKey,
+            value: '{"topic-new":"newer-symkey"}',
+          ),
+          throwsStateError,
+        );
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isTrue,
+        );
+
+        // Once marker deletion works again, a subsequent write clears the
+        // marker and lets readAll() preserve the newer value.
+        rawOs.silentlyIgnoreDeleteKeys.clear();
+        await scoped.write(
+          key: legacyBucketKey,
+          value: '{"topic-new":"newer-symkey"}',
+        );
+        expect(
+          rawOs.data.containsKey(scoped.legacyMigrationUnverifiedKey),
+          isFalse,
+        );
+        final Map<String, String> afterRetry = await scoped.readAll();
+        expect(afterRetry[legacyBucketKey], '{"topic-new":"newer-symkey"}');
+      },
+    );
+
+    test(
+      'WalletScopedSecureStorage records deletion intent on delete() and '
+      'deleteAll() for the migration owner so unremoved legacy originals never '
+      'resurrect while keeping non-owner deletions scoped',
+      () async {
+        const String walletA = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String walletB = 'z1qzlytaqdahg5t02nz5096frflfv7dm3y7yxmg7';
+        const String legacyBucketKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String scopedKeyA = 'wc_wallet_$walletA:$legacyBucketKey';
+        const String scopedKeyB = 'wc_wallet_$walletB:$legacyBucketKey';
+
+        final _CorruptingCopyFakeSecureStorage rawOs =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"old-symkey"}',
+                scopedKeyB: '{"topic-b":"keep-b"}',
+              },
+            )..silentlyIgnoreDeleteKeys.add(legacyBucketKey);
+
+        final WalletScopedSecureStorage owner = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs,
+        );
+        final WalletScopedSecureStorage nonOwner = WalletScopedSecureStorage(
+          walletId: walletB,
+          delegate: rawOs,
+        );
+
+        // 1. Pass 1 copies legacy bucket to owner, but legacy delete fails.
+        final Map<String, String> pass1 = await owner.readAll();
+        expect(pass1[legacyBucketKey], '{"topic-old":"old-symkey"}');
+        expect(rawOs.data.containsKey(legacyBucketKey), isTrue);
+
+        // Non-owner deleteAll() stays scoped and does NOT touch legacy key.
+        await nonOwner.deleteAll();
+        expect(rawOs.data.containsKey(scopedKeyB), isFalse);
+        expect(rawOs.data.containsKey(legacyBucketKey), isTrue);
+
+        // 2. Owner deletes scoped copy while legacy original still cannot be
+        // removed -> next readAll() MUST NOT resurrect the legacy original!
+        await owner.delete(key: legacyBucketKey);
+        expect(rawOs.data.containsKey(scopedKeyA), isFalse);
+        final Map<String, String> afterDelete = await owner.readAll();
+        expect(afterDelete.containsKey(legacyBucketKey), isFalse);
+        expect(rawOs.data.containsKey(scopedKeyA), isFalse);
+
+        // Once legacy deletion succeeds, readAll() deletes legacy original and
+        // retires the deletion marker.
+        rawOs.silentlyIgnoreDeleteKeys.clear();
+        final Map<String, String> afterCleanup = await owner.readAll();
+        expect(afterCleanup.containsKey(legacyBucketKey), isFalse);
+        expect(rawOs.data.containsKey(legacyBucketKey), isFalse);
+        expect(
+          rawOs.data.containsKey(owner.legacyMigrationDeletedKey),
+          isFalse,
+        );
+
+        // 3. Owner deleteAll() with an undeletable legacy original records
+        // cleared-all intent so readAll() returns {} instead of restoring it.
+        final _CorruptingCopyFakeSecureStorage rawOs2 =
+            _CorruptingCopyFakeSecureStorage(
+              initialData: <String, String>{
+                legacyBucketKey: '{"topic-old":"must-not-resurrect"}',
+              },
+            )..silentlyIgnoreDeleteKeys.add(legacyBucketKey);
+        final WalletScopedSecureStorage owner2 = WalletScopedSecureStorage(
+          walletId: walletA,
+          allowLegacyUnscopedMigration: true,
+          delegate: rawOs2,
+        );
+        await owner2.readAll();
+        await owner2.deleteAll();
+        expect(
+          rawOs2.data[owner2.legacyMigrationClearedAllKey],
+          equals('true'),
+        );
+        final Map<String, String> afterClearAll = await owner2.readAll();
+        expect(afterClearAll, isEmpty);
+        expect(rawOs2.data.containsKey(scopedKeyA), isFalse);
+
+        rawOs2.silentlyIgnoreDeleteKeys.clear();
+        final Map<String, String> afterClearAllCleanup = await owner2.readAll();
+        expect(afterClearAllCleanup, isEmpty);
+        expect(rawOs2.data.containsKey(legacyBucketKey), isFalse);
+        expect(
+          rawOs2.data.containsKey(owner2.legacyMigrationClearedAllKey),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'MacOsKeychainFallbackSecureStorage.purgeLegacyLoginKeychainWalletConnect'
+      'Entries unions both index copies when primary is malformed and fails '
+      'closed when no valid index exists',
+      () async {
+        const String walletKey =
+            'wc_wallet_z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7:'
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String indexKey =
+            MacOsKeychainFallbackSecureStorage.legacyKeyIndexKey;
+        const String indexBackupKey =
+            '${MacOsKeychainFallbackSecureStorage.legacyBackupKeyPrefix}'
+            '$indexKey';
+
+        // 1. Primary index malformed, backup valid -> backup-listed wallet key
+        // MUST be discovered, purged, and verified absent.
+        final _MacOsTierFakeStorage fakeWithBackup = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        final Map<String, String> legacyBucket = fakeWithBackup
+            .legacyLoginEntries
+            .putIfAbsent(
+              MacOsKeychainFallbackSecureStorage.macOsServiceName,
+              () => <String, String>{},
+            );
+        legacyBucket[indexKey] = '{not-valid-json';
+        legacyBucket[indexBackupKey] = jsonEncode(<String>[walletKey]);
+        legacyBucket[walletKey] = '{"topic-hidden":"secret"}';
+
+        final MacOsKeychainFallbackSecureStorage storageWithBackup =
+            MacOsKeychainFallbackSecureStorage(
+              allowLegacyLoginKeychain: false,
+              delegate: fakeWithBackup,
+              isMacOsOverride: true,
+            );
+        await storageWithBackup.purgeLegacyLoginKeychainWalletConnectEntries();
+        expect(legacyBucket.containsKey(walletKey), isFalse);
+        expect(legacyBucket.containsKey(indexKey), isFalse);
+        expect(legacyBucket.containsKey(indexBackupKey), isFalse);
+
+        // 2. Primary malformed and NO valid backup -> MUST throw
+        // FormatException and retain the unreadable index record instead of
+        // claiming erasure.
+        final _MacOsTierFakeStorage fakeAllCorrupt = _MacOsTierFakeStorage(
+          dpkEntitled: false,
+        );
+        final Map<String, String> corruptBucket = fakeAllCorrupt
+            .legacyLoginEntries
+            .putIfAbsent(
+              MacOsKeychainFallbackSecureStorage.macOsServiceName,
+              () => <String, String>{},
+            );
+        corruptBucket[indexKey] = '{corrupt-index';
+        corruptBucket[walletKey] = '{"topic-hidden":"still-present"}';
+
+        final MacOsKeychainFallbackSecureStorage storageCorrupt =
+            MacOsKeychainFallbackSecureStorage(
+              allowLegacyLoginKeychain: false,
+              delegate: fakeAllCorrupt,
+              isMacOsOverride: true,
+            );
+        await expectLater(
+          storageCorrupt.purgeLegacyLoginKeychainWalletConnectEntries(),
+          throwsFormatException,
+        );
+        expect(corruptBucket[indexKey], '{corrupt-index');
+      },
+    );
+
+    test(
+      'syncImportedFallbackBuckets filters pending topic deletions and '
+      'preserves live GenericStore updates made during persist await',
+      () async {
+        final _FakeSecureStorage failingOs = _FakeSecureStorage(
+          failReads: true,
+          failWrites: true,
+        );
+        final _HookedMemoryStore fallback = _HookedMemoryStore();
+        final StickyFallbackSecureStore store = StickyFallbackSecureStore(
+          fallbackStorage: fallback,
+          secureStorage: failingOs,
+          fallbackIsEncrypted: true,
+        );
+        final GenericStore<String> liveKeyChain = GenericStore<String>(
+          storage: store,
+          context: StoreVersions.CONTEXT_KEYCHAIN,
+          version: StoreVersions.VERSION_KEYCHAIN,
+          fromJson: (dynamic value) => value as String,
+        );
+        store.attachedKeyChain = liveKeyChain;
+        await liveKeyChain.init();
+
+        // 1. Record a pending deletion for topic-x while topic-y remains.
+        await store.recordTransientSubKeyDeletions('0.3//keychain', <String>[
+          'topic-x',
+        ]);
+        await liveKeyChain.set('topic-live', 'initial-live');
+
+        // 2. While syncImportedFallbackBuckets awaits fallback.set(), simulate
+        // an SDK live mutation on topic-live.
+        bool mutatedDuringPersist = false;
+        fallback.onAfterSet = (String key) {
+          if (key == '0.3//keychain' && !mutatedDuringPersist) {
+            mutatedDuringPersist = true;
+            // Synchronously mutate liveKeyChain.data + emit update event just
+            // like GenericStore.set() does before queuing persist().
+            liveKeyChain.data['topic-live'] = 'newer-during-await';
+            liveKeyChain.onUpdate.broadcast(
+              StoreUpdateEvent<String>('topic-live', 'newer-during-await'),
+            );
+          }
+        };
+
+        final bool synced = await store.syncImportedFallbackBuckets(
+          <String, Map<String, dynamic>>{
+            '0.3//keychain': <String, dynamic>{
+              'topic-x': 'must-stay-deleted',
+              'topic-y': 'keep-y',
+              'topic-live': 'stale-legacy-live',
+            },
+          },
+        );
+        expect(synced, isTrue);
+        expect(mutatedDuringPersist, isTrue);
+        // Deleted topic-x MUST NOT be resurrected; topic-y IS hydrated;
+        // live update to topic-live MUST NOT be overwritten!
+        expect(liveKeyChain.data.containsKey('topic-x'), isFalse);
+        expect(liveKeyChain.data['topic-y'], 'keep-y');
+        expect(liveKeyChain.data['topic-live'], 'newer-during-await');
+        expect(store.get('0.3//keychain')!.containsKey('topic-x'), isFalse);
+        expect(store.get('0.3//keychain')!['topic-y'], 'keep-y');
+        expect(store.get('0.3//keychain')!['topic-live'], 'newer-during-await');
+      },
+    );
+
+    test(
+      'WalletScopedSecureStorage delete and write(value: null) throw '
+      'StateError when delegate silently ignores scoped delete, retain '
+      'legacyMigrationDeletedKey, and allow later explicit writes',
+      () async {
+        const String walletId = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7';
+        const String keyChainKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        final _CorruptingCopyFakeSecureStorage delegate =
+            _CorruptingCopyFakeSecureStorage();
+        final WalletScopedSecureStorage scoped = WalletScopedSecureStorage(
+          walletId: walletId,
+          allowLegacyUnscopedMigration: true,
+          delegate: delegate,
+        );
+        final String scopedKey = '${scoped.keyPrefix}$keyChainKey';
+        delegate.data[keyChainKey] = '{"legacy-topic":"legacy-secret"}';
+        delegate.data[scopedKey] = '{"scoped-topic":"scoped-secret"}';
+        delegate.silentlyIgnoreDeleteKeys.add(scopedKey);
+
+        // Both delete() and write(value: null) MUST verify read-back == null
+        // and throw StateError when the scoped entry remains on disk.
+        await expectLater(scoped.delete(key: keyChainKey), throwsStateError);
+        expect(delegate.data[scopedKey], '{"scoped-topic":"scoped-secret"}');
+        expect(
+          delegate.data[scoped.legacyMigrationDeletedKey],
+          contains(keyChainKey),
+        );
+
+        await expectLater(
+          scoped.write(key: keyChainKey, value: null),
+          throwsStateError,
+        );
+        expect(delegate.data[scopedKey], '{"scoped-topic":"scoped-secret"}');
+        expect(
+          delegate.data[scoped.legacyMigrationDeletedKey],
+          contains(keyChainKey),
+        );
+
+        // Once the delegate honors deletion, retry succeeds cleanly.
+        delegate.silentlyIgnoreDeleteKeys.remove(scopedKey);
+        await scoped.delete(key: keyChainKey);
+        expect(delegate.data.containsKey(scopedKey), isFalse);
+
+        // Subsequent explicit writes can still recreate the bucket and read
+        // back their new value without resurrecting the deleted legacy copy.
+        await scoped.write(
+          key: keyChainKey,
+          value: '{"fresh-topic":"fresh-secret"}',
+        );
+        final Map<String, String> all = await scoped.readAll();
+        expect(all[keyChainKey], '{"fresh-topic":"fresh-secret"}');
+      },
+    );
+
+    test(
+      'readLegacyLoginKeychainWalletConnectBucketsWithStatus rejects non-map '
+      'or corrupt buckets with transientFailure, accepts empty JSON objects, '
+      'and distinguishes userCanceled (-128) from authFailed (-25293)',
+      () async {
+        const String legacyKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}0.3//keychain';
+        const String legacyMetaKey =
+            '${ReownConstants.CORE_STORAGE_PREFIX}keychain';
+
+        _MacOsTierFakeStorage makeDelegate() =>
+            _MacOsTierFakeStorage(dpkEntitled: false);
+
+        // 1. Non-map JSON values (`[]`, `"str"`, empty string, malformed JSON)
+        // MUST return transientFailure instead of empty ok.
+        for (final String badValue in <String>[
+          '[]',
+          '"not-an-object"',
+          '123',
+          '',
+          '{corrupt-json',
+        ]) {
+          final _MacOsTierFakeStorage delegate = makeDelegate();
+          final Map<String, String> bucket = delegate.legacyLoginEntries
+              .putIfAbsent(
+                MacOsKeychainFallbackSecureStorage.macOsServiceName,
+                () => <String, String>{},
+              );
+          bucket[legacyKey] = badValue;
+          final MacOsKeychainFallbackSecureStorage storage =
+              MacOsKeychainFallbackSecureStorage(
+                delegate: delegate,
+                isMacOsOverride: true,
+                allowLegacyLoginKeychain: false,
+              );
+          final ({
+            LegacyLoginKeychainReadStatus status,
+            Map<String, Map<String, dynamic>> buckets,
+          })
+          result = await storage
+              .readLegacyLoginKeychainWalletConnectBucketsWithStatus();
+          expect(
+            result.status,
+            LegacyLoginKeychainReadStatus.transientFailure,
+            reason: 'Expected transientFailure for bucket payload: $badValue',
+          );
+          expect(result.buckets, isEmpty);
+        }
+
+        // 2. Valid empty JSON object `{}` with absent secondary bucket is ok.
+        {
+          final _MacOsTierFakeStorage delegate = makeDelegate();
+          final Map<String, String> bucket = delegate.legacyLoginEntries
+              .putIfAbsent(
+                MacOsKeychainFallbackSecureStorage.macOsServiceName,
+                () => <String, String>{},
+              );
+          bucket[legacyKey] = '{}';
+          final MacOsKeychainFallbackSecureStorage storage =
+              MacOsKeychainFallbackSecureStorage(
+                delegate: delegate,
+                isMacOsOverride: true,
+                allowLegacyLoginKeychain: false,
+              );
+          final ({
+            LegacyLoginKeychainReadStatus status,
+            Map<String, Map<String, dynamic>> buckets,
+          })
+          result = await storage
+              .readLegacyLoginKeychainWalletConnectBucketsWithStatus();
+          expect(result.status, LegacyLoginKeychainReadStatus.ok);
+          expect(result.buckets, isEmpty);
+        }
+
+        // 3. Valid primary + non-map secondary MUST still fail with
+        // transientFailure rather than partial ok.
+        {
+          final _MacOsTierFakeStorage delegate = makeDelegate();
+          final Map<String, String> bucket = delegate.legacyLoginEntries
+              .putIfAbsent(
+                MacOsKeychainFallbackSecureStorage.macOsServiceName,
+                () => <String, String>{},
+              );
+          bucket[legacyKey] = '{"CLIENT_SEED":"seed-1"}';
+          bucket[legacyMetaKey] = '[]';
+          final MacOsKeychainFallbackSecureStorage storage =
+              MacOsKeychainFallbackSecureStorage(
+                delegate: delegate,
+                isMacOsOverride: true,
+                allowLegacyLoginKeychain: false,
+              );
+          final ({
+            LegacyLoginKeychainReadStatus status,
+            Map<String, Map<String, dynamic>> buckets,
+          })
+          result = await storage
+              .readLegacyLoginKeychainWalletConnectBucketsWithStatus();
+          expect(result.status, LegacyLoginKeychainReadStatus.transientFailure);
+        }
+
+        // 4. Error classification: -128 -> userCanceled, -25293 -> authFailed,
+        // -25308 -> transientFailure.
+        Future<LegacyLoginKeychainReadStatus> classifyError(
+          PlatformException err,
+        ) async {
+          final _MacOsTierFakeStorage delegate = makeDelegate()
+            ..onLegacyReadAsync = (_) async {
+              throw err;
+            };
+          final MacOsKeychainFallbackSecureStorage storage =
+              MacOsKeychainFallbackSecureStorage(
+                delegate: delegate,
+                isMacOsOverride: true,
+                allowLegacyLoginKeychain: false,
+              );
+          final ({
+            LegacyLoginKeychainReadStatus status,
+            Map<String, Map<String, dynamic>> buckets,
+          })
+          res = await storage
+              .readLegacyLoginKeychainWalletConnectBucketsWithStatus();
+          return res.status;
+        }
+
+        expect(
+          await classifyError(
+            PlatformException(
+              code: 'Unexpected security result code',
+              message: 'Code: -128, Message: User canceled the operation.',
+              details: -128,
+            ),
+          ),
+          LegacyLoginKeychainReadStatus.userCanceled,
+        );
+        expect(
+          await classifyError(
+            PlatformException(
+              code: 'Unexpected security result code',
+              message:
+                  'Code: -25293, Message: The user name or passphrase you '
+                  'entered is not correct.',
+              details: -25293,
+            ),
+          ),
+          LegacyLoginKeychainReadStatus.authFailed,
+        );
+        expect(
+          await classifyError(
+            PlatformException(
+              code: 'Unexpected security result code',
+              message:
+                  'Code: -25308, Message: User interaction is not allowed.',
+              details: -25308,
+            ),
+          ),
+          LegacyLoginKeychainReadStatus.transientFailure,
+        );
+      },
+    );
   });
+}
+
+class _CorruptingCopyFakeSecureStorage extends _FakeSecureStorage {
+  _CorruptingCopyFakeSecureStorage({super.initialData});
+
+  String? corruptWriteForKey;
+  Completer<void>? onReadAllStarted;
+  Completer<void>? readAllGate;
+  final Set<String> silentlyIgnoreDeleteKeys = <String>{};
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final Map<String, String> snapshot = await super.readAll(
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+    if (onReadAllStarted != null && !onReadAllStarted!.isCompleted) {
+      onReadAllStarted!.complete();
+    }
+    if (readAllGate != null) {
+      await readAllGate!.future;
+    }
+    return snapshot;
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (silentlyIgnoreDeleteKeys.contains(key)) {
+      return;
+    }
+    await super.delete(
+      key: key,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (key == corruptWriteForKey && value != null) {
+      data[key] = 'corrupt-partial-write';
+      return;
+    }
+    await super.write(
+      key: key,
+      value: value,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
 }
 
 class _HookedMemoryStore extends _MemoryStore {

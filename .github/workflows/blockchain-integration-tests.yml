@@ -39,6 +39,27 @@ jobs:
           path: go-zenon-devnet
           persist-credentials: false
 
+      - name: Configure devnet RPC to connect to all producers
+        working-directory: go-zenon-devnet
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          cfg_path = Path("docker/devnet/rpc/config.json")
+          cfg = json.loads(cfg_path.read_text())
+          net = cfg.get("Net")
+          if not isinstance(net, dict):
+              raise SystemExit("Unexpected docker/devnet/rpc/config.json: missing Net object")
+          seeders = net.get("Seeders")
+          if not isinstance(seeders, list) or len(seeders) < 4:
+              raise SystemExit(f"Unexpected docker/devnet/rpc/config.json Seeders: {seeders!r}")
+          net["MinConnectedPeers"] = len(seeders)
+          net["MinPeers"] = len(seeders)
+          cfg_path.write_text(json.dumps(cfg, indent=4) + "\n")
+          print(f"Updated {cfg_path}: MinConnectedPeers={net['MinConnectedPeers']}, MinPeers={net['MinPeers']}")
+          PY
+
       - name: Start devnet
         working-directory: go-zenon-devnet
         run: make devnet-up
@@ -78,6 +99,8 @@ jobs:
         run: flutter pub get --enforce-lockfile
 
       - name: Wait for devnet
+        env:
+          ZNN_TEST_REQUIRED_PEER_IPS: "172.30.0.10,172.30.0.12,172.30.0.13"
         run: ./scripts/wait-for-devnet.sh
 
       - name: Run blockchain integration tests
@@ -86,10 +109,28 @@ jobs:
             xvfb-run -a flutter test "$test_file" -d linux --tags chain
           done
 
+      - name: Dump devnet diagnostics
+        if: failure()
+        working-directory: go-zenon-devnet
+        run: |
+          echo "=== RPC stats.networkInfo ==="
+          curl -fsS -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"stats.networkInfo","params":[]}' \
+            "${ZNN_TEST_HTTP_URL}" || true
+          echo ""
+          echo "=== RPC ledger.getFrontierMomentum ==="
+          curl -fsS -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"ledger.getFrontierMomentum","params":[]}' \
+            "${ZNN_TEST_HTTP_URL}" || true
+          echo ""
+          echo "=== RPC container logs (tail) ==="
+          docker exec znnd-devnet-rpc sh -c 'tail -n 100 /root/.znn/log/zenon.log 2>/dev/null || true' || true
+          docker exec znnd-devnet-rpc sh -c 'tail -n 100 /root/.znn/log/zenon.error.log 2>/dev/null || true' || true
+
       - name: Dump devnet logs
         if: failure()
         working-directory: go-zenon-devnet
-        run: docker compose logs --no-color
+        run: docker compose logs --tail=200 --no-color
 
       - name: Stop devnet
         if: always()

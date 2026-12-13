@@ -13,7 +13,6 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
-import 'package:retry/retry.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/hive/hive_registrar.g.dart';
@@ -161,6 +160,7 @@ void pruneSyriusLogDirectory(
     // Best-effort log rotation cleanup.
   }
 }
+
 /// Root navigator key used for global navigation outside build contexts.
 final GlobalKey<NavigatorState> globalNavigatorKey =
     GlobalKey<NavigatorState>();
@@ -278,8 +278,11 @@ Future<void> main() async {
 
   final int wcAndSetupSpan = PerfTrace.beginSync('wc_create_and_setup_sl');
   try {
+    // Construct the uninitialized service singleton; WalletConnect storage and
+    // relay connections are bound per-wallet only after wallet decryption so
+    // startup never touches the OS Keychain or opens network sockets over the
+    // Lock/Splash screen.
     web3WalletService = Web3WalletService();
-    web3WalletService!.create();
 
     // Setup services
     setup(capabilities: capabilities, hostWindowService: hostWindowService);
@@ -385,18 +388,8 @@ Future<void> _runPostFirstFrameStartupTasks({
     }
   }());
 
-  // Defer WalletConnect relay/keychain initialization post-first-frame while
-  // preserving create() + pending reset markers registered before runApp().
-  final IWeb3WalletService? wcService = web3WalletService;
-  if (wcService != null) {
-    unawaited(
-      retry(
-        wcService.init,
-        retryIf: (Exception e) => e is SocketException || e is TimeoutException,
-        maxAttempts: 0x7FFFFFFFFFFFFFFF,
-      ),
-    );
-  }
+  // WalletConnect storage and relay initialization now occur strictly after a
+  // wallet is decrypted via InitUtils.unlockWeb3WalletForActiveSession.
 }
 
 /// Loads default community nodes from `assets/community-nodes.json` and merges
@@ -558,12 +551,11 @@ void setup({
 /// Constructs the app's [ReleaseUpdateService] with lock-screen deferral
 /// wired to `kCurrentPage == Tabs.lock`.
 @visibleForTesting
-ReleaseUpdateService createAppReleaseUpdateService({
-  ReleaseFetcher? fetcher,
-}) => ReleaseUpdateService(
-  fetcher: fetcher,
-  isLockedProvider: () => kCurrentPage == Tabs.lock,
-);
+ReleaseUpdateService createAppReleaseUpdateService({ReleaseFetcher? fetcher}) =>
+    ReleaseUpdateService(
+      fetcher: fetcher,
+      isLockedProvider: () => kCurrentPage == Tabs.lock,
+    );
 
 /// Builds the root [MultiBlocProvider] list for [MyApp].
 @visibleForTesting
@@ -773,8 +765,7 @@ class _MyAppState extends State<MyApp>
                           scrollBehavior: RemoveOverscrollEffect(),
                           localizationsDelegates:
                               AppLocalizations.localizationsDelegates,
-                          supportedLocales:
-                              AppLocalizations.supportedLocales,
+                          supportedLocales: AppLocalizations.supportedLocales,
                           routes: <String, WidgetBuilder>{
                             AccessWalletScreen.route: (BuildContext context) =>
                                 const AccessWalletScreen(),

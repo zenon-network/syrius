@@ -2522,6 +2522,11 @@
   "osKeychainCleanupPending": "OS keychain cleanup pending",
   "osKeychainCleanupCompleted": "Pending OS keychain cleanup completed.",
   "osKeychainCleanupStillIncomplete": "Pending OS keychain cleanup is still incomplete.",
+  "legacyKeychainImportPaused": "Legacy keychain import paused",
+  "legacyKeychainImportPausedDetails": "Previous WalletConnect sessions were preserved while legacy macOS Keychain import is paused. Retry when ready.",
+  "legacyKeychainImportCompleted": "Legacy keychain import completed.",
+  "legacyKeychainImportStillPaused": "Legacy keychain import is still paused.",
+  "retryLegacyImport": "Retry Import",
   "pendingWalletConnectKeychainCleanup": "Pending WalletConnect cleanup is still waiting to finish in the OS keychain.",
   "retryOsKeychain": "Retry OS Keychain",
   "sessionKeysStoredUnencrypted": "WalletConnect session keys are stored unencrypted because OS secure storage is unavailable."

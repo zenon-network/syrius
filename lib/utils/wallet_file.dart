@@ -310,7 +310,12 @@ abstract class WalletFile {
   ///
   /// Returns `null` if [walletPath] is missing, unreadable, exceeds
   /// [maxMetadataPeekBytes], or is not a valid Syrius wallet file.
-  static Future<WalletFileMetadata?> peekMetadata(String walletPath) async {
+  static Future<WalletFileMetadata?> peekMetadata(
+    String walletPath, {
+    bool throwOnIoError = false,
+    @visibleForTesting Future<RandomAccessFile> Function(File file)?
+    openFileOverride,
+  }) async {
     try {
       final FileSystemEntityType entityType = await FileSystemEntity.type(
         walletPath,
@@ -318,7 +323,10 @@ abstract class WalletFile {
       if (entityType != FileSystemEntityType.file) {
         return null;
       }
-      final RandomAccessFile reader = await File(walletPath).open();
+      final File file = File(walletPath);
+      final RandomAccessFile reader = openFileOverride != null
+          ? await openFileOverride(file)
+          : await file.open();
       final Uint8List bytes;
       try {
         final BytesBuilder builder = BytesBuilder();
@@ -371,6 +379,13 @@ abstract class WalletFile {
         baseAddress: baseAddress,
         mobileDeferredBackup: mobileDeferredBackup,
       );
+    } on FileSystemException catch (error) {
+      final int? code = error.osError?.errorCode;
+      final bool pathAbsent = code == 2 || (Platform.isWindows && code == 3);
+      if (throwOnIoError && !pathAbsent) {
+        rethrow;
+      }
+      return null;
     } on Object catch (_) {
       return null;
     }

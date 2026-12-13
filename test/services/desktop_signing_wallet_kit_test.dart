@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:reown_core/connectivity/i_connectivity.dart';
 import 'package:reown_core/crypto/i_crypto.dart';
 import 'package:reown_core/events/i_events.dart';
 import 'package:reown_core/heartbit/i_heartbeat.dart';
@@ -35,6 +36,8 @@ class _Expirer extends Mock implements IExpirer {}
 
 class _HeartBeat extends Mock implements IHeartBeat {}
 
+class _Connectivity extends Mock implements IConnectivity {}
+
 class _Verify extends Mock implements IVerify {}
 
 class _Pairing extends Mock implements IPairing {}
@@ -61,15 +64,18 @@ class _AuthKeyStore extends Mock implements IGenericStore<AuthPublicKey> {}
 class _StringStore extends Mock implements IGenericStore<String> {}
 
 class _ControlledKit extends DesktopSigningWalletKit {
-  _ControlledKit(IReownCore core, this.sign)
-    : super(
-        core: core,
-        metadata: const PairingMetadata(
-          name: 'Synthetic desktop wallet',
-          description: 'Offline initialization fixture',
-          url: 'https://example.invalid',
-        ),
-      );
+  _ControlledKit(
+    IReownCore core,
+    this.sign, {
+    super.closeInitWaitTimeout,
+  }) : super(
+         core: core,
+         metadata: const PairingMetadata(
+           name: 'Synthetic desktop wallet',
+           description: 'Offline initialization fixture',
+           url: 'https://example.invalid',
+         ),
+       );
 
   final IReownSign sign;
 
@@ -185,6 +191,135 @@ void main() {
       verifyNever(() => events.sendStoredEvents());
       verifyNever(() => sign.init());
       expect(paymentCalls, 0);
+    },
+  );
+
+  test(
+    'close() during in-flight core.start() awaits startup and tears down '
+    'late heartbeat, connectivity, and relay resources',
+    () async {
+      final _HeartBeat heartbeat = _HeartBeat();
+      final _Connectivity connectivity = _Connectivity();
+      final _RelayClient relay = _RelayClient();
+      bool started = false;
+      int heartbeatStopsAfterStart = 0;
+      int connectivityDisposesAfterStart = 0;
+      int relayDisconnectsAfterStart = 0;
+      final Completer<void> startEntered = Completer<void>();
+      final Completer<void> releaseStart = Completer<void>();
+
+      when(() => core.heartbeat).thenReturn(heartbeat);
+      when(() => core.connectivity).thenReturn(connectivity);
+      when(() => core.relayClient).thenReturn(relay);
+      when(heartbeat.stop).thenAnswer((_) {
+        if (started) {
+          heartbeatStopsAfterStart++;
+        }
+      });
+      when(connectivity.dispose).thenAnswer((_) async {
+        if (!started) {
+          throw StateError('late connectivity subscription not initialized');
+        }
+        connectivityDisposesAfterStart++;
+      });
+      when(relay.disconnect).thenAnswer((_) async {
+        if (started) {
+          relayDisconnectsAfterStart++;
+        }
+      });
+      when(() => core.start()).thenAnswer((_) async {
+        startEntered.complete();
+        await releaseStart.future;
+        started = true;
+      });
+
+      final Future<void> initFuture = kit.init();
+      await startEntered.future;
+
+      final Future<void> closeFuture = kit.close();
+      bool closeCompleted = false;
+      unawaited(
+        closeFuture.then((_) {
+          closeCompleted = true;
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(closeCompleted, isFalse);
+
+      releaseStart.complete();
+      await Future.wait(<Future<void>>[initFuture, closeFuture]);
+
+      expect(closeCompleted, isTrue);
+      expect(heartbeatStopsAfterStart, greaterThanOrEqualTo(1));
+      expect(connectivityDisposesAfterStart, greaterThanOrEqualTo(1));
+      expect(relayDisconnectsAfterStart, greaterThanOrEqualTo(1));
+      verifyNever(() => events.sendStoredEvents());
+      verifyNever(() => sign.init());
+    },
+  );
+
+  test(
+    'close() cleans up late core.start() resources when startup settles after '
+    'closeInitWaitTimeout',
+    () async {
+      final _HeartBeat heartbeat = _HeartBeat();
+      final _Connectivity connectivity = _Connectivity();
+      final _RelayClient relay = _RelayClient();
+      bool started = false;
+      int connectivityDisposesAfterStart = 0;
+      int heartbeatStopsAfterStart = 0;
+      int relayDisconnectsAfterStart = 0;
+      final Completer<void> startEntered = Completer<void>();
+      final Completer<void> releaseStart = Completer<void>();
+
+      when(() => core.heartbeat).thenReturn(heartbeat);
+      when(() => core.connectivity).thenReturn(connectivity);
+      when(() => core.relayClient).thenReturn(relay);
+      when(heartbeat.stop).thenAnswer((_) {
+        if (started) {
+          heartbeatStopsAfterStart++;
+        }
+      });
+      when(connectivity.dispose).thenAnswer((_) async {
+        if (!started) {
+          throw StateError('late connectivity subscription not initialized');
+        }
+        connectivityDisposesAfterStart++;
+      });
+      when(relay.disconnect).thenAnswer((_) async {
+        if (started) {
+          relayDisconnectsAfterStart++;
+        }
+      });
+      when(() => core.start()).thenAnswer((_) async {
+        startEntered.complete();
+        await releaseStart.future;
+        started = true;
+      });
+
+      final _ControlledKit shortTimeoutKit = _ControlledKit(
+        core,
+        sign,
+        closeInitWaitTimeout: const Duration(milliseconds: 25),
+      );
+
+      final Future<void> initFuture = shortTimeoutKit.init();
+      await startEntered.future;
+
+      // close() returns once closeInitWaitTimeout elapses even though
+      // core.start() is still stuck.
+      await shortTimeoutKit.close();
+      expect(connectivityDisposesAfterStart, 0);
+
+      // Once core.start() later settles, _initializeSigning's finally block
+      // disposes the newly created resources.
+      releaseStart.complete();
+      await initFuture;
+
+      expect(heartbeatStopsAfterStart, greaterThanOrEqualTo(1));
+      expect(connectivityDisposesAfterStart, greaterThanOrEqualTo(1));
+      expect(relayDisconnectsAfterStart, greaterThanOrEqualTo(1));
+      verifyNever(() => sign.init());
     },
   );
 
