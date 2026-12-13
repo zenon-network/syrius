@@ -1364,7 +1364,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     final WalletUnlockBloc bloc = context.read<WalletUnlockBloc>();
     _rekeyDialogOpen = true;
     try {
-      await showDialog<void>(
+      await showMaterialDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (BuildContext dialogContext) {

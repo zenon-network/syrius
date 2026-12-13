@@ -521,13 +521,13 @@ flutter test --no-pub --exclude-tags chain,bend
 
 ## 5. Domain Law Catalog
 
-### Summary Table (454 Total Lean-Verified Laws, 107 Oracle Ops / 860 Real Bend Oracle Vectors at Default `depth=3, seed=1`, 59 Fault Injections)
+### Summary Table (455 Total Lean-Verified Laws, 107 Oracle Ops / 861 Real Bend Oracle Vectors at Default `depth=3, seed=1`, 59 Fault Injections)
 
-Stage 1 audits **407 laws across 12 proof suites** (root `LAWS.bend` + 11 domain
-`LAWS.bend` files across **36 audited `.bend` files** — **300** oracle-exercised
+Stage 1 audits **408 laws across 12 proof suites** (root `LAWS.bend` + 11 domain
+`LAWS.bend` files across **36 audited `.bend` files** — **301** oracle-exercised
 domain laws and **107** model-only laws, of which **3** are normative targets),
 and Stage 2 also checks and Lean-verifies the **47 shared lemmas** in
-`test/bend/common/nat.bend`, for a grand total of **454 Lean-verified laws**.
+`test/bend/common/nat.bend`, for a grand total of **455 Lean-verified laws**.
 Vector counts below reflect the default `--depth 3 --seed 1` run (exhaustive
 short sequences + deterministic seeded histories scale with `--depth` and
 `--seed`).
@@ -537,7 +537,7 @@ short sequences + deterministic seeded histories scale with `--depth` and
 | Root `LAWS.bend` / `PROOF.bend` | 17 | 17 (0) | Pass | — | — | All 11 suites + `test/bend/test_harness.py` | — | Cross-cutting invariants composing all 11 domains |
 | `test/bend/common/nat.bend` | 47 | — | Pass | — | — | Imported by all 11 domain `PROOF.bend` suites | — | Shared constructive `Bool`/`Nat` algebra, order & refutation lemmas |
 | `test/bend/amounts/` | 39 | 3 (0) | Pass | 11 | 85 | `amounts_conformance_test.dart` | 2 / 2 | `math_utils`, `extensions`, `input_validators`, `format_utils`, `plasma_tier_utils`, `password_strength_utils`, `amount_max_utils`, `tokens` (`compareAssets`/`sortAssets`), `url_protocol`, `exchange_rate` |
-| `test/bend/wallet_lifecycle/` | 42 | 8 (0) | Pass | 9 | 105 | `wallet_lifecycle_conformance_test.dart` | 3 / 4 | `wallet_file`, `wallet_service`, `wallet_unlock_bloc`, `lock`, `auto_lock_utils`, `splash`, `hide_widget_cubit`, `onboarding` seed verification, `window_geometry` |
+| `test/bend/wallet_lifecycle/` | 43 | 8 (0) | Pass | 9 | 106 | `wallet_lifecycle_conformance_test.dart` | 3 / 4 | `wallet_file`, `wallet_service`, `wallet_unlock_bloc`, `lock`, `auto_lock_utils`, `splash`, `hide_widget_cubit`, `onboarding` seed verification, `window_geometry` |
 | `test/bend/tx_pipeline/` | 43 | 11 (0) | Pass | 10 | 84 | `tx_pipeline_conformance_test.dart` | 2 / 2 | `account_block_utils`, `pow_generating_status`, `auto_receive_tx`, `poll_until_confirmed`, `infinite_list_bloc`, `fetch_bloc`, `timer_cubit`, `balance`, `account_chain_stats` |
 | `test/bend/node_sync/` | 48 | 12 (0) | Pass | 8 | 76 | `node_sync_conformance_test.dart` | 2 / 2 | `node_management`, `sync_info_extension`, `node_sync_status_cubit`, `node_utils`, `about`, `notifications`, `settings_wallet_options` |
 | `test/bend/wallet_connect/` | 38 | 1 (0) | Pass | 14 | 91 | `wallet_connect_conformance_test.dart` | 2 / 3 | `wallet_connect_uri_utils`, `wallet_connect_request_utils`, `wallet_connect_metadata_utils`, `web3wallet_service` namespaces/revalidation, `nom_service` lock/send/signer/sign-payload guards |
@@ -547,7 +547,7 @@ short sequences + deterministic seeded histories scale with `--depth` and
 | `test/bend/tokens_zts/` | 28 | 5 (0) | Pass | 8 | 78 | `tokens_zts_conformance_test.dart` | 2 / 3 | `tokens`, `create_token*`, `token_validation_utils`, `mint_token`, `burn_token`, `transfer_token`, `token_favorite`, `search_token`, `token_capabilities`, `zts_utils` |
 | `test/bend/p2p_htlc/` | 35 | 10 (1) | Pass | 9 | 61 | `p2p_htlc_conformance_test.dart` | 2 / 3 | `p2p_swap`, `initial_htlc_validation`, `htlc_window_utils`, `reclaim_deposit`, `htlc_swaps_dao`, 2-phase SQLCipher rekey, legacy migrator, `swap_storage_error_sanitizer` |
 | `test/bend/accelerator/` | 28 | 6 (0) | Pass | 7 | 57 | `accelerator_conformance_test.dart` | 2 / 4 | `accelerator_pillar`, `accelerator_projects`, `accelerator_lifecycle_utils`, `accelerator_project_details`, `accelerator_vote_summary`, `accelerator_donation_stepper`, `create_project_stepper`, `create_phase_stepper`, `update_phase_stepper` |
-| **Total** | **454** | **107 (3)** | **13/13 Pass** | **107** | **860** | **11 suites** | **23 / 36** | **All 11 wallet domains + root + shared Nat library** |
+| **Total** | **455** | **107 (3)** | **13/13 Pass** | **107** | **861** | **11 suites** | **23 / 36** | **All 11 wallet domains + root + shared Nat library** |
 
 ---
 
@@ -800,7 +800,7 @@ Provides constructive proofs unavailable in Bend's `Base` library:
 
 ---
 
-### Verified Domain: `wallet_lifecycle` (42 laws)
+### Verified Domain: `wallet_lifecycle` (43 laws)
 
 - **Scope**: `_WalletFileLifecycle` mutual exclusion, permanent close & draining
   on end-access, keystore JSON schema minimum lengths (`salt >= 8B`,
@@ -821,7 +821,7 @@ Provides constructive proofs unavailable in Bend's `Base` library:
   seed-confirmation multiset conservation & mismatch reset, window geometry
   minimum-size/non-negative coordinate clamping & idempotency, and parallel-let
   lifecycle equivalence (`eval_lifecycle_par`).
-- **Laws (42)**: `wallet_file_mutual_exclusion`, `wallet_file_idle_grants_access`,
+- **Laws (43)**: `wallet_file_mutual_exclusion`, `wallet_file_idle_grants_access`,
   `wallet_file_closed_permanent_step`, `wallet_file_closed_permanent_run`,
   `wallet_file_close_idempotent`, `wallet_file_closing_completes_on_end_access`,
   `keystore_schema_requires_min_lengths`, `keystore_schema_rejects_short_salt`,
@@ -831,6 +831,7 @@ Provides constructive proofs unavailable in Bend's `Base` library:
   `unlock_incorrect_increments_failed`, `unlock_auto_erase_at_limit`,
   `unlock_below_limit_stays_failure`, `unlock_ledger_error_preserves_failed`,
   `unlock_io_error_preserves_failed`, `unlock_success_resets_and_marks_init`,
+  `unlock_stale_key_preserves_attempts_and_defers_init`,
   `unlock_first_vs_subsequent_init`, `unlock_remaining_conservation`,
   `unlock_interrupted_marks_unfinished_without_erase`,
   `unlock_confirmed_outcome_clears_unfinished`,
