@@ -134,6 +134,12 @@ law unlock_success_resets_and_marks_init:
   {(M.unlock_status(M.unlock_step(s, limit, M.AttemptOk{})), (M.unlock_failed(M.unlock_step(s, limit, M.AttemptOk{})), (M.unlock_remaining(M.unlock_step(s, limit, M.AttemptOk{})), M.unlock_init_completed(M.unlock_step(s, limit, M.AttemptOk{})))))
     == (M.UnlockSuccess{}, (0n, (limit, True{}))) : M.UnlockStatus & (Nat & (Nat & Bool))}
 
+law unlock_stale_key_preserves_attempts_and_defers_init:
+  for +s: M.UnlockState
+  for +limit: Nat
+  for ex: {M.unlock_is_exhausted(M.unlock_status(s), M.unlock_failed(s), limit) == False{} : Bool}
+  {M.unlock_step(s, limit, M.AttemptStaleHtlcKey{}) == M.UnlockState{M.UnlockRekeyRequired{}, M.unlock_failed(s), M.compute_remaining(limit, M.unlock_failed(s)), M.unlock_init_completed(s), False{}, False{}} : M.UnlockState}
+
 law unlock_first_vs_subsequent_init:
   for +s: M.UnlockState
   for +limit: Nat

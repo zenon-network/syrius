@@ -249,6 +249,7 @@ String _unlockStatusKey(WalletUnlockStatus status) {
     WalletUnlockStatus.autoEraseTriggered => 'auto_erase',
     WalletUnlockStatus.decrypting => 'decrypting',
     WalletUnlockStatus.initializing => 'initializing',
+    WalletUnlockStatus.rekeyRequired => 'rekey_required',
   };
 }
 
@@ -464,6 +465,10 @@ void main() {
                   case 'ok':
                   case 'empty':
                     return unlockedHandle;
+                  case 'stale_htlc_key':
+                    throw HtlcDbKeyRekeyRequiredException(
+                      walletPath: '/tmp/bend-unlock-wallet',
+                    );
                   case 'incorrect_password':
                     throw IncorrectPasswordException();
                   case 'ledger_error':
@@ -533,6 +538,7 @@ void main() {
               final Future<WalletUnlockState> done = bloc.stream.firstWhere(
                 (WalletUnlockState s) =>
                     s.status == WalletUnlockStatus.success ||
+                    s.status == WalletUnlockStatus.rekeyRequired ||
                     s.status == WalletUnlockStatus.failure ||
                     s.status == WalletUnlockStatus.autoEraseTriggered,
               );

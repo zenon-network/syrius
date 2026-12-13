@@ -424,6 +424,7 @@ def _fmt_wtype(+t: M.ResolvedWalletType) -> String:
 def _fmt_unlock_st(+st: M.UnlockStatus) -> String:
   match st:
     case M.UnlockInitial{}: "\\"initial\\""
+    case M.UnlockRekeyRequired{}: "\\"rekey_required\\""
     case M.UnlockSuccess{}: "\\"success\\""
     case M.UnlockFailure{}: "\\"failure\\""
     case M.UnlockAutoErase{}: "\\"auto_erase\\""
@@ -566,6 +567,7 @@ def _wallet_lifecycle_cases(depth: int, seed: int) -> list[OracleCase]:
     att_ctor = {
         "empty": "M.AttemptEmptyPassword{}",
         "ok": "M.AttemptOk{}",
+        "stale_htlc_key": "M.AttemptStaleHtlcKey{}",
         "incorrect_password": "M.AttemptIncorrectPassword{}",
         "ledger_error": "M.AttemptLedgerError{}",
         "io_error": "M.AttemptIoError{}",
@@ -588,6 +590,7 @@ def _wallet_lifecycle_cases(depth: int, seed: int) -> list[OracleCase]:
         ("interrupted_zero_failed_no_erase", 0, 3, False, False, "interrupted"),
         ("interrupted_near_limit_no_erase", 2, 3, True, False, "interrupted"),
         ("ok_after_unfinished_clears", 1, 3, True, True, "ok"),
+        ("stale_key_one_attempt_remaining", 2, 3, False, True, "stale_htlc_key"),
         ("incorrect_after_unfinished_hits_limit_erase", 2, 3, True, True, "incorrect_password"),
         ("at_limit_interrupted_refused_erase", 3, 3, True, False, "interrupted"),
     )

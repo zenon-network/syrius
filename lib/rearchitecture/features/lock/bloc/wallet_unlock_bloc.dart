@@ -93,6 +93,12 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     required this._afterInitCallback,
     Future<WalletFile> Function(String walletPath, String password)?
     decryptWallet,
+    Future<List<int>> Function(
+      String walletPath,
+      String currentPassword,
+      String previousPassword,
+    )?
+    recoverHtlcDbKey,
     this._initWalletAfterDecryption,
     String? Function()? getWalletPath,
     Future<void> Function(String walletPath)? selectWalletPath,
@@ -115,6 +121,8 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     this._fileExists,
     SharedPrefsService? prefsService,
   }) : _decryptWallet = decryptWallet ?? WalletUtils.decryptWalletFile,
+       _recoverHtlcDbKey =
+           recoverHtlcDbKey ?? WalletFile.recoverAndRewrapHtlcDbKey,
        _getWalletPath = getWalletPath ?? _defaultGetWalletPath,
        _selectWalletPath = selectWalletPath ?? WalletUtils.selectWalletPath,
        _setWalletFile = setWalletFile ?? _defaultSetWalletFile,
@@ -170,6 +178,12 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final void Function() _afterInitCallback;
   final Future<WalletFile> Function(String walletPath, String password)
   _decryptWallet;
+  final Future<List<int>> Function(
+    String walletPath,
+    String currentPassword,
+    String previousPassword,
+  )
+  _recoverHtlcDbKey;
   final Future<void> Function(List<int> cipherKey)? _initWalletAfterDecryption;
   final String? Function() _getWalletPath;
   final Future<void> Function(String walletPath) _selectWalletPath;
@@ -197,6 +211,18 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final Map<String, int> _pendingConfirmedAttemptsByKey = <String, int>{};
   final Set<String> _postAuthClearedUnfinishedKeys = <String>{};
   bool _overrideUnfinishedAttempt = false;
+  String? _pendingRekeyCurrentPassword;
+  String? _pendingRekeyWalletPath;
+
+  void _clearPendingRekey() {
+    _pendingRekeyCurrentPassword = null;
+    _pendingRekeyWalletPath = null;
+  }
+
+  void _bindPendingRekey(String? walletPath, String password) {
+    _pendingRekeyWalletPath = walletPath;
+    _pendingRekeyCurrentPassword = walletPath == null ? null : password;
+  }
 
   /// Whether the currently selected wallet has an unpersisted
   /// post-authentication attempt count, pending confirmed failure count, or
@@ -468,6 +494,21 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     switch (event) {
       case WalletUnlockSubmitted():
         await _onUnlockSubmitted(event, emit);
+      case WalletUnlockRekeySubmitted():
+        await _onRekeySubmitted(event, emit);
+      case WalletUnlockRekeyDismissed():
+        _clearPendingRekey();
+        if (state.status == WalletUnlockStatus.rekeyRequired) {
+          emit(
+            WalletUnlockState(
+              remainingAttempts: state.remainingAttempts,
+              autoEraseEnabled: state.autoEraseEnabled,
+              nonce: state.nonce + 1,
+              lastAttemptUnfinished: state.lastAttemptUnfinished,
+              selectedWalletPath: state.selectedWalletPath,
+            ),
+          );
+        }
       case WalletUnlockWalletChanged():
         await _onWalletChanged(event, emit);
       case WalletUnlockWalletSelected():
@@ -531,6 +572,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     if (state.isBusy || state.status == WalletUnlockStatus.autoEraseTriggered) {
       return;
     }
+    _clearPendingRekey();
     final String? currentPath = _getWalletPath();
     await _reconcilePendingPostAuthState(currentPath);
     final int limit = _getAutoEraseWalletLimit();
@@ -579,6 +621,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     if (state.isBusy || event.walletPath.isEmpty) {
       return;
     }
+    _clearPendingRekey();
     emit(
       WalletUnlockState(
         status: WalletUnlockStatus.switching,
@@ -640,6 +683,9 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     if (event.password.isEmpty) {
       return;
     }
+    // A new outer-password submission owns the recovery context. The exact
+    // password is re-bound only if this submission proves it needs rekeying.
+    _clearPendingRekey();
 
     final String? activeWalletPath =
         state.selectedWalletPath ?? _getWalletPath();
@@ -901,6 +947,36 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
           selectedWalletPath: _getWalletPath() ?? targetWalletPath,
         ),
       );
+    } on HtlcDbKeyRekeyRequiredException catch (error, stackTrace) {
+      addError(error, stackTrace);
+      final String? rekeyWalletPath = error.walletPath ?? targetWalletPath;
+      // The outer wallet payload decrypted with event.password, so the wallet
+      // password is verified: an older build changed it without re-wrapping
+      // metadata['htlcDbKey']. Never charge this toward auto-erase, and never
+      // fall through to initWalletAfterDecryption where a null htlcDbKey would
+      // overwrite the still-recoverable wrapped key.
+      if (markedUnfinishedAttempt) {
+        await _safeClearUnfinishedAttempt(targetWalletPath);
+      }
+      if (event.fromBiometrics) {
+        await _safeClearBiometricCredential();
+      } else {
+        // Keep the exact submitted password in private BLoC state, bound to the
+        // resolved wallet path. The mutable lock-screen controller may change
+        // while decryption is pending and is never a source of recovery
+        // secrets.
+        _bindPendingRekey(rekeyWalletPath, event.password);
+      }
+      emit(
+        WalletUnlockState(
+          status: WalletUnlockStatus.rekeyRequired,
+          remainingAttempts: currentRemaining,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+          rekeyCurrentPasswordRequired: event.fromBiometrics,
+          selectedWalletPath: rekeyWalletPath,
+        ),
+      );
     } on IncorrectPasswordException catch (error, stackTrace) {
       addError(error, stackTrace);
       if (event.fromBiometrics) {
@@ -1057,6 +1133,103 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
         ),
       );
     }
+  }
+
+  Future<void> _onRekeySubmitted(
+    WalletUnlockRekeySubmitted event,
+    Emitter<WalletUnlockState> emit,
+  ) async {
+    final String currentPassword = _pendingRekeyCurrentPassword ?? '';
+    final String? pendingWalletPath = _pendingRekeyWalletPath;
+    if (state.status != WalletUnlockStatus.rekeyRequired ||
+        state.isBusy ||
+        currentPassword.isEmpty ||
+        pendingWalletPath == null ||
+        event.previousPassword.isEmpty) {
+      return;
+    }
+    final String? activeWalletPath =
+        state.selectedWalletPath ?? _getWalletPath();
+    if (activeWalletPath == null ||
+        !WalletUtils.isSameWalletPath(
+          event.walletPath,
+          activeWalletPath,
+          capabilities: _capabilities,
+        ) ||
+        !WalletUtils.isSameWalletPath(
+          pendingWalletPath,
+          activeWalletPath,
+          capabilities: _capabilities,
+        )) {
+      return;
+    }
+
+    final int limit = _getAutoEraseWalletLimit();
+    final bool autoEraseEnabled = limit > 0;
+    final int currentAttempts = _effectiveFailedAttempts(activeWalletPath);
+    final int currentRemaining = _computeRemainingAttempts(
+      limit: limit,
+      failedAttempts: currentAttempts,
+    );
+
+    emit(
+      WalletUnlockState(
+        status: WalletUnlockStatus.decrypting,
+        remainingAttempts: currentRemaining,
+        autoEraseEnabled: autoEraseEnabled,
+        nonce: state.nonce + 1,
+        selectedWalletPath: activeWalletPath,
+      ),
+    );
+
+    try {
+      await _recoverHtlcDbKey(
+        activeWalletPath,
+        currentPassword,
+        event.previousPassword,
+      );
+    } on IncorrectPasswordException catch (error, stackTrace) {
+      addError(error, stackTrace);
+      emit(
+        WalletUnlockState(
+          status: WalletUnlockStatus.rekeyRequired,
+          remainingAttempts: currentRemaining,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+          rekeyPreviousPasswordIncorrect: true,
+          selectedWalletPath: activeWalletPath,
+        ),
+      );
+      return;
+    } on Object catch (error, stackTrace) {
+      addError(error, stackTrace);
+      await _safeSendErrorNotification(error, event.unlockFailedTitle);
+      emit(
+        WalletUnlockState(
+          status: WalletUnlockStatus.rekeyRequired,
+          remainingAttempts: currentRemaining,
+          autoEraseEnabled: autoEraseEnabled,
+          nonce: state.nonce + 1,
+          rekeyRecoveryFailed: true,
+          selectedWalletPath: activeWalletPath,
+        ),
+      );
+      return;
+    }
+
+    // Re-run the normal unlock path now that metadata['htlcDbKey'] unwraps
+    // with the current password, so both swap storage and WalletConnect open
+    // with the original key and failed attempts reset to zero.
+    await _onUnlockSubmitted(
+      WalletUnlockSubmitted(
+        password: currentPassword,
+        walletPath: activeWalletPath,
+        incorrectPasswordTitle: event.incorrectPasswordTitle,
+        unlockFailedTitle: event.unlockFailedTitle,
+        ledgerErrorTitleBuilder: event.ledgerErrorTitleBuilder,
+      ),
+      emit,
+    );
   }
 
   Future<void> _safeCloseWalletFile(WalletFile walletFile) async {

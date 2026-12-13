@@ -138,6 +138,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
 
   bool _biometricEnabled = false;
   bool _biometricInProgress = false;
+  bool _rekeyDialogOpen = false;
   String? _biometricNotice;
   int _biometricLoadGeneration = 0;
   bool _lockReadyReported = false;
@@ -720,6 +721,12 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
                                   if (_biometricNotice != null) ...<Widget>[
                                     const SizedBox(height: 8),
                                     Text(
+                                      key: state.rekeyCurrentPasswordRequired
+                                          ? const Key(
+                                              'rekey_current_password_'
+                                              'required_notice',
+                                            )
+                                          : null,
                                       _biometricNotice!,
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
@@ -1140,6 +1147,18 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       } else {
         spans = <InlineSpan>[TextSpan(text: fullMessage)];
       }
+    } else if (hasError) {
+      final String triesDetail = remainingAttempts == 1
+          ? context.l10n.lastAttemptWalletWillReset
+          : '${context.l10n.attemptsLeft(remainingAttempts)} — '
+                '${context.l10n.eraseWalletFilesMakeSureBackup}';
+      spans = <InlineSpan>[
+        TextSpan(
+          text: '${context.l10n.unlockFailed}. ',
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        TextSpan(text: triesDetail),
+      ];
     } else {
       final String triesDetail = remainingAttempts == 1
           ? context.l10n.lastAttemptWalletWillReset
@@ -1326,6 +1345,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       return;
     }
 
+    setState(() => _biometricNotice = null);
     context.read<WalletUnlockBloc>().add(
       WalletUnlockSubmitted(
         password: _passwordController.text,
@@ -1337,10 +1357,47 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     );
   }
 
+  Future<void> _showRekeyDialog(
+    BuildContext context,
+    WalletUnlockState initialState,
+  ) async {
+    final WalletUnlockBloc bloc = context.read<WalletUnlockBloc>();
+    _rekeyDialogOpen = true;
+    try {
+      await showMaterialDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (BuildContext dialogContext) {
+          return BlocProvider<WalletUnlockBloc>.value(
+            value: bloc,
+            child: const _RekeyPasswordDialog(),
+          );
+        },
+      );
+    } finally {
+      _rekeyDialogOpen = false;
+      if (!bloc.isClosed &&
+          bloc.state.status == WalletUnlockStatus.rekeyRequired) {
+        bloc.add(const WalletUnlockRekeyDismissed());
+      }
+    }
+  }
+
   void _onUnlockStateChanged(BuildContext context, WalletUnlockState state) {
     switch (state.status) {
       case WalletUnlockStatus.success:
         _passwordController.clear();
+      case WalletUnlockStatus.rekeyRequired:
+        if (state.rekeyCurrentPasswordRequired) {
+          setState(() {
+            _biometricEnabled = false;
+            _biometricNotice =
+                context.l10n.enterCurrentPasswordToRestoreSwapAccess;
+          });
+          _passwordFocusNode.requestFocus();
+        } else if (!_rekeyDialogOpen) {
+          unawaited(_showRekeyDialog(context, state));
+        }
       case WalletUnlockStatus.failure:
         if (state.isIncorrectPassword) {
           _passwordController.clear();
@@ -1672,5 +1729,162 @@ class _SplashWellBannerState extends State<_SplashWellBanner>
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+}
+
+/// Modal prompt asking for the previous wallet password when an older Syrius
+/// build changed the outer password without re-wrapping `htlcDbKey`.
+///
+/// Owns its [TextEditingController] so the controller outlives the dialog's
+/// exit transition.
+class _RekeyPasswordDialog extends StatefulWidget {
+  const _RekeyPasswordDialog();
+
+  @override
+  State<_RekeyPasswordDialog> createState() => _RekeyPasswordDialogState();
+}
+
+class _RekeyPasswordDialogState extends State<_RekeyPasswordDialog> {
+  final TextEditingController _previousPasswordController =
+      TextEditingController();
+  bool _dismissalRequested = false;
+
+  void _dismiss(BuildContext context) {
+    if (_dismissalRequested || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _dismissalRequested = true;
+    Navigator.of(context).pop();
+  }
+
+  @override
+  void dispose() {
+    _previousPasswordController.dispose();
+    super.dispose();
+  }
+
+  void _submit(WalletUnlockBloc bloc) {
+    final String? walletPath = bloc.state.selectedWalletPath ?? kWalletPath;
+    final String previousPassword = _previousPasswordController.text;
+    if (walletPath == null || previousPassword.isEmpty || bloc.state.isBusy) {
+      return;
+    }
+    bloc.add(
+      WalletUnlockRekeySubmitted(
+        previousPassword: previousPassword,
+        walletPath: walletPath,
+        incorrectPasswordTitle: context.l10n.incorrectPassword,
+        unlockFailedTitle: context.l10n.unlockFailed,
+        ledgerErrorTitleBuilder: context.l10n.ledgerWithDetails,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final WalletUnlockBloc bloc = context.read<WalletUnlockBloc>();
+    return BlocConsumer<WalletUnlockBloc, WalletUnlockState>(
+      listenWhen: (WalletUnlockState previous, WalletUnlockState next) =>
+          next.status == WalletUnlockStatus.success ||
+          next.status == WalletUnlockStatus.initial ||
+          next.status == WalletUnlockStatus.failure ||
+          next.status == WalletUnlockStatus.autoEraseTriggered,
+      listener: (BuildContext ctx, WalletUnlockState state) {
+        _dismiss(ctx);
+      },
+      builder: (BuildContext ctx, WalletUnlockState state) {
+        final SyriusThemeTokens tokens = ctx.syriusTheme;
+        final bool isBusy = state.isBusy;
+        return AlertDialog(
+          key: const Key('rekey_previous_password_dialog'),
+          backgroundColor: tokens.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: tokens.border),
+          ),
+          title: Text(
+            ctx.l10n.rekeyPreviousPasswordTitle,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: tokens.textPrimary,
+            ),
+          ),
+          content: SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    ctx.l10n.rekeyPreviousPasswordBody,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: tokens.textSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  PasswordInputField(
+                    key: const Key('rekey_previous_password_field'),
+                    controller: _previousPasswordController,
+                    autofocus: true,
+                    hasError:
+                        state.rekeyPreviousPasswordIncorrect ||
+                        state.rekeyRecoveryFailed,
+                    errorText: state.rekeyPreviousPasswordIncorrect
+                        ? ctx.l10n.rekeyPreviousPasswordIncorrect
+                        : null,
+                    hintText: ctx.l10n.rekeyPreviousPasswordLabel,
+                    onSubmitted: (_) {
+                      if (!isBusy) {
+                        _submit(bloc);
+                      }
+                    },
+                  ),
+                  if (state.rekeyRecoveryFailed) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      key: const Key('rekey_recovery_error'),
+                      ctx.l10n.swapEncryptionKeyUpdateFailed,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: tokens.error,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  AnimatedBuilder(
+                    animation: _previousPasswordController,
+                    builder: (BuildContext context, Widget? child) {
+                      return SyriusGradientButton(
+                        key: const Key('rekey_confirm_button'),
+                        label: ctx.l10n.confirm,
+                        expanded: true,
+                        isLoading: isBusy,
+                        onPressed:
+                            isBusy || _previousPasswordController.text.isEmpty
+                            ? null
+                            : () => _submit(bloc),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Center(
+                    child: SyriusGhostButton(
+                      key: const Key('rekey_cancel_button'),
+                      label: ctx.l10n.cancel,
+                      onPressed: isBusy ? null : () => _dismiss(ctx),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }

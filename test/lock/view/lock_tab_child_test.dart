@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lottie/lottie.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/app_ui_preferences_notifier.dart';
@@ -16,6 +18,116 @@ import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockWalletFile extends Mock implements WalletFile {}
+
+class _BiometricSuccessAuthService implements MobileAuthService {
+  const _BiometricSuccessAuthService();
+
+  @override
+  Future<bool> isBiometricAvailable() async => true;
+
+  @override
+  Future<bool> isBiometricUnlockEnabled() async => true;
+
+  @override
+  Future<bool> enableBiometricUnlock({
+    required String password,
+    required String localizedReason,
+  }) async => true;
+
+  @override
+  Future<void> disableBiometricUnlock() async {}
+
+  @override
+  Future<void> clearStoredCredential({String? walletPath}) async {}
+
+  @override
+  Future<BiometricAuthResult> authenticateAndRetrievePassword({
+    required String localizedReason,
+  }) async => const BiometricAuthSuccess('BiometricPass1!');
+}
+
+WalletUnlockBloc _buildRekeyTestBloc({
+  required Future<WalletFile> Function(String path, String password)
+  decryptWallet,
+  Future<List<int>> Function(
+    String path,
+    String currentPassword,
+    String previousPassword,
+  )?
+  recoverHtlcDbKey,
+  Future<void> Function(List<int> cipherKey)? initWallet,
+  Future<void> Function()? clearBiometricCredential,
+}) {
+  return WalletUnlockBloc(
+    afterUnlockCallback: (_) async {},
+    afterInitCallback: () {},
+    decryptWallet: decryptWallet,
+    recoverHtlcDbKey: recoverHtlcDbKey,
+    initWalletAfterDecryption: initWallet ?? (_) async {},
+    getWalletPath: () => '/tmp/wallet',
+    setWalletFile: (_) {},
+    isWalletInitCompleted: () => false,
+    getNumFailedAttempts: () => 0,
+    saveNumFailedAttempts: (_) async {},
+    getAutoEraseWalletLimit: () => 3,
+    onFetchBalances: () {},
+    sendErrorNotification: (_, _) async {},
+    clearBiometricCredential: clearBiometricCredential,
+  );
+}
+
+Finder _currentPasswordInput() => find.descendant(
+  of: find.byKey(const Key('wallet_password_field')),
+  matching: find.byType(TextFormField),
+);
+
+Finder _previousPasswordInput() => find.descendant(
+  of: find.byKey(const Key('rekey_previous_password_field')),
+  matching: find.byType(TextFormField),
+);
+
+Future<void> _pumpRekeyLock(
+  WidgetTester tester,
+  WalletUnlockBloc bloc, {
+  MobileAuthService? mobileAuthService,
+}) async {
+  tester.view.physicalSize = const Size(1400, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    _buildTestApp(
+      LockTabChild(
+        (_) async {},
+        () {},
+        unlockBloc: bloc,
+        discoverWallets: () async => const <WalletFileMetadata>[],
+        mobileAuthService: mobileAuthService,
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump();
+}
+
+Future<void> _enterCurrentPassword(WidgetTester tester, String password) async {
+  await tester.enterText(_currentPasswordInput(), password);
+  await tester.pump();
+}
+
+Future<void> _submitCurrentPassword(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('wallet_unlock_button')));
+  await tester.pump();
+}
+
+Future<void> _submitPreviousPassword(
+  WidgetTester tester,
+  String password,
+) async {
+  await tester.enterText(_previousPasswordInput(), password);
+  await tester.pump();
+  await tester.tap(find.byKey(const Key('rekey_confirm_button')));
+  await tester.pump();
+}
 
 Widget _buildTestApp(Widget child, {ThemeData? theme}) {
   return MaterialApp(
@@ -710,6 +822,326 @@ void main() {
         await tester.pumpAndSettle();
         expect(fetchCalls, greaterThan(0));
         expect(find.text('Syrius 0.3.0 is out'), findsOneWidget);
+      } finally {
+        await bloc.close();
+      }
+    });
+  });
+
+  group('LockTabChild stale HTLC key recovery regressions', () {
+    testWidgets('recovery uses the exact submitted current password even if '
+        'the field is edited while decryption is pending', (
+      WidgetTester tester,
+    ) async {
+      final _MockWalletFile walletFile = _MockWalletFile();
+      final Completer<WalletFile> firstDecrypt = Completer<WalletFile>();
+      int decryptCalls = 0;
+      final List<(String, String, String)> recoveries =
+          <(String, String, String)>[];
+      final WalletUnlockBloc bloc = _buildRekeyTestBloc(
+        decryptWallet: (_, _) {
+          decryptCalls += 1;
+          return decryptCalls == 1
+              ? firstDecrypt.future
+              : Future<WalletFile>.value(walletFile);
+        },
+        recoverHtlcDbKey: (String path, String current, String previous) async {
+          recoveries.add((path, current, previous));
+          return List<int>.generate(32, (int i) => i);
+        },
+      );
+
+      try {
+        await _pumpRekeyLock(tester, bloc);
+        await _enterCurrentPassword(tester, 'OriginalPass1!');
+        await _submitCurrentPassword(tester);
+        await _enterCurrentPassword(tester, 'EditedPass2!');
+
+        firstDecrypt.completeError(HtlcDbKeyRekeyRequiredException());
+        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsOneWidget,
+        );
+
+        await _submitPreviousPassword(tester, 'OldPass1!');
+        await tester.pumpAndSettle();
+        expect(recoveries, <(String, String, String)>[
+          ('/tmp/wallet', 'OriginalPass1!', 'OldPass1!'),
+        ]);
+        expect(bloc.state.status, WalletUnlockStatus.success);
+      } finally {
+        await bloc.close();
+      }
+    });
+
+    testWidgets('biometric stale-key fallback requires manual current password '
+        'before opening previous-password recovery', (
+      WidgetTester tester,
+    ) async {
+      sl.registerSingleton<PlatformCapabilities>(
+        const RuntimePlatformCapabilities.ios(),
+      );
+      final _MockWalletFile walletFile = _MockWalletFile();
+      int decryptCalls = 0;
+      int clearBiometricCalls = 0;
+      String? recoveredCurrentPassword;
+      final WalletUnlockBloc bloc = _buildRekeyTestBloc(
+        decryptWallet: (_, _) {
+          decryptCalls += 1;
+          return decryptCalls <= 2
+              ? Future<WalletFile>.error(HtlcDbKeyRekeyRequiredException())
+              : Future<WalletFile>.value(walletFile);
+        },
+        recoverHtlcDbKey: (_, String current, _) async {
+          recoveredCurrentPassword = current;
+          return List<int>.generate(32, (int i) => i);
+        },
+        clearBiometricCredential: () async => clearBiometricCalls += 1,
+      );
+
+      try {
+        await _pumpRekeyLock(
+          tester,
+          bloc,
+          mobileAuthService: const _BiometricSuccessAuthService(),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('wallet_biometric_unlock_button')),
+        );
+        await tester.pump();
+        await tester.pumpAndSettle();
+
+        expect(bloc.state.rekeyCurrentPasswordRequired, isTrue);
+        expect(clearBiometricCalls, 1);
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('rekey_current_password_required_notice')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Enter your current password to continue'),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<EditableText>(
+                find.descendant(
+                  of: find.byKey(const Key('wallet_password_field')),
+                  matching: find.byType(EditableText),
+                ),
+              )
+              .focusNode
+              .hasFocus,
+          isTrue,
+        );
+
+        await _enterCurrentPassword(tester, 'ManualPass2!');
+        await _submitCurrentPassword(tester);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsOneWidget,
+        );
+
+        await _submitPreviousPassword(tester, 'OldPass1!');
+        await tester.pumpAndSettle();
+        expect(recoveredCurrentPassword, 'ManualPass2!');
+        expect(bloc.state.status, WalletUnlockStatus.success);
+      } finally {
+        await bloc.close();
+        if (sl.isRegistered<PlatformCapabilities>()) {
+          await sl.unregister<PlatformCapabilities>();
+        }
+      }
+    });
+
+    testWidgets('recovery write failure shows a distinct inline error and '
+        'allows retry without re-entering the current password', (
+      WidgetTester tester,
+    ) async {
+      final _MockWalletFile walletFile = _MockWalletFile();
+      int decryptCalls = 0;
+      int recoveryCalls = 0;
+      final List<String> currentPasswords = <String>[];
+      final WalletUnlockBloc bloc = _buildRekeyTestBloc(
+        decryptWallet: (_, _) {
+          decryptCalls += 1;
+          return decryptCalls == 1
+              ? Future<WalletFile>.error(HtlcDbKeyRekeyRequiredException())
+              : Future<WalletFile>.value(walletFile);
+        },
+        recoverHtlcDbKey: (_, String current, _) async {
+          recoveryCalls += 1;
+          currentPasswords.add(current);
+          if (recoveryCalls == 1) {
+            throw StateError('disk full');
+          }
+          return List<int>.generate(32, (int i) => i);
+        },
+      );
+
+      try {
+        await _pumpRekeyLock(tester, bloc);
+        await _enterCurrentPassword(tester, 'OriginalPass1!');
+        await _submitCurrentPassword(tester);
+        await tester.pumpAndSettle();
+        await _submitPreviousPassword(tester, 'OldPass1!');
+        await tester.pumpAndSettle();
+
+        expect(bloc.state.status, WalletUnlockStatus.rekeyRequired);
+        expect(bloc.state.rekeyRecoveryFailed, isTrue);
+        expect(bloc.state.rekeyPreviousPasswordIncorrect, isFalse);
+        expect(find.byKey(const Key('rekey_recovery_error')), findsOneWidget);
+        expect(
+          find.text(
+            'The swap encryption key could not be updated. Check available '
+            'storage and try again.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<SyriusGradientButton>(
+                find.byKey(const Key('rekey_confirm_button')),
+              )
+              .onPressed,
+          isNotNull,
+        );
+
+        await tester.tap(find.byKey(const Key('rekey_confirm_button')));
+        await tester.pumpAndSettle();
+        expect(recoveryCalls, 2);
+        expect(currentPasswords, <String>['OriginalPass1!', 'OriginalPass1!']);
+        expect(bloc.state.status, WalletUnlockStatus.success);
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsNothing,
+        );
+      } finally {
+        await bloc.close();
+      }
+    });
+
+    testWidgets('post-repair initialization failure closes the dialog and '
+        'surfaces a retryable lock-screen error', (WidgetTester tester) async {
+      final _MockWalletFile walletFile = _MockWalletFile();
+      int decryptCalls = 0;
+      int initCalls = 0;
+      final WalletUnlockBloc bloc = _buildRekeyTestBloc(
+        decryptWallet: (_, _) {
+          decryptCalls += 1;
+          return decryptCalls == 1
+              ? Future<WalletFile>.error(HtlcDbKeyRekeyRequiredException())
+              : Future<WalletFile>.value(walletFile);
+        },
+        recoverHtlcDbKey: (_, _, _) async =>
+            List<int>.generate(32, (int i) => i),
+        initWallet: (_) async {
+          initCalls += 1;
+          if (initCalls == 1) {
+            throw StateError('initialization failed');
+          }
+        },
+      );
+
+      try {
+        await _pumpRekeyLock(tester, bloc);
+        await _enterCurrentPassword(tester, 'OriginalPass1!');
+        await _submitCurrentPassword(tester);
+        await tester.pumpAndSettle();
+        await _submitPreviousPassword(tester, 'OldPass1!');
+        await tester.pumpAndSettle();
+
+        expect(bloc.state.status, WalletUnlockStatus.failure);
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('wallet_unlock_button')), findsOneWidget);
+        expect(find.textContaining('Unlock failed'), findsOneWidget);
+        await _enterCurrentPassword(tester, 'OriginalPass1!');
+        expect(
+          tester
+              .widget<SyriusGradientButton>(
+                find.byKey(const Key('wallet_unlock_button')),
+              )
+              .onPressed,
+          isNotNull,
+        );
+        await _submitCurrentPassword(tester);
+        await tester.pumpAndSettle();
+        expect(initCalls, 2);
+        expect(bloc.state.status, WalletUnlockStatus.success);
+      } finally {
+        await bloc.close();
+      }
+    });
+
+    testWidgets('Cancel dismisses only the rekey dialog during its exit '
+        'animation and never pops the underlying lock route', (
+      WidgetTester tester,
+    ) async {
+      final WalletUnlockBloc bloc = _buildRekeyTestBloc(
+        decryptWallet: (_, _) =>
+            Future<WalletFile>.error(HtlcDbKeyRekeyRequiredException()),
+      );
+
+      final GlobalKey<NavigatorState> navigatorKey =
+          GlobalKey<NavigatorState>();
+      try {
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: navigatorKey,
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(body: Text('route below lock')),
+          ),
+        );
+        navigatorKey.currentState!.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                discoverWallets: () async => const <WalletFileMetadata>[],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('route below lock'), findsNothing);
+        await _enterCurrentPassword(tester, 'OriginalPass1!');
+        await _submitCurrentPassword(tester);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('rekey_cancel_button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+
+        expect(bloc.state.status, WalletUnlockStatus.initial);
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsNothing,
+        );
+        expect(find.byType(LockTabChild), findsOneWidget);
+        expect(find.byKey(const Key('wallet_password_field')), findsOneWidget);
+        expect(find.text('route below lock'), findsNothing);
       } finally {
         await bloc.close();
       }

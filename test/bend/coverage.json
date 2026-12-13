@@ -60,13 +60,13 @@
   "totals": {
     "domains": 11,
     "root_laws": 17,
-    "domain_laws": 390,
+    "domain_laws": 391,
     "common_lemmas": 47,
-    "all_verified_laws": 454,
+    "all_verified_laws": 455,
     "maintained_bend_files": 36,
     "oracle_ops": 107,
-    "oracle_vectors_default": 860,
-    "oracle_exercised_domain_laws": 300,
+    "oracle_vectors_default": 861,
+    "oracle_exercised_domain_laws": 301,
     "model_only_domain_laws": 90,
     "model_only_root_laws": 17,
     "model_only_laws_total": 107,
@@ -276,7 +276,7 @@
     {
       "area": "wallet_lifecycle",
       "domain": "wallet_lifecycle",
-      "contract": "WalletFile lifecycle mutual exclusion and permanent closure, keystore JSON schema minimum byte lengths and metadata validation, WalletFile.decrypt type dispatch (KeyStore/Ledger/unsupported), SettingsBackupCubit software-only unlocked backup gating, WalletUnlockBloc failed-attempt counting, remaining conservation, auto-erase threshold, and Ledger/IO error preservation, LockBloc monotonic sequence and HTLC-protected auto-lock, SplashBloc routing (including deleteCache exit) and destructive clearing retry eligibility, HideWidgetCubit password-gated unhiding, seed confirmation multiset conservation, window geometry clamping and idempotence, and parallel-let lifecycle evaluator equivalence.",
+      "contract": "WalletFile lifecycle mutual exclusion and permanent closure, keystore JSON schema minimum byte lengths and metadata validation, WalletFile.decrypt type dispatch (KeyStore/Ledger/unsupported), SettingsBackupCubit software-only unlocked backup gating, WalletUnlockBloc failed-attempt counting, remaining conservation, auto-erase threshold, stale-HTLC-key rekey deferral without attempt charging, and Ledger/IO error preservation, LockBloc monotonic sequence and HTLC-protected auto-lock, SplashBloc routing (including deleteCache exit) and destructive clearing retry eligibility, HideWidgetCubit password-gated unhiding, seed confirmation multiset conservation, window geometry clamping and idempotence, and parallel-let lifecycle evaluator equivalence.",
       "bend_files": [
         "test/bend/wallet_lifecycle/model.bend",
         "test/bend/wallet_lifecycle/LAWS.bend",
@@ -302,6 +302,7 @@
         "wallet_lifecycle.unlock_ledger_error_preserves_failed",
         "wallet_lifecycle.unlock_io_error_preserves_failed",
         "wallet_lifecycle.unlock_success_resets_and_marks_init",
+        "wallet_lifecycle.unlock_stale_key_preserves_attempts_and_defers_init",
         "wallet_lifecycle.unlock_first_vs_subsequent_init",
         "wallet_lifecycle.unlock_remaining_conservation",
         "wallet_lifecycle.unlock_interrupted_marks_unfinished_without_erase",
@@ -326,7 +327,7 @@
         "wallet_lifecycle.window_geometry_idempotent",
         "wallet_lifecycle.lifecycle_par_eq_seq"
       ],
-      "law_count": 42,
+      "law_count": 43,
       "checks": [
         "inventory",
         "proof",
@@ -404,7 +405,7 @@
         "wallet_file_lifecycle"
       ],
       "oracle_op_count": 9,
-      "oracle_vectors_default": 100,
+      "oracle_vectors_default": 101,
       "model_only_laws": {
         "wallet_lifecycle.wallet_file_closed_permanent_run": "inductive multi-step closure over wallet_file_run (single-step fold exercised via wallet_file_lifecycle op)",
         "wallet_lifecycle.seed_drop_conserves_multiset": "widget-bound NewWalletConfirmSeedScreen drag-drop state (model-only in Bend conformance)",
