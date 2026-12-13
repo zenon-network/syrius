@@ -971,11 +971,13 @@ void main() {
     });
 
     group('stale HTLC database key rekey', () {
-      WalletUnlockRekeySubmitted buildRekeyEvent(String previousPassword) {
+      WalletUnlockRekeySubmitted buildRekeyEvent(
+        String previousPassword, {
+        String walletPath = '/tmp/wallet',
+      }) {
         return WalletUnlockRekeySubmitted(
-          currentPassword: 'NewPass2!',
           previousPassword: previousPassword,
-          walletPath: '/tmp/wallet',
+          walletPath: walletPath,
           incorrectPasswordTitle: 'Incorrect password',
           unlockFailedTitle: 'Unlock failed',
           ledgerErrorTitleBuilder: (String details) => 'Ledger: $details',
@@ -1015,6 +1017,136 @@ void main() {
           expect(sentNotifications, isEmpty);
         },
       );
+
+      test('uses the resolved error wallet path and exact submitted current '
+          'password for recovery', () async {
+        const String resolvedPath = '/tmp/resolved/wallet';
+        int decryptCalls = 0;
+        final List<(String, String, String)> recoveries =
+            <(String, String, String)>[];
+        final WalletUnlockBloc bloc = buildBloc(
+          decryptWallet: (String path, String password) {
+            decryptCalls += 1;
+            if (decryptCalls == 1) {
+              throw HtlcDbKeyRekeyRequiredException(walletPath: resolvedPath);
+            }
+            expect(path, resolvedPath);
+            expect(password, 'NewPass2!');
+            return Future<WalletFile>.value(walletFile);
+          },
+          recoverHtlcDbKey:
+              (String path, String current, String previous) async {
+                recoveries.add((path, current, previous));
+                return List<int>.generate(32, (int i) => i);
+              },
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(buildEvent('NewPass2!'));
+        await bloc.stream.firstWhere(
+          (WalletUnlockState s) => s.status == WalletUnlockStatus.rekeyRequired,
+        );
+        expect(bloc.state.selectedWalletPath, resolvedPath);
+
+        bloc.add(buildRekeyEvent('OldPass1!', walletPath: resolvedPath));
+        await bloc.stream.firstWhere(
+          (WalletUnlockState s) => s.status == WalletUnlockStatus.success,
+        );
+        expect(recoveries, <(String, String, String)>[
+          (resolvedPath, 'NewPass2!', 'OldPass1!'),
+        ]);
+        expect(failedAttempts, 0);
+      });
+
+      test('surfaces recovery write failure and retains exact secret context '
+          'for a successful retry', () async {
+        int decryptCalls = 0;
+        int recoveryCalls = 0;
+        final List<String> recoveredPasswords = <String>[];
+        final WalletUnlockBloc bloc = buildBloc(
+          decryptWallet: (_, _) {
+            decryptCalls += 1;
+            if (decryptCalls == 1) {
+              throw HtlcDbKeyRekeyRequiredException();
+            }
+            return Future<WalletFile>.value(walletFile);
+          },
+          recoverHtlcDbKey: (_, String current, _) async {
+            recoveryCalls += 1;
+            recoveredPasswords.add(current);
+            if (recoveryCalls == 1) {
+              throw StateError('disk full');
+            }
+            return List<int>.generate(32, (int i) => i);
+          },
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(buildEvent('NewPass2!'));
+        await bloc.stream.firstWhere(
+          (WalletUnlockState s) => s.status == WalletUnlockStatus.rekeyRequired,
+        );
+        bloc.add(buildRekeyEvent('OldPass1!'));
+        await bloc.stream.firstWhere(
+          (WalletUnlockState s) => s.rekeyRecoveryFailed,
+        );
+        expect(bloc.state.status, WalletUnlockStatus.rekeyRequired);
+        expect(bloc.state.rekeyPreviousPasswordIncorrect, isFalse);
+        expect(failedAttempts, 0);
+
+        bloc.add(buildRekeyEvent('OldPass1!'));
+        await bloc.stream.firstWhere(
+          (WalletUnlockState s) => s.status == WalletUnlockStatus.success,
+        );
+        expect(recoveryCalls, 2);
+        expect(recoveredPasswords, <String>['NewPass2!', 'NewPass2!']);
+      });
+
+      test('biometric stale-key discovery requires manual current-password '
+          'entry before previous-password recovery', () async {
+        int recoveryCalls = 0;
+        String? recoveredCurrentPassword;
+        final WalletUnlockBloc bloc = buildBloc(
+          decryptWallet: (_, _) =>
+              Future<WalletFile>.error(HtlcDbKeyRekeyRequiredException()),
+          recoverHtlcDbKey: (_, String current, _) async {
+            recoveryCalls += 1;
+            recoveredCurrentPassword = current;
+            return List<int>.generate(32, (int i) => i);
+          },
+        );
+        addTearDown(bloc.close);
+
+        final WalletUnlockSubmitted manualEvent = buildEvent('BiometricPass1!');
+        bloc.add(
+          WalletUnlockSubmitted(
+            password: manualEvent.password,
+            fromBiometrics: true,
+            incorrectPasswordTitle: manualEvent.incorrectPasswordTitle,
+            unlockFailedTitle: manualEvent.unlockFailedTitle,
+            ledgerErrorTitleBuilder: manualEvent.ledgerErrorTitleBuilder,
+          ),
+        );
+        await bloc.stream.firstWhere(
+          (WalletUnlockState s) => s.rekeyCurrentPasswordRequired,
+        );
+        bloc.add(buildRekeyEvent('OldPass1!'));
+        await Future<void>.delayed(Duration.zero);
+        expect(recoveryCalls, 0);
+
+        bloc.add(buildEvent('ManualPass2!'));
+        await bloc.stream.firstWhere(
+          (WalletUnlockState s) =>
+              s.status == WalletUnlockStatus.rekeyRequired &&
+              !s.rekeyCurrentPasswordRequired,
+        );
+        bloc.add(buildRekeyEvent('OldPass1!'));
+        await bloc.stream.firstWhere(
+          (WalletUnlockState s) => recoveryCalls == 1,
+        );
+        expect(recoveredCurrentPassword, 'ManualPass2!');
+        expect(failedAttempts, 0);
+      });
 
       blocTest<WalletUnlockBloc, WalletUnlockState>(
         'rejects a wrong previous password without charging attempts, then '
@@ -1142,6 +1274,7 @@ void main() {
             status: WalletUnlockStatus.rekeyRequired,
             remainingAttempts: 3,
             nonce: 2,
+            rekeyCurrentPasswordRequired: true,
             selectedWalletPath: '/tmp/wallet',
           ),
         ],

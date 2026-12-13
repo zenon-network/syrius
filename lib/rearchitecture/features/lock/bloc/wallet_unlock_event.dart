@@ -56,16 +56,12 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
 final class WalletUnlockRekeySubmitted extends WalletUnlockEvent {
   /// Creates a [WalletUnlockRekeySubmitted] event.
   const WalletUnlockRekeySubmitted({
-    required this.currentPassword,
     required this.previousPassword,
     required this.walletPath,
     required this.incorrectPasswordTitle,
     required this.unlockFailedTitle,
     required this.ledgerErrorTitleBuilder,
   });
-
-  /// Verified current wallet password (outer payload key).
-  final String currentPassword;
 
   /// Previous wallet password that still wraps `metadata['htlcDbKey']`.
   final String previousPassword;
@@ -84,7 +80,6 @@ final class WalletUnlockRekeySubmitted extends WalletUnlockEvent {
 
   @override
   List<Object?> get props => <Object?>[
-    currentPassword,
     previousPassword,
     walletPath,
     incorrectPasswordTitle,

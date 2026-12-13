@@ -4240,4 +4240,12 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get rekeyPreviousPasswordIncorrect =>
       'That previous password does not unlock the swap encryption key. Try again or cancel.';
+
+  @override
+  String get enterCurrentPasswordToRestoreSwapAccess =>
+      'Biometric unlock cannot restore the swap encryption key. Enter your current password to continue.';
+
+  @override
+  String get swapEncryptionKeyUpdateFailed =>
+      'The swap encryption key could not be updated. Check available storage and try again.';
 }

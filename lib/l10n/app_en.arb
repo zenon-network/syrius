@@ -2533,5 +2533,7 @@
   "rekeyPreviousPasswordTitle": "Enter your previous password",
   "rekeyPreviousPasswordBody": "This wallet's password was changed on an older version of Syrius. Enter your previous password once to restore swap and WalletConnect access. This step never counts toward auto-erase.",
   "rekeyPreviousPasswordLabel": "Previous password",
-  "rekeyPreviousPasswordIncorrect": "That previous password does not unlock the swap encryption key. Try again or cancel."
+  "rekeyPreviousPasswordIncorrect": "That previous password does not unlock the swap encryption key. Try again or cancel.",
+  "enterCurrentPasswordToRestoreSwapAccess": "Biometric unlock cannot restore the swap encryption key. Enter your current password to continue.",
+  "swapEncryptionKeyUpdateFailed": "The swap encryption key could not be updated. Check available storage and try again."
 }

@@ -122,6 +122,7 @@ def can_backup_wallet(is_unlocked: Bool, is_hardware: Bool) -> Bool:
 
 type UnlockStatus is Data:
   UnlockInitial{}
+  UnlockRekeyRequired{}
   UnlockSuccess{}
   UnlockFailure{}
   UnlockAutoErase{}
@@ -129,6 +130,7 @@ type UnlockStatus is Data:
 type UnlockAttemptResult is Data:
   AttemptEmptyPassword{}
   AttemptOk{}
+  AttemptStaleHtlcKey{}
   AttemptIncorrectPassword{}
   AttemptLedgerError{}
   AttemptIoError{}
@@ -207,6 +209,8 @@ def unlock_step_active(+failed: Nat, +init_done: Bool, +limit: Nat, res: UnlockA
       UnlockState{UnlockInitial{}, failed, compute_remaining(limit, failed), init_done, False{}, False{}}
     case AttemptOk{}:
       UnlockState{UnlockSuccess{}, 0n, limit, True{}, Bool.not(init_done), False{}}
+    case AttemptStaleHtlcKey{}:
+      UnlockState{UnlockRekeyRequired{}, failed, compute_remaining(limit, failed), init_done, False{}, False{}}
     case AttemptIncorrectPassword{}:
       unlock_incorrect_branch(1n+failed, limit, init_done, Bool.and(Nat.is_gt(limit, 0n), Nat.is_ge(1n+failed, limit)))
     case AttemptLedgerError{}:
@@ -229,6 +233,8 @@ def unlock_step(s: UnlockState, +limit: Nat, res: UnlockAttemptResult) -> Unlock
       UnlockState{st, f, r, ic, lni, unf}
     case UnlockState{st, +failed, _, +init_done, _, _} AttemptOk{}:
       unlock_step_guarded(unlock_is_exhausted(st, failed, limit), failed, init_done, limit, AttemptOk{})
+    case UnlockState{st, +failed, _, +init_done, _, _} AttemptStaleHtlcKey{}:
+      unlock_step_guarded(unlock_is_exhausted(st, failed, limit), failed, init_done, limit, AttemptStaleHtlcKey{})
     case UnlockState{st, +failed, _, +init_done, _, _} AttemptIncorrectPassword{}:
       unlock_step_guarded(unlock_is_exhausted(st, failed, limit), failed, init_done, limit, AttemptIncorrectPassword{})
     case UnlockState{st, +failed, _, +init_done, _, _} AttemptLedgerError{}:
