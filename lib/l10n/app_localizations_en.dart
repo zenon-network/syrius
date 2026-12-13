@@ -4226,4 +4226,18 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get sessionKeysStoredUnencrypted =>
       'WalletConnect session keys are stored unencrypted because OS secure storage is unavailable.';
+
+  @override
+  String get rekeyPreviousPasswordTitle => 'Enter your previous password';
+
+  @override
+  String get rekeyPreviousPasswordBody =>
+      'This wallet\'s password was changed on an older version of Syrius. Enter your previous password once to restore swap and WalletConnect access. This step never counts toward auto-erase.';
+
+  @override
+  String get rekeyPreviousPasswordLabel => 'Previous password';
+
+  @override
+  String get rekeyPreviousPasswordIncorrect =>
+      'That previous password does not unlock the swap encryption key. Try again or cancel.';
 }

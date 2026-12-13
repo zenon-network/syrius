@@ -51,6 +51,53 @@ final class WalletUnlockSubmitted extends WalletUnlockEvent {
   ];
 }
 
+/// Submits the previous wallet password to re-wrap a stale HTLC database key
+/// after an older build changed the outer password without re-wrapping it.
+final class WalletUnlockRekeySubmitted extends WalletUnlockEvent {
+  /// Creates a [WalletUnlockRekeySubmitted] event.
+  const WalletUnlockRekeySubmitted({
+    required this.currentPassword,
+    required this.previousPassword,
+    required this.walletPath,
+    required this.incorrectPasswordTitle,
+    required this.unlockFailedTitle,
+    required this.ledgerErrorTitleBuilder,
+  });
+
+  /// Verified current wallet password (outer payload key).
+  final String currentPassword;
+
+  /// Previous wallet password that still wraps `metadata['htlcDbKey']`.
+  final String previousPassword;
+
+  /// Wallet file selected when the rekey prompt was shown.
+  final String walletPath;
+
+  /// Localized notification title for an incorrect password.
+  final String incorrectPasswordTitle;
+
+  /// Localized notification title for a generic unlock failure.
+  final String unlockFailedTitle;
+
+  /// Builds a localized notification title for a Ledger error.
+  final String Function(String details) ledgerErrorTitleBuilder;
+
+  @override
+  List<Object?> get props => <Object?>[
+    currentPassword,
+    previousPassword,
+    walletPath,
+    incorrectPasswordTitle,
+    unlockFailedTitle,
+  ];
+}
+
+/// Dismisses the previous-password prompt without modifying the wallet file.
+final class WalletUnlockRekeyDismissed extends WalletUnlockEvent {
+  /// Creates a [WalletUnlockRekeyDismissed] event.
+  const WalletUnlockRekeyDismissed();
+}
+
 /// Clears transient unlock error state and refreshes per-wallet remaining
 /// attempts after the user switches to a different wallet on the lock screen.
 final class WalletUnlockWalletChanged extends WalletUnlockEvent {

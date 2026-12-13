@@ -82,6 +82,22 @@ class WalletFileReadException extends WalletException {
   final Object? walletType;
 }
 
+/// Thrown when the wallet's outer payload decrypts with the supplied password
+/// but its wrapped HTLC database key does not (for example, when an older
+/// Syrius build changed the outer password without re-wrapping
+/// `metadata['htlcDbKey']`).
+///
+/// Distinct from [IncorrectPasswordException] so unlock flows never count the
+/// verified wallet password toward auto-erase.
+class HtlcDbKeyRekeyRequiredException extends WalletException {
+  /// Creates a [HtlcDbKeyRekeyRequiredException] for [walletPath].
+  HtlcDbKeyRekeyRequiredException({this.walletPath})
+    : super('HTLC database key was wrapped with a different password');
+
+  /// Filesystem path of the keystore whose wrapped HTLC key needs re-wrapping.
+  final String? walletPath;
+}
+
 /// Reasons why a proposed wallet filename is rejected before creation.
 enum WalletNameValidationError {
   /// The name contains disallowed characters, is `.` / `..`, starts with `.`,
@@ -313,8 +329,8 @@ abstract class WalletFile {
   static Future<WalletFileMetadata?> peekMetadata(
     String walletPath, {
     bool throwOnIoError = false,
-    @visibleForTesting Future<RandomAccessFile> Function(File file)?
-    openFileOverride,
+    @visibleForTesting
+    Future<RandomAccessFile> Function(File file)? openFileOverride,
   }) async {
     try {
       final FileSystemEntityType entityType = await FileSystemEntity.type(
@@ -711,6 +727,7 @@ abstract class WalletFile {
     EncryptedFile encrypted,
     String password, {
     PlatformCapabilities? capabilities,
+    String? walletPath,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
     final bool canParallelize =
@@ -729,15 +746,60 @@ abstract class WalletFile {
       // original error when decryptFuture succeeds.
       unawaited(htlcFuture.catchError((Object _) => null));
       final List<int> decrypted = await decryptFuture;
-      final List<int>? htlcDbKey = await htlcFuture;
-      return (payload: decrypted, htlcDbKey: htlcDbKey);
+      try {
+        final List<int>? htlcDbKey = await htlcFuture;
+        return (payload: decrypted, htlcDbKey: htlcDbKey);
+      } on IncorrectPasswordException {
+        // The outer payload decrypted with [password], so the wallet password
+        // is verified; only the wrapped HTLC key is stale or unreadable.
+        throw HtlcDbKeyRekeyRequiredException(walletPath: walletPath);
+      }
     }
     final List<int> decrypted = await _decryptInIsolate(encrypted, password);
-    final List<int>? htlcDbKey = await unwrapHtlcDbKeyFromMetadata(
-      encrypted.metadata,
-      password,
+    try {
+      final List<int>? htlcDbKey = await unwrapHtlcDbKeyFromMetadata(
+        encrypted.metadata,
+        password,
+      );
+      return (payload: decrypted, htlcDbKey: htlcDbKey);
+    } on IncorrectPasswordException {
+      throw HtlcDbKeyRekeyRequiredException(walletPath: walletPath);
+    }
+  }
+
+  /// Re-wraps a stale `metadata['htlcDbKey']` from [previousPassword] to
+  /// [currentPassword] after verifying [currentPassword] against the outer
+  /// wallet payload.
+  ///
+  /// Used to recover keystores whose password was changed on an older build
+  /// that copied `metadata['htlcDbKey']` without re-wrapping it. A wrong
+  /// [previousPassword] (or tampered envelope) throws before any write, so
+  /// the original wrapped key is never overwritten.
+  static Future<List<int>> recoverAndRewrapHtlcDbKey(
+    String walletPath,
+    String currentPassword,
+    String previousPassword,
+  ) async {
+    final EncryptedFile file = await WalletFile.read(walletPath);
+    final List<int> decrypted = await _decryptInIsolate(file, currentPassword);
+    final List<int>? recovered = await unwrapHtlcDbKeyFromMetadata(
+      file.metadata,
+      previousPassword,
     );
-    return (payload: decrypted, htlcDbKey: htlcDbKey);
+    if (recovered == null) {
+      throw StateError('Wallet has no wrapped HTLC database key to recover');
+    }
+    final Map<String, dynamic> updatedMetadata = <String, dynamic>{
+      ...?file.metadata,
+      htlcDbKeyMetadataKey: await wrapHtlcDbKey(recovered, currentPassword),
+    };
+    await WalletFile.write(
+      walletPath,
+      currentPassword,
+      decrypted,
+      metadata: updatedMetadata,
+    );
+    return recovered;
   }
 
   /// Filesystem path of this wallet file.
@@ -1013,6 +1075,7 @@ class KeyStoreWalletFile extends WalletFile {
             encrypted,
             password,
             capabilities: capabilities,
+            walletPath: walletPath,
           );
       return KeyStoreWalletFile._internal(
         walletPath,
@@ -1268,6 +1331,7 @@ class LedgerWalletFile extends WalletFile {
             encrypted,
             password,
             capabilities: caps,
+            walletPath: walletPath,
           );
       return LedgerWalletFile._internal(
         walletPath,

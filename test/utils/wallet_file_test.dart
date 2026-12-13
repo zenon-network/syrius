@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hex/hex.dart';
 import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/functions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
@@ -965,5 +966,160 @@ void main() {
         );
       },
     );
+  });
+
+  group('stale HTLC database key after downgrade password change', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = Directory.systemTemp.createTempSync('syrius_stale_htlc_');
+    });
+
+    tearDown(() async {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    Future<({String walletPath, List<int> dbKey, String entropy})>
+    writeStaleKeyWallet({
+      required String oldPassword,
+      required String newPassword,
+    }) async {
+      final String walletPath = path.join(tempDir.path, 'StaleWallet');
+      final KeyStore keyStore = await KeyStore.newRandom();
+      final String entropy = keyStore.entropy;
+      final String baseAddress =
+          (await (await keyStore.getAccount()).getAddress()).toString();
+      final List<int> dbKey = WalletFile.generateRandomHtlcDbKey();
+      final Map<String, dynamic> wrapped = await WalletFile.wrapHtlcDbKey(
+        dbKey,
+        oldPassword,
+      );
+      final Map<String, dynamic> metadata = <String, dynamic>{
+        baseAddressKey: baseAddress,
+        walletTypeKey: keyStoreWalletType,
+        htlcDbKeyMetadataKey: wrapped,
+      };
+      await WalletFile.write(
+        walletPath,
+        oldPassword,
+        HEX.decode(entropy),
+        metadata: metadata,
+      );
+      // Replay v0.2.5 / rc.2 password change: decrypt outer payload, copy
+      // metadata verbatim, re-encrypt outer payload under the new password.
+      final EncryptedFile before = await WalletFile.read(walletPath);
+      final List<int> payload = await before.decrypt(oldPassword);
+      await WalletFile.write(
+        walletPath,
+        newPassword,
+        payload,
+        metadata: before.metadata,
+      );
+      return (walletPath: walletPath, dbKey: dbKey, entropy: entropy);
+    }
+
+    for (final (String label, PlatformCapabilities caps)
+        in <(String, PlatformCapabilities)>[
+          ('desktop (parallel KDF)', const RuntimePlatformCapabilities.linux()),
+          (
+            'mobile (sequential KDF)',
+            const RuntimePlatformCapabilities.android(),
+          ),
+        ]) {
+      test('decrypt throws HtlcDbKeyRekeyRequiredException on $label when the '
+          'outer password is correct but the wrapped key is stale', () async {
+        final (
+          :String walletPath,
+          :List<int> dbKey,
+          :String entropy,
+        ) = await writeStaleKeyWallet(
+          oldPassword: 'OldPass1!',
+          newPassword: 'NewPass2!',
+        );
+
+        await expectLater(
+          KeyStoreWalletFile.decrypt(
+            walletPath,
+            'NewPass2!',
+            capabilities: caps,
+          ),
+          throwsA(
+            isA<HtlcDbKeyRekeyRequiredException>().having(
+              (HtlcDbKeyRekeyRequiredException e) => e.walletPath,
+              'walletPath',
+              walletPath,
+            ),
+          ),
+        );
+        // A genuinely wrong outer password is still IncorrectPasswordException.
+        await expectLater(
+          KeyStoreWalletFile.decrypt(
+            walletPath,
+            'WrongPass!',
+            capabilities: caps,
+          ),
+          throwsA(isA<IncorrectPasswordException>()),
+        );
+
+        // Recovery restores the exact original key under the new password.
+        final List<int> recovered = await WalletFile.recoverAndRewrapHtlcDbKey(
+          walletPath,
+          'NewPass2!',
+          'OldPass1!',
+        );
+        expect(recovered, dbKey);
+        final KeyStoreWalletFile unlocked = await KeyStoreWalletFile.decrypt(
+          walletPath,
+          'NewPass2!',
+          capabilities: caps,
+        );
+        addTearDown(unlocked.close);
+        expect(unlocked.htlcDbKey, dbKey);
+        final Address address = await unlocked.access(
+          (Wallet w) =>
+              w.getAccount().then((WalletAccount a) => a.getAddress()),
+        );
+        expect(
+          address.toString(),
+          (await WalletFile.peekMetadata(walletPath))?.baseAddress,
+        );
+      });
+    }
+
+    test('recoverAndRewrapHtlcDbKey rejects a wrong previous password without '
+        'modifying the file on disk', () async {
+      final (
+        :String walletPath,
+        :List<int> dbKey,
+        :String entropy,
+      ) = await writeStaleKeyWallet(
+        oldPassword: 'OldPass1!',
+        newPassword: 'NewPass2!',
+      );
+      final List<int> bytesBefore = File(walletPath).readAsBytesSync();
+
+      await expectLater(
+        WalletFile.recoverAndRewrapHtlcDbKey(
+          walletPath,
+          'NewPass2!',
+          'NotTheOldPass!',
+        ),
+        throwsA(isA<IncorrectPasswordException>()),
+      );
+      expect(File(walletPath).readAsBytesSync(), bytesBefore);
+
+      // Current password is also verified against the outer payload first.
+      await expectLater(
+        WalletFile.recoverAndRewrapHtlcDbKey(
+          walletPath,
+          'WrongCurrent!',
+          'OldPass1!',
+        ),
+        throwsA(isA<IncorrectPasswordException>()),
+      );
+      expect(File(walletPath).readAsBytesSync(), bytesBefore);
+    });
   });
 }

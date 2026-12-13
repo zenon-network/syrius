@@ -7173,6 +7173,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'WalletConnect session keys are stored unencrypted because OS secure storage is unavailable.'**
   String get sessionKeysStoredUnencrypted;
+
+  /// No description provided for @rekeyPreviousPasswordTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your previous password'**
+  String get rekeyPreviousPasswordTitle;
+
+  /// No description provided for @rekeyPreviousPasswordBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This wallet\'s password was changed on an older version of Syrius. Enter your previous password once to restore swap and WalletConnect access. This step never counts toward auto-erase.'**
+  String get rekeyPreviousPasswordBody;
+
+  /// No description provided for @rekeyPreviousPasswordLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous password'**
+  String get rekeyPreviousPasswordLabel;
+
+  /// No description provided for @rekeyPreviousPasswordIncorrect.
+  ///
+  /// In en, this message translates to:
+  /// **'That previous password does not unlock the swap encryption key. Try again or cancel.'**
+  String get rekeyPreviousPasswordIncorrect;
 }
 
 class _AppLocalizationsDelegate
