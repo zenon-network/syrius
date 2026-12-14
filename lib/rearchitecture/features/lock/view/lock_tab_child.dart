@@ -500,9 +500,21 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
           .authenticateAndRetrievePassword(
             localizedReason: context.l10n.unlockYourSyriusWallet,
           );
-      if (!context.mounted ||
-          _isSwitchingWallet ||
-          generation != _biometricUnlockGeneration) {
+      if (!context.mounted || _isSwitchingWallet) {
+        return;
+      }
+      if (result is BiometricAuthInvalidated) {
+        // The auth service deletes the stored credential before returning this
+        // result, so keep the button in sync even when manual submission
+        // superseded the request while the OS prompt was open.
+        setState(() {
+          _biometricEnabled = false;
+          _biometricNotice =
+              context.l10n.biometricCredentialsInvalidatedEnterPassword;
+        });
+        return;
+      }
+      if (generation != _biometricUnlockGeneration) {
         return;
       }
       switch (result) {
@@ -517,14 +529,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
               fromBiometrics: true,
             ),
           );
-        case BiometricAuthCancelled():
+        case BiometricAuthCancelled() || BiometricAuthInvalidated():
           break;
-        case BiometricAuthInvalidated():
-          setState(() {
-            _biometricEnabled = false;
-            _biometricNotice =
-                context.l10n.biometricCredentialsInvalidatedEnterPassword;
-          });
         case BiometricAuthFailure():
           setState(() {
             _biometricNotice = context.l10n.biometricAuthenticationFailed;

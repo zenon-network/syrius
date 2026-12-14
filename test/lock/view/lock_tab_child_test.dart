@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hex/hex.dart';
 import 'package:lottie/lottie.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
@@ -69,6 +71,7 @@ WalletUnlockBloc _buildRekeyTestBloc({
   Future<void> Function(List<int> cipherKey)? initWallet,
   Future<void> Function()? clearBiometricCredential,
   Future<void> Function(int numAttempts)? saveNumFailedAttempts,
+  String walletPath = '/tmp/wallet',
 }) {
   return WalletUnlockBloc(
     afterUnlockCallback: (_) async {},
@@ -76,7 +79,7 @@ WalletUnlockBloc _buildRekeyTestBloc({
     decryptWallet: decryptWallet,
     recoverHtlcDbKey: recoverHtlcDbKey,
     initWalletAfterDecryption: initWallet ?? (_) async {},
-    getWalletPath: () => '/tmp/wallet',
+    getWalletPath: () => walletPath,
     setWalletFile: (_) {},
     isWalletInitCompleted: () => false,
     getNumFailedAttempts: () => 0,
@@ -1074,6 +1077,97 @@ void main() {
       });
     }
 
+    testWidgets('superseded biometric invalidation still disables the '
+        'cleared credential without breaking manual recovery', (
+      WidgetTester tester,
+    ) async {
+      sl.registerSingleton<PlatformCapabilities>(
+        const RuntimePlatformCapabilities.android(),
+      );
+      final Completer<BiometricAuthResult> biometricResult =
+          Completer<BiometricAuthResult>();
+      final _MockWalletFile walletFile = _MockWalletFile();
+      final List<String> decryptPasswords = <String>[];
+      final List<int> attemptWrites = <int>[];
+      int decryptCalls = 0;
+      int recoveryCalls = 0;
+      final WalletUnlockBloc bloc = _buildRekeyTestBloc(
+        decryptWallet: (_, String password) {
+          decryptPasswords.add(password);
+          decryptCalls += 1;
+          return decryptCalls == 1
+              ? Future<WalletFile>.error(HtlcDbKeyRekeyRequiredException())
+              : Future<WalletFile>.value(walletFile);
+        },
+        recoverHtlcDbKey: (_, _, _) async {
+          recoveryCalls += 1;
+          return List<int>.generate(32, (int i) => i);
+        },
+        initWallet: (_) async {},
+        saveNumFailedAttempts: (int attempts) async {
+          attemptWrites.add(attempts);
+        },
+      );
+
+      try {
+        await _pumpRekeyLock(
+          tester,
+          bloc,
+          mobileAuthService: _DelayedBiometricAuthService(biometricResult),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('wallet_biometric_unlock_button')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('wallet_biometric_unlock_button')),
+        );
+        await tester.pump();
+        await _enterCurrentPassword(tester, 'ManualPass2!');
+        await _submitCurrentPassword(tester);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsOneWidget,
+        );
+
+        // The auth service clears the stored credential before returning
+        // BiometricAuthInvalidated, even though manual unlock took over.
+        biometricResult.complete(const BiometricAuthInvalidated());
+        await tester.pump();
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('wallet_biometric_unlock_button')),
+          findsNothing,
+        );
+        expect(
+          find.text(
+            'Biometrics changed. Please enter your password to unlock.',
+          ),
+          findsOneWidget,
+        );
+
+        await _submitPreviousPassword(tester, 'OldPass1!');
+        await tester.pumpAndSettle();
+
+        expect(recoveryCalls, 1);
+        expect(decryptPasswords, <String>['ManualPass2!', 'ManualPass2!']);
+        expect(bloc.state.status, WalletUnlockStatus.success);
+        expect(attemptWrites.where((int attempts) => attempts > 0), isEmpty);
+      } finally {
+        if (!biometricResult.isCompleted) {
+          biometricResult.complete(const BiometricAuthCancelled());
+        }
+        await bloc.close();
+        if (sl.isRegistered<PlatformCapabilities>()) {
+          await sl.unregister<PlatformCapabilities>();
+        }
+      }
+    });
+
     testWidgets('Android Back stays blocked through repair, unlock retry and '
         'initialization, then allows programmatic completion', (
       WidgetTester tester,
@@ -1193,9 +1287,43 @@ void main() {
       );
       final List<int> attemptWrites = <int>[];
       int recoveryCalls = 0;
+      final Directory tempDir = (await tester.runAsync<Directory>(
+        () => Directory.systemTemp.createTemp('syrius_idle_back_'),
+      ))!;
+      final String walletPath = path.join(tempDir.path, 'StaleWallet');
+      final List<int> bytesBeforeBack = (await tester.runAsync<List<int>>(
+        () async {
+          final KeyStore keyStore = await KeyStore.newRandom();
+          final String baseAddress =
+              (await (await keyStore.getAccount()).getAddress()).toString();
+          final Map<String, dynamic> wrapped = await WalletFile.wrapHtlcDbKey(
+            WalletFile.generateRandomHtlcDbKey(),
+            'OldPass1!',
+          );
+          await WalletFile.write(
+            walletPath,
+            'OriginalPass1!',
+            HEX.decode(keyStore.entropy),
+            metadata: <String, dynamic>{
+              baseAddressKey: baseAddress,
+              walletTypeKey: keyStoreWalletType,
+              htlcDbKeyMetadataKey: wrapped,
+            },
+          );
+          final EncryptedFile saved = await WalletFile.read(walletPath);
+          expect(saved.metadata?[htlcDbKeyMetadataKey], isNotNull);
+          return File(walletPath).readAsBytesSync();
+        },
+      ))!;
       final WalletUnlockBloc bloc = _buildRekeyTestBloc(
-        decryptWallet: (_, _) =>
-            Future<WalletFile>.error(HtlcDbKeyRekeyRequiredException()),
+        decryptWallet: (String path, String password) async {
+          if (path != walletPath ||
+              password != 'OriginalPass1!' ||
+              File(path).readAsBytesSync().isEmpty) {
+            throw StateError('unexpected wallet decrypt input');
+          }
+          throw HtlcDbKeyRekeyRequiredException(walletPath: path);
+        },
         recoverHtlcDbKey: (_, _, _) async {
           recoveryCalls += 1;
           return List<int>.generate(32, (int i) => i);
@@ -1203,6 +1331,7 @@ void main() {
         saveNumFailedAttempts: (int attempts) async {
           attemptWrites.add(attempts);
         },
+        walletPath: walletPath,
       );
       final GlobalKey<NavigatorState> navigatorKey =
           GlobalKey<NavigatorState>();
@@ -1256,7 +1385,12 @@ void main() {
         expect(find.text('route below lock'), findsNothing);
         expect(recoveryCalls, 0);
         expect(attemptWrites.where((int attempts) => attempts > 0), isEmpty);
+        expect(File(walletPath).existsSync(), isTrue);
+        expect(File(walletPath).readAsBytesSync(), bytesBeforeBack);
       } finally {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
         await bloc.close();
         if (sl.isRegistered<PlatformCapabilities>()) {
           await sl.unregister<PlatformCapabilities>();
