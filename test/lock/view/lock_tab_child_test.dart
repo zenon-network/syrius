@@ -46,6 +46,17 @@ class _BiometricSuccessAuthService implements MobileAuthService {
   }) async => const BiometricAuthSuccess('BiometricPass1!');
 }
 
+class _DelayedBiometricAuthService extends _BiometricSuccessAuthService {
+  const _DelayedBiometricAuthService(this.result);
+
+  final Completer<BiometricAuthResult> result;
+
+  @override
+  Future<BiometricAuthResult> authenticateAndRetrievePassword({
+    required String localizedReason,
+  }) => result.future;
+}
+
 WalletUnlockBloc _buildRekeyTestBloc({
   required Future<WalletFile> Function(String path, String password)
   decryptWallet,
@@ -57,6 +68,7 @@ WalletUnlockBloc _buildRekeyTestBloc({
   recoverHtlcDbKey,
   Future<void> Function(List<int> cipherKey)? initWallet,
   Future<void> Function()? clearBiometricCredential,
+  Future<void> Function(int numAttempts)? saveNumFailedAttempts,
 }) {
   return WalletUnlockBloc(
     afterUnlockCallback: (_) async {},
@@ -68,7 +80,7 @@ WalletUnlockBloc _buildRekeyTestBloc({
     setWalletFile: (_) {},
     isWalletInitCompleted: () => false,
     getNumFailedAttempts: () => 0,
-    saveNumFailedAttempts: (_) async {},
+    saveNumFailedAttempts: saveNumFailedAttempts ?? (_) async {},
     getAutoEraseWalletLimit: () => 3,
     onFetchBalances: () {},
     sendErrorNotification: (_, _) async {},
@@ -953,6 +965,297 @@ void main() {
         await tester.pumpAndSettle();
         expect(recoveredCurrentPassword, 'ManualPass2!');
         expect(bloc.state.status, WalletUnlockStatus.success);
+      } finally {
+        await bloc.close();
+        if (sl.isRegistered<PlatformCapabilities>()) {
+          await sl.unregister<PlatformCapabilities>();
+        }
+      }
+    });
+
+    for (final bool completeBeforeRekey in <bool>[true, false]) {
+      testWidgets('late biometric completion '
+          '(${completeBeforeRekey ? 'before' : 'after'} rekey) cannot clear '
+          'manual recovery', (WidgetTester tester) async {
+        sl.registerSingleton<PlatformCapabilities>(
+          const RuntimePlatformCapabilities.android(),
+        );
+        final Completer<BiometricAuthResult> biometricResult =
+            Completer<BiometricAuthResult>();
+        final Completer<WalletFile> initialDecrypt = Completer<WalletFile>();
+        final _MockWalletFile walletFile = _MockWalletFile();
+        final List<String> decryptPasswords = <String>[];
+        final List<(String, String)> recoveries = <(String, String)>[];
+        final List<int> attemptWrites = <int>[];
+        int clearBiometricCalls = 0;
+        final WalletUnlockBloc bloc = _buildRekeyTestBloc(
+          decryptWallet: (_, String password) {
+            decryptPasswords.add(password);
+            if (password == 'BiometricPass1!') {
+              return Future<WalletFile>.error(
+                HtlcDbKeyRekeyRequiredException(),
+              );
+            }
+            if (decryptPasswords.length == 1) {
+              return initialDecrypt.future;
+            }
+            return Future<WalletFile>.value(walletFile);
+          },
+          recoverHtlcDbKey: (_, String current, String previous) async {
+            recoveries.add((current, previous));
+            return List<int>.generate(32, (int i) => i);
+          },
+          saveNumFailedAttempts: (int attempts) async {
+            attemptWrites.add(attempts);
+          },
+          clearBiometricCredential: () async => clearBiometricCalls += 1,
+        );
+
+        try {
+          await _pumpRekeyLock(
+            tester,
+            bloc,
+            mobileAuthService: _DelayedBiometricAuthService(biometricResult),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const Key('wallet_biometric_unlock_button')),
+          );
+          await tester.pump();
+
+          await _enterCurrentPassword(tester, 'ManualPass2!');
+          await _submitCurrentPassword(tester);
+          await tester.pump();
+          expect(bloc.state.status, WalletUnlockStatus.decrypting);
+          if (completeBeforeRekey) {
+            biometricResult.complete(
+              const BiometricAuthSuccess('BiometricPass1!'),
+            );
+            await tester.pump();
+          }
+
+          initialDecrypt.completeError(HtlcDbKeyRekeyRequiredException());
+          await tester.pump();
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const Key('rekey_previous_password_dialog')),
+            findsOneWidget,
+          );
+          if (!completeBeforeRekey) {
+            biometricResult.complete(
+              const BiometricAuthSuccess('BiometricPass1!'),
+            );
+            await tester.pump();
+            await tester.pumpAndSettle();
+            expect(bloc.state.status, WalletUnlockStatus.rekeyRequired);
+            expect(bloc.state.rekeyCurrentPasswordRequired, isFalse);
+          }
+
+          await _submitPreviousPassword(tester, 'OldPass1!');
+          await tester.pumpAndSettle();
+
+          expect(recoveries, <(String, String)>[('ManualPass2!', 'OldPass1!')]);
+          expect(decryptPasswords, <String>['ManualPass2!', 'ManualPass2!']);
+          expect(clearBiometricCalls, 0);
+          expect(bloc.state.status, WalletUnlockStatus.success);
+          expect(attemptWrites.where((int attempts) => attempts > 0), isEmpty);
+        } finally {
+          if (!initialDecrypt.isCompleted) {
+            initialDecrypt.completeError(HtlcDbKeyRekeyRequiredException());
+          }
+          if (!biometricResult.isCompleted) {
+            biometricResult.complete(const BiometricAuthCancelled());
+          }
+          await bloc.close();
+          if (sl.isRegistered<PlatformCapabilities>()) {
+            await sl.unregister<PlatformCapabilities>();
+          }
+        }
+      });
+    }
+
+    testWidgets('Android Back stays blocked through repair, unlock retry and '
+        'initialization, then allows programmatic completion', (
+      WidgetTester tester,
+    ) async {
+      sl.registerSingleton<PlatformCapabilities>(
+        const RuntimePlatformCapabilities.android(),
+      );
+      final Completer<List<int>> recovery = Completer<List<int>>();
+      final Completer<WalletFile> postRepairDecrypt = Completer<WalletFile>();
+      final Completer<void> initialization = Completer<void>();
+      final _MockWalletFile walletFile = _MockWalletFile();
+      final List<int> attemptWrites = <int>[];
+      int decryptCalls = 0;
+      int recoveryCalls = 0;
+      int initCalls = 0;
+      final WalletUnlockBloc bloc = _buildRekeyTestBloc(
+        decryptWallet: (_, _) {
+          decryptCalls += 1;
+          return decryptCalls == 1
+              ? Future<WalletFile>.error(HtlcDbKeyRekeyRequiredException())
+              : postRepairDecrypt.future;
+        },
+        recoverHtlcDbKey: (_, _, _) {
+          recoveryCalls += 1;
+          return recovery.future;
+        },
+        initWallet: (_) {
+          initCalls += 1;
+          return initialization.future;
+        },
+        saveNumFailedAttempts: (int attempts) async {
+          attemptWrites.add(attempts);
+        },
+      );
+
+      Future<bool> sendBackAndReadDialog() async {
+        final Finder dialog = find.byKey(
+          const Key('rekey_previous_password_dialog'),
+        );
+        // Avoid popping an underlying route on the defective base after its
+        // first Back has already closed the dialog.
+        if (dialog.evaluate().isEmpty) {
+          return false;
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        return dialog.evaluate().isNotEmpty;
+      }
+
+      try {
+        await _pumpRekeyLock(
+          tester,
+          bloc,
+          mobileAuthService: const _BiometricSuccessAuthService(),
+        );
+        await _enterCurrentPassword(tester, 'OriginalPass1!');
+        await _submitCurrentPassword(tester);
+        await tester.pumpAndSettle();
+        await _submitPreviousPassword(tester, 'OldPass1!');
+        await tester.pump();
+        expect(bloc.state.status, WalletUnlockStatus.decrypting);
+        final bool visibleDuringRecovery = await sendBackAndReadDialog();
+
+        recovery.complete(List<int>.generate(32, (int i) => i));
+        await tester.pump();
+        await tester.pump();
+        expect(bloc.state.status, WalletUnlockStatus.decrypting);
+        expect(decryptCalls, 2);
+        final bool visibleDuringUnlockRetry = await sendBackAndReadDialog();
+
+        postRepairDecrypt.complete(walletFile);
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+        expect(bloc.state.status, WalletUnlockStatus.initializing);
+        expect(initCalls, 1);
+        final bool visibleDuringInitialization = await sendBackAndReadDialog();
+
+        initialization.complete();
+        await tester.pump();
+        await tester.pumpAndSettle();
+
+        expect(visibleDuringRecovery, isTrue);
+        expect(visibleDuringUnlockRetry, isTrue);
+        expect(visibleDuringInitialization, isTrue);
+        expect(recoveryCalls, 1);
+        expect(decryptCalls, 2);
+        expect(initCalls, 1);
+        expect(bloc.state.status, WalletUnlockStatus.success);
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsNothing,
+        );
+        expect(attemptWrites.where((int attempts) => attempts > 0), isEmpty);
+      } finally {
+        if (!recovery.isCompleted) {
+          recovery.complete(List<int>.generate(32, (int i) => i));
+        }
+        if (!postRepairDecrypt.isCompleted) {
+          postRepairDecrypt.complete(walletFile);
+        }
+        if (!initialization.isCompleted) {
+          initialization.complete();
+        }
+        await bloc.close();
+        if (sl.isRegistered<PlatformCapabilities>()) {
+          await sl.unregister<PlatformCapabilities>();
+        }
+      }
+    });
+
+    testWidgets('idle Android Back dismisses only the rekey dialog without '
+        'recovery or charging auto-erase', (WidgetTester tester) async {
+      sl.registerSingleton<PlatformCapabilities>(
+        const RuntimePlatformCapabilities.android(),
+      );
+      final List<int> attemptWrites = <int>[];
+      int recoveryCalls = 0;
+      final WalletUnlockBloc bloc = _buildRekeyTestBloc(
+        decryptWallet: (_, _) =>
+            Future<WalletFile>.error(HtlcDbKeyRekeyRequiredException()),
+        recoverHtlcDbKey: (_, _, _) async {
+          recoveryCalls += 1;
+          return List<int>.generate(32, (int i) => i);
+        },
+        saveNumFailedAttempts: (int attempts) async {
+          attemptWrites.add(attempts);
+        },
+      );
+      final GlobalKey<NavigatorState> navigatorKey =
+          GlobalKey<NavigatorState>();
+
+      try {
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: navigatorKey,
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(body: Text('route below lock')),
+          ),
+        );
+        navigatorKey.currentState!.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                discoverWallets: () async => const <WalletFileMetadata>[],
+                mobileAuthService: const _BiometricSuccessAuthService(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _enterCurrentPassword(tester, 'OriginalPass1!');
+        await _submitCurrentPassword(tester);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsOneWidget,
+        );
+
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        expect(bloc.state.status, WalletUnlockStatus.initial);
+        expect(
+          find.byKey(const Key('rekey_previous_password_dialog')),
+          findsNothing,
+        );
+        expect(find.byType(LockTabChild), findsOneWidget);
+        expect(find.text('route below lock'), findsNothing);
+        expect(recoveryCalls, 0);
+        expect(attemptWrites.where((int attempts) => attempts > 0), isEmpty);
       } finally {
         await bloc.close();
         if (sl.isRegistered<PlatformCapabilities>()) {
