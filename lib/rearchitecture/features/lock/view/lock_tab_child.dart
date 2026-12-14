@@ -138,6 +138,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
 
   bool _biometricEnabled = false;
   bool _biometricInProgress = false;
+  int _biometricUnlockGeneration = 0;
   bool _rekeyDialogOpen = false;
   String? _biometricNotice;
   int _biometricLoadGeneration = 0;
@@ -489,6 +490,7 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     if (_biometricInProgress || state.isBusy || _isSwitchingWallet) {
       return;
     }
+    final int generation = ++_biometricUnlockGeneration;
     setState(() {
       _biometricInProgress = true;
       _biometricNotice = null;
@@ -499,6 +501,20 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
             localizedReason: context.l10n.unlockYourSyriusWallet,
           );
       if (!context.mounted || _isSwitchingWallet) {
+        return;
+      }
+      if (result is BiometricAuthInvalidated) {
+        // The auth service deletes the stored credential before returning this
+        // result, so keep the button in sync even when manual submission
+        // superseded the request while the OS prompt was open.
+        setState(() {
+          _biometricEnabled = false;
+          _biometricNotice =
+              context.l10n.biometricCredentialsInvalidatedEnterPassword;
+        });
+        return;
+      }
+      if (generation != _biometricUnlockGeneration) {
         return;
       }
       switch (result) {
@@ -513,14 +529,8 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
               fromBiometrics: true,
             ),
           );
-        case BiometricAuthCancelled():
+        case BiometricAuthCancelled() || BiometricAuthInvalidated():
           break;
-        case BiometricAuthInvalidated():
-          setState(() {
-            _biometricEnabled = false;
-            _biometricNotice =
-                context.l10n.biometricCredentialsInvalidatedEnterPassword;
-          });
         case BiometricAuthFailure():
           setState(() {
             _biometricNotice = context.l10n.biometricAuthenticationFailed;
@@ -1345,6 +1355,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
       return;
     }
 
+    // Manual submission takes over from any biometric request still awaiting
+    // an OS credential result; that late result must not replace this recovery.
+    _biometricUnlockGeneration++;
     setState(() => _biometricNotice = null);
     context.read<WalletUnlockBloc>().add(
       WalletUnlockSubmitted(
@@ -1795,91 +1808,94 @@ class _RekeyPasswordDialogState extends State<_RekeyPasswordDialog> {
       builder: (BuildContext ctx, WalletUnlockState state) {
         final SyriusThemeTokens tokens = ctx.syriusTheme;
         final bool isBusy = state.isBusy;
-        return AlertDialog(
-          key: const Key('rekey_previous_password_dialog'),
-          backgroundColor: tokens.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: tokens.border),
-          ),
-          title: Text(
-            ctx.l10n.rekeyPreviousPasswordTitle,
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-              color: tokens.textPrimary,
+        return PopScope(
+          canPop: !isBusy,
+          child: AlertDialog(
+            key: const Key('rekey_previous_password_dialog'),
+            backgroundColor: tokens.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: tokens.border),
             ),
-          ),
-          content: SingleChildScrollView(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 360),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Text(
-                    ctx.l10n.rekeyPreviousPasswordBody,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: tokens.textSecondary,
-                      height: 1.4,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  PasswordInputField(
-                    key: const Key('rekey_previous_password_field'),
-                    controller: _previousPasswordController,
-                    autofocus: true,
-                    hasError:
-                        state.rekeyPreviousPasswordIncorrect ||
-                        state.rekeyRecoveryFailed,
-                    errorText: state.rekeyPreviousPasswordIncorrect
-                        ? ctx.l10n.rekeyPreviousPasswordIncorrect
-                        : null,
-                    hintText: ctx.l10n.rekeyPreviousPasswordLabel,
-                    onSubmitted: (_) {
-                      if (!isBusy) {
-                        _submit(bloc);
-                      }
-                    },
-                  ),
-                  if (state.rekeyRecoveryFailed) ...<Widget>[
-                    const SizedBox(height: 8),
+            title: Text(
+              ctx.l10n.rekeyPreviousPasswordTitle,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: tokens.textPrimary,
+              ),
+            ),
+            content: SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
                     Text(
-                      key: const Key('rekey_recovery_error'),
-                      ctx.l10n.swapEncryptionKeyUpdateFailed,
+                      ctx.l10n.rekeyPreviousPasswordBody,
                       style: TextStyle(
                         fontSize: 12.5,
-                        color: tokens.error,
-                        height: 1.35,
+                        color: tokens.textSecondary,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    PasswordInputField(
+                      key: const Key('rekey_previous_password_field'),
+                      controller: _previousPasswordController,
+                      autofocus: true,
+                      hasError:
+                          state.rekeyPreviousPasswordIncorrect ||
+                          state.rekeyRecoveryFailed,
+                      errorText: state.rekeyPreviousPasswordIncorrect
+                          ? ctx.l10n.rekeyPreviousPasswordIncorrect
+                          : null,
+                      hintText: ctx.l10n.rekeyPreviousPasswordLabel,
+                      onSubmitted: (_) {
+                        if (!isBusy) {
+                          _submit(bloc);
+                        }
+                      },
+                    ),
+                    if (state.rekeyRecoveryFailed) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Text(
+                        key: const Key('rekey_recovery_error'),
+                        ctx.l10n.swapEncryptionKeyUpdateFailed,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: tokens.error,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    AnimatedBuilder(
+                      animation: _previousPasswordController,
+                      builder: (BuildContext context, Widget? child) {
+                        return SyriusGradientButton(
+                          key: const Key('rekey_confirm_button'),
+                          label: ctx.l10n.confirm,
+                          expanded: true,
+                          isLoading: isBusy,
+                          onPressed:
+                              isBusy || _previousPasswordController.text.isEmpty
+                              ? null
+                              : () => _submit(bloc),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Center(
+                      child: SyriusGhostButton(
+                        key: const Key('rekey_cancel_button'),
+                        label: ctx.l10n.cancel,
+                        onPressed: isBusy ? null : () => _dismiss(ctx),
                       ),
                     ),
                   ],
-                  const SizedBox(height: 16),
-                  AnimatedBuilder(
-                    animation: _previousPasswordController,
-                    builder: (BuildContext context, Widget? child) {
-                      return SyriusGradientButton(
-                        key: const Key('rekey_confirm_button'),
-                        label: ctx.l10n.confirm,
-                        expanded: true,
-                        isLoading: isBusy,
-                        onPressed:
-                            isBusy || _previousPasswordController.text.isEmpty
-                            ? null
-                            : () => _submit(bloc),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  Center(
-                    child: SyriusGhostButton(
-                      key: const Key('rekey_cancel_button'),
-                      label: ctx.l10n.cancel,
-                      onPressed: isBusy ? null : () => _dismiss(ctx),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
