@@ -123,6 +123,7 @@ void main() {
       List<String?> Function()? addressListProvider,
       String? Function()? selectedAddressProvider,
       Future<void> Function(WalletNotification notification)? addNotification,
+      void Function(PowStatus status)? onPowStatusChanged,
       Duration postSendDelay = Duration.zero,
     }) {
       return AccountBlockUtils(
@@ -138,7 +139,7 @@ void main() {
             (WalletNotification notification) async {
               notifications.add(notification);
             },
-        onPowStatusChanged: powStatuses.add,
+        onPowStatusChanged: onPowStatusChanged ?? powStatuses.add,
         postSendDelay: postSendDelay,
       );
     }
@@ -868,6 +869,195 @@ void main() {
                 record.level == Level.WARNING &&
                 record.error is StateError &&
                 record.error.toString().contains('review notification failed'),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'non-PoW hardware review failure does not prevent publishing',
+      () async {
+        final _LockingWalletFile hardwareWalletFile = _LockingWalletFile(
+          fakeWallet,
+          isHardwareWallet: true,
+        );
+        final List<LogRecord> logs = <LogRecord>[];
+        final StreamSubscription<LogRecord> logSubscription = Logger(
+          'AccountBlockUtils',
+        ).onRecord.listen(logs.add);
+        addTearDown(logSubscription.cancel);
+
+        final AccountBlockUtils utils = buildUtils(
+          walletFileProvider: () => hardwareWalletFile,
+          addNotification: (WalletNotification notification) async {
+            if (notification.type == NotificationType.confirm) {
+              throw StateError('non-PoW review notification failed');
+            }
+            notifications.add(notification);
+          },
+        );
+        final AccountBlockTemplate tx = AccountBlockTemplate(
+          blockType: BlockTypeEnum.userSend.index,
+        );
+
+        final AccountBlockTemplate result = await utils.createAccountBlock(
+          tx,
+          'hw non-PoW send',
+          address: address0,
+        );
+        await pumpEventQueue();
+
+        expect(result, same(tx));
+        verify(
+          () => mockZenon.send(
+            any(),
+            currentKeyPair: any(named: 'currentKeyPair'),
+            generatingPowCallback: any(named: 'generatingPowCallback'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).called(1);
+        expect(notifications, hasLength(1));
+        expect(notifications.single.type, NotificationType.paymentSent);
+        expect(
+          logs.any(
+            (LogRecord record) =>
+                record.level == Level.WARNING &&
+                record.error is StateError &&
+                record.error.toString().contains(
+                  'non-PoW review notification failed',
+                ),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'PoW status callback failures do not abort a successful send',
+      () async {
+        when(
+          () => mockZenon.requiresPoW(
+            any(),
+            blockSigningKey: any(named: 'blockSigningKey'),
+          ),
+        ).thenAnswer((_) async => true);
+        when(
+          () => mockZenon.send(
+            any(),
+            currentKeyPair: any(named: 'currentKeyPair'),
+            generatingPowCallback: any(named: 'generatingPowCallback'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenAnswer((Invocation invocation) async {
+          final void Function(PowStatus)? callback =
+              invocation.namedArguments[#generatingPowCallback]
+                  as void Function(PowStatus)?;
+          callback?.call(PowStatus.generating);
+          callback?.call(PowStatus.done);
+          return invocation.positionalArguments.first as AccountBlockTemplate;
+        });
+
+        final List<PowStatus> attemptedStatuses = <PowStatus>[];
+        final List<LogRecord> logs = <LogRecord>[];
+        final StreamSubscription<LogRecord> logSubscription = Logger(
+          'AccountBlockUtils',
+        ).onRecord.listen(logs.add);
+        addTearDown(logSubscription.cancel);
+        final AccountBlockUtils utils = buildUtils(
+          onPowStatusChanged: (PowStatus status) {
+            attemptedStatuses.add(status);
+            throw StateError('PoW status callback failed: $status');
+          },
+        );
+        final AccountBlockTemplate tx = AccountBlockTemplate(
+          blockType: BlockTypeEnum.userSend.index,
+        );
+
+        final AccountBlockTemplate result = await utils.createAccountBlock(
+          tx,
+          'PoW observer failure',
+          address: address0,
+        );
+        await pumpEventQueue();
+
+        expect(result, same(tx));
+        expect(
+          attemptedStatuses,
+          <PowStatus>[PowStatus.generating, PowStatus.done],
+        );
+        expect(
+          logs.where(
+            (LogRecord record) =>
+                record.level == Level.WARNING &&
+                record.error is StateError &&
+                record.error.toString().contains('PoW status callback failed'),
+          ),
+          hasLength(2),
+        );
+      },
+    );
+
+    test(
+      'PoW cleanup callback failure preserves the original send exception',
+      () async {
+        final StateError sendError = StateError('original send failure');
+        final StateError cleanupError = StateError('cleanup callback failure');
+        when(
+          () => mockZenon.requiresPoW(
+            any(),
+            blockSigningKey: any(named: 'blockSigningKey'),
+          ),
+        ).thenAnswer((_) async => true);
+        when(
+          () => mockZenon.send(
+            any(),
+            currentKeyPair: any(named: 'currentKeyPair'),
+            generatingPowCallback: any(named: 'generatingPowCallback'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenAnswer((Invocation invocation) async {
+          final void Function(PowStatus)? callback =
+              invocation.namedArguments[#generatingPowCallback]
+                  as void Function(PowStatus)?;
+          callback?.call(PowStatus.generating);
+          throw sendError;
+        });
+
+        final List<PowStatus> attemptedStatuses = <PowStatus>[];
+        final List<LogRecord> logs = <LogRecord>[];
+        final StreamSubscription<LogRecord> logSubscription = Logger(
+          'AccountBlockUtils',
+        ).onRecord.listen(logs.add);
+        addTearDown(logSubscription.cancel);
+        final AccountBlockUtils utils = buildUtils(
+          onPowStatusChanged: (PowStatus status) {
+            attemptedStatuses.add(status);
+            if (status == PowStatus.done) {
+              throw cleanupError;
+            }
+          },
+        );
+
+        await expectLater(
+          utils.createAccountBlock(
+            AccountBlockTemplate(blockType: BlockTypeEnum.userSend.index),
+            'PoW cleanup failure',
+            address: address0,
+          ),
+          throwsA(same(sendError)),
+        );
+        await pumpEventQueue();
+
+        expect(
+          attemptedStatuses,
+          <PowStatus>[PowStatus.generating, PowStatus.done],
+        );
+        expect(
+          logs.any(
+            (LogRecord record) =>
+                record.level == Level.WARNING &&
+                identical(record.error, cleanupError),
           ),
           isTrue,
         );

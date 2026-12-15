@@ -241,7 +241,7 @@ class AccountBlockUtils {
     if (needPlasma) {
       await _sendPlasmaNotification(purposeOfGeneratingPlasma);
     } else if (needReview) {
-      await _sendReviewNotification(transactionParams);
+      await _sendReviewNotificationSafely(transactionParams);
     }
     bool powActive = false;
     try {
@@ -251,12 +251,12 @@ class AccountBlockUtils {
         generatingPowCallback: (PowStatus status) {
           if (status == PowStatus.generating) {
             powActive = true;
-            _onPowStatusChanged(status);
+            _onPowStatusChangedSafely(status);
             return;
           }
           if (status == PowStatus.done) {
             powActive = false;
-            _onPowStatusChanged(status);
+            _onPowStatusChangedSafely(status);
             // Wait for plasma to be generated before sending review
             // notification.
             if (needReview) {
@@ -269,7 +269,7 @@ class AccountBlockUtils {
     } finally {
       if (powActive) {
         powActive = false;
-        _onPowStatusChanged(PowStatus.done);
+        _onPowStatusChangedSafely(PowStatus.done);
       }
     }
   }
@@ -370,6 +370,19 @@ class AccountBlockUtils {
       }
     }
     return null;
+  }
+
+  void _onPowStatusChangedSafely(PowStatus status) {
+    try {
+      _onPowStatusChanged(status);
+    } on Object catch (error, stackTrace) {
+      Logger('AccountBlockUtils').log(
+        Level.WARNING,
+        'Failed to update PoW generating status',
+        error,
+        stackTrace,
+      );
+    }
   }
 
   Future<void> _sendReviewNotificationSafely(
