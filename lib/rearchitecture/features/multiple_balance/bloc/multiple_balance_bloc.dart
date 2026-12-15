@@ -38,6 +38,7 @@ class MultipleBalanceBloc
 
   int _walletResetGeneration = 0;
   bool _walletResetDormant = false;
+  final Expando<int> _eventResetGenerations = Expando<int>();
   final Set<Completer<void>> _pendingWalletResets = <Completer<void>>{};
 
   /// Handles the [MultipleBalanceFetch] event to fetch balances for all
@@ -46,8 +47,10 @@ class MultipleBalanceBloc
     MultipleBalanceFetch event,
     Emitter<MultipleBalanceState> emit,
   ) async {
+    final int resetGeneration =
+        _eventResetGenerations[event] ?? _walletResetGeneration;
+    if (resetGeneration != _walletResetGeneration) return;
     _walletResetDormant = false;
-    final int resetGeneration = _walletResetGeneration;
     emit(state.copyWith(status: MultipleBalanceStatus.loading));
 
     try {
@@ -84,6 +87,14 @@ class MultipleBalanceBloc
         ),
       );
     }
+  }
+
+  @override
+  void add(MultipleBalanceEvent event) {
+    if (event is MultipleBalanceFetch) {
+      _eventResetGenerations[event] = _walletResetGeneration;
+    }
+    super.add(event);
   }
 
   /// Clears wallet-specific balances and invalidates outstanding responses.

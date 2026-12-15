@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -360,6 +362,64 @@ void main() {
         expect(results.$2.data!.single.height, 2);
       },
     );
+
+    test('initial dispatcher refreshes a throttled bloc after wallet reset',
+        () async {
+      final Completer<AccountBlockList> oldResponse =
+          Completer<AccountBlockList>();
+      final Completer<void> oldStarted = Completer<void>();
+      int latestFetches = 0;
+      when(
+        () => mockLedger.getAccountBlocksByPage(
+          any(),
+          pageIndex: any(named: 'pageIndex'),
+          pageSize: any(named: 'pageSize'),
+        ),
+      ).thenAnswer((_) {
+        latestFetches++;
+        if (latestFetches == 1) {
+          if (!oldStarted.isCompleted) oldStarted.complete();
+          return oldResponse.future;
+        }
+        return Future<AccountBlockList>.value(
+          AccountBlockList(
+            count: 1,
+            list: <AccountBlock>[latestBlock],
+            more: false,
+          ),
+        );
+      });
+
+      latestTransactionsBloc.add(
+        InfiniteListRequested(address: testAddress),
+      );
+      await oldStarted.future.timeout(const Duration(seconds: 5));
+      await Future.wait(<Future<void>>[
+        latestTransactionsBloc.resetForWalletReset(),
+        pendingTransactionsBloc.resetForWalletReset(),
+      ]);
+      requestInitialTransactionsForAddress(testAddressStr);
+      for (int i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      final int fetchesAfterDispatch = latestFetches;
+      oldResponse.complete(
+        AccountBlockList(
+          count: 1,
+          list: <AccountBlock>[latestBlock],
+          more: false,
+        ),
+      );
+      for (int i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      expect(fetchesAfterDispatch, 2);
+      expect(
+        latestTransactionsBloc.state.status,
+        InfiniteListStatus.success,
+      );
+    });
 
     test('requestInitialTransactionsForAddress safely no-ops when address is '
         'null or empty', () async {

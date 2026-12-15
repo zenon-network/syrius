@@ -97,9 +97,9 @@ enum Tabs {
 }
 
 /// Dispatches the initial [InfiniteListRequested] (or
-/// [InfiniteListRefreshRequested] when [reset] is `true` after switching or
-/// creating a wallet) event to the singleton transaction BLoCs when a wallet
-/// address is selected.
+/// [InfiniteListRefreshRequested] after switching, creating, or resetting a
+/// wallet) event to the singleton transaction BLoCs when an address is
+/// selected.
 @visibleForTesting
 void requestInitialTransactionsForAddress(
   String? selectedAddress, {
@@ -109,21 +109,24 @@ void requestInitialTransactionsForAddress(
     return;
   }
   final Address address = Address.parse(selectedAddress);
-  final InfiniteListEvent event = reset
-      ? InfiniteListRefreshRequested(address: address)
-      : InfiniteListRequested(address: address);
+  InfiniteListEvent eventFor(InfiniteListBloc<AccountBlock> bloc) {
+    return reset || bloc.isWalletResetDormant
+        ? InfiniteListRefreshRequested(address: address)
+        : InfiniteListRequested(address: address);
+  }
+
   if (sl.isRegistered<LatestTransactionsBloc>()) {
     final LatestTransactionsBloc latestTransactionsBloc = sl
         .get<LatestTransactionsBloc>();
     if (!latestTransactionsBloc.isClosed) {
-      latestTransactionsBloc.add(event);
+      latestTransactionsBloc.add(eventFor(latestTransactionsBloc));
     }
   }
   if (sl.isRegistered<PendingTransactionsBloc>()) {
     final PendingTransactionsBloc pendingTransactionsBloc = sl
         .get<PendingTransactionsBloc>();
     if (!pendingTransactionsBloc.isClosed) {
-      pendingTransactionsBloc.add(event);
+      pendingTransactionsBloc.add(eventFor(pendingTransactionsBloc));
     }
   }
 }

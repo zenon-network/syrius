@@ -673,5 +673,170 @@ void main() {
         expect(freshState.data, <int>[30]);
       },
     );
+
+    test('reset rejects a buffered pre-reset refresh event', () async {
+      final List<Completer<List<int>>> responses =
+          List<Completer<List<int>>>.generate(
+            3,
+            (_) => Completer<List<int>>(),
+          );
+      final List<Completer<void>> started = List<Completer<void>>.generate(
+        3,
+        (_) => Completer<void>(),
+      );
+      int fetchCount = 0;
+      bool resetCompleted = false;
+      final List<int> lateStarts = <int>[];
+      final TestInfiniteListBloc bloc = TestInfiniteListBloc(
+        zenon: mockZenon,
+        paginationFetchCallback: (_, _, _) {
+          final int index = fetchCount;
+          fetchCount++;
+          if (resetCompleted) lateStarts.add(index);
+          if (index < started.length && !started[index].isCompleted) {
+            started[index].complete();
+          }
+          return index < responses.length
+              ? responses[index].future
+              : Future<List<int>>.value(<int>[40]);
+        },
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(InfiniteListRefreshRequested(address: emptyAddress));
+      await started[0].future.timeout(const Duration(seconds: 5));
+      // B and C share switchMap's cancellation window; C can run after reset.
+      bloc
+        ..add(InfiniteListRefreshRequested(address: emptyAddress))
+        ..add(InfiniteListRefreshRequested(address: emptyAddress));
+      await bloc.resetForWalletReset();
+      resetCompleted = true;
+      for (int i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      for (int i = 0; i < responses.length; i++) {
+        if (!responses[i].isCompleted) responses[i].complete(<int>[i]);
+      }
+      for (int i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(lateStarts, isEmpty);
+      expect(bloc.state, const InfiniteListState<int>.initial());
+    });
+
+    test('old load-more completion preserves new wallet loading', () async {
+      final Completer<List<int>> oldMore = Completer<List<int>>();
+      final Completer<List<int>> newMore = Completer<List<int>>();
+      final Completer<void> oldMoreStarted = Completer<void>();
+      final Completer<void> newMoreStarted = Completer<void>();
+      int page0Count = 0;
+      int moreCount = 0;
+      final TestInfiniteListBloc bloc = TestInfiniteListBloc(
+        zenon: mockZenon,
+        paginationFetchCallback: (_, int pageIndex, _) {
+          if (pageIndex == 0) {
+            page0Count++;
+            return Future<List<int>>.value(
+              page0Count == 1 ? <int>[1, 2] : <int>[10, 20],
+            );
+          }
+          moreCount++;
+          if (moreCount == 1) {
+            if (!oldMoreStarted.isCompleted) oldMoreStarted.complete();
+            return oldMore.future;
+          }
+          if (!newMoreStarted.isCompleted) newMoreStarted.complete();
+          return newMore.future;
+        },
+      );
+      addTearDown(bloc.close);
+
+      final Future<InfiniteListState<int>> oldPage = bloc.stream.firstWhere(
+        (InfiniteListState<int> state) =>
+            state.status == InfiniteListStatus.success,
+      );
+      bloc.add(InfiniteListRequested(address: emptyAddress));
+      await oldPage.timeout(const Duration(seconds: 5));
+      bloc.add(InfiniteListMoreRequested(address: emptyAddress));
+      await oldMoreStarted.future.timeout(const Duration(seconds: 5));
+
+      await bloc.resetForWalletReset();
+      final Future<InfiniteListState<int>> newPage = bloc.stream.firstWhere(
+        (InfiniteListState<int> state) =>
+            state.status == InfiniteListStatus.success &&
+            state.data?.first == 10,
+      );
+      bloc.add(InfiniteListRefreshRequested(address: emptyAddress));
+      await newPage.timeout(const Duration(seconds: 5));
+      bloc.add(InfiniteListMoreRequested(address: emptyAddress));
+      await newMoreStarted.future.timeout(const Duration(seconds: 5));
+
+      oldMore.complete(<int>[99]);
+      await Future<void>.delayed(Duration.zero);
+      final bool loadingAfterOld = bloc.isLoadingMoreListenable.value;
+      final Future<InfiniteListState<int>> newPageDone = bloc.stream.firstWhere(
+        (InfiniteListState<int> state) =>
+            state.status == InfiniteListStatus.success &&
+            state.data?.length == 3,
+      );
+      newMore.complete(<int>[11]);
+      await newPageDone.timeout(const Duration(seconds: 5));
+      expect(loadingAfterOld, isTrue);
+      expect(bloc.isLoadingMoreListenable.value, isFalse);
+    });
+
+    test('ordinary refresh clears superseded load-more loading', () async {
+      final Completer<List<int>> oldMore = Completer<List<int>>();
+      final Completer<void> oldMoreStarted = Completer<void>();
+      int page0Count = 0;
+      int moreCount = 0;
+      final TestInfiniteListBloc bloc = TestInfiniteListBloc(
+        zenon: mockZenon,
+        paginationFetchCallback: (_, int pageIndex, _) {
+          if (pageIndex == 0) {
+            page0Count++;
+            return Future<List<int>>.value(
+              page0Count == 1 ? <int>[1, 2] : <int>[10, 20],
+            );
+          }
+          moreCount++;
+          if (moreCount == 1) {
+            if (!oldMoreStarted.isCompleted) oldMoreStarted.complete();
+            return oldMore.future;
+          }
+          return Future<List<int>>.value(<int>[11]);
+        },
+      );
+      addTearDown(bloc.close);
+
+      final Future<InfiniteListState<int>> oldPage = bloc.stream.firstWhere(
+        (InfiniteListState<int> state) =>
+            state.status == InfiniteListStatus.success,
+      );
+      bloc.add(InfiniteListRequested(address: emptyAddress));
+      await oldPage.timeout(const Duration(seconds: 5));
+      bloc.add(InfiniteListMoreRequested(address: emptyAddress));
+      await oldMoreStarted.future.timeout(const Duration(seconds: 5));
+
+      final Future<InfiniteListState<int>> refreshed = bloc.stream.firstWhere(
+        (InfiniteListState<int> state) =>
+            state.status == InfiniteListStatus.success &&
+            state.data?.first == 10,
+      );
+      bloc.add(InfiniteListRefreshRequested(address: emptyAddress));
+      await refreshed.timeout(const Duration(seconds: 5));
+      oldMore.complete(<int>[99]);
+      await Future<void>.delayed(Duration.zero);
+
+      final Future<InfiniteListState<int>> newMoreDone = bloc.stream.firstWhere(
+        (InfiniteListState<int> state) =>
+            state.status == InfiniteListStatus.success &&
+            state.data?.length == 3,
+      );
+      bloc.add(InfiniteListMoreRequested(address: emptyAddress));
+      await newMoreDone.timeout(const Duration(seconds: 5));
+      expect(bloc.isLoadingMoreListenable.value, isFalse);
+    });
   });
 }

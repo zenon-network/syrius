@@ -275,5 +275,52 @@ void main() {
         expect(freshState.data?[testAddress]?.blockCount, 2);
       },
     );
+
+    test('reset rejects a buffered pre-reset balance fetch', () async {
+      final List<Completer<AccountInfo>> responses =
+          List<Completer<AccountInfo>>.generate(
+            3,
+            (_) => Completer<AccountInfo>(),
+          );
+      final List<Completer<void>> started = List<Completer<void>>.generate(
+        3,
+        (_) => Completer<void>(),
+      );
+      int fetchCount = 0;
+      bool resetCompleted = false;
+      final List<int> lateStarts = <int>[];
+      when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer((_) {
+        final int index = fetchCount;
+        fetchCount++;
+        if (resetCompleted) lateStarts.add(index);
+        if (index < started.length && !started[index].isCompleted) {
+          started[index].complete();
+        }
+        return index < responses.length
+            ? responses[index].future
+            : Future<AccountInfo>.value(accountInfo);
+      });
+
+      bloc.add(MultipleBalanceFetch(addresses: <String>[testAddress]));
+      await started[0].future.timeout(const Duration(seconds: 5));
+      bloc.add(MultipleBalanceFetch(addresses: <String>[testAddress]));
+      final Future<void> reset = bloc.resetForWalletReset();
+      // C is enqueued before reset completes and must retain the old epoch.
+      bloc.add(MultipleBalanceFetch(addresses: <String>[testAddress]));
+      await reset;
+      resetCompleted = true;
+      for (int i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      for (final Completer<AccountInfo> response in responses) {
+        if (!response.isCompleted) response.complete(accountInfo);
+      }
+      for (int i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(lateStarts, isEmpty);
+      expect(bloc.state, const MultipleBalanceState());
+    });
   });
 }
