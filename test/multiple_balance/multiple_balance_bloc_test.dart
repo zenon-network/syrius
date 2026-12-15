@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/failure_exception.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -179,6 +181,98 @@ void main() {
               .length,
           1,
         );
+      },
+    );
+    test('wallet reset suppresses WebSocket refreshes until a balance fetch',
+        () async {
+      final Zenon? previousZenon = zenon;
+      final List<String?> previousAddresses = List<String?>.of(
+        kDefaultAddressList,
+      );
+      final StreamController<bool> restarts =
+          StreamController<bool>.broadcast();
+      when(
+        () => mockWsClient.restartedStream,
+      ).thenAnswer((_) => restarts.stream);
+      zenon = mockZenon;
+      kDefaultAddressList = <String?>[testAddress];
+      addTearDown(() async {
+        zenon = previousZenon;
+        kDefaultAddressList = previousAddresses;
+        await restarts.close();
+      });
+
+      await bloc.close();
+      bloc = MultipleBalanceBloc(zenon: mockZenon);
+      int fetchCount = 0;
+      final Completer<void> secondFetch = Completer<void>();
+      when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer((
+        _,
+      ) async {
+        fetchCount++;
+        if (fetchCount == 2 && !secondFetch.isCompleted) {
+          secondFetch.complete();
+        }
+        return accountInfo;
+      });
+
+      await bloc.resetForWalletReset();
+      restarts.add(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(fetchCount, 0);
+
+      final Future<MultipleBalanceState> loaded = bloc.stream.firstWhere(
+        (MultipleBalanceState state) =>
+            state.status == MultipleBalanceStatus.success,
+      );
+      bloc.add(MultipleBalanceFetch(addresses: <String>[testAddress]));
+      await loaded.timeout(const Duration(seconds: 5));
+      expect(fetchCount, 1);
+
+      restarts.add(true);
+      await secondFetch.future.timeout(const Duration(seconds: 5));
+      expect(fetchCount, 2);
+    });
+
+    test(
+      'wallet reset discards late balances and allows a fresh fetch',
+      () async {
+        final Completer<AccountInfo> oldFetch = Completer<AccountInfo>();
+        final AccountInfo freshAccountInfo = AccountInfo(
+          address: emptyAddress.toString(),
+          blockCount: 2,
+          balanceInfoList: <BalanceInfoListItem>[
+            BalanceInfoListItem(token: kZnnCoin, balance: BigInt.from(42)),
+          ],
+        );
+        int callCount = 0;
+        when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer((_) {
+          callCount++;
+          return callCount == 1
+              ? oldFetch.future
+              : Future<AccountInfo>.value(freshAccountInfo);
+        });
+
+        bloc.add(MultipleBalanceFetch(addresses: <String>[testAddress]));
+        await Future<void>.delayed(Duration.zero);
+        expect(bloc.state.status, MultipleBalanceStatus.loading);
+
+        await bloc.resetForWalletReset();
+        expect(bloc.state, const MultipleBalanceState());
+
+        oldFetch.complete(accountInfo);
+        await Future<void>.delayed(Duration.zero);
+        expect(bloc.state, const MultipleBalanceState());
+
+        final Future<MultipleBalanceState> fresh = bloc.stream.firstWhere(
+          (MultipleBalanceState state) =>
+              state.status == MultipleBalanceStatus.success,
+        );
+        bloc.add(MultipleBalanceFetch(addresses: <String>[testAddress]));
+        final MultipleBalanceState freshState = await fresh.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(freshState.data?[testAddress]?.blockCount, 2);
       },
     );
   });

@@ -29,6 +29,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function()? clearLastNotification,
     void Function()? stopWebSocketClient,
     void Function()? clearAutoReceivePool,
+    Future<void> Function()? clearSharedWalletState,
     Future<void> Function()? stopHtlcSwapSync,
     Future<void> Function()? closeHtlcSwapStorage,
     Future<void> Function()? closeHive,
@@ -64,6 +65,8 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
            stopWebSocketClient ?? NodeUtils.stopWebSocketClient,
        _clearAutoReceivePool =
            clearAutoReceivePool ?? _defaultClearAutoReceivePool,
+       _clearSharedWalletState =
+           clearSharedWalletState ?? _defaultClearSharedWalletState,
        _stopHtlcSwapSync = stopHtlcSwapSync ?? _defaultStopHtlcSwapSync,
        _closeHtlcSwapStorage =
            closeHtlcSwapStorage ?? _defaultCloseHtlcSwapStorage,
@@ -106,6 +109,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _clearLastNotification;
   final void Function() _stopWebSocketClient;
   final void Function() _clearAutoReceivePool;
+  final Future<void> Function() _clearSharedWalletState;
   final Future<void> Function() _stopHtlcSwapSync;
   final Future<void> Function() _closeHtlcSwapStorage;
   final Future<void> Function() _closeHive;
@@ -217,6 +221,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     await _clearLastNotification();
     _stopWebSocketClient();
     _clearAutoReceivePool();
+    await _clearSharedWalletState();
     onClearingChanged(isClearing: true);
 
     final _PendingDiscoveryWalletReset? inFlightDiscoveryReset =
@@ -990,6 +995,20 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     if (worker.pool.isNotEmpty) {
       worker.clearPool();
     }
+  }
+
+  static Future<void> _defaultClearSharedWalletState() async {
+    final List<Future<void>> resets = <Future<void>>[];
+    if (sl.isRegistered<LatestTransactionsBloc>()) {
+      resets.add(sl<LatestTransactionsBloc>().resetForWalletReset());
+    }
+    if (sl.isRegistered<PendingTransactionsBloc>()) {
+      resets.add(sl<PendingTransactionsBloc>().resetForWalletReset());
+    }
+    if (sl.isRegistered<MultipleBalanceBloc>()) {
+      resets.add(sl<MultipleBalanceBloc>().resetForWalletReset());
+    }
+    await Future.wait(resets);
   }
 
   static Future<void> _defaultStopHtlcSwapSync() async {

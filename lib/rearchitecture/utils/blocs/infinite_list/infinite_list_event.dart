@@ -38,3 +38,12 @@ class InfiniteListRefreshRequested extends InfiniteListEvent {
   @override
   List<Object?> get props => <Object?>[address];
 }
+
+class _InfiniteListWalletResetRequested extends InfiniteListEvent {
+  const _InfiniteListWalletResetRequested(this.completion);
+
+  final Completer<void> completion;
+
+  @override
+  List<Object?> get props => <Object?>[];
+}

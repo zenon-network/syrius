@@ -3,11 +3,14 @@ import 'dart:async';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/infinite_list/infinite_list_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class MockZenon extends Mock implements Zenon {}
+
+class MockWsClient extends Mock implements WsClient {}
 
 class FakeAddress extends Fake implements Address {}
 
@@ -565,6 +568,109 @@ void main() {
         more2.complete(<int>[5, 6]);
         await Future<void>.delayed(Duration.zero);
         expect(bloc.isLoadingMoreListenable.value, isFalse);
+      },
+    );
+    test('wallet reset suppresses WebSocket refreshes until a wallet request',
+        () async {
+      final Zenon? previousZenon = zenon;
+      final MockZenon globalZenon = MockZenon();
+      final MockWsClient wsClient = MockWsClient();
+      final StreamController<bool> restarts =
+          StreamController<bool>.broadcast();
+      when(() => globalZenon.wsClient).thenReturn(wsClient);
+      when(() => wsClient.restartedStream).thenAnswer((_) => restarts.stream);
+      zenon = globalZenon;
+      addTearDown(() async {
+        zenon = previousZenon;
+        await restarts.close();
+      });
+
+      int fetchCount = 0;
+      final TestInfiniteListBloc bloc = TestInfiniteListBloc(
+        zenon: MockZenon(),
+        paginationFetchCallback: (_, _, _) async {
+          fetchCount++;
+          return <int>[fetchCount];
+        },
+      );
+      addTearDown(bloc.close);
+
+      await bloc.resetForWalletReset();
+      restarts.add(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(fetchCount, 0);
+
+      final Future<InfiniteListState<int>> fresh = bloc.stream.firstWhere(
+        (InfiniteListState<int> state) =>
+            state.status == InfiniteListStatus.success,
+      );
+      bloc.add(InfiniteListRefreshRequested(address: emptyAddress));
+      await fresh.timeout(const Duration(seconds: 5));
+      expect(fetchCount, 1);
+
+      final Future<InfiniteListState<int>> refreshed = bloc.stream.firstWhere(
+        (InfiniteListState<int> state) =>
+            state.status == InfiniteListStatus.success &&
+            state.data?.single == 2,
+      );
+      restarts.add(true);
+      await refreshed.timeout(const Duration(seconds: 5));
+      expect(fetchCount, 2);
+    });
+
+    test(
+      'wallet reset discards late page responses and allows a fresh request',
+      () async {
+        final Completer<List<int>> page0 = Completer<List<int>>();
+        final Completer<void> page0Started = Completer<void>();
+        final Completer<List<int>> more = Completer<List<int>>();
+        final Completer<void> moreStarted = Completer<void>();
+        int fetchCount = 0;
+        final TestInfiniteListBloc bloc = TestInfiniteListBloc(
+          zenon: mockZenon,
+          paginationFetchCallback: (_, _, _) {
+            fetchCount++;
+            if (fetchCount == 1) {
+              if (!page0Started.isCompleted) page0Started.complete();
+              return page0.future;
+            }
+            if (fetchCount == 2) {
+              if (!moreStarted.isCompleted) moreStarted.complete();
+              return more.future;
+            }
+            return Future<List<int>>.value(<int>[30]);
+          },
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(InfiniteListRequested(address: emptyAddress));
+        await page0Started.future.timeout(const Duration(seconds: 5));
+        bloc.add(InfiniteListMoreRequested(address: emptyAddress));
+        await moreStarted.future.timeout(const Duration(seconds: 5));
+        expect(bloc.isLoadingListenable.value, isTrue);
+        expect(bloc.isLoadingMoreListenable.value, isTrue);
+
+        await bloc.resetForWalletReset();
+        expect(bloc.state, const InfiniteListState<int>.initial());
+        expect(bloc.isLoadingListenable.value, isFalse);
+        expect(bloc.isLoadingMoreListenable.value, isFalse);
+
+        page0.complete(<int>[10, 20]);
+        more.complete(<int>[99]);
+        await Future<void>.delayed(Duration.zero);
+        expect(bloc.state, const InfiniteListState<int>.initial());
+        expect(bloc.isLoadingListenable.value, isFalse);
+        expect(bloc.isLoadingMoreListenable.value, isFalse);
+
+        final Future<InfiniteListState<int>> fresh = bloc.stream.firstWhere(
+          (InfiniteListState<int> state) =>
+              state.status == InfiniteListStatus.success,
+        );
+        bloc.add(InfiniteListRefreshRequested(address: emptyAddress));
+        final InfiniteListState<int> freshState = await fresh.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(freshState.data, <int>[30]);
       },
     );
   });

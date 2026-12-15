@@ -41,7 +41,7 @@ abstract class InfiniteListBloc<T>
     required this.pageSize,
   }) : super(InfiniteListState<T>.initial()) {
     listenToWsRestart(() {
-      if (isClosed) {
+      if (isClosed || _walletResetDormant) {
         return;
       }
       if (_activeFirstPageRequestId > 0) {
@@ -60,6 +60,7 @@ abstract class InfiniteListBloc<T>
       transformer: throttleDroppable(kThrottleDuration),
     );
     on<InfiniteListMoreRequested>(_onInfiniteListMoreRequested);
+    on<_InfiniteListWalletResetRequested>(_onWalletResetRequested);
     on<InfiniteListRefreshRequested>(
       _onInfiniteListRefreshRequested,
       transformer: restartable(),
@@ -80,6 +81,8 @@ abstract class InfiniteListBloc<T>
   bool _isLoadingDisposed = false;
   int _activeFirstPageRequestId = 0;
   Address? _activeAddress;
+  bool _walletResetDormant = false;
+  final Set<Completer<void>> _pendingWalletResets = <Completer<void>>{};
 
   /// Notifies listeners while the latest initial or refresh page-0 fetch is in
   /// flight.
@@ -103,6 +106,43 @@ abstract class InfiniteListBloc<T>
     required int pageSize,
   });
 
+  /// Clears all wallet-specific state and invalidates outstanding responses.
+  ///
+  /// The returned future completes after the initial state has been emitted.
+  /// WebSocket-triggered refreshes stay dormant until the next explicit
+  /// first-page request for a wallet.
+  Future<void> resetForWalletReset() {
+    if (isClosed) return Future<void>.value();
+    final Completer<void> completion = Completer<void>();
+    _pendingWalletResets.add(completion);
+    add(_InfiniteListWalletResetRequested(completion));
+    return completion.future;
+  }
+
+  void _onWalletResetRequested(
+    _InfiniteListWalletResetRequested event,
+    Emitter<InfiniteListState<T>> emit,
+  ) {
+    try {
+      _walletResetDormant = true;
+      _activeFirstPageRequestId++;
+      _activeAddress = null;
+      _pendingPageCommits.clear();
+      _activeMoreRequests = 0;
+      _isLoading.value = false;
+      _isLoadingMore.value = false;
+      onWalletReset();
+      emit(InfiniteListState<T>.initial());
+    } finally {
+      _pendingWalletResets.remove(event.completion);
+      if (!event.completion.isCompleted) event.completion.complete();
+    }
+  }
+
+  /// Resets additional pagination state held by a concrete bloc.
+  @protected
+  void onWalletReset() {}
+
   Future<void> _onInfiniteListRequested(
     InfiniteListRequested event,
     Emitter<InfiniteListState<T>> emit,
@@ -112,6 +152,7 @@ abstract class InfiniteListBloc<T>
     required Address? address,
     required Emitter<InfiniteListState<T>> emit,
   }) async {
+    _walletResetDormant = false;
     final int requestId = ++_activeFirstPageRequestId;
     _activeAddress = address;
     if (!isClosed && !_isLoading.value) {
@@ -160,7 +201,7 @@ abstract class InfiniteListBloc<T>
     InfiniteListMoreRequested event,
     Emitter<InfiniteListState<T>> emit,
   ) async {
-    if (state.hasReachedMax) return;
+    if (_walletResetDormant || state.hasReachedMax) return;
     final int requestId = _activeFirstPageRequestId;
     if (requestId > 0 &&
         event.address != null &&
@@ -237,6 +278,10 @@ abstract class InfiniteListBloc<T>
 
   @override
   Future<void> close() async {
+    for (final Completer<void> completion in _pendingWalletResets) {
+      if (!completion.isCompleted) completion.complete();
+    }
+    _pendingWalletResets.clear();
     await cancelStreamSubscription();
     await super.close();
     if (!_isLoadingDisposed) {

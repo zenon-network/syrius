@@ -18,3 +18,12 @@ class MultipleBalanceFetch extends MultipleBalanceEvent {
   @override
   List<Object?> get props => <Object?>[];
 }
+
+class _MultipleBalanceWalletResetRequested extends MultipleBalanceEvent {
+  const _MultipleBalanceWalletResetRequested(this.completion);
+
+  final Completer<void> completion;
+
+  @override
+  List<Object?> get props => <Object?>[];
+}
