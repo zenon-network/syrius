@@ -934,6 +934,57 @@ void main() {
     );
 
     test(
+      'published notification failure returns the published transaction',
+      () async {
+        final List<LogRecord> logs = <LogRecord>[];
+        final StreamSubscription<LogRecord> logSubscription = Logger(
+          'AccountBlockUtils',
+        ).onRecord.listen(logs.add);
+        addTearDown(logSubscription.cancel);
+
+        final AccountBlockUtils utils = buildUtils(
+          addNotification: (WalletNotification notification) async {
+            if (notification.type == NotificationType.paymentSent) {
+              throw StateError('published notification failed');
+            }
+            notifications.add(notification);
+          },
+        );
+        final AccountBlockTemplate tx = AccountBlockTemplate(
+          blockType: BlockTypeEnum.userSend.index,
+        );
+
+        final AccountBlockTemplate result = await utils.createAccountBlock(
+          tx,
+          'published notification failure',
+          address: address0,
+        );
+
+        expect(result, same(tx));
+        verify(
+          () => mockZenon.send(
+            any(),
+            currentKeyPair: any(named: 'currentKeyPair'),
+            generatingPowCallback: any(named: 'generatingPowCallback'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).called(1);
+        expect(notifications, isEmpty);
+        expect(
+          logs.any(
+            (LogRecord record) =>
+                record.level == Level.WARNING &&
+                record.error is StateError &&
+                record.error.toString().contains(
+                  'published notification failed',
+                ),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
       'PoW status callback failures do not abort a successful send',
       () async {
         when(

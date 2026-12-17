@@ -200,18 +200,27 @@ class AccountBlockUtils {
     }
 
     if (_publishSuccessNotification) {
-      final String blockTypeName =
-          FormatUtils.extractNameFromEnum<BlockTypeEnum>(
-            BlockTypeEnum.values[response.blockType],
-          );
-      await _addNotification(
-        WalletNotification(
-          title: 'Account-block published',
-          timestamp: DateTime.now().millisecondsSinceEpoch,
-          details: 'Account-block type: $blockTypeName',
-          type: NotificationType.paymentSent,
-        ),
-      );
+      try {
+        final String blockTypeName =
+            FormatUtils.extractNameFromEnum<BlockTypeEnum>(
+              BlockTypeEnum.values[response.blockType],
+            );
+        await _addNotification(
+          WalletNotification(
+            title: 'Account-block published',
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            details: 'Account-block type: $blockTypeName',
+            type: NotificationType.paymentSent,
+          ),
+        );
+      } on Object catch (error, stackTrace) {
+        Logger('AccountBlockUtils').log(
+          Level.WARNING,
+          'Failed to send account-block published notification',
+          error,
+          stackTrace,
+        );
+      }
     }
 
     // Keep the per-address send lock held for 1 second after publishing so the
