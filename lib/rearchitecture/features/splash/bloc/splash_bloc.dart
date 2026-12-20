@@ -991,10 +991,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     if (!sl.isRegistered<AutoReceiveTxWorker>()) {
       return;
     }
-    final AutoReceiveTxWorker worker = sl<AutoReceiveTxWorker>();
-    if (worker.pool.isNotEmpty) {
-      worker.clearPool();
-    }
+    sl<AutoReceiveTxWorker>().clearPool();
   }
 
   static Future<void> _defaultClearSharedWalletState() async {

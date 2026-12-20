@@ -10,6 +10,7 @@ import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _CustomAutoReceiveL10n extends AppLocalizationsEn {
@@ -768,6 +769,76 @@ void main() {
         secondReceiveCompleter.complete(testTemplate);
         await drainFuture;
         expect(txReceivedCalls, 2);
+      },
+    );
+
+    test('autoReceive drops a late receive refresh after the wallet session '
+        'changes', () async {
+      final Completer<AccountBlockTemplate> receiveCompleter =
+          Completer<AccountBlockTemplate>();
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) => receiveCompleter.future);
+
+      final AutoReceiveTxWorker worker = buildWorker();
+      addTearDown(worker.close);
+      worker.enqueueForTesting(hash1);
+
+      final Future<void> drainFuture = worker.autoReceive();
+      await Future<void>.delayed(Duration.zero);
+      InitUtils.invalidateWalletSessionGeneration();
+      worker.clearPool();
+      receiveCompleter.complete(testTemplate);
+      await drainFuture;
+
+      expect(txReceivedCalls, 0);
+    });
+
+    testWidgets(
+      'autoReceive cancels a pending debounce refresh when the wallet session '
+      'changes',
+      (WidgetTester tester) async {
+        final Completer<AccountBlockTemplate> secondReceiveCompleter =
+            Completer<AccountBlockTemplate>();
+        int receiveCalls = 0;
+        when(
+          () => mockAccountBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            address: any(named: 'address'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenAnswer((_) {
+          receiveCalls += 1;
+          if (receiveCalls == 1) {
+            return Future<AccountBlockTemplate>.value(testTemplate);
+          }
+          return secondReceiveCompleter.future;
+        });
+
+        final AutoReceiveTxWorker worker = buildWorker();
+        addTearDown(worker.close);
+        worker
+          ..enqueueForTesting(hash1)
+          ..enqueueForTesting(hash2);
+
+        final Future<void> drainFuture = worker.autoReceive();
+        await tester.pump();
+        expect(receiveCalls, 2);
+        expect(txReceivedCalls, 0);
+
+        InitUtils.invalidateWalletSessionGeneration();
+        worker.clearPool();
+        await tester.pump(const Duration(milliseconds: 400));
+        secondReceiveCompleter.complete(testTemplate);
+        await drainFuture;
+
+        expect(txReceivedCalls, 0);
       },
     );
 
