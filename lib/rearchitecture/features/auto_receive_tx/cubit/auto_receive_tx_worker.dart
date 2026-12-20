@@ -129,6 +129,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
       return null;
     }
 
+    final int sessionGeneration = InitUtils.walletSessionGeneration;
     _running = true;
     _emitStatus();
     try {
@@ -147,7 +148,10 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
             address: toAddress,
             waitForRequiredPlasma: true,
           );
-      _onSuccess(response, toAddress.toString());
+      if (!isClosed &&
+          sessionGeneration == InitUtils.walletSessionGeneration) {
+        _onSuccess(response, toAddress.toString());
+      }
       return response;
     } on RpcException catch (e, stackTrace) {
       _sendErrorNotification(e);

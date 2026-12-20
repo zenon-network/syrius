@@ -183,8 +183,8 @@ void main() {
         );
       },
     );
-    test('wallet reset suppresses WebSocket refreshes until a balance fetch',
-        () async {
+    test('wallet reset suppresses WebSocket refreshes until a non-empty '
+        'balance fetch', () async {
       final Zenon? previousZenon = zenon;
       final List<String?> previousAddresses = List<String?>.of(
         kDefaultAddressList,
@@ -217,6 +217,17 @@ void main() {
       });
 
       await bloc.resetForWalletReset();
+      final Future<MultipleBalanceState> cleared = bloc.stream.firstWhere(
+        (MultipleBalanceState state) =>
+            state.status == MultipleBalanceStatus.success,
+      );
+      bloc.add(const MultipleBalanceFetch(addresses: <String>[]));
+      final MultipleBalanceState clearedState = await cleared.timeout(
+        const Duration(seconds: 5),
+      );
+      expect(clearedState.data, isEmpty);
+      expect(fetchCount, 0);
+
       restarts.add(true);
       await Future<void>.delayed(Duration.zero);
       expect(fetchCount, 0);

@@ -407,6 +407,37 @@ void main() {
     );
 
     test(
+      'autoReceiveTransactionHash returns a stale success without refreshing '
+      'the replacement wallet',
+      () async {
+        final Completer<AccountBlockTemplate> completer =
+            Completer<AccountBlockTemplate>();
+        when(
+          () => mockAccountBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            address: any(named: 'address'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenAnswer((_) => completer.future);
+
+        final AutoReceiveTxWorker worker = buildWorker();
+        addTearDown(worker.close);
+        final Future<AccountBlockTemplate?> receive = worker
+            .autoReceiveTransactionHash(hash1);
+        await Future<void>.delayed(Duration.zero);
+
+        InitUtils.invalidateWalletSessionGeneration();
+        worker.clearPool();
+        completer.complete(testTemplate);
+        final AccountBlockTemplate? result = await receive;
+
+        expect(result, testTemplate);
+        expect(txReceivedCalls, 0);
+      },
+    );
+
+    test(
       'autoReceiveTransactionHash returns null and notifies on RpcException',
       () async {
         when(

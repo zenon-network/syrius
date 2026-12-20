@@ -50,7 +50,9 @@ class MultipleBalanceBloc
     final int resetGeneration =
         _eventResetGenerations[event] ?? _walletResetGeneration;
     if (resetGeneration != _walletResetGeneration) return;
-    _walletResetDormant = false;
+    if (event.addresses.isNotEmpty) {
+      _walletResetDormant = false;
+    }
     emit(state.copyWith(status: MultipleBalanceStatus.loading));
 
     try {
@@ -100,7 +102,8 @@ class MultipleBalanceBloc
   /// Clears wallet-specific balances and invalidates outstanding responses.
   ///
   /// The returned future completes after the initial state has been emitted.
-  /// WebSocket-triggered refreshes stay dormant until the next explicit fetch.
+  /// WebSocket-triggered refreshes stay dormant until the next explicit
+  /// non-empty fetch; an addressless cache-clear does not authorize reconnects.
   Future<void> resetForWalletReset() {
     if (isClosed) return Future<void>.value();
     final Completer<void> completion = Completer<void>();
