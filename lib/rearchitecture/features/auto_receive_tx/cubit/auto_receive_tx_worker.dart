@@ -221,6 +221,15 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
                 address: toAddress,
                 waitForRequiredPlasma: true,
               );
+          // The receive is already on-chain. Remove its unchanged pool head
+          // even if a lock/reset invalidated this session while sending; this
+          // prevents a later drain from misreporting it as failed. A cleared or
+          // replaced pool is never touched.
+          if (generation == _poolGeneration &&
+              _pool.isNotEmpty &&
+              _pool.first == currentHash) {
+            _pool.removeFirst();
+          }
           if (isClosed ||
               sessionGeneration != InitUtils.walletSessionGeneration) {
             break;
@@ -232,21 +241,20 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
             _scheduleTransactionReceivedRefresh(sessionGeneration);
             break;
           }
-          if (_pool.isNotEmpty && _pool.first == currentHash) {
-            _pool.removeFirst();
-          }
           _sendSuccessNotification(response, toAddress.toString());
           _scheduleTransactionReceivedRefresh(sessionGeneration);
         } on RpcException catch (e, stackTrace) {
+          // Keep the diagnostic even when the old session's notification must
+          // be suppressed; a later retry should not erase the original reason.
+          Logger(
+            'AutoReceiveTxWorker',
+          ).log(Level.WARNING, 'autoReceive', e, stackTrace);
           if (isClosed ||
               generation != _poolGeneration ||
               sessionGeneration != InitUtils.walletSessionGeneration) {
             break;
           }
           _sendErrorNotification(e);
-          Logger(
-            'AutoReceiveTxWorker',
-          ).log(Level.WARNING, 'autoReceive', e, stackTrace);
           if (e.message == _kAlreadyReceivedRpcMessage) {
             if (_pool.isNotEmpty && _pool.first == currentHash) {
               _pool.removeFirst();
@@ -255,14 +263,14 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
           }
           break;
         } on Object catch (e, stackTrace) {
+          Logger(
+            'AutoReceiveTxWorker',
+          ).log(Level.WARNING, 'autoReceive', e, stackTrace);
           if (isClosed ||
               generation != _poolGeneration ||
               sessionGeneration != InitUtils.walletSessionGeneration) {
             break;
           }
-          Logger(
-            'AutoReceiveTxWorker',
-          ).log(Level.WARNING, 'autoReceive', e, stackTrace);
           if (e is LocalizedSyriusException &&
               e.code == SyriusErrorCode.addressNotInWalletList) {
             if (_pool.isNotEmpty && _pool.first == currentHash) {

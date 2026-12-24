@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:json_rpc_2/json_rpc_2.dart';
+import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations_en.dart';
@@ -1030,7 +1031,59 @@ void main() {
       expect(receiveCalls, 1);
       expect(notifications, isEmpty);
       expect(txReceivedCalls, 0);
-      expect(worker.pool, <Hash>[hash1, hash2]);
+      expect(worker.pool, <Hash>[hash2]);
+    });
+
+    test('autoReceive keeps a stale error diagnostic without notifying',
+        () async {
+      final Completer<AccountBlockTemplate> receive =
+          Completer<AccountBlockTemplate>();
+      final Completer<void> receiveStarted = Completer<void>();
+      final RpcException failure = RpcException(-32000, 'retry later');
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) {
+        if (!receiveStarted.isCompleted) receiveStarted.complete();
+        return receive.future;
+      });
+      final List<WalletNotification> notifications = <WalletNotification>[];
+      final List<LogRecord> records = <LogRecord>[];
+      final Level previousLevel = Logger.root.level;
+      Logger.root.level = Level.ALL;
+      final StreamSubscription<LogRecord> logSub = Logger.root.onRecord.listen(
+        records.add,
+      );
+      addTearDown(() async {
+        Logger.root.level = previousLevel;
+        await logSub.cancel();
+      });
+      final AutoReceiveTxWorker worker = buildWorker(
+        onNotification: notifications.add,
+      );
+      addTearDown(worker.close);
+      worker.enqueueForTesting(hash1);
+
+      final Future<void> drain = worker.autoReceive();
+      await receiveStarted.future.timeout(const Duration(seconds: 5));
+      InitUtils.invalidateWalletSessionGeneration();
+      receive.completeError(failure);
+      await drain.timeout(const Duration(seconds: 5));
+
+      expect(notifications, isEmpty);
+      expect(worker.pool, <Hash>[hash1]);
+      expect(
+        records.any(
+          (LogRecord record) =>
+              record.loggerName == 'AutoReceiveTxWorker' &&
+              record.error == failure,
+        ),
+        isTrue,
+      );
     });
 
     test('autoReceive stops before a stale RpcException notification or '
