@@ -154,7 +154,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
       }
       return response;
     } on RpcException catch (e, stackTrace) {
-      _sendErrorNotification(e);
+      if (!isClosed && sessionGeneration == InitUtils.walletSessionGeneration) {
+        _sendErrorNotification(e);
+      }
       Logger(
         'AutoReceiveTxWorker',
       ).log(Level.WARNING, 'autoReceiveTransactionHash', e, stackTrace);
@@ -181,7 +183,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
     _running = true;
     _emitStatus();
     try {
-      while (_pool.isNotEmpty && !isClosed) {
+      while (_pool.isNotEmpty &&
+          !isClosed &&
+          sessionGeneration == InitUtils.walletSessionGeneration) {
         if (!_isAutoReceiveEnabled()) {
           clearPool();
           break;
@@ -196,7 +200,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
         try {
           final AccountBlock? block = await _zenonProvider().ledger
               .getAccountBlockByHash(currentHash);
-          if (isClosed || generation != _poolGeneration) {
+          if (isClosed ||
+              generation != _poolGeneration ||
+              sessionGeneration != InitUtils.walletSessionGeneration) {
             break;
           }
           if (block == null) {
@@ -212,7 +218,8 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
                 address: toAddress,
                 waitForRequiredPlasma: true,
               );
-          if (isClosed) {
+          if (isClosed ||
+              sessionGeneration != InitUtils.walletSessionGeneration) {
             break;
           }
           if (generation != _poolGeneration) {
@@ -228,7 +235,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
           _sendSuccessNotification(response, toAddress.toString());
           _scheduleTransactionReceivedRefresh(sessionGeneration);
         } on RpcException catch (e, stackTrace) {
-          if (isClosed || generation != _poolGeneration) {
+          if (isClosed ||
+              generation != _poolGeneration ||
+              sessionGeneration != InitUtils.walletSessionGeneration) {
             break;
           }
           _sendErrorNotification(e);
@@ -243,7 +252,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
           }
           break;
         } on Object catch (e, stackTrace) {
-          if (isClosed || generation != _poolGeneration) {
+          if (isClosed ||
+              generation != _poolGeneration ||
+              sessionGeneration != InitUtils.walletSessionGeneration) {
             break;
           }
           Logger(

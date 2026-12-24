@@ -83,7 +83,6 @@ abstract class InfiniteListBloc<T>
   Address? _activeAddress;
   bool _walletResetDormant = false;
   int _walletResetGeneration = 0;
-  final Expando<int> _eventResetGenerations = Expando<int>();
   final Set<Completer<void>> _pendingWalletResets = <Completer<void>>{};
 
   /// Notifies listeners while the latest initial or refresh page-0 fetch is in
@@ -113,10 +112,26 @@ abstract class InfiniteListBloc<T>
 
   @override
   void add(InfiniteListEvent event) {
-    if (event is! _InfiniteListWalletResetRequested) {
-      _eventResetGenerations[event] = _walletResetGeneration;
-    }
-    super.add(event);
+    final int generation = _walletResetGeneration;
+    final InfiniteListEvent generationEvent = switch (event) {
+      InfiniteListRequested() =>
+        InfiniteListRequested._withWalletResetGeneration(
+          generation,
+          address: event.address,
+        ),
+      InfiniteListMoreRequested() =>
+        InfiniteListMoreRequested._withWalletResetGeneration(
+          generation,
+          address: event.address,
+        ),
+      InfiniteListRefreshRequested() =>
+        InfiniteListRefreshRequested._withWalletResetGeneration(
+          generation,
+          address: event.address,
+        ),
+      _InfiniteListWalletResetRequested() => event,
+    };
+    super.add(generationEvent);
   }
 
   /// Clears all wallet-specific state and invalidates outstanding responses.
@@ -161,8 +176,7 @@ abstract class InfiniteListBloc<T>
     InfiniteListRequested event,
     Emitter<InfiniteListState<T>> emit,
   ) async {
-    if ((_eventResetGenerations[event] ?? _walletResetGeneration) !=
-        _walletResetGeneration) {
+    if (event._walletResetGeneration != _walletResetGeneration) {
       return;
     }
     await _fetchFirstPage(address: event.address, emit: emit);
@@ -223,8 +237,7 @@ abstract class InfiniteListBloc<T>
     InfiniteListMoreRequested event,
     Emitter<InfiniteListState<T>> emit,
   ) async {
-    if ((_eventResetGenerations[event] ?? _walletResetGeneration) !=
-        _walletResetGeneration) {
+    if (event._walletResetGeneration != _walletResetGeneration) {
       return;
     }
     if (_walletResetDormant || state.hasReachedMax) return;
@@ -298,8 +311,7 @@ abstract class InfiniteListBloc<T>
     InfiniteListRefreshRequested event,
     Emitter<InfiniteListState<T>> emit,
   ) async {
-    if ((_eventResetGenerations[event] ?? _walletResetGeneration) !=
-        _walletResetGeneration) {
+    if (event._walletResetGeneration != _walletResetGeneration) {
       return;
     }
     emit(InfiniteListState<T>.initial());
@@ -308,12 +320,15 @@ abstract class InfiniteListBloc<T>
 
   @override
   Future<void> close() async {
-    for (final Completer<void> completion in _pendingWalletResets) {
-      if (!completion.isCompleted) completion.complete();
+    try {
+      await cancelStreamSubscription();
+      await super.close();
+    } finally {
+      for (final Completer<void> completion in _pendingWalletResets) {
+        if (!completion.isCompleted) completion.complete();
+      }
+      _pendingWalletResets.clear();
     }
-    _pendingWalletResets.clear();
-    await cancelStreamSubscription();
-    await super.close();
     if (!_isLoadingDisposed) {
       _isLoadingDisposed = true;
       _isLoading.dispose();

@@ -14,9 +14,50 @@ class MockZenon extends Mock implements Zenon {}
 
 class MockWsClient extends Mock implements WsClient {}
 
+class RestartedStreamWsClient extends MockWsClient {
+  RestartedStreamWsClient(this._restartedStream);
+
+  final Stream<bool> _restartedStream;
+
+  @override
+  Stream<bool> get restartedStream => _restartedStream;
+}
+
 class MockLedger extends Mock implements LedgerApi {}
 
 class FakeAddress extends Fake implements Address {}
+
+class RecordingMultipleBalanceBloc extends MultipleBalanceBloc {
+  RecordingMultipleBalanceBloc({required super.zenon});
+
+  final List<MultipleBalanceEvent> observedEvents = <MultipleBalanceEvent>[];
+
+  @override
+  void onEvent(MultipleBalanceEvent event) {
+    observedEvents.add(event);
+    super.onEvent(event);
+  }
+}
+
+class CloseResetMultipleBalanceBloc extends MultipleBalanceBloc {
+  CloseResetMultipleBalanceBloc({required super.zenon});
+
+  Future<void>? resetDuringClose;
+
+  @override
+  void add(MultipleBalanceEvent event) {
+    // Withhold the private reset so only close()'s final pending-reset drain
+    // can complete the future created during subscription cancellation.
+    if (event is! MultipleBalanceFetch) return;
+    super.add(event);
+  }
+
+  @override
+  Future<void> cancelStreamSubscription() async {
+    resetDuringClose = resetForWalletReset();
+    await super.cancelStreamSubscription();
+  }
+}
 
 void main() {
   registerFallbackValue(FakeAddress());
@@ -191,10 +232,11 @@ void main() {
       );
       final StreamController<bool> restarts =
           StreamController<bool>.broadcast();
-      when(
-        () => mockWsClient.restartedStream,
-      ).thenAnswer((_) => restarts.stream);
+      mockWsClient = RestartedStreamWsClient(restarts.stream);
       zenon = mockZenon;
+      // RefreshBlocMixin resolves restartedStream through this top-level
+      // client.
+      when(() => zenon?.wsClient).thenReturn(mockWsClient);
       kDefaultAddressList = <String?>[testAddress];
       addTearDown(() async {
         zenon = previousZenon;
@@ -205,18 +247,35 @@ void main() {
       await bloc.close();
       bloc = MultipleBalanceBloc(zenon: mockZenon);
       int fetchCount = 0;
-      final Completer<void> secondFetch = Completer<void>();
+      final Completer<void> restartedFetch = Completer<void>();
       when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer((
         _,
       ) async {
         fetchCount++;
-        if (fetchCount == 2 && !secondFetch.isCompleted) {
-          secondFetch.complete();
+        if (fetchCount == 3 && !restartedFetch.isCompleted) {
+          restartedFetch.complete();
         }
         return accountInfo;
       });
 
+      final Future<MultipleBalanceState> initiallyLoaded = bloc.stream
+          .firstWhere(
+            (MultipleBalanceState state) =>
+                state.status == MultipleBalanceStatus.success,
+          );
+      bloc.add(MultipleBalanceFetch(addresses: <String>[testAddress]));
+      final MultipleBalanceState initialState = await initiallyLoaded.timeout(
+        const Duration(seconds: 5),
+      );
+      expect(initialState.data, <String, AccountInfo>{
+        testAddress: accountInfo,
+      });
+      expect(initialState.data, isNotEmpty);
+      expect(fetchCount, 1);
+
       await bloc.resetForWalletReset();
+      expect(bloc.state, const MultipleBalanceState());
+      expect(bloc.state.data, isNull);
       final Future<MultipleBalanceState> cleared = bloc.stream.firstWhere(
         (MultipleBalanceState state) =>
             state.status == MultipleBalanceStatus.success,
@@ -226,11 +285,11 @@ void main() {
         const Duration(seconds: 5),
       );
       expect(clearedState.data, isEmpty);
-      expect(fetchCount, 0);
+      expect(fetchCount, 1);
 
       restarts.add(true);
       await Future<void>.delayed(Duration.zero);
-      expect(fetchCount, 0);
+      expect(fetchCount, 1);
 
       final Future<MultipleBalanceState> loaded = bloc.stream.firstWhere(
         (MultipleBalanceState state) =>
@@ -238,11 +297,11 @@ void main() {
       );
       bloc.add(MultipleBalanceFetch(addresses: <String>[testAddress]));
       await loaded.timeout(const Duration(seconds: 5));
-      expect(fetchCount, 1);
+      expect(fetchCount, 2);
 
       restarts.add(true);
-      await secondFetch.future.timeout(const Duration(seconds: 5));
-      expect(fetchCount, 2);
+      await restartedFetch.future.timeout(const Duration(seconds: 5));
+      expect(fetchCount, 3);
     });
 
     test(
@@ -284,6 +343,46 @@ void main() {
           const Duration(seconds: 5),
         );
         expect(freshState.data?[testAddress]?.blockCount, 2);
+      },
+    );
+
+    test(
+      'canonical balance fetch events are freshly copied on every add',
+      () async {
+        final RecordingMultipleBalanceBloc recordingBloc =
+            RecordingMultipleBalanceBloc(zenon: mockZenon);
+        addTearDown(recordingBloc.close);
+        const MultipleBalanceFetch canonicalFetch = MultipleBalanceFetch(
+          addresses: <String>[],
+        );
+
+        recordingBloc.add(canonicalFetch);
+        await recordingBloc.resetForWalletReset();
+        recordingBloc.add(canonicalFetch);
+
+        final List<MultipleBalanceFetch> observed = recordingBloc.observedEvents
+            .whereType<MultipleBalanceFetch>()
+            .toList();
+        expect(observed, hasLength(2));
+        expect(identical(observed[0], canonicalFetch), isFalse);
+        expect(identical(observed[1], canonicalFetch), isFalse);
+        expect(identical(observed[0], observed[1]), isFalse);
+        expect(observed[0].addresses, isEmpty);
+        expect(observed[1].addresses, isEmpty);
+      },
+    );
+
+    test(
+      'close completes a reset enqueued while cancelling subscriptions',
+      () async {
+        final CloseResetMultipleBalanceBloc closeBloc =
+            CloseResetMultipleBalanceBloc(zenon: mockZenon);
+
+        await closeBloc.close().timeout(const Duration(seconds: 5));
+        final Future<void>? reset = closeBloc.resetDuringClose;
+        expect(reset, isNotNull);
+        await reset!.timeout(const Duration(milliseconds: 200));
+        expect(closeBloc.isClosed, isTrue);
       },
     );
 

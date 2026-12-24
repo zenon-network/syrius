@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -216,5 +217,84 @@ void main() {
         ];
       },
     );
+    test('wallet reset clears all-address pagination cursors and exhausted '
+        'addresses before a direct page-1 fetch', () async {
+      final List<String?> previousAddresses = List<String?>.of(
+        kDefaultAddressList,
+      );
+      final Address secondAddress = Address.parse(
+        'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7',
+      );
+      kDefaultAddressList = <String?>[
+        emptyAddress.toString(),
+        secondAddress.toString(),
+      ];
+      addTearDown(() => kDefaultAddressList = previousAddresses);
+
+      final List<String> calls = <String>[];
+      when(
+        () => mockLedger.getAccountBlocksByPage(
+          any(),
+          pageIndex: any(named: 'pageIndex'),
+          pageSize: any(named: 'pageSize'),
+        ),
+      ).thenAnswer((Invocation invocation) async {
+        final Address address =
+            invocation.positionalArguments.single as Address;
+        final int pageIndex = invocation.namedArguments[#pageIndex] as int;
+        calls.add('$address:$pageIndex');
+        if (address == secondAddress) {
+          return AccountBlockList(count: 0, list: <AccountBlock>[]);
+        }
+        return accountBlockList;
+      });
+
+      final Future<InfiniteListState<AccountBlock>> firstPage =
+          latestTransactionsBloc.stream.firstWhere(
+            (InfiniteListState<AccountBlock> state) =>
+                state.status == InfiniteListStatus.success,
+          );
+      latestTransactionsBloc.add(const InfiniteListRequested());
+      await firstPage.timeout(const Duration(seconds: 5));
+      expect(calls, <String>[
+        '$emptyAddress:0',
+        '$secondAddress:0',
+      ]);
+
+      final Future<InfiniteListState<AccountBlock>> nextPage =
+          latestTransactionsBloc.stream.firstWhere(
+            (InfiniteListState<AccountBlock> state) =>
+                state.status == InfiniteListStatus.success &&
+                state.data?.length == 2,
+          );
+      latestTransactionsBloc.add(const InfiniteListMoreRequested());
+      await nextPage.timeout(const Duration(seconds: 5));
+      expect(calls, contains('$emptyAddress:1'));
+      expect(
+        calls.where((String call) => call.startsWith(secondAddress.toString())),
+        hasLength(1),
+        reason: 'The empty second address was exhausted on page 0.',
+      );
+
+      await latestTransactionsBloc.resetForWalletReset();
+      calls.clear();
+      await latestTransactionsBloc.paginationFetch(
+        address: null,
+        pageIndex: 1,
+        pageSize: kTestPageSize,
+      );
+
+      expect(
+        calls,
+        <String>[
+          '$emptyAddress:0',
+          '$secondAddress:0',
+        ],
+        reason:
+            'A direct non-zero public page index must not reuse the pre-reset '
+            'cursor or skip an address exhausted by the previous wallet.',
+      );
+    });
+
   });
 }
