@@ -437,6 +437,51 @@ void main() {
       },
     );
 
+    for (final bool closeWorker in <bool>[false, true]) {
+      test(
+        'autoReceiveTransactionHash blocks send when '
+        '${closeWorker ? 'closed' : 'wallet changes'} during lookup',
+        () async {
+          final Completer<AccountBlock> lookup = Completer<AccountBlock>();
+          final Completer<void> lookupStarted = Completer<void>();
+          int sendCalls = 0;
+          when(
+            () => mockLedgerApi.getAccountBlockByHash(any()),
+          ).thenAnswer((_) {
+            if (!lookupStarted.isCompleted) lookupStarted.complete();
+            return lookup.future;
+          });
+          when(
+            () => mockAccountBlockUtils.createAccountBlock(
+              any(),
+              any(),
+              address: any(named: 'address'),
+              waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+            ),
+          ).thenAnswer((_) {
+            sendCalls += 1;
+            return Future<AccountBlockTemplate>.value(testTemplate);
+          });
+
+          final AutoReceiveTxWorker worker = buildWorker();
+          addTearDown(worker.close);
+          final Future<AccountBlockTemplate?> receive = worker
+              .autoReceiveTransactionHash(hash1);
+          await lookupStarted.future.timeout(const Duration(seconds: 5));
+          if (closeWorker) {
+            await worker.close();
+          } else {
+            InitUtils.invalidateWalletSessionGeneration();
+          }
+          lookup.complete(testBlock);
+
+          expect(await receive, isNull);
+          expect(sendCalls, 0);
+          expect(txReceivedCalls, 0);
+        },
+      );
+    }
+
     test(
       'autoReceiveTransactionHash returns null and notifies on RpcException',
       () async {

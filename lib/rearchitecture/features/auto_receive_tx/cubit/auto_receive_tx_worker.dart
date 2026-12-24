@@ -138,6 +138,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
       if (block == null) {
         throw StateError('Account block not found for hash $currentHash');
       }
+      if (isClosed || sessionGeneration != InitUtils.walletSessionGeneration) {
+        return null;
+      }
       final Address toAddress = block.toAddress;
       final AccountBlockTemplate transactionParams =
           AccountBlockTemplate.receive(currentHash);
