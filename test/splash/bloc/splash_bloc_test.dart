@@ -8,14 +8,18 @@ import 'package:hex/hex.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as path;
+import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations_en.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/infinite_list/infinite_list_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/address_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
@@ -31,6 +35,28 @@ class _FailingRestoreSharedPrefsService extends SharedPrefsService {
 }
 
 class _MockWeb3WalletService extends Mock implements IWeb3WalletService {}
+
+class _MockZenon extends Mock implements Zenon {}
+
+class _MockLedger extends Mock implements LedgerApi {}
+
+class _MockWsClient extends Mock implements WsClient {}
+
+class _MockSubscribeApi extends Mock implements SubscribeApi {}
+
+class _MockMomentum extends Mock implements Momentum {}
+
+class _MockAccountBlock extends Mock implements AccountBlock {}
+
+class _MockAccountBlockUtils extends Mock implements AccountBlockUtils {}
+
+class _MockAutoReceiveTxWorker extends Mock implements AutoReceiveTxWorker {}
+
+class _FakeAddress extends Fake implements Address {}
+
+class _FakeHash extends Fake implements Hash {}
+
+class _FakeAccountBlockTemplate extends Fake implements AccountBlockTemplate {}
 
 class _InMemorySharedPrefsService extends SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
@@ -53,17 +79,26 @@ class _InMemorySharedPrefsService extends SharedPrefsService {
 }
 
 void main() {
+  setUpAll(() {
+    registerFallbackValue(_FakeAddress());
+    registerFallbackValue(_FakeHash());
+    registerFallbackValue(_FakeAccountBlockTemplate());
+  });
+
   group('SplashBloc', () {
     late List<String> callLog;
     late String? walletPath;
     late String? selectedNode;
 
-    SplashBloc buildBloc() {
+    SplashBloc buildBloc({bool useDefaultSharedWalletStateReset = false}) {
       return SplashBloc(
         setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
         clearLastNotification: () async => callLog.add('clearLastNotification'),
         stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
         clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        clearSharedWalletState: useDefaultSharedWalletStateReset
+            ? null
+            : () async => callLog.add('clearSharedWalletState'),
         stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
         closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
         closeHive: () async => callLog.add('closeHive'),
@@ -226,6 +261,7 @@ void main() {
           'clearLastNotification',
           'stopWebSocketClient',
           'clearAutoReceivePool',
+          'clearSharedWalletState',
           'closeAndDeleteWalletFile',
           'deleteKeyStoreBox',
           'stopHtlcSwapSync',
@@ -241,6 +277,526 @@ void main() {
       },
     );
 
+    test('resetWallet awaits WebSocket session reset before clearing the '
+        'auto-receive pool', () async {
+      final Completer<void> stopStarted = Completer<void>();
+      final Completer<void> finishStop = Completer<void>();
+      final SplashBloc bloc = SplashBloc(
+        setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
+        clearLastNotification: () async => callLog.add('clearLastNotification'),
+        stopWebSocketClient: () async {
+          callLog.add('stopWebSocketClient:started');
+          stopStarted.complete();
+          await finishStop.future;
+          callLog.add('stopWebSocketClient:finished');
+        },
+        clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        clearSharedWalletState: () async =>
+            callLog.add('clearSharedWalletState'),
+        stopHtlcSwapSync: () async {},
+        closeHtlcSwapStorage: () async {},
+        closeHive: () async {},
+        deleteCacheBox: (_) async {},
+        deleteWeb3Cache: () async {},
+        deleteHtlcDatabase: () async {},
+        deleteLegacyHtlcBoxes: () async {},
+        deleteKeyStoreBox: () async {},
+        closeAndDeleteWalletFile: () async {},
+        discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+        getWalletPath: () => null,
+        getSelectedNode: () => null,
+      );
+      addTearDown(bloc.close);
+      addTearDown(() {
+        if (!finishStop.isCompleted) finishStop.complete();
+      });
+      final Future<SplashState> navigated = bloc.stream.firstWhere(
+        (SplashState state) => state is SplashNavigateTo,
+      );
+
+      bloc.add(
+        SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+      );
+      await stopStarted.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(Duration.zero);
+      expect(callLog, isNot(contains('clearAutoReceivePool')));
+
+      finishStop.complete();
+      await navigated.timeout(const Duration(seconds: 5));
+      final int stopStartedIndex = callLog.indexOf(
+        'stopWebSocketClient:started',
+      );
+      final int stopFinishedIndex = callLog.indexOf(
+        'stopWebSocketClient:finished',
+      );
+      final int clearPoolIndex = callLog.indexOf('clearAutoReceivePool');
+      expect(stopStartedIndex, greaterThanOrEqualTo(0));
+      expect(stopFinishedIndex, greaterThan(stopStartedIndex));
+      expect(clearPoolIndex, greaterThan(stopFinishedIndex));
+    });
+
+    test('default wallet reset fences stale WebSocket events and unreceived '
+        'RPC completions from AutoReceiveTxWorker.addHash', () async {
+      final Zenon? originalZenon = zenon;
+      final String? originalNode = kCurrentNode;
+      final int? originalNodeChainId = kNodeChainId;
+      final WalletFile? originalWalletFile = kWalletFile;
+      final bool originalInitCompleted = kWalletInitCompleted;
+      final SharedPrefsService? originalPrefs = sharedPrefsService;
+      final List<String?> originalAddresses = List<String?>.of(
+        kDefaultAddressList,
+      );
+      final AutoReceiveTxWorker? previousWorker =
+          sl.isRegistered<AutoReceiveTxWorker>()
+          ? sl<AutoReceiveTxWorker>()
+          : null;
+
+      final _MockZenon mockZenon = _MockZenon();
+      final _MockWsClient mockWs = _MockWsClient();
+      final _MockLedger mockLedger = _MockLedger();
+      final _MockSubscribeApi mockSubscribe = _MockSubscribeApi();
+      final _MockMomentum mockMomentum = _MockMomentum();
+      final _MockAutoReceiveTxWorker mockWorker = _MockAutoReceiveTxWorker();
+      final _MockAccountBlock staleBlock = _MockAccountBlock();
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      await prefs.put(kAutoReceiveKey, true);
+      final Hash staleHash = Hash.parse(
+        '3333333333333333333333333333333333333333333333333333333333333333',
+      );
+      final String oldAddress = emptyAddress.toString();
+      void Function(Stream<Map<String, dynamic>?>)? connectedCallback;
+      final StreamController<Map<String, dynamic>?> broadcaster =
+          StreamController<Map<String, dynamic>?>.broadcast();
+
+      when(() => mockZenon.wsClient).thenReturn(mockWs);
+      when(() => mockZenon.ledger).thenReturn(mockLedger);
+      when(() => mockZenon.subscribe).thenReturn(mockSubscribe);
+      when(mockWs.status).thenReturn(WebsocketStatus.running);
+      when(() => mockWs.url).thenReturn(null);
+      when(mockWs.stop).thenReturn(null);
+      when(() => mockWs.addOnConnectionEstablishedCallback(any())).thenAnswer((
+        Invocation invocation,
+      ) {
+        connectedCallback =
+            invocation.positionalArguments.single
+                as void Function(Stream<Map<String, dynamic>?>);
+      });
+      when(() => mockMomentum.chainIdentifier).thenReturn(1);
+      when(
+        mockLedger.getFrontierMomentum,
+      ).thenAnswer((_) async => mockMomentum);
+      when(mockSubscribe.toMomentums).thenAnswer((_) async => 'momentum');
+      when(
+        mockSubscribe.toAllAccountBlocks,
+      ).thenAnswer((_) async => 'accounts');
+      when(() => mockLedger.getUnreceivedBlocksByAddress(any())).thenAnswer(
+        (_) async => AccountBlockList(count: 0, list: <AccountBlock>[]),
+      );
+      when(() => staleBlock.hash).thenReturn(staleHash);
+      when(() => mockWorker.addHash(any())).thenAnswer((_) async {});
+
+      if (previousWorker != null) {
+        await sl.unregister<AutoReceiveTxWorker>();
+      }
+      sl.registerSingleton<AutoReceiveTxWorker>(mockWorker);
+      NodeUtils.resetWebSocketCallbackStateForTesting();
+      zenon = mockZenon;
+      kCurrentNode = null;
+      sharedPrefsService = prefs;
+      kDefaultAddressList = <String?>[oldAddress];
+      kWalletFile = null;
+      kWalletInitCompleted = true;
+      addTearDown(() async {
+        await broadcaster.close();
+        NodeUtils.resetWebSocketCallbackStateForTesting();
+        if (sl.isRegistered<AutoReceiveTxWorker>() &&
+            identical(sl<AutoReceiveTxWorker>(), mockWorker)) {
+          await sl.unregister<AutoReceiveTxWorker>();
+        }
+        if (previousWorker != null) {
+          sl.registerSingleton<AutoReceiveTxWorker>(previousWorker);
+        }
+        zenon = originalZenon;
+        kCurrentNode = originalNode;
+        kNodeChainId = originalNodeChainId;
+        kWalletFile = originalWalletFile;
+        kWalletInitCompleted = originalInitCompleted;
+        sharedPrefsService = originalPrefs;
+        kDefaultAddressList = originalAddresses;
+        NodeUtils.notifyNodeStateChanged();
+      });
+
+      await NodeUtils.addOnWebSocketConnectedCallback();
+      expect(connectedCallback, isNotNull);
+      connectedCallback!(broadcaster.stream);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      clearInteractions(mockWorker);
+
+      final Completer<AccountBlockList> staleResponse =
+          Completer<AccountBlockList>();
+      when(
+        () => mockLedger.getUnreceivedBlocksByAddress(any()),
+      ).thenAnswer((_) => staleResponse.future);
+      final Future<void> staleRpc =
+          NodeUtils.getUnreceivedTransactionsByAddress(emptyAddress);
+      await Future<void>.delayed(Duration.zero);
+      final int generationBeforeReset = NodeUtils.webSocketSessionGeneration;
+
+      // Deliberately leave stopWebSocketClient at its production default.
+      final SplashBloc bloc = SplashBloc(
+        setWalletInitIncomplete: () {},
+        clearLastNotification: () async {},
+        clearAutoReceivePool: () {},
+        clearSharedWalletState: () async {},
+        stopHtlcSwapSync: () async {},
+        closeHtlcSwapStorage: () async {},
+        closeHive: () async {},
+        deleteCacheBox: (_) async {},
+        deleteWeb3Cache: () async {},
+        deleteHtlcDatabase: () async {},
+        deleteLegacyHtlcBoxes: () async {},
+        deleteKeyStoreBox: () async {},
+        closeAndDeleteWalletFile: () async {},
+        discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+        getWalletPath: () => null,
+        getSelectedNode: () => null,
+      );
+      addTearDown(bloc.close);
+      final Future<SplashState> navigated = bloc.stream.firstWhere(
+        (SplashState state) => state is SplashNavigateTo,
+      );
+      bloc.add(
+        SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+      );
+      await navigated.timeout(const Duration(seconds: 5));
+
+      broadcaster.add(<String, dynamic>{
+        'method': 'ledger.subscription',
+        'params': <String, dynamic>{
+          'result': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'hash': staleHash.toString(),
+              'toAddress': oldAddress,
+              'address': oldAddress,
+              'blockType': 2,
+              'height': 1,
+            },
+          ],
+        },
+      });
+      staleResponse.complete(
+        AccountBlockList(count: 1, list: <AccountBlock>[staleBlock]),
+      );
+      await staleRpc.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      verifyNever(() => mockWorker.addHash(any()));
+      expect(
+        NodeUtils.webSocketSessionGeneration,
+        greaterThan(generationBeforeReset),
+      );
+    });
+
+    test('default auto-receive clear cancels a pending refresh timer even when '
+        'the pool is already empty', () async {
+      const Duration refreshDebounce = Duration(hours: 1);
+      Timer? refreshTimer;
+      await runZoned<Future<void>>(
+        () async {
+          final _MockZenon mockZenon = _MockZenon();
+          final _MockLedger mockLedger = _MockLedger();
+          final _MockAccountBlockUtils accountBlockUtils =
+              _MockAccountBlockUtils();
+          final _MockAccountBlock block = _MockAccountBlock();
+          final Hash hash1 = Hash.parse(
+            '1111111111111111111111111111111111111111111111111111111111111111',
+          );
+          final Hash hash2 = Hash.parse(
+            '2222222222222222222222222222222222222222222222222222222222222222',
+          );
+          final AccountBlockTemplate template = AccountBlockTemplate.receive(
+            hash1,
+          );
+          final Completer<AccountBlockTemplate> secondReceive =
+              Completer<AccountBlockTemplate>();
+          final Completer<void> secondReceiveStarted = Completer<void>();
+          int receiveCalls = 0;
+          int transactionReceivedCalls = 0;
+
+          when(() => mockZenon.ledger).thenReturn(mockLedger);
+          when(() => block.toAddress).thenReturn(emptyAddress);
+          when(
+            () => mockLedger.getAccountBlockByHash(any()),
+          ).thenAnswer((_) async => block);
+          when(
+            () => accountBlockUtils.createAccountBlock(
+              any(),
+              any(),
+              address: any(named: 'address'),
+              waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+            ),
+          ).thenAnswer((_) {
+            receiveCalls += 1;
+            if (receiveCalls == 1) {
+              return Future<AccountBlockTemplate>.value(template);
+            }
+            if (!secondReceiveStarted.isCompleted) {
+              secondReceiveStarted.complete();
+            }
+            return secondReceive.future;
+          });
+
+          final AutoReceiveTxWorker worker = AutoReceiveTxWorker(
+            zenonProvider: () => mockZenon,
+            accountBlockUtilsProvider: () => accountBlockUtils,
+            isAutoReceiveEnabled: () => true,
+            isHtlcAutoUnlocking: () => false,
+            onRefreshPendingTransactions: () {},
+            onTransactionReceived: () => transactionReceivedCalls += 1,
+            addressLabelResolver: (_) => 'Address 1',
+            onNotification: (_) {},
+            l10nProvider: AppLocalizationsEn.new,
+            refreshDebounce: refreshDebounce,
+          );
+          final AutoReceiveTxWorker? previousWorker =
+              sl.isRegistered<AutoReceiveTxWorker>()
+              ? sl<AutoReceiveTxWorker>()
+              : null;
+          if (previousWorker != null) {
+            await sl.unregister<AutoReceiveTxWorker>();
+          }
+          sl.registerSingleton<AutoReceiveTxWorker>(worker);
+          addTearDown(() async {
+            await worker.close();
+            if (sl.isRegistered<AutoReceiveTxWorker>() &&
+                identical(sl<AutoReceiveTxWorker>(), worker)) {
+              await sl.unregister<AutoReceiveTxWorker>();
+            }
+            if (previousWorker != null) {
+              sl.registerSingleton<AutoReceiveTxWorker>(previousWorker);
+            }
+          });
+
+          worker
+            ..enqueueForTesting(hash1)
+            ..enqueueForTesting(hash2);
+          final Future<void> drain = worker.autoReceive();
+          await secondReceiveStarted.future.timeout(const Duration(seconds: 5));
+          final Timer? pendingTimer = refreshTimer;
+          expect(pendingTimer, isNotNull);
+          expect(pendingTimer!.isActive, isTrue);
+
+          // Empty the pool without changing the wallet session. This leaves the
+          // same-session trailing refresh pending for the reset path to cancel.
+          worker.clearPool();
+          expect(worker.pool, isEmpty);
+          expect(pendingTimer.isActive, isTrue);
+
+          final SplashBloc bloc = SplashBloc(
+            setWalletInitIncomplete:
+                InitUtils.invalidateWalletSessionGeneration,
+            clearLastNotification: () async {},
+            stopWebSocketClient: () {},
+            // clearAutoReceivePool deliberately uses its production default.
+            clearSharedWalletState: () async {},
+            stopHtlcSwapSync: () async {},
+            closeHtlcSwapStorage: () async {},
+            closeHive: () async {},
+            deleteCacheBox: (_) async {},
+            deleteWeb3Cache: () async {},
+            deleteHtlcDatabase: () async {},
+            deleteLegacyHtlcBoxes: () async {},
+            deleteKeyStoreBox: () async {},
+            closeAndDeleteWalletFile: () async {},
+            discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+            getWalletPath: () => null,
+            getSelectedNode: () => null,
+          );
+          addTearDown(bloc.close);
+          final Future<SplashState> navigated = bloc.stream.firstWhere(
+            (SplashState state) => state is SplashNavigateTo,
+          );
+          bloc.add(
+            SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+          );
+          await navigated.timeout(const Duration(seconds: 5));
+
+          expect(worker.pool, isEmpty);
+          expect(pendingTimer.isActive, isFalse);
+          secondReceive.complete(template);
+          await drain.timeout(const Duration(seconds: 5));
+          expect(transactionReceivedCalls, 0);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer:
+              (
+                Zone self,
+                ZoneDelegate parent,
+                Zone zone,
+                Duration duration,
+                void Function() callback,
+              ) {
+                final Timer timer = parent.createTimer(
+                  zone,
+                  duration,
+                  callback,
+                );
+                if (duration == refreshDebounce) {
+                  refreshTimer = timer;
+                }
+                return timer;
+              },
+        ),
+      );
+    });
+
+    test('full wallet reset clears singleton transaction and balance state '
+        'before initApp', () async {
+      final _MockZenon mockZenon = _MockZenon();
+      final _MockLedger mockLedger = _MockLedger();
+      final _MockWsClient mockWsClient = _MockWsClient();
+      when(() => mockZenon.wsClient).thenReturn(mockWsClient);
+      when(() => mockZenon.ledger).thenReturn(mockLedger);
+      when(
+        () => mockWsClient.restartedStream,
+      ).thenAnswer((_) => const Stream<bool>.empty());
+      when(
+        () => mockLedger.getAccountBlocksByPage(
+          any(),
+          pageIndex: any(named: 'pageIndex'),
+          pageSize: any(named: 'pageSize'),
+        ),
+      ).thenAnswer(
+        (_) async => AccountBlockList(count: 0, list: <AccountBlock>[]),
+      );
+      when(
+        () => mockLedger.getUnreceivedBlocksByAddress(
+          any(),
+          pageIndex: any(named: 'pageIndex'),
+          pageSize: any(named: 'pageSize'),
+        ),
+      ).thenAnswer(
+        (_) async => AccountBlockList(count: 0, list: <AccountBlock>[]),
+      );
+
+      final LatestTransactionsBloc? previousLatest =
+          sl.isRegistered<LatestTransactionsBloc>()
+          ? sl<LatestTransactionsBloc>()
+          : null;
+      final PendingTransactionsBloc? previousPending =
+          sl.isRegistered<PendingTransactionsBloc>()
+          ? sl<PendingTransactionsBloc>()
+          : null;
+      final MultipleBalanceBloc? previousBalances =
+          sl.isRegistered<MultipleBalanceBloc>()
+          ? sl<MultipleBalanceBloc>()
+          : null;
+      if (previousLatest != null) {
+        await sl.unregister<LatestTransactionsBloc>();
+      }
+      if (previousPending != null) {
+        await sl.unregister<PendingTransactionsBloc>();
+      }
+      if (previousBalances != null) {
+        await sl.unregister<MultipleBalanceBloc>();
+      }
+
+      final LatestTransactionsBloc latest = LatestTransactionsBloc(
+        zenon: mockZenon,
+      );
+      final PendingTransactionsBloc pending = PendingTransactionsBloc(
+        zenon: mockZenon,
+      );
+      final MultipleBalanceBloc balances = MultipleBalanceBloc(
+        zenon: mockZenon,
+      );
+      sl
+        ..registerSingleton<LatestTransactionsBloc>(latest)
+        ..registerSingleton<PendingTransactionsBloc>(pending)
+        ..registerSingleton<MultipleBalanceBloc>(balances);
+      addTearDown(() async {
+        if (sl.isRegistered<LatestTransactionsBloc>()) {
+          await sl.unregister<LatestTransactionsBloc>();
+        }
+        if (sl.isRegistered<PendingTransactionsBloc>()) {
+          await sl.unregister<PendingTransactionsBloc>();
+        }
+        if (sl.isRegistered<MultipleBalanceBloc>()) {
+          await sl.unregister<MultipleBalanceBloc>();
+        }
+        await latest.close();
+        await pending.close();
+        await balances.close();
+        if (previousLatest != null) {
+          sl.registerSingleton<LatestTransactionsBloc>(previousLatest);
+        }
+        if (previousPending != null) {
+          sl.registerSingleton<PendingTransactionsBloc>(previousPending);
+        }
+        if (previousBalances != null) {
+          sl.registerSingleton<MultipleBalanceBloc>(previousBalances);
+        }
+      });
+
+      final Future<InfiniteListState<AccountBlock>> latestLoaded = latest.stream
+          .firstWhere(
+            (InfiniteListState<AccountBlock> state) =>
+                state.status == InfiniteListStatus.success,
+          );
+      latest.add(InfiniteListRequested(address: emptyAddress));
+      await latestLoaded.timeout(const Duration(seconds: 5));
+      final Future<InfiniteListState<AccountBlock>> pendingLoaded = pending
+          .stream
+          .firstWhere(
+            (InfiniteListState<AccountBlock> state) =>
+                state.status == InfiniteListStatus.success,
+          );
+      pending.add(InfiniteListRequested(address: emptyAddress));
+      await pendingLoaded.timeout(const Duration(seconds: 5));
+      final Future<MultipleBalanceState> balancesLoaded = balances.stream
+          .firstWhere(
+            (MultipleBalanceState state) =>
+                state.status == MultipleBalanceStatus.success,
+          );
+      balances.add(const MultipleBalanceFetch(addresses: <String>[]));
+      await balancesLoaded.timeout(const Duration(seconds: 5));
+
+      final SplashBloc splash = buildBloc(
+        useDefaultSharedWalletStateReset: true,
+      );
+      addTearDown(splash.close);
+      final List<Object> statesAtInit = <Object>[];
+      final Future<SplashState> navigated = splash.stream.firstWhere(
+        (SplashState state) => state is SplashNavigateTo,
+      );
+      splash.add(
+        SplashStarted(
+          flow: SplashFlow.resetWallet,
+          initApp: () async {
+            callLog.add('initApp');
+            statesAtInit.addAll(<Object>[
+              latest.state,
+              pending.state,
+              balances.state,
+            ]);
+          },
+        ),
+      );
+      await navigated.timeout(const Duration(seconds: 5));
+
+      expect(statesAtInit, hasLength(3));
+      expect(statesAtInit[0], const InfiniteListState<AccountBlock>.initial());
+      expect(statesAtInit[1], const InfiniteListState<AccountBlock>.initial());
+      expect(statesAtInit[2], const MultipleBalanceState());
+      expect(latest.state, const InfiniteListState<AccountBlock>.initial());
+      expect(pending.state, const InfiniteListState<AccountBlock>.initial());
+      expect(balances.state, const MultipleBalanceState());
+      expect(latest.isLoadingListenable.value, isFalse);
+      expect(pending.isLoadingListenable.value, isFalse);
+      expect(latest.isLoadingMoreListenable.value, isFalse);
+      expect(pending.isLoadingMoreListenable.value, isFalse);
+    });
+
     blocTest<SplashBloc, SplashState>(
       'deletes wallet keystore first (fail-closed) before deleteWeb3Cache '
       'throws and still emits SplashFailure(failedWhileClearing: true)',
@@ -249,6 +805,8 @@ void main() {
         clearLastNotification: () async => callLog.add('clearLastNotification'),
         stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
         clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        clearSharedWalletState: () async =>
+            callLog.add('clearSharedWalletState'),
         stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
         closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
         closeHive: () async => callLog.add('closeHive'),
@@ -810,6 +1368,8 @@ void main() {
         clearLastNotification: () async => callLog.add('clearLastNotification'),
         stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
         clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        clearSharedWalletState: () async =>
+            callLog.add('clearSharedWalletState'),
         stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
         closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
         closeHive: () async => callLog.add('closeHive'),
@@ -870,6 +1430,7 @@ void main() {
           'clearLastNotification',
           'stopWebSocketClient',
           'clearAutoReceivePool',
+          'clearSharedWalletState',
           'closeAndDeleteWalletFile',
           'stopHtlcSwapSync',
           'closeHtlcSwapStorage',

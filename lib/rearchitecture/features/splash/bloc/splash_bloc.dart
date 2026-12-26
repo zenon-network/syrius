@@ -27,8 +27,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   SplashBloc({
     void Function()? setWalletInitIncomplete,
     Future<void> Function()? clearLastNotification,
-    void Function()? stopWebSocketClient,
+    FutureOr<void> Function()? stopWebSocketClient,
     void Function()? clearAutoReceivePool,
+    Future<void> Function()? clearSharedWalletState,
     Future<void> Function()? stopHtlcSwapSync,
     Future<void> Function()? closeHtlcSwapStorage,
     Future<void> Function()? closeHive,
@@ -61,9 +62,11 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _clearLastNotification =
            clearLastNotification ?? _defaultClearLastNotification,
        _stopWebSocketClient =
-           stopWebSocketClient ?? NodeUtils.stopWebSocketClient,
+           stopWebSocketClient ?? NodeUtils.resetWebSocketSession,
        _clearAutoReceivePool =
            clearAutoReceivePool ?? _defaultClearAutoReceivePool,
+       _clearSharedWalletState =
+           clearSharedWalletState ?? _defaultClearSharedWalletState,
        _stopHtlcSwapSync = stopHtlcSwapSync ?? _defaultStopHtlcSwapSync,
        _closeHtlcSwapStorage =
            closeHtlcSwapStorage ?? _defaultCloseHtlcSwapStorage,
@@ -104,8 +107,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
 
   final void Function() _setWalletInitIncomplete;
   final Future<void> Function() _clearLastNotification;
-  final void Function() _stopWebSocketClient;
+  final FutureOr<void> Function() _stopWebSocketClient;
   final void Function() _clearAutoReceivePool;
+  final Future<void> Function() _clearSharedWalletState;
   final Future<void> Function() _stopHtlcSwapSync;
   final Future<void> Function() _closeHtlcSwapStorage;
   final Future<void> Function() _closeHive;
@@ -215,8 +219,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     // is ignored after the user creates or imports a new wallet.
     _setWalletInitIncomplete();
     await _clearLastNotification();
-    _stopWebSocketClient();
+    await _stopWebSocketClient();
     _clearAutoReceivePool();
+    await _clearSharedWalletState();
     onClearingChanged(isClearing: true);
 
     final _PendingDiscoveryWalletReset? inFlightDiscoveryReset =
@@ -986,10 +991,21 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     if (!sl.isRegistered<AutoReceiveTxWorker>()) {
       return;
     }
-    final AutoReceiveTxWorker worker = sl<AutoReceiveTxWorker>();
-    if (worker.pool.isNotEmpty) {
-      worker.clearPool();
+    sl<AutoReceiveTxWorker>().clearPool();
+  }
+
+  static Future<void> _defaultClearSharedWalletState() async {
+    final List<Future<void>> resets = <Future<void>>[];
+    if (sl.isRegistered<LatestTransactionsBloc>()) {
+      resets.add(sl<LatestTransactionsBloc>().resetForWalletReset());
     }
+    if (sl.isRegistered<PendingTransactionsBloc>()) {
+      resets.add(sl<PendingTransactionsBloc>().resetForWalletReset());
+    }
+    if (sl.isRegistered<MultipleBalanceBloc>()) {
+      resets.add(sl<MultipleBalanceBloc>().resetForWalletReset());
+    }
+    await Future.wait(resets);
   }
 
   static Future<void> _defaultStopHtlcSwapSync() async {

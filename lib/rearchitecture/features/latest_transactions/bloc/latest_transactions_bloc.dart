@@ -16,6 +16,12 @@ class LatestTransactionsBloc extends InfiniteListBloc<AccountBlock> {
   final Set<String> _exhaustedAddresses = <String>{};
 
   @override
+  void onWalletReset() {
+    _allAddressesNextPage = 0;
+    _exhaustedAddresses.clear();
+  }
+
+  @override
   Future<List<AccountBlock>> paginationFetch({
     required Address? address,
     required int pageIndex,

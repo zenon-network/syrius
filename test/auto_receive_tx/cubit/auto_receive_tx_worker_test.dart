@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:json_rpc_2/json_rpc_2.dart';
+import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations_en.dart';
@@ -10,6 +11,7 @@ import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/account_block_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _CustomAutoReceiveL10n extends AppLocalizationsEn {
@@ -406,6 +408,82 @@ void main() {
     );
 
     test(
+      'autoReceiveTransactionHash returns a stale success without refreshing '
+      'the replacement wallet',
+      () async {
+        final Completer<AccountBlockTemplate> completer =
+            Completer<AccountBlockTemplate>();
+        when(
+          () => mockAccountBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            address: any(named: 'address'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenAnswer((_) => completer.future);
+
+        final AutoReceiveTxWorker worker = buildWorker();
+        addTearDown(worker.close);
+        final Future<AccountBlockTemplate?> receive = worker
+            .autoReceiveTransactionHash(hash1);
+        await Future<void>.delayed(Duration.zero);
+
+        InitUtils.invalidateWalletSessionGeneration();
+        worker.clearPool();
+        completer.complete(testTemplate);
+        final AccountBlockTemplate? result = await receive;
+
+        expect(result, testTemplate);
+        expect(txReceivedCalls, 0);
+      },
+    );
+
+    for (final bool closeWorker in <bool>[false, true]) {
+      test(
+        'autoReceiveTransactionHash blocks send when '
+        '${closeWorker ? 'closed' : 'wallet changes'} during lookup',
+        () async {
+          final Completer<AccountBlock> lookup = Completer<AccountBlock>();
+          final Completer<void> lookupStarted = Completer<void>();
+          int sendCalls = 0;
+          when(
+            () => mockLedgerApi.getAccountBlockByHash(any()),
+          ).thenAnswer((_) {
+            if (!lookupStarted.isCompleted) lookupStarted.complete();
+            return lookup.future;
+          });
+          when(
+            () => mockAccountBlockUtils.createAccountBlock(
+              any(),
+              any(),
+              address: any(named: 'address'),
+              waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+            ),
+          ).thenAnswer((_) {
+            sendCalls += 1;
+            return Future<AccountBlockTemplate>.value(testTemplate);
+          });
+
+          final AutoReceiveTxWorker worker = buildWorker();
+          addTearDown(worker.close);
+          final Future<AccountBlockTemplate?> receive = worker
+              .autoReceiveTransactionHash(hash1);
+          await lookupStarted.future.timeout(const Duration(seconds: 5));
+          if (closeWorker) {
+            await worker.close();
+          } else {
+            InitUtils.invalidateWalletSessionGeneration();
+          }
+          lookup.complete(testBlock);
+
+          expect(await receive, isNull);
+          expect(sendCalls, 0);
+          expect(txReceivedCalls, 0);
+        },
+      );
+    }
+
+    test(
       'autoReceiveTransactionHash returns null and notifies on RpcException',
       () async {
         when(
@@ -770,6 +848,333 @@ void main() {
         expect(txReceivedCalls, 2);
       },
     );
+
+    test('autoReceive drops a late receive refresh after the wallet session '
+        'changes', () async {
+      final Completer<AccountBlockTemplate> receiveCompleter =
+          Completer<AccountBlockTemplate>();
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) => receiveCompleter.future);
+
+      final AutoReceiveTxWorker worker = buildWorker();
+      addTearDown(worker.close);
+      worker.enqueueForTesting(hash1);
+
+      final Future<void> drainFuture = worker.autoReceive();
+      await Future<void>.delayed(Duration.zero);
+      InitUtils.invalidateWalletSessionGeneration();
+      worker.clearPool();
+      receiveCompleter.complete(testTemplate);
+      await drainFuture;
+
+      expect(txReceivedCalls, 0);
+    });
+
+    testWidgets(
+      'autoReceive cancels a pending debounce refresh when the wallet session '
+      'changes',
+      (WidgetTester tester) async {
+        final Completer<AccountBlockTemplate> secondReceiveCompleter =
+            Completer<AccountBlockTemplate>();
+        int receiveCalls = 0;
+        when(
+          () => mockAccountBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            address: any(named: 'address'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenAnswer((_) {
+          receiveCalls += 1;
+          if (receiveCalls == 1) {
+            return Future<AccountBlockTemplate>.value(testTemplate);
+          }
+          return secondReceiveCompleter.future;
+        });
+
+        final AutoReceiveTxWorker worker = buildWorker();
+        addTearDown(worker.close);
+        worker
+          ..enqueueForTesting(hash1)
+          ..enqueueForTesting(hash2);
+
+        final Future<void> drainFuture = worker.autoReceive();
+        await tester.pump();
+        expect(receiveCalls, 2);
+        expect(txReceivedCalls, 0);
+
+        InitUtils.invalidateWalletSessionGeneration();
+        worker.clearPool();
+        await tester.pump(const Duration(milliseconds: 400));
+        secondReceiveCompleter.complete(testTemplate);
+        await drainFuture;
+
+        expect(txReceivedCalls, 0);
+      },
+    );
+
+    test(
+      'autoReceiveTransactionHash drops a stale RpcException notification',
+      () async {
+        final Completer<AccountBlockTemplate> receiveCompleter =
+            Completer<AccountBlockTemplate>();
+        final Completer<void> receiveStarted = Completer<void>();
+        when(
+          () => mockAccountBlockUtils.createAccountBlock(
+            any(),
+            any(),
+            address: any(named: 'address'),
+            waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+          ),
+        ).thenAnswer((_) {
+          if (!receiveStarted.isCompleted) receiveStarted.complete();
+          return receiveCompleter.future;
+        });
+        final List<WalletNotification> notifications = <WalletNotification>[];
+        final AutoReceiveTxWorker worker = buildWorker(
+          onNotification: notifications.add,
+        );
+        addTearDown(worker.close);
+
+        final Future<AccountBlockTemplate?> receive = worker
+            .autoReceiveTransactionHash(hash1);
+        await receiveStarted.future.timeout(const Duration(seconds: 5));
+        InitUtils.invalidateWalletSessionGeneration();
+        receiveCompleter.completeError(
+          RpcException(-32000, 'stale rpc failure'),
+        );
+
+        expect(await receive, isNull);
+        expect(notifications, isEmpty);
+        expect(txReceivedCalls, 0);
+      },
+    );
+
+    test('autoReceiveTransactionHash does not localize an RpcException after '
+        'close', () async {
+      final Completer<AccountBlockTemplate> receiveCompleter =
+          Completer<AccountBlockTemplate>();
+      final Completer<void> receiveStarted = Completer<void>();
+      int l10nCalls = 0;
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) {
+        if (!receiveStarted.isCompleted) receiveStarted.complete();
+        return receiveCompleter.future;
+      });
+      final AutoReceiveTxWorker worker = buildWorker(
+        l10nProvider: () {
+          l10nCalls += 1;
+          return AppLocalizationsEn();
+        },
+      );
+
+      final Future<AccountBlockTemplate?> receive = worker
+          .autoReceiveTransactionHash(hash1);
+      await receiveStarted.future.timeout(const Duration(seconds: 5));
+      await worker.close();
+      receiveCompleter.completeError(
+        RpcException(-32000, 'closed rpc failure'),
+      );
+
+      expect(await receive, isNull);
+      expect(l10nCalls, 0);
+    });
+
+    test('autoReceive stops before a stale success notification or another '
+        'pool entry', () async {
+      final Completer<AccountBlockTemplate> firstReceive =
+          Completer<AccountBlockTemplate>();
+      final Completer<void> firstReceiveStarted = Completer<void>();
+      int receiveCalls = 0;
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) {
+        receiveCalls += 1;
+        if (receiveCalls == 1) {
+          if (!firstReceiveStarted.isCompleted) firstReceiveStarted.complete();
+          return firstReceive.future;
+        }
+        return Future<AccountBlockTemplate>.value(testTemplate);
+      });
+      final List<WalletNotification> notifications = <WalletNotification>[];
+      final AutoReceiveTxWorker worker = buildWorker(
+        onNotification: notifications.add,
+      );
+      addTearDown(worker.close);
+      worker
+        ..enqueueForTesting(hash1)
+        ..enqueueForTesting(hash2);
+
+      final Future<void> drain = worker.autoReceive();
+      await firstReceiveStarted.future.timeout(const Duration(seconds: 5));
+      InitUtils.invalidateWalletSessionGeneration();
+      firstReceive.complete(testTemplate);
+      await drain.timeout(const Duration(seconds: 5));
+
+      expect(receiveCalls, 1);
+      expect(notifications, isEmpty);
+      expect(txReceivedCalls, 0);
+      expect(worker.pool, <Hash>[hash2]);
+    });
+
+    test('autoReceive keeps a stale error diagnostic without notifying',
+        () async {
+      final Completer<AccountBlockTemplate> receive =
+          Completer<AccountBlockTemplate>();
+      final Completer<void> receiveStarted = Completer<void>();
+      final RpcException failure = RpcException(-32000, 'retry later');
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) {
+        if (!receiveStarted.isCompleted) receiveStarted.complete();
+        return receive.future;
+      });
+      final List<WalletNotification> notifications = <WalletNotification>[];
+      final List<LogRecord> records = <LogRecord>[];
+      final Level previousLevel = Logger.root.level;
+      Logger.root.level = Level.ALL;
+      final StreamSubscription<LogRecord> logSub = Logger.root.onRecord.listen(
+        records.add,
+      );
+      addTearDown(() async {
+        Logger.root.level = previousLevel;
+        await logSub.cancel();
+      });
+      final AutoReceiveTxWorker worker = buildWorker(
+        onNotification: notifications.add,
+      );
+      addTearDown(worker.close);
+      worker.enqueueForTesting(hash1);
+
+      final Future<void> drain = worker.autoReceive();
+      await receiveStarted.future.timeout(const Duration(seconds: 5));
+      InitUtils.invalidateWalletSessionGeneration();
+      receive.completeError(failure);
+      await drain.timeout(const Duration(seconds: 5));
+
+      expect(notifications, isEmpty);
+      expect(worker.pool, <Hash>[hash1]);
+      expect(
+        records.any(
+          (LogRecord record) =>
+              record.loggerName == 'AutoReceiveTxWorker' &&
+              record.error == failure,
+        ),
+        isTrue,
+      );
+    });
+
+    test('autoReceive stops before a stale RpcException notification or '
+        'another pool entry', () async {
+      final Completer<AccountBlockTemplate> firstReceive =
+          Completer<AccountBlockTemplate>();
+      final Completer<void> firstReceiveStarted = Completer<void>();
+      int receiveCalls = 0;
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) {
+        receiveCalls += 1;
+        if (receiveCalls == 1) {
+          if (!firstReceiveStarted.isCompleted) firstReceiveStarted.complete();
+          return firstReceive.future;
+        }
+        return Future<AccountBlockTemplate>.value(testTemplate);
+      });
+      final List<WalletNotification> notifications = <WalletNotification>[];
+      final AutoReceiveTxWorker worker = buildWorker(
+        onNotification: notifications.add,
+      );
+      addTearDown(worker.close);
+      worker
+        ..enqueueForTesting(hash1)
+        ..enqueueForTesting(hash2);
+
+      final Future<void> drain = worker.autoReceive();
+      await firstReceiveStarted.future.timeout(const Duration(seconds: 5));
+      InitUtils.invalidateWalletSessionGeneration();
+      firstReceive.completeError(
+        RpcException(-32000, 'account-block from-block already received'),
+      );
+      await drain.timeout(const Duration(seconds: 5));
+
+      expect(receiveCalls, 1);
+      expect(notifications, isEmpty);
+      expect(txReceivedCalls, 0);
+      expect(worker.pool, <Hash>[hash1, hash2]);
+    });
+
+    test('autoReceive stops before a stale Object error can drain another '
+        'pool entry', () async {
+      final Completer<AccountBlockTemplate> firstReceive =
+          Completer<AccountBlockTemplate>();
+      final Completer<void> firstReceiveStarted = Completer<void>();
+      int receiveCalls = 0;
+      when(
+        () => mockAccountBlockUtils.createAccountBlock(
+          any(),
+          any(),
+          address: any(named: 'address'),
+          waitForRequiredPlasma: any(named: 'waitForRequiredPlasma'),
+        ),
+      ).thenAnswer((_) {
+        receiveCalls += 1;
+        if (receiveCalls == 1) {
+          if (!firstReceiveStarted.isCompleted) firstReceiveStarted.complete();
+          return firstReceive.future;
+        }
+        return Future<AccountBlockTemplate>.value(testTemplate);
+      });
+      final List<WalletNotification> notifications = <WalletNotification>[];
+      final AutoReceiveTxWorker worker = buildWorker(
+        onNotification: notifications.add,
+      );
+      addTearDown(worker.close);
+      worker
+        ..enqueueForTesting(hash1)
+        ..enqueueForTesting(hash2);
+
+      final Future<void> drain = worker.autoReceive();
+      await firstReceiveStarted.future.timeout(const Duration(seconds: 5));
+      InitUtils.invalidateWalletSessionGeneration();
+      firstReceive.completeError(
+        LocalizedSyriusException.addressNotInWalletList(
+          address: 'z1qr4pexnnfaexqqz8nscjjcsajy5hdqf9vzmrv2',
+        ),
+      );
+      await drain.timeout(const Duration(seconds: 5));
+
+      expect(receiveCalls, 1);
+      expect(notifications, isEmpty);
+      expect(txReceivedCalls, 0);
+      expect(worker.pool, <Hash>[hash1, hash2]);
+    });
 
     test('autoReceive still fires onTransactionReceived when clearPool runs '
         'mid-batch after a block was already received', () async {

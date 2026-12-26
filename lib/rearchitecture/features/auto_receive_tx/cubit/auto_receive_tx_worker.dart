@@ -75,6 +75,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   bool _hasDroppedHashesWhileUnsynced = false;
   Timer? _refreshDebounceTimer;
   bool _hasPendingRefresh = false;
+  int? _pendingRefreshSessionGeneration;
 
   /// Read-only view of pending block hashes queued for auto-receive.
   UnmodifiableListView<Hash> get pool => UnmodifiableListView<Hash>(_pool);
@@ -105,6 +106,11 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
   /// in-flight async pool-population operations started before this clear.
   void clearPool() {
     _poolGeneration += 1;
+    if (_hasPendingRefresh &&
+        _pendingRefreshSessionGeneration !=
+            InitUtils.walletSessionGeneration) {
+      _cancelTransactionReceivedRefresh();
+    }
     _hasDroppedHashesWhileUnsynced = false;
     _pool.clear();
     _safeEmit(
@@ -123,6 +129,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
       return null;
     }
 
+    final int sessionGeneration = InitUtils.walletSessionGeneration;
     _running = true;
     _emitStatus();
     try {
@@ -130,6 +137,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
           .getAccountBlockByHash(currentHash);
       if (block == null) {
         throw StateError('Account block not found for hash $currentHash');
+      }
+      if (isClosed || sessionGeneration != InitUtils.walletSessionGeneration) {
+        return null;
       }
       final Address toAddress = block.toAddress;
       final AccountBlockTemplate transactionParams =
@@ -141,10 +151,15 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
             address: toAddress,
             waitForRequiredPlasma: true,
           );
-      _onSuccess(response, toAddress.toString());
+      if (!isClosed &&
+          sessionGeneration == InitUtils.walletSessionGeneration) {
+        _onSuccess(response, toAddress.toString());
+      }
       return response;
     } on RpcException catch (e, stackTrace) {
-      _sendErrorNotification(e);
+      if (!isClosed && sessionGeneration == InitUtils.walletSessionGeneration) {
+        _sendErrorNotification(e);
+      }
       Logger(
         'AutoReceiveTxWorker',
       ).log(Level.WARNING, 'autoReceiveTransactionHash', e, stackTrace);
@@ -167,10 +182,13 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
       return;
     }
 
+    final int sessionGeneration = InitUtils.walletSessionGeneration;
     _running = true;
     _emitStatus();
     try {
-      while (_pool.isNotEmpty && !isClosed) {
+      while (_pool.isNotEmpty &&
+          !isClosed &&
+          sessionGeneration == InitUtils.walletSessionGeneration) {
         if (!_isAutoReceiveEnabled()) {
           clearPool();
           break;
@@ -185,7 +203,9 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
         try {
           final AccountBlock? block = await _zenonProvider().ledger
               .getAccountBlockByHash(currentHash);
-          if (isClosed || generation != _poolGeneration) {
+          if (isClosed ||
+              generation != _poolGeneration ||
+              sessionGeneration != InitUtils.walletSessionGeneration) {
             break;
           }
           if (block == null) {
@@ -201,29 +221,40 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
                 address: toAddress,
                 waitForRequiredPlasma: true,
               );
-          if (isClosed) {
+          // The receive is already on-chain. Remove its unchanged pool head
+          // even if a lock/reset invalidated this session while sending; this
+          // prevents a later drain from misreporting it as failed. A cleared or
+          // replaced pool is never touched.
+          if (generation == _poolGeneration &&
+              _pool.isNotEmpty &&
+              _pool.first == currentHash) {
+            _pool.removeFirst();
+          }
+          if (isClosed ||
+              sessionGeneration != InitUtils.walletSessionGeneration) {
             break;
           }
           if (generation != _poolGeneration) {
             // This receive block already succeeded on-chain before clearPool()
             // ran; refresh UI balances/txs even as we stop draining the old
             // queue.
-            _scheduleTransactionReceivedRefresh();
+            _scheduleTransactionReceivedRefresh(sessionGeneration);
             break;
-          }
-          if (_pool.isNotEmpty && _pool.first == currentHash) {
-            _pool.removeFirst();
           }
           _sendSuccessNotification(response, toAddress.toString());
-          _scheduleTransactionReceivedRefresh();
+          _scheduleTransactionReceivedRefresh(sessionGeneration);
         } on RpcException catch (e, stackTrace) {
-          if (isClosed || generation != _poolGeneration) {
-            break;
-          }
-          _sendErrorNotification(e);
+          // Keep the diagnostic even when the old session's notification must
+          // be suppressed; a later retry should not erase the original reason.
           Logger(
             'AutoReceiveTxWorker',
           ).log(Level.WARNING, 'autoReceive', e, stackTrace);
+          if (isClosed ||
+              generation != _poolGeneration ||
+              sessionGeneration != InitUtils.walletSessionGeneration) {
+            break;
+          }
+          _sendErrorNotification(e);
           if (e.message == _kAlreadyReceivedRpcMessage) {
             if (_pool.isNotEmpty && _pool.first == currentHash) {
               _pool.removeFirst();
@@ -232,12 +263,14 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
           }
           break;
         } on Object catch (e, stackTrace) {
-          if (isClosed || generation != _poolGeneration) {
-            break;
-          }
           Logger(
             'AutoReceiveTxWorker',
           ).log(Level.WARNING, 'autoReceive', e, stackTrace);
+          if (isClosed ||
+              generation != _poolGeneration ||
+              sessionGeneration != InitUtils.walletSessionGeneration) {
+            break;
+          }
           if (e is LocalizedSyriusException &&
               e.code == SyriusErrorCode.addressNotInWalletList) {
             if (_pool.isNotEmpty && _pool.first == currentHash) {
@@ -252,36 +285,51 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
       }
     } finally {
       _running = false;
-      // Flush any trailing-debounced refresh immediately on loop exit without
-      // gating on `_poolGeneration`, so already-received blocks always update
-      // balances/transactions promptly even if clearPool() ran mid-batch.
-      _flushTransactionReceivedRefresh();
+      // Flush a same-wallet trailing refresh immediately on loop exit without
+      // gating on `_poolGeneration`; an old wallet session must not flush or
+      // cancel a newer session's pending refresh.
+      _flushTransactionReceivedRefresh(sessionGeneration);
       _emitStatus();
     }
   }
 
-  void _scheduleTransactionReceivedRefresh() {
+  void _scheduleTransactionReceivedRefresh(int sessionGeneration) {
+    if (isClosed ||
+        sessionGeneration != InitUtils.walletSessionGeneration) {
+      return;
+    }
     _hasPendingRefresh = true;
+    _pendingRefreshSessionGeneration = sessionGeneration;
     _refreshDebounceTimer?.cancel();
     if (_refreshDebounce <= Duration.zero) {
-      _flushTransactionReceivedRefresh();
+      _flushTransactionReceivedRefresh(sessionGeneration);
       return;
     }
     _refreshDebounceTimer = Timer(
       _refreshDebounce,
-      _flushTransactionReceivedRefresh,
+      () => _flushTransactionReceivedRefresh(sessionGeneration),
     );
   }
 
-  void _flushTransactionReceivedRefresh() {
-    _refreshDebounceTimer?.cancel();
-    _refreshDebounceTimer = null;
-    if (!_hasPendingRefresh || isClosed) {
-      _hasPendingRefresh = false;
+  void _flushTransactionReceivedRefresh(int sessionGeneration) {
+    if (_pendingRefreshSessionGeneration != sessionGeneration) {
       return;
     }
+    final bool shouldFlush =
+        _hasPendingRefresh &&
+        !isClosed &&
+        sessionGeneration == InitUtils.walletSessionGeneration;
+    _cancelTransactionReceivedRefresh();
+    if (shouldFlush) {
+      _onTransactionReceived();
+    }
+  }
+
+  void _cancelTransactionReceivedRefresh() {
+    _refreshDebounceTimer?.cancel();
+    _refreshDebounceTimer = null;
     _hasPendingRefresh = false;
-    _onTransactionReceived();
+    _pendingRefreshSessionGeneration = null;
   }
 
   /// Enqueues [hash] when the connected node is synced and the hash is not
@@ -317,9 +365,7 @@ class AutoReceiveTxWorker extends Cubit<AutoReceiveTxState> {
 
   @override
   Future<void> close() async {
-    _refreshDebounceTimer?.cancel();
-    _refreshDebounceTimer = null;
-    _hasPendingRefresh = false;
+    _cancelTransactionReceivedRefresh();
     await super.close();
   }
 
